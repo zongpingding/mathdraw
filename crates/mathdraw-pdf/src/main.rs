@@ -10,8 +10,8 @@ use mathdraw_core::{
 };
 use mathdraw_pdf::{write_vector_pdf, ViewportPanel};
 
-/// 生成参数化维维安尼曲线：r(t) = (1 + cos t, sin t, 2 sin(t/2)), t in [-2pi, 2pi]
-/// 精确位于球面 x^2 + y^2 + z^2 = 4 与圆柱面 (x - 1)^2 + y^2 = 1 的交线上
+/// Samples Viviani's curve: r(t) = (1 + cos t, sin t, 2 sin(t/2)), t in [-2pi, 2pi],
+/// lying on the intersection of x^2 + y^2 + z^2 = 4 and (x - 1)^2 + y^2 = 1.
 fn sample_viviani_curve(samples: usize) -> Vec<DVec3> {
     (0..=samples)
         .map(|i| {
@@ -21,7 +21,7 @@ fn sample_viviani_curve(samples: usize) -> Vec<DVec3> {
         .collect()
 }
 
-/// 构造一个带清晰几何特征的 2D 矢量多边形（类字形 "V" 徽标）用于 wrapOnto 曲面映射测试
+/// Builds a crisp 2D glyph-like "V" polygon in normalized [0, 1]^2 for wrapOnto testing.
 fn sample_badge_polygon_2d() -> Polygon2D {
     Polygon2D {
         exterior: vec![
@@ -37,7 +37,7 @@ fn sample_badge_polygon_2d() -> Polygon2D {
 }
 
 fn build_benchmark_scene(material: MaterialSpec) -> Scene3D {
-    // 1. 参数圆柱 (x - 1)^2 + y^2 = 1, z in [-2.0, 2.0]
+    // 1. Parametric cylinder (x - 1)^2 + y^2 = 1, z in [-2.0, 2.0].
     let cyl = TriMesh3D::cylinder(
         CylinderSpec {
             center: DVec3::new(1.0, 0.0, 0.0),
@@ -51,12 +51,12 @@ fn build_benchmark_scene(material: MaterialSpec) -> Scene3D {
         1,
     );
 
-    // 2. LightCut：沿平面 z = 0.65 切分并封盖，将上半部分沿 +Z 平移 0.65
+    // 2. LightCut plane split at z = 0.65 with capping; translate upper part by +0.65 Z.
     let cut = cut_by_plane(&cyl, [0.0, 0.0, 1.0, -0.65], CutOptions { cut_cap: true });
     let cyl_lower = cut.lower;
     let cyl_upper = cut.upper.translate(DVec3::new(0.0, 0.0, 0.65));
 
-    // 3. wrapOnto：将 2D 矢量多边形路径映射到 cyl_lower 正面 UV 区域（正面不透明以彻底消除内部三角缝）
+    // 3. wrapOnto: map 2D vector polygon onto the front UV patch of cyl_lower.
     let wrapped = wrap_onto_cylinder(
         cyl_lower.host.as_ref().expect("cylinder has ParametricHost"),
         UVRect {
@@ -74,7 +74,7 @@ fn build_benchmark_scene(material: MaterialSpec) -> Scene3D {
         Some(ColorRgba::new(0.35, 0.38, 0.42, 0.30)),
     );
 
-    // 4. 维维安尼曲线（HLR 自动切分前景实线与背面虚线）
+    // 4. Viviani curve with HLR solid-visible and dashed-hidden styles.
     let viviani = Curve3D {
         points: sample_viviani_curve(240),
         visible_stroke: StrokeStyle::solid(ColorRgba::new(0.80, 0.12, 0.18, 1.0), 1.55),
@@ -86,7 +86,10 @@ fn build_benchmark_scene(material: MaterialSpec) -> Scene3D {
         )),
     };
 
-    let sil_stroke = Some(StrokeStyle::solid(ColorRgba::new(0.14, 0.18, 0.24, 0.90), 0.75));
+    let sil_stroke = Some(StrokeStyle::solid(
+        ColorRgba::new(0.14, 0.18, 0.24, 0.90),
+        0.75,
+    ));
 
     Scene3D {
         meshes: vec![
@@ -108,7 +111,6 @@ fn build_benchmark_scene(material: MaterialSpec) -> Scene3D {
             ambient: 0.34,
             diffuse: 0.66,
         },
-        // 完整框入切分后上下两段圆柱（z in [-2.0, 2.65]）并留出四周印刷呼吸边距
         camera: CameraSpec::perspective(
             DVec3::new(7.4, 5.4, 3.6),
             DVec3::new(0.95, 0.0, 0.32),
@@ -121,9 +123,9 @@ fn main() {
     let out_path = std::env::args()
         .nth(1)
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("viviani_m0a.pdf"));
+        .unwrap_or_else(|| PathBuf::from("review/vivianim0a.pdf"));
 
-    // 左视图（View A）：Faceted + 共享边去重 meshEdge + PerFacet 半透明（理工科网格片轮廓风格）
+    // Left panel: Faceted + shared-edge deduplicated meshEdge + PerFacet transparency.
     let mat_faceted = MaterialSpec {
         base_color: ColorRgba::new(0.70, 0.78, 0.87, 0.56),
         specular: 0.18,
@@ -136,7 +138,7 @@ fn main() {
         shading: ShadingMode::Faceted,
     };
 
-    // 右视图（View B）：无 meshEdge + PerSheetGroup（前后表层独立 Isolated Transparency Group + 0.12pt Bevel 防白缝）
+    // Right panel: smooth glass PerSheetGroup (Isolated Transparency Group + 0.12pt bevel).
     let mat_sheet_group = MaterialSpec {
         base_color: ColorRgba::new(0.70, 0.78, 0.87, 0.56),
         specular: 0.22,
@@ -172,6 +174,11 @@ fn main() {
         ],
     );
 
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).expect("failed to create output directory");
+        }
+    }
     fs::write(&out_path, &pdf_bytes).expect("failed to write output PDF");
     println!(
         "Generated M0a benchmark PDF: {} ({} bytes)",

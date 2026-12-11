@@ -51,35 +51,34 @@ impl CameraSpec {
         }
     }
 
-    /// 将 3D 世界点投影到 PDF 物理 pt 坐标（左下角为 (0, 0)），并返回正深度 z_cam（越大越远）。
-    /// 若点落在近裁剪面之后，返回 None（Near-Plane Clipping 保护）。
+    fn near_plane(&self) -> f64 {
+        match self.projection {
+            Projection::Perspective { near, .. } | Projection::Orthographic { near, .. } => near,
+        }
+    }
+
+    /// Projects a 3D world point into PDF physical pt coordinates (bottom-left origin)
+    /// and returns positive camera-space depth z_cam (larger is farther).
+    /// Returns None if the point lies behind the near clipping plane.
     pub fn project_point(&self, world_p: DVec3, viewport_pt: (f64, f64)) -> Option<(DVec2, f64)> {
         let (w, h) = viewport_pt;
-        let view = self.view_matrix();
-        let cam_p = view.transform_point3(world_p);
-        let z_cam = -cam_p.z; // 右手坐标系相机朝 -Z 看
-
-        let near = match self.projection {
-            Projection::Perspective { near, .. } | Projection::Orthographic { near, .. } => near,
-        };
-        if z_cam <= near {
+        let cam_p = self.view_matrix().transform_point3(world_p);
+        let z_cam = -cam_p.z;
+        if z_cam <= self.near_plane() {
             return None;
         }
 
-        let proj = self.proj_matrix(w / h);
-        let clip = proj * DVec4::new(cam_p.x, cam_p.y, cam_p.z, 1.0);
+        let clip = self.proj_matrix(w / h) * DVec4::new(cam_p.x, cam_p.y, cam_p.z, 1.0);
         if clip.w.abs() < 1e-12 {
             return None;
         }
-        let ndc_x = clip.x / clip.w;
-        let ndc_y = clip.y / clip.w;
 
-        let sx = (ndc_x * 0.5 + 0.5) * w;
-        let sy = (ndc_y * 0.5 + 0.5) * h;
+        let sx = (clip.x / clip.w * 0.5 + 0.5) * w;
+        let sy = (clip.y / clip.w * 0.5 + 0.5) * h;
         Some((DVec2::new(sx, sy), z_cam))
     }
 
-    /// 返回从世界点指向相机的单位视线方向
+    /// Returns the unit view direction vector pointing from world_p toward the camera.
     pub fn view_dir_from(&self, world_p: DVec3) -> DVec3 {
         match self.projection {
             Projection::Perspective { .. } => (self.eye - world_p).normalize_or_zero(),

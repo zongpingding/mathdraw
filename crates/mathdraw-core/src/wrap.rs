@@ -2,7 +2,7 @@ use glam::{DVec2, DVec3};
 
 use crate::types::{ColorRgba, ParametricHost, UVRect};
 
-/// 归一化 2D 多边形路径（坐标范围 [0, 1] x [0, 1]）
+/// Normalized 2D polygon path in [0, 1] x [0, 1].
 #[derive(Clone, Debug)]
 pub struct Polygon2D {
     pub exterior: Vec<DVec2>,
@@ -10,9 +10,9 @@ pub struct Polygon2D {
 
 #[derive(Clone, Copy, Debug)]
 pub struct WrapOptions {
-    /// 沿曲面法向抬升微小距离，防止贴面 Z-fighting
+    /// Small offset along the surface normal to prevent surface Z-fighting.
     pub wrap_lift: f64,
-    /// 2D 边细分的归一化最大步长，保证贴合曲面曲率
+    /// Maximum normalized 2D edge subdivision step to conform to curvature.
     pub max_subdiv_step: f64,
 }
 
@@ -25,7 +25,7 @@ impl Default for WrapOptions {
     }
 }
 
-/// 映射到 3D 参数曲面上的 2D 矢量多边形（带曲面外轮廓与三角化内部填充）
+/// 2D vector polygon wrapped onto a 3D parametric surface with interior triangulation.
 #[derive(Clone, Debug)]
 pub struct WrappedPolygon3D {
     pub vertices_3d: Vec<DVec3>,
@@ -41,21 +41,20 @@ fn subdivide_polygon_2d(poly: &Polygon2D, max_step: f64) -> Vec<DVec2> {
     if n < 3 {
         return poly.exterior.clone();
     }
+
     let mut out = Vec::new();
     for i in 0..n {
         let a = poly.exterior[i];
         let b = poly.exterior[(i + 1) % n];
-        let dist = a.distance(b);
-        let steps = (dist / max_step).ceil().max(1.0) as usize;
+        let steps = (a.distance(b) / max_step).ceil().max(1.0) as usize;
         for s in 0..steps {
-            let t = s as f64 / steps as f64;
-            out.push(a.lerp(b, t));
+            out.push(a.lerp(b, s as f64 / steps as f64));
         }
     }
     out
 }
 
-/// 将 2D 矢量多边形路径按 UVRect 映射到圆柱 ParametricHost 表面，并保留解析法向
+/// Maps a 2D polygon path onto a cylindrical ParametricHost within `rect`.
 pub fn wrap_onto_cylinder(
     host: &ParametricHost,
     rect: UVRect,
@@ -72,10 +71,10 @@ pub fn wrap_onto_cylinder(
     }
 
     let tri_raw = earcutr::earcut(&flat_2d, &[], 2).unwrap_or_default();
-    let mut triangles = Vec::with_capacity(tri_raw.len() / 3);
-    for c in tri_raw.chunks_exact(3) {
-        triangles.push([c[0], c[1], c[2]]);
-    }
+    let triangles = tri_raw
+        .chunks_exact(3)
+        .map(|c| [c[0], c[1], c[2]])
+        .collect();
 
     let r_lifted = host.radius + opts.wrap_lift;
     let mut vertices_3d = Vec::with_capacity(ring_2d.len());
@@ -85,22 +84,19 @@ pub fn wrap_onto_cylinder(
         let u = rect.u_min + p.x * (rect.u_max - rect.u_min);
         let v = rect.v_min + p.y * (rect.v_max - rect.v_min);
         let (su, cu) = u.sin_cos();
-        let pos = DVec3::new(
+        vertices_3d.push(DVec3::new(
             host.center[0] + r_lifted * cu,
             host.center[1] + r_lifted * su,
             host.center[2] + v,
-        );
-        let normal = DVec3::new(cu, su, 0.0);
-        vertices_3d.push(pos);
-        normals_3d.push(normal);
+        ));
+        normals_3d.push(DVec3::new(cu, su, 0.0));
     }
 
-    let boundary_loop = (0..ring_2d.len()).collect();
     WrappedPolygon3D {
         vertices_3d,
         normals_3d,
         triangles,
-        boundary_loop,
+        boundary_loop: (0..ring_2d.len()).collect(),
         fill_visible,
         fill_hidden,
     }

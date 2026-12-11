@@ -29,6 +29,100 @@ pub struct CylinderSpec {
     pub capped: bool,
 }
 
+fn append_cylinder_wall(
+    vertices: &mut Vec<MeshVertex>,
+    indices: &mut Vec<[usize; 3]>,
+    spec: CylinderSpec,
+    u_segs: usize,
+    v_segs: usize,
+) {
+    for iv in 0..=v_segs {
+        let z = spec.z_min + (iv as f64 / v_segs as f64) * (spec.z_max - spec.z_min);
+        for iu in 0..=u_segs {
+            let u = -PI + (iu as f64 / u_segs as f64) * (2.0 * PI);
+            let (su, cu) = u.sin_cos();
+            let pos = DVec3::new(
+                spec.center.x + spec.radius * cu,
+                spec.center.y + spec.radius * su,
+                spec.center.z + z,
+            );
+            vertices.push(MeshVertex {
+                pos,
+                normal: DVec3::new(cu, su, 0.0),
+                uv: DVec2::new(u, z),
+            });
+        }
+    }
+
+    let stride = u_segs + 1;
+    for iv in 0..v_segs {
+        for iu in 0..u_segs {
+            let a = iv * stride + iu;
+            let b = a + 1;
+            let c = a + stride;
+            let d = c + 1;
+            indices.push([a, b, d]);
+            indices.push([a, d, c]);
+        }
+    }
+}
+
+fn append_cylinder_cap(
+    vertices: &mut Vec<MeshVertex>,
+    indices: &mut Vec<[usize; 3]>,
+    spec: CylinderSpec,
+    u_segs: usize,
+    z_local: f64,
+    is_top: bool,
+) {
+    let normal = if is_top { DVec3::Z } else { -DVec3::Z };
+    let center_idx = vertices.len();
+    vertices.push(MeshVertex {
+        pos: DVec3::new(spec.center.x, spec.center.y, spec.center.z + z_local),
+        normal,
+        uv: DVec2::new(0.0, z_local),
+    });
+
+    let ring_start = vertices.len();
+    for iu in 0..u_segs {
+        let u = -PI + (iu as f64 / u_segs as f64) * (2.0 * PI);
+        let (su, cu) = u.sin_cos();
+        vertices.push(MeshVertex {
+            pos: DVec3::new(
+                spec.center.x + spec.radius * cu,
+                spec.center.y + spec.radius * su,
+                spec.center.z + z_local,
+            ),
+            normal,
+            uv: DVec2::new(u, z_local),
+        });
+    }
+
+    for iu in 0..u_segs {
+        let next = (iu + 1) % u_segs;
+        let tri = if is_top {
+            [center_idx, ring_start + iu, ring_start + next]
+        } else {
+            [center_idx, ring_start + next, ring_start + iu]
+        };
+        indices.push(tri);
+    }
+}
+
+fn translate_host(host: &ParametricHost, delta: DVec3) -> ParametricHost {
+    let mut updated = host.clone();
+    updated.center = [
+        host.center[0] + delta.x,
+        host.center[1] + delta.y,
+        host.center[2] + delta.z,
+    ];
+    for p in &mut updated.clip_planes {
+        // Shift ax + by + cz + d >= 0 by delta: d' = d - (a*dx + b*dy + c*dz).
+        p[3] -= p[0] * delta.x + p[1] * delta.y + p[2] * delta.z;
+    }
+    updated
+}
+
 impl TriMesh3D {
     pub fn new() -> Self {
         Self {
@@ -38,101 +132,18 @@ impl TriMesh3D {
         }
     }
 
-    /// 生成参数圆柱网格，携带解析法向、(u, v) 参数坐标与 ParametricHost 周期元数据
+    /// Generates a parametric cylinder with analytic normals, UV coordinates,
+    /// and periodic ParametricHost metadata.
     pub fn cylinder(spec: CylinderSpec, host_id: u64) -> Self {
+        let u_segs = spec.u_segs.max(8);
+        let v_segs = spec.v_segs.max(1);
         let mut vertices = Vec::new();
         let mut indices = Vec::new();
 
-        let u_segs = spec.u_segs.max(8);
-        let v_segs = spec.v_segs.max(1);
-
-        // 侧面顶点：u in [-PI, PI], v in [z_min, z_max]
-        for iv in 0..=v_segs {
-            let tv = iv as f64 / v_segs as f64;
-            let z = spec.z_min + tv * (spec.z_max - spec.z_min);
-            for iu in 0..=u_segs {
-                let tu = iu as f64 / u_segs as f64;
-                let u = -PI + tu * (2.0 * PI);
-                let (su, cu) = u.sin_cos();
-                let pos = DVec3::new(
-                    spec.center.x + spec.radius * cu,
-                    spec.center.y + spec.radius * su,
-                    spec.center.z + z,
-                );
-                let normal = DVec3::new(cu, su, 0.0);
-                vertices.push(MeshVertex {
-                    pos,
-                    normal,
-                    uv: DVec2::new(u, z),
-                });
-            }
-        }
-
-        let stride = u_segs + 1;
-        for iv in 0..v_segs {
-            for iu in 0..u_segs {
-                let a = iv * stride + iu;
-                let b = a + 1;
-                let c = a + stride;
-                let d = c + 1;
-                // 外向 CCW 绕序
-                indices.push([a, b, d]);
-                indices.push([a, d, c]);
-            }
-        }
-
+        append_cylinder_wall(&mut vertices, &mut indices, spec, u_segs, v_segs);
         if spec.capped {
-            // 底部封盖（法向 -Z）
-            let bot_center_idx = vertices.len();
-            vertices.push(MeshVertex {
-                pos: DVec3::new(spec.center.x, spec.center.y, spec.center.z + spec.z_min),
-                normal: -DVec3::Z,
-                uv: DVec2::new(0.0, spec.z_min),
-            });
-            let bot_ring_start = vertices.len();
-            for iu in 0..u_segs {
-                let u = -PI + (iu as f64 / u_segs as f64) * (2.0 * PI);
-                let (su, cu) = u.sin_cos();
-                vertices.push(MeshVertex {
-                    pos: DVec3::new(
-                        spec.center.x + spec.radius * cu,
-                        spec.center.y + spec.radius * su,
-                        spec.center.z + spec.z_min,
-                    ),
-                    normal: -DVec3::Z,
-                    uv: DVec2::new(u, spec.z_min),
-                });
-            }
-            for iu in 0..u_segs {
-                let next = (iu + 1) % u_segs;
-                indices.push([bot_center_idx, bot_ring_start + next, bot_ring_start + iu]);
-            }
-
-            // 顶部封盖（法向 +Z）
-            let top_center_idx = vertices.len();
-            vertices.push(MeshVertex {
-                pos: DVec3::new(spec.center.x, spec.center.y, spec.center.z + spec.z_max),
-                normal: DVec3::Z,
-                uv: DVec2::new(0.0, spec.z_max),
-            });
-            let top_ring_start = vertices.len();
-            for iu in 0..u_segs {
-                let u = -PI + (iu as f64 / u_segs as f64) * (2.0 * PI);
-                let (su, cu) = u.sin_cos();
-                vertices.push(MeshVertex {
-                    pos: DVec3::new(
-                        spec.center.x + spec.radius * cu,
-                        spec.center.y + spec.radius * su,
-                        spec.center.z + spec.z_max,
-                    ),
-                    normal: DVec3::Z,
-                    uv: DVec2::new(u, spec.z_max),
-                });
-            }
-            for iu in 0..u_segs {
-                let next = (iu + 1) % u_segs;
-                indices.push([top_center_idx, top_ring_start + iu, top_ring_start + next]);
-            }
+            append_cylinder_cap(&mut vertices, &mut indices, spec, u_segs, spec.z_min, false);
+            append_cylinder_cap(&mut vertices, &mut indices, spec, u_segs, spec.z_max, true);
         }
 
         let host = ParametricHost {
@@ -163,24 +174,10 @@ impl TriMesh3D {
             })
             .collect();
 
-        let host = self.host.as_ref().map(|h| {
-            let mut nh = h.clone();
-            nh.center = [
-                h.center[0] + delta.x,
-                h.center[1] + delta.y,
-                h.center[2] + delta.z,
-            ];
-            for p in &mut nh.clip_planes {
-                // a(x - dx) + b(y - dy) + c(z - dz) + d = ax + by + cz + (d - a*dx - b*dy - c*dz)
-                p[3] -= p[0] * delta.x + p[1] * delta.y + p[2] * delta.z;
-            }
-            nh
-        });
-
         Self {
             vertices,
             indices: self.indices.clone(),
-            host,
+            host: self.host.as_ref().map(|h| translate_host(h, delta)),
         }
     }
 }
