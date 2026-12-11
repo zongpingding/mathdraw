@@ -69,7 +69,7 @@ flowchart LR
 | **前端 EDSL** | **纯核心 Haskell2010 EDSL**（零扩展，配合 `ghcid`） | 未来可基于同一 Socket 协议另挂轻量前端 | 零编译器维护成本，自带模式匹配、HM 类型推导、`Draw` Monad 与清晰报错 |
 | **进程通信协议** | **本地 Unix Domain Socket + MessagePack**（配 CLI 自动拉起守护进程） | 仅纯单次渲染模式复用同一守护进程二进制 | 20 μs 级低延迟即时 RPC，重数据（三角网格、BVH）留驻 Rust 内存不跨进程拷贝 |
 | **符号计算层** | `trait SymbolicBackend`：子进程隔离 **[Giac / Xcas](https://www-fourier.univ-grenoble-alpes.fr/~parisse/english.html)**（GPLv3） | `SymEngine` / [Woxi](https://github.com/ad-si/Woxi) / 外部 Wolfram 插件 | GeoGebra 底层内核；强于多元多项式、Gröbner 基、孤立奇点求解与微积分 |
-| **公式排版层** | **`trait FormulaProvider`（先预留统一轮廓接口）** | 后续接入 [realtime-tex](https://github.com/HenryXiaoYang/realtime-tex) / `dvisvgm` / Typst | 只需输出排布好的 2D 字形贝塞尔轮廓与规则线（`VectorLayout2D`），即可无缝对接 `wrapOnto` |
+| **公式排版层** | **`trait FormulaProvider`**（Phase 3 主力按需 `latex`+`dvisvgm --no-fonts`，0 常驻内存） | 后续可插拔挂载 [realtime-tex](https://github.com/HenryXiaoYang/realtime-tex)（`rtex serve`）/ Typst | 输出纯矢量 2D 字形贝塞尔轮廓与规则线（`VectorLayout2D`），进 `DaemonCache` 缓存并无缝对接 `wrapOnto` |
 | **3D 切分与布尔** | **默认自动路由 + 用户可显式 `withSolver`**：`LightCut` / [Manifold](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Felalish%2Fmanifold) | **CGAL**（GPLv3，保留候选）/ [OCCT HLRBRep](https://www.google.com/search?q=https%3A%2F%2Focct3d.com%2Fdev%2Fdoc%2Frefman%2Fhtml%2Fannotated.html) | 兼顾毫秒级开放曲面切分、复杂闭合实体水密布尔与后端完全透明可控 |
 | **可见性与 2D 裁剪** | Rust `parry3d`（BVH/射线）+ `i_overlay`（2D 精确布尔） | 参考 Blender Grease Pencil `Line Art` 屏幕空间 Tile 与 Occlusion 架构 | 工业级 BVH 加速遮挡判定与整数精度 2D 矢量裁剪，精确分离 `visible`/`hidden` 路径 |
 | **矢量 PDF 输出** | **纯 Rust [pdf-writer](https://www.google.com/search?q=https%3A%2F%2Fdocs.rs%2Fpdf-writer%2Flatest%2Fpdf_writer%2Ftypes%2Findex.html)（+ [krilla](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FLaurenzV%2Fkrilla)）** | [Cairo](https://www.google.com/search?q=https%3A%2F%2Fwww.cairographics.org%2Fmanual%2Fcairo-cairo-pattern-t.html)（`cairo-rs`） | Typst 生产验证；同一管线支持「网格片轮廓 + 半透明」、Type 4/6 渐变与 `.pdf_tex` 分离覆盖 |
@@ -85,14 +85,15 @@ flowchart LR
 
 - **纯值构造与轻量变换（不走 Socket，纯函数 `a -> a`）**：
   - 基础管道与组合：`(|>)`（`infixl 8`）、`Semigroup`（`<>`）、`Monoid`（`mempty`, `mconcat`）、`Control.Arrow.(>>>)`；
-  - 几何描述构造：`sphere`、`cylinder`、`planeZ`、`curve3d`（立即严格求值 + `Dual` 自动求导采样）、`paramSurface`、`defaultCyl` / `defaultSweep` / `defaultCut` / `defaultWrap`（Haskell 侧 `Geometry3D` ADT 同时承载「未上传纯值原语」与「已驻留 `GeomHandle`」，发送 RPC 时自动序列化为协议层的 `GeomInput`，前端无需手动注册句柄）；
-  - 坐标与样式装饰：`translate3d`、`rotate3d`、`scale3d`、`translate2d`、`material`、`transparency`、`silhouette`、`lighting`、`camera`、`stroke3d`、`fill3d`、`withSolver`（仅在节点上标注求解器偏好）。
+  - 几何描述构造：`sphere`、`cylinder`、一般平面 `Plane3D`（$ax+by+cz+d=0$，含 `planeFromPointNormal` / `planeFromPoints` 及快捷 `planeXY`/`planeXZ`/`planeYZ`）、`curve3d`（立即严格求值 + `Dual` 自动求导采样）、`paramSurface`、`defaultCyl` / `defaultSweep` / `defaultCut` / `defaultWrap`（Haskell 侧 `Geometry3D` ADT 同时承载「未上传纯值原语」与「已驻留 `GeomHandle`」，发送 RPC 时自动序列化为协议层的 `GeomInput`，前端无需手动注册句柄）；
+  - 坐标与样式装饰：`translate3d`、`rotate3d`、`scale3d`、`translate2d`、`material`、`transparency`、`silhouette`、`lighting`、`camera`（透视）/ `orthoCamera`（正交三视图/轴测图）、`stroke3d`、`fill3d`、`withSolver`（仅在节点上标注求解器偏好）、`projectCurveOntoPlane`（纯数值正交曲线投影）。
 - **重计算与查询算子（在 `Draw` Monad 中即时通过 Unix Socket 严格求值并返回句柄或真实数值）**：
   - `newtype Draw a = Draw (EngineConn -> IO (Either DrawError a))`；
   - 布尔与切分：`cutByPlane :: Plane3D -> CutOptions -> Geometry3D -> Draw CutResult`、`boolUnion` / `boolIntersect` / `boolDiff`；
   - 扫掠与求解：`sweep :: Profile -> SweepOptions -> Curve3D -> Draw Geometry3D`、`intersectSurfaces :: ImplicitEq -> ImplicitEq -> Draw [Curve3D]`（多分支归一化弧长曲线）、`intersectCurveSurface :: Curve3D -> Geometry3D -> Draw [Pt3]`（**即时直接返回真实的 `[(Double, Double, Double)]` 供 Haskell 原生逻辑反查使用**）；
   - 安全分支提取：`firstBranch :: [Curve3D] -> Draw Curve3D` 与 `requireSingleBranch :: [Curve3D] -> Draw Curve3D`（在两曲面不相交返回 `[]` 或分支数不符时返回结构化 `DrawError`，**严禁调用偏函数 `head`**）；
-  - 曲面映射与展平：`wrapOnto :: Geometry3D -> UVRect -> WrapOptions -> VectorPath2D -> Draw Mapped2D`、`unwrapUV :: Geometry3D -> SceneElement -> Draw Diagram2D`；
+  - 单对象空间平面投影（正交 / 斜投影至任意 `Plane3D`）：`projectCurveAlong :: Vec3 -> Plane3D -> Curve3D -> Draw Curve3D`、`projectMeshOntoPlane :: Plane3D -> Geometry3D -> Draw Geometry3D`、`projectMeshAlong :: Vec3 -> Plane3D -> Geometry3D -> Draw Geometry3D`（Rust 侧经 `i_overlay` 2D 精确布尔并集消除重叠 + `earcutr` 三角化放回平面；投影方向与平面平行 $|\hat{\mathbf{n}}\cdot\hat{\mathbf{d}}|<10^{-9}$ 返回结构化 `DrawError` `DEGENERATE_PROJECTION`，合法投影方向下零面积结果返回合法空 `Geometry3D` 静默跳过）；
+  - 曲面 UV 参数域互转：`wrapOnto :: Geometry3D -> UVRect -> WrapOptions -> VectorPath2D -> Draw Mapped2D`、`unwrapUV :: Geometry3D -> SceneElement -> Draw Diagram2D`；
   - 公式与渲染：`texLayout :: String -> Draw VectorLayout2D`、`render2d :: Viewport -> Scene3D -> Draw Diagram2D`、`outputPdf :: FilePath -> Diagram2D -> Draw ()`。
 
 #### B. 独立上层用户库（`MathDraw.Std.*`）
@@ -369,7 +370,7 @@ main = runMathDrawWithDefaultDaemon $ do
 ### 4.1 解耦公式接口（`FormulaProvider`）、曲面映射与 `.pdf_tex` 双轨文字
 
 - **抽象公式排版接口（不强绑 `realtime-tex`）**：
-  Rust 内核定义 `trait FormulaProvider { fn layout_tex(&self, source: &str) -> Result<VectorLayout2D, EngineError>; }`。任何能输出「2D 字形贝塞尔轮廓 + 数学规则线（分式线/根号）+ 物理包围盒」的排版引擎（未来无论是 `realtime-tex`、`dvisvgm` 还是 Typst）均可即插即用。
+  Rust 内核定义 `trait FormulaProvider { fn layout_tex(&self, source: &str) -> Result<VectorLayout2D, EngineError>; }`。为避免常驻完整 LuaTeX 进程带来约 400 MB 内存开销，Phase 3 默认落地轻量按需实现的 `DvisvgmProvider`（按需调用 `latex`/`lualatex` + `dvisvgm --no-fonts` 提取纯矢量贝塞尔轮廓并写入 `DaemonCache`，常驻内存 0 MB、热重载 0 ms 命中）；同时保持 `FormulaProvider` 完全开放，后续可自由挂载 `realtime-tex`（`rtex serve` JSON-lines）或 Typst 等后端。导出 SVG 时统一输出纯矢量 `<path>` 轮廓、不嵌入字体文件，确保跨平台零缺字。
 - **几何映射与 2D 复杂效果延迟采样分流**：
   1. **映射阶段**：公式轮廓、2D 曲线、SVG 与位图仅做 2D $\to$ 3D 曲面坐标变换，并在顶点上保留原 2D 参数 $(u, v)$ 与样式句柄。
   2. **导出阶段自动分流**：纯色、虚线、沿路径渐变、2D 线性/径向/网格渐变按 $(u, v)$ 采样输出纯矢量或 **PDF Shading Type 4**；高斯模糊、滤镜、位图贴图自动走「曲面可见投影区逆向 UV 采样 + 纯矢量外轮廓 PDF Clipping」兜底。
@@ -387,7 +388,7 @@ main = runMathDrawWithDefaultDaemon $ do
 | :--- | :--- | :--- |
 | **`LightCut`**（轻量边求交切分 + `earcutr` 封盖） | 开放曲面 / 无厚度网格的 `cutByPlane`、`cutByImplicit` | `< 1 ms`；原生支持开放曲面与单层薄壳，避免 Manifold 拒绝非流形开放网格 |
 | **`Manifold`**（[elalish/manifold](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Felalish%2Fmanifold)） | 闭合水密实体的 `union`/`intersect`/`difference` 与复杂穿透封盖 | `1 ~ 5 ms`（万级面片）；DAG 缓存，借 `OriginalID` 完整还原材质与 `ParametricHost` |
-| **`CGAL`**（保留候选，GPLv3） | 极端退化非流形或用户通过 `withSolver CGAL` 显式指定 | 百毫秒至秒级；作为精确算术兜底候选 |
+| **`CGAL`**（仅预留接口，GPLv3） | 用户通过 `withSolver Cgal` 显式指定（Phase 3 仅留 Trait 与 `SOLVER_UNAVAILABLE` 回退，不硬链 C++ CGAL） | 未来按需以独立可选插件/子进程挂载，避免污染主进程构建与许可证 |
 
 ### 4.3 3D 纯矢量消隐、光滑轮廓与 Gauss-Newton 空间交线（SSI）
 
@@ -599,9 +600,10 @@ pub enum RpcResponse {
 4. **Phase 2：纯核心 Haskell2010 EDSL 与 `ghcid` 热重载（预计 2 ~ 3 周）**
    - 完善零扩展 `MathDraw.Core`（`infixl 8 |>`、`Draw` Monad、`Dual` 自动求导、`withSolver`、`pt` 物理视口）与 `MathDraw.Std.Layout`（`|||`、`===`、`strutX`、`strutY`）。
    - 跑通 `ghcid` 保存代码 $\to$ `mathdraw-daemon` 缓存命中增量重绘的秒级预览闭环。
-5. **Phase 3：工业级布尔、完整 HLR 与公式引擎接入（预计 4 ~ 6 周）**
-   - 接入 **Manifold**（保留 CGAL 评估接口）实现自动路由与 `ParametricHost` 无损透传；补齐非接触面片的 Newell 偏序 + Tarjan SCC 局部切分与 `wrapOnto` 折痕 + `i_overlay` 裁剪。
-   - 对接 `realtime-tex`（或其他 TeX 引擎）实现 `FormulaProvider`，完善 `unwrapUV` 跨周期自动切缝、2D 滤镜 UV 重采样兜底、`PerSheetGroup` 与 `outputGltf`/`outputSvg`；补齐 CAS 超时双层配置（`mathdraw-daemon --cas-timeout-ms` 与 EDSL 单次算子覆盖）。
+5. **Phase 3：工业级布尔、完整 HLR、正交/斜投影与公式引擎接入（预计 4 ~ 6 周）**
+   - 接入 **Manifold** 实现自动路由与 `ParametricHost` 无损透传（`GeometrySolver::Cgal` 仅预留接口与 `SOLVER_UNAVAILABLE` 回退）；补齐非接触面片的 Newell 偏序 + Tarjan SCC 局部切分、跨物体虚线轮廓消隐与 `wrapOnto` 折痕 + `i_overlay` 裁剪。
+   - 落地三层正交投影与 UV 体系：Camera 层新增正交投影 `orthoCamera`（配合 `render2d` 出三视图/轴测图）；单对象平面投影层新增任意 `Plane3D` 构造及正交/斜投影（`projectCurveOntoPlane`/`projectCurveAlong`、`projectMeshOntoPlane`/`projectMeshAlong`，网格经 `i_overlay` 布尔并集去重叠，平行退化报 `DEGENERATE_PROJECTION`、零面积返空网格）；UV 层完善 `unwrapUV` 跨周期自动切缝。
+   - 落地可插拔 `FormulaProvider`（Phase 3 首选轻量按需 `latex`+`dvisvgm --no-fonts` 进 `DaemonCache`，零常驻 400 MB 内存；预留 `rtex serve` / Typst 扩展槽）；补齐 `outputPdf` 无损 `FlateDecode` 流压缩、`outputSvg`（纯 `<path>` 轮廓不嵌字体）、`outputGltf`（单文件二进制 `.glb`），以及 CAS 超时双层配置（`mathdraw-daemon --cas-timeout-ms` 与 EDSL 单次算子覆盖）。
 6. **Phase 4：上层生态库与 LaTeX `.pdf_tex` 出版工作流**
    - 完善 `MathDraw.Std.{Surfaces, Plot, Fields, Decorations, Spherical, Hyperbolic, Mol}`。
    - 补齐 `.pdf` + `.pdf_tex` 双文件导出模式与 LaTeX 宏包胶水层（Freeze/外部化缓存模式），完成完整出版级回归测试。
