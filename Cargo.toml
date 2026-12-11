@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/mathdraw-core",
     "crates/mathdraw-pdf",
+    "crates/mathdraw-daemon",
 ]
 
 [workspace.package]
@@ -16,3 +17,4 @@ parry3d-f64 = "0.17"
 earcutr = "0.4"
 pdf-writer = "0.12"
 serde = { version = "1", features = ["derive"] }
+rmp-serde = "1.3"

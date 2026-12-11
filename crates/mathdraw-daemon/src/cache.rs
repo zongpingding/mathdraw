@@ -1,0 +1,294 @@
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+
+use mathdraw_core::scene::RenderedScene2D;
+use mathdraw_core::{GeomHandle, TriMesh3D, WrappedPolygon3D};
+
+/// Content-addressed operator cache key persisting across ghcid reloads.
+#[derive(Hash, Eq, PartialEq, Clone, Debug)]
+pub struct OpCacheKey {
+    pub op_name: &'static str,
+    pub input_hashes: Vec<u64>,
+    pub params_hash: u64,
+}
+
+/// Metadata tracking memory footprint, session pinning, and LRU recency.
+#[derive(Clone, Debug)]
+pub struct CacheEntryMeta {
+    pub handle: GeomHandle,
+    pub estimated_bytes: usize,
+    pub pin_count: u32,
+    pub last_used_tick: u64,
+}
+
+/// Byte-budgeted LRU cache configuration (defaults to 512 MB per ARCHITECTURE.md).
+#[derive(Clone, Copy, Debug)]
+pub struct DaemonCacheConfig {
+    pub max_bytes: usize,
+}
+
+impl Default for DaemonCacheConfig {
+    fn default() -> Self {
+        Self {
+            max_bytes: 512 * 1024 * 1024,
+        }
+    }
+}
+
+pub enum CachedPayload {
+    Mesh(TriMesh3D),
+    WrappedPoly(WrappedPolygon3D),
+    RenderedPanel(RenderedScene2D),
+}
+
+pub struct DaemonCache {
+    config: DaemonCacheConfig,
+    next_handle: u64,
+    tick: u64,
+    total_bytes: usize,
+    entries: HashMap<GeomHandle, CachedPayload>,
+    meta: HashMap<GeomHandle, CacheEntryMeta>,
+    handle_hashes: HashMap<GeomHandle, u64>,
+    op_index: HashMap<OpCacheKey, Vec<GeomHandle>>,
+}
+
+pub fn hash_bytes(bytes: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn estimate_mesh_bytes(mesh: &TriMesh3D) -> usize {
+    let v_bytes = mesh.vertices.len() * std::mem::size_of::<mathdraw_core::MeshVertex>();
+    let i_bytes = mesh.indices.len() * std::mem::size_of::<[usize; 3]>();
+    // Include approximate BVH overhead factor.
+    (v_bytes + i_bytes).saturating_mul(2).max(256)
+}
+
+fn estimate_wrapped_bytes(poly: &WrappedPolygon3D) -> usize {
+    let v_bytes = poly.vertices_3d.len() * 48;
+    let t_bytes = poly.triangles.len() * 24;
+    (v_bytes + t_bytes).max(128)
+}
+
+fn estimate_panel_bytes(panel: &RenderedScene2D) -> usize {
+    let tri_cnt: usize = panel
+        .meshes
+        .iter()
+        .map(|m| m.back_tris.len() + m.front_tris.len())
+        .sum();
+    (tri_cnt * 96).max(256)
+}
+
+impl DaemonCache {
+    pub fn new(config: DaemonCacheConfig) -> Self {
+        Self {
+            config,
+            next_handle: 1,
+            tick: 0,
+            total_bytes: 0,
+            entries: HashMap::new(),
+            meta: HashMap::new(),
+            handle_hashes: HashMap::new(),
+            op_index: HashMap::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn total_bytes(&self) -> usize {
+        self.total_bytes
+    }
+
+    pub fn content_hash_of(&self, handle: GeomHandle) -> Option<u64> {
+        self.handle_hashes.get(&handle).copied()
+    }
+
+    pub fn get_mesh(&mut self, handle: GeomHandle) -> Option<&TriMesh3D> {
+        self.touch(handle);
+        match self.entries.get(&handle) {
+            Some(CachedPayload::Mesh(m)) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub fn get_wrapped(&mut self, handle: GeomHandle) -> Option<&WrappedPolygon3D> {
+        self.touch(handle);
+        match self.entries.get(&handle) {
+            Some(CachedPayload::WrappedPoly(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    pub fn get_panel(&mut self, handle: GeomHandle) -> Option<&RenderedScene2D> {
+        self.touch(handle);
+        match self.entries.get(&handle) {
+            Some(CachedPayload::RenderedPanel(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    fn touch(&mut self, handle: GeomHandle) {
+        self.tick += 1;
+        if let Some(m) = self.meta.get_mut(&handle) {
+            m.last_used_tick = self.tick;
+        }
+    }
+
+    /// Looks up an operator cache key, ensuring all referenced handles still exist.
+    pub fn lookup_op(
+        &mut self,
+        key: &OpCacheKey,
+        session_pins: &mut HashSet<GeomHandle>,
+    ) -> Option<Vec<GeomHandle>> {
+        let handles = self.op_index.get(key)?.clone();
+        if !handles.iter().all(|h| self.entries.contains_key(h)) {
+            self.op_index.remove(key);
+            return None;
+        }
+        for &h in &handles {
+            self.pin_handle(h, session_pins);
+        }
+        Some(handles)
+    }
+
+    pub fn insert_op_result(&mut self, key: OpCacheKey, handles: Vec<GeomHandle>) {
+        self.op_index.insert(key, handles);
+    }
+
+    pub fn insert_mesh(
+        &mut self,
+        mesh: TriMesh3D,
+        content_hash: u64,
+        session_pins: &mut HashSet<GeomHandle>,
+    ) -> GeomHandle {
+        let bytes = estimate_mesh_bytes(&mesh);
+        self.insert_payload(CachedPayload::Mesh(mesh), bytes, content_hash, session_pins)
+    }
+
+    pub fn insert_wrapped(
+        &mut self,
+        poly: WrappedPolygon3D,
+        content_hash: u64,
+        session_pins: &mut HashSet<GeomHandle>,
+    ) -> GeomHandle {
+        let bytes = estimate_wrapped_bytes(&poly);
+        self.insert_payload(
+            CachedPayload::WrappedPoly(poly),
+            bytes,
+            content_hash,
+            session_pins,
+        )
+    }
+
+    pub fn insert_panel(
+        &mut self,
+        panel: RenderedScene2D,
+        content_hash: u64,
+        session_pins: &mut HashSet<GeomHandle>,
+    ) -> GeomHandle {
+        let bytes = estimate_panel_bytes(&panel);
+        self.insert_payload(
+            CachedPayload::RenderedPanel(panel),
+            bytes,
+            content_hash,
+            session_pins,
+        )
+    }
+
+    fn insert_payload(
+        &mut self,
+        payload: CachedPayload,
+        estimated_bytes: usize,
+        content_hash: u64,
+        session_pins: &mut HashSet<GeomHandle>,
+    ) -> GeomHandle {
+        let handle = GeomHandle(self.next_handle);
+        self.next_handle += 1;
+        self.tick += 1;
+
+        self.entries.insert(handle, payload);
+        self.handle_hashes.insert(handle, content_hash);
+        self.meta.insert(
+            handle,
+            CacheEntryMeta {
+                handle,
+                estimated_bytes,
+                pin_count: 0,
+                last_used_tick: self.tick,
+            },
+        );
+        self.total_bytes += estimated_bytes;
+        self.pin_handle(handle, session_pins);
+        self.evict_lru_if_needed();
+        handle
+    }
+
+    pub fn pin_handle(&mut self, handle: GeomHandle, session_pins: &mut HashSet<GeomHandle>) {
+        self.touch(handle);
+        if session_pins.insert(handle) {
+            if let Some(m) = self.meta.get_mut(&handle) {
+                m.pin_count = m.pin_count.saturating_add(1);
+            }
+        }
+    }
+
+    /// Unpins every handle owned by the ending session and triggers LRU eviction.
+    pub fn unpin_session(&mut self, session_pins: &mut HashSet<GeomHandle>) {
+        for handle in session_pins.drain() {
+            if let Some(m) = self.meta.get_mut(&handle) {
+                m.pin_count = m.pin_count.saturating_sub(1);
+            }
+        }
+        self.evict_lru_if_needed();
+    }
+
+    fn evict_lru_if_needed(&mut self) {
+        if self.total_bytes <= self.config.max_bytes {
+            return;
+        }
+        let mut candidates: Vec<(u64, GeomHandle)> = self
+            .meta
+            .values()
+            .filter(|m| m.pin_count == 0)
+            .map(|m| (m.last_used_tick, m.handle))
+            .collect();
+        candidates.sort_by_key(|&(tick, _)| tick);
+
+        for (_, handle) in candidates {
+            if self.total_bytes <= self.config.max_bytes {
+                break;
+            }
+            self.remove_handle(handle);
+        }
+    }
+
+    fn remove_handle(&mut self, handle: GeomHandle) {
+        if let Some(m) = self.meta.remove(&handle) {
+            self.total_bytes = self.total_bytes.saturating_sub(m.estimated_bytes);
+        }
+        self.entries.remove(&handle);
+        self.handle_hashes.remove(&handle);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_pinning_blocks_eviction_until_end_session() {
+        let mut cache = DaemonCache::new(DaemonCacheConfig { max_bytes: 400 });
+        let mut pins = HashSet::new();
+
+        let h1 = cache.insert_mesh(TriMesh3D::new(), 11, &mut pins);
+        let h2 = cache.insert_mesh(TriMesh3D::new(), 22, &mut pins);
+        assert!(cache.get_mesh(h1).is_some());
+        assert!(cache.get_mesh(h2).is_some());
+
+        cache.unpin_session(&mut pins);
+        assert!(cache.total_bytes() <= 400);
+        assert!(cache.get_mesh(h1).is_none());
+        assert!(cache.get_mesh(h2).is_some());
+    }
+}
