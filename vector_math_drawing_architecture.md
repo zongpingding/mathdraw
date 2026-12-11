@@ -6,8 +6,8 @@
 > 1. **彻底取消延迟 AST 求值**：放弃「Haskell 侧攒完整 Scene IR 树最后一次性发给 Rust」以及纯函数 `Either DrawError` 模型；改为 **全程严格求值 + 轻量纯值变换 + 重算子在 `Draw` Monad 中经本地 Unix Socket 即时调用常驻 Rust 引擎严格求值（带字节级 LRU + Session Pinning 缓存）**。
 > 2. **三进程隔离边界**：明确 `Haskell 前端 ↔ 常驻 Rust 守护进程 ↔ 独立 Giac 子进程` 三层隔离，规避 `libgmp` 全局分配器冲突，同时实现超时熔断与 GPLv3 隔离。
 > 3. **锁定高优先级 `infixl 8 |>`（不使用 `#`）**：消除 `Data.Function.(&)`（优先级 `1`）低于 `<>`（优先级 `6`）导致的括号冗余与静默误绑定陷阱。
-> 4. **纯核心 Haskell2010 工程化**：API 全面单态化为 `Double` 三元组/二元组；引入纯 Haskell2010 `Dual` 对偶数（含 `constD`、`Ord` 实部比较、极点保护与二维曲面法向求导）；消除偏函数 `head`；统一 `Diagram2D` 为物理排版单位 `pt` 并显式声明视口尺寸。
-> 5. **补齐降维深水区细节**：完善曲线 HLR 的「2D 轮廓/投影边 $\cup$ 3D 穿透点」完备打断与 $\epsilon$ 偏置、限定 `0.12 pt` 防白缝描边仅在「不透明」或「`PerSheetGroup` 组内」启用、落实 `ParametricHost` 周期切缝、Gauss-Newton 多分支空间交线（SSI）以及 Newell 偏序 + Tarjan SCC 局部切分；并将启动阶段拆分为 M0a / M0b。
+> 4. **纯核心 Haskell2010 工程化**：API 全面单态化为 `Double` 三元组/二元组；引入纯 Haskell2010 `Dual` 对偶数（含 `constD`、`Eq`/`Ord` 一致实部比较、极点零保护与二维曲面法向求导）；消除偏函数 `head`；统一 `Diagram2D` 为物理排版单位 `pt` 并显式声明视口尺寸。
+> 5. **补齐降维深水区细节**：完善曲线 HLR 的「2D 轮廓/投影边 $\cup$ 3D 穿透点」完备打断与 $\epsilon$ 偏置、限定 `0.12 pt` 防白缝描边仅在「不透明」或「`PerSheetGroup` 组内」启用、落实 `ParametricHost` 周期切缝、Gauss-Newton 多分支空间交线（SSI）、`GeomInput` 纯值/句柄统一协议与 Newell 偏序 + Tarjan SCC 局部切分；并将启动阶段拆分为 M0a / M0b。
 
 ---
 
@@ -70,9 +70,9 @@ flowchart LR
 | **进程通信协议** | **本地 Unix Domain Socket + MessagePack**（配 CLI 自动拉起守护进程） | 仅纯单次渲染模式复用同一守护进程二进制 | 20 μs 级低延迟即时 RPC，重数据（三角网格、BVH）留驻 Rust 内存不跨进程拷贝 |
 | **符号计算层** | `trait SymbolicBackend`：子进程隔离 **[Giac / Xcas](https://www-fourier.univ-grenoble-alpes.fr/~parisse/english.html)**（GPLv3） | `SymEngine` / [Woxi](https://github.com/ad-si/Woxi) / 外部 Wolfram 插件 | GeoGebra 底层内核；强于多元多项式、Gröbner 基、孤立奇点求解与微积分 |
 | **公式排版层** | **`trait FormulaProvider`（先预留统一轮廓接口）** | 后续接入 [realtime-tex](https://github.com/HenryXiaoYang/realtime-tex) / `dvisvgm` / Typst | 只需输出排布好的 2D 字形贝塞尔轮廓与规则线（`VectorLayout2D`），即可无缝对接 `wrapOnto` |
-| **3D 切分与布尔** | **默认自动路由 + 用户可显式 `withSolver`**：`LightCut` / [Manifold](https://github.com/elalish/manifold) | **CGAL**（GPLv3，保留候选）/ [OCCT HLRBRep](https://occt3d.com/dev/doc/refman/html/annotated.html) | 兼顾毫秒级开放曲面切分、复杂闭合实体水密布尔与后端完全透明可控 |
+| **3D 切分与布尔** | **默认自动路由 + 用户可显式 `withSolver`**：`LightCut` / [Manifold](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Felalish%2Fmanifold) | **CGAL**（GPLv3，保留候选）/ [OCCT HLRBRep](https://www.google.com/search?q=https%3A%2F%2Focct3d.com%2Fdev%2Fdoc%2Frefman%2Fhtml%2Fannotated.html) | 兼顾毫秒级开放曲面切分、复杂闭合实体水密布尔与后端完全透明可控 |
 | **可见性与 2D 裁剪** | Rust `parry3d`（BVH/射线）+ `i_overlay`（2D 精确布尔） | 参考 Blender Grease Pencil `Line Art` 屏幕空间 Tile 与 Occlusion 架构 | 工业级 BVH 加速遮挡判定与整数精度 2D 矢量裁剪，精确分离 `visible`/`hidden` 路径 |
-| **矢量 PDF 输出** | **纯 Rust [pdf-writer](https://docs.rs/pdf-writer/latest/pdf_writer/types/index.html)（+ [krilla](https://github.com/LaurenzV/krilla)）** | [Cairo](https://www.cairographics.org/manual/cairo-cairo-pattern-t.html)（`cairo-rs`） | Typst 生产验证；同一管线支持「网格片轮廓 + 半透明」、Type 4/6 渐变与 `.pdf_tex` 分离覆盖 |
+| **矢量 PDF 输出** | **纯 Rust [pdf-writer](https://www.google.com/search?q=https%3A%2F%2Fdocs.rs%2Fpdf-writer%2Flatest%2Fpdf_writer%2Ftypes%2Findex.html)（+ [krilla](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FLaurenzV%2Fkrilla)）** | [Cairo](https://www.google.com/search?q=https%3A%2F%2Fwww.cairographics.org%2Fmanual%2Fcairo-cairo-pattern-t.html)（`cairo-rs`） | Typst 生产验证；同一管线支持「网格片轮廓 + 半透明」、Type 4/6 渐变与 `.pdf_tex` 分离覆盖 |
 | **通用数据 I/O** | `csv`、`serde_json`、`image`、`tobj`/`stl_io`/`gltf` + `usvg` | 按需扩展 | 直接复用 Rust 生态最成熟的格式解析与序列化库 |
 
 ---
@@ -85,7 +85,7 @@ flowchart LR
 
 - **纯值构造与轻量变换（不走 Socket，纯函数 `a -> a`）**：
   - 基础管道与组合：`(|>)`（`infixl 8`）、`Semigroup`（`<>`）、`Monoid`（`mempty`, `mconcat`）、`Control.Arrow.(>>>)`；
-  - 几何描述构造：`sphere`、`cylinder`、`planeZ`、`curve3d`（立即严格求值 + `Dual` 自动求导采样）、`paramSurface`、`defaultCyl` / `defaultSweep` / `defaultCut` / `defaultWrap`；
+  - 几何描述构造：`sphere`、`cylinder`、`planeZ`、`curve3d`（立即严格求值 + `Dual` 自动求导采样）、`paramSurface`、`defaultCyl` / `defaultSweep` / `defaultCut` / `defaultWrap`（Haskell 侧 `Geometry3D` ADT 同时承载「未上传纯值原语」与「已驻留 `GeomHandle`」，发送 RPC 时自动序列化为协议层的 `GeomInput`，前端无需手动注册句柄）；
   - 坐标与样式装饰：`translate3d`、`rotate3d`、`scale3d`、`translate2d`、`material`、`transparency`、`silhouette`、`lighting`、`camera`、`stroke3d`、`fill3d`、`withSolver`（仅在节点上标注求解器偏好）。
 - **重计算与查询算子（在 `Draw` Monad 中即时通过 Unix Socket 严格求值并返回句柄或真实数值）**：
   - `newtype Draw a = Draw (EngineConn -> IO (Either DrawError a))`；
@@ -122,13 +122,13 @@ flowchart LR
 | `(|||)` | `infixl 6` | 2D 图表水平并排 | 左右子图布局 |
 | `(|>)` | **`infixl 8`** | Object-Last 管道施加属性或变换 | `a |> mat1 <> b |> mat2` **无需括号**；仅对合并体整体施加相机/光照时加一层括号 `(a <> b) |> light |> cam` |
 
-#### 支点 2：纯 Haskell2010 `Dual` 对偶数自动求导（含 `constD` 与实部 `Ord`）
+#### 支点 2：纯 Haskell2010 `Dual` 对偶数自动求导（含 `constD`、一致实部 `Eq`/`Ord` 与极点保护）
 
 为了在纯 Haskell 严格采样用户闭包 `\t -> (cos t, sin t, constD pitch * t)` 时同时拿到**机器精度级别的解析切向量与曲面解析法向**（消除有限差分步长误差，直接驱动 RMF 无扭结标架和光滑轮廓插值），在 `MathDraw.Core.Dual` 中用标准 Haskell2010 实现对偶数：
 
 - **导出 `constD :: Double -> Dual`**：在 Haskell2010 单态限制（Monomorphism Restriction）下，用户定义 `let pitch = 0.35 :: Double` 或接收 `Double` 参数的构造函数时，通过 `constD pitch * t` 将普通 `Double` 常量显式提升为导数为 `0` 的 `Dual`。
-- **仅比较实部的 `Ord Dual`**：为分段函数（如 `if t < pi then ...`）提供 `Ord`，且只比较实部 `compare (Dual x _) (Dual y _) = compare x y`（禁止 `deriving Ord` 以免实部相等时误比导数）。
-- **`sqrt` 极点零保护**：在 `x == 0` 时防止 `0 / 0 = NaN` 污染法向量。
+- **仅比较实部的一致 `Eq`/`Ord Dual`**：为分段函数（如 `if t == pi`、`if t < pi`）提供严格一致的 `Eq` 与 `Ord` 实例，均只比较实部（**禁止 `deriving Eq` 与 `deriving Ord`**，否则采样点 `Dual pi 1 == Dual pi 0` 会因导数不同静默返回 `False`）。
+- **`sqrt` / `asin` / `acos` 极点零保护**：在导数分母归零处（如 `x == 0` 或 $|x| = 1$）避免产生 `NaN` / `Infinity` 污染切向与法向量。
 
 ```haskell
 module MathDraw.Core.Dual
@@ -138,14 +138,17 @@ module MathDraw.Core.Dual
   , evalSurfaceWithNormal
   ) where
 
--- 严格字段避免 Thunk 堆积：Dual 值 导数
-data Dual = Dual !Double !Double deriving (Show, Eq)
+-- 严格字段避免 Thunk 堆积：Dual 值 导数（禁止 deriving Eq / Ord）
+data Dual = Dual !Double !Double deriving (Show)
 
 -- 将普通 Double 常量显式提升为对偶数（解决单态限制下的常量混算）
 constD :: Double -> Dual
 constD x = Dual x 0
 
--- 仅按实部排序，保证分段函数比较语义正确
+-- Eq 与 Ord 均仅按实部比较，保证分段函数 (如 t == pi) 与排序语义严格一致
+instance Eq Dual where
+  Dual x _ == Dual y _ = x == y
+
 instance Ord Dual where
   compare (Dual x _) (Dual y _) = compare x y
 
@@ -169,8 +172,8 @@ instance Floating Dual where
   cos (Dual x dx)       = Dual (cos x) (-sin x * dx)
   sqrt (Dual x dx)      = let sx = sqrt x in Dual sx (if sx == 0 then 0 else dx / (2 * sx))
   atan (Dual x dx)      = Dual (atan x) (dx / (1 + x * x))
-  asin (Dual x dx)      = Dual (asin x) (dx / sqrt (1 - x * x))
-  acos (Dual x dx)      = Dual (acos x) (-dx / sqrt (1 - x * x))
+  asin (Dual x dx)      = let d = sqrt (1 - x * x) in Dual (asin x) (if d == 0 then 0 else dx / d)
+  acos (Dual x dx)      = let d = sqrt (1 - x * x) in Dual (acos x) (if d == 0 then 0 else -dx / d)
   sinh (Dual x dx)      = Dual (sinh x) (cosh x * dx)
   cosh (Dual x dx)      = Dual (cosh x) (sinh x * dx)
   asinh (Dual x dx)     = Dual (asinh x) (dx / sqrt (x * x + 1))
@@ -383,7 +386,7 @@ main = runMathDrawWithDefaultDaemon $ do
 | 求解器选项 | 默认触发条件（`Auto` 模式） | 典型耗时与特性 |
 | :--- | :--- | :--- |
 | **`LightCut`**（轻量边求交切分 + `earcutr` 封盖） | 开放曲面 / 无厚度网格的 `cutByPlane`、`cutByImplicit` | `< 1 ms`；原生支持开放曲面与单层薄壳，避免 Manifold 拒绝非流形开放网格 |
-| **`Manifold`**（[elalish/manifold](https://github.com/elalish/manifold)） | 闭合水密实体的 `union`/`intersect`/`difference` 与复杂穿透封盖 | `1 ~ 5 ms`（万级面片）；DAG 缓存，借 `OriginalID` 完整还原材质与 `ParametricHost` |
+| **`Manifold`**（[elalish/manifold](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Felalish%2Fmanifold)） | 闭合水密实体的 `union`/`intersect`/`difference` 与复杂穿透封盖 | `1 ~ 5 ms`（万级面片）；DAG 缓存，借 `OriginalID` 完整还原材质与 `ParametricHost` |
 | **`CGAL`**（保留候选，GPLv3） | 极端退化非流形或用户通过 `withSolver CGAL` 显式指定 | 百毫秒至秒级；作为精确算术兜底候选 |
 
 ### 4.3 3D 纯矢量消隐、光滑轮廓与 Gauss-Newton 空间交线（SSI）
@@ -450,6 +453,13 @@ pub struct OpCacheKey {
 #[derive(Clone, Copy, Hash, Eq, PartialEq, Serialize, Deserialize)]
 pub struct GeomHandle(pub u64);
 
+/// 几何算子输入：既支持已驻留引擎的句柄，也支持前端纯值原语（如 cylinder cylSpec）的首次内联传入
+#[derive(Serialize, Deserialize)]
+pub enum GeomInput {
+    Handle(GeomHandle),
+    Inline(PrimitiveSpec),
+}
+
 /// 句柄缓存元数据与字节级 LRU + Session Pinning 配置
 pub struct CacheEntryMeta {
     pub handle: GeomHandle,
@@ -513,12 +523,12 @@ pub trait FormulaProvider: Send + Sync {
 #[derive(Serialize, Deserialize)]
 pub enum RpcRequest {
     Sweep { curve: Curve3DData, profile: Profile2D, opts: SweepOptions },
-    CutByPlane { target: GeomHandle, plane: [f64; 4], solver: GeometrySolver, opts: CutOptions },
+    CutByPlane { target: GeomInput, plane: [f64; 4], solver: GeometrySolver, opts: CutOptions },
     IntersectSurfaces { eq1: String, eq2: String },
-    IntersectCurveSurface { curve: Curve3DData, surface: GeomHandle },
+    IntersectCurveSurface { curve: Curve3DData, surface: GeomInput },
     TexLayout { source: String },
-    WrapOnto { host: GeomHandle, rect: UVRect, opts: WrapOptions, path: VectorPath2D },
-    UnwrapUV { host: GeomHandle, content: SceneContent },
+    WrapOnto { host: GeomInput, rect: UVRect, opts: WrapOptions, path: VectorPath2D },
+    UnwrapUV { host: GeomInput, content: SceneContent },
     Render2D { viewport_pt: (f64, f64), scene: Scene3DRef },
     ExportPdf { path: String, diagram: Diagram2DRef, emit_pdf_tex: bool },
     EndSession, // 解除本次会话句柄 Pin 标记并触发字节预算 LRU 回收
