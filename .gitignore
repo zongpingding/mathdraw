@@ -25,3 +25,4 @@ rustc-ice-*.txt
 
 # Haskell generated aux dir
 haskell/dist-newstyle
+.ghcid

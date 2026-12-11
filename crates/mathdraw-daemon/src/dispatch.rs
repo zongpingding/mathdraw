@@ -13,7 +13,7 @@ use mathdraw_core::{
 };
 use mathdraw_pdf::{write_vector_pdf, ViewportPanel};
 
-use crate::cache::{hash_bytes, DaemonCache, OpCacheKey};
+use crate::cache::{hash_bytes, CachedCurveBranches, DaemonCache, OpCacheKey};
 use crate::layout::{layout_diagram, measure_diagram};
 use crate::protocol::{
     Diagram2DRef, EngineError, RpcCutOptions, RpcRequest, RpcResponse, RpcWrapOptions, Scene3DRef,
@@ -217,7 +217,7 @@ fn handle_sweep(
     RpcResponse::Handle { handle }
 }
 
-fn locate_cas_worker_binary() -> PathBuf {
+pub fn locate_cas_worker_binary() -> PathBuf {
     if let Ok(exe) = env::current_exe() {
         let sibling = exe.with_file_name("mathdraw-cas-worker");
         if sibling.exists() {
@@ -233,8 +233,25 @@ fn handle_intersect_surfaces(
     bbox_min: [f64; 3],
     bbox_max: [f64; 3],
     grid_res: usize,
+    cache: &mut DaemonCache,
+    pins: &mut HashSet<GeomHandle>,
+    cas_client: &mut CasWorkerClient,
 ) -> RpcResponse {
-    let cas_client = CasWorkerClient::new(locate_cas_worker_binary());
+    let params_hash = hash_serde(&(eq1, eq2, bbox_min, bbox_max, grid_res));
+    let key = OpCacheKey {
+        op_name: "intersect_surfaces",
+        input_hashes: Vec::new(),
+        params_hash,
+    };
+    if let Some(cached) = cache.lookup_op(&key, pins) {
+        if let Some(hit) = cache.get_curve_branches(cached[0]).cloned() {
+            return RpcResponse::CurveBranches {
+                branches: hit.branches,
+                singularities: hit.singularities,
+            };
+        }
+    }
+
     let cas_req = CasRequest::FindSsiSingularities {
         eq1: eq1.to_string(),
         eq2: eq2.to_string(),
@@ -257,10 +274,16 @@ fn handle_intersect_surfaces(
 
     match intersect_implicit_surfaces(eq1, eq2, &sing_vecs, cfg) {
         Ok(branches) => {
-            let wire = branches
+            let wire: Vec<Vec<[f64; 3]>> = branches
                 .into_iter()
                 .map(|b| b.into_iter().map(|p| p.to_array()).collect())
                 .collect();
+            let stored = CachedCurveBranches {
+                branches: wire.clone(),
+                singularities: singularities.clone(),
+            };
+            let handle = cache.insert_curve_branches(stored, params_hash, pins);
+            cache.insert_op_result(key, vec![handle]);
             RpcResponse::CurveBranches {
                 branches: wire,
                 singularities,
@@ -445,6 +468,7 @@ pub fn dispatch_request(
     req: RpcRequest,
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
+    cas_client: &mut CasWorkerClient,
 ) -> RpcResponse {
     match req {
         RpcRequest::RegisterPrimitive { spec } => handle_register_primitive(spec, cache, pins),
@@ -482,7 +506,7 @@ pub fn dispatch_request(
             bbox_min,
             bbox_max,
             grid_res,
-        } => handle_intersect_surfaces(&eq1, &eq2, bbox_min, bbox_max, grid_res),
+        } => handle_intersect_surfaces(&eq1, &eq2, bbox_min, bbox_max, grid_res, cache, pins, cas_client),
         RpcRequest::Render2D { viewport_pt, scene } => {
             handle_render_2d(viewport_pt, &scene, cache, pins)
         }

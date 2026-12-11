@@ -25,7 +25,7 @@ fn locate_cas_worker() -> PathBuf {
 fn solve_viviani_ssi() -> (Vec<Vec<DVec3>>, Vec<DVec3>) {
     let eq1 = "x^2 + y^2 + z^2 == 4";
     let eq2 = "(x - 1)^2 + y^2 == 1";
-    let client = CasWorkerClient::new(locate_cas_worker());
+    let mut client = CasWorkerClient::new(locate_cas_worker());
     let req = CasRequest::FindSsiSingularities {
         eq1: eq1.to_string(),
         eq2: eq2.to_string(),

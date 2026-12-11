@@ -36,10 +36,17 @@ impl Default for DaemonCacheConfig {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct CachedCurveBranches {
+    pub branches: Vec<Vec<[f64; 3]>>,
+    pub singularities: Vec<[f64; 3]>,
+}
+
 pub enum CachedPayload {
     Mesh(TriMesh3D),
     WrappedPoly(WrappedPolygon3D),
     RenderedPanel(RenderedScene2D),
+    CurveBranches(CachedCurveBranches),
 }
 
 pub struct DaemonCache {
@@ -70,6 +77,11 @@ fn estimate_wrapped_bytes(poly: &WrappedPolygon3D) -> usize {
     let v_bytes = poly.vertices_3d.len() * 48;
     let t_bytes = poly.triangles.len() * 24;
     (v_bytes + t_bytes).max(128)
+}
+
+fn estimate_branches_bytes(res: &CachedCurveBranches) -> usize {
+    let pts: usize = res.branches.iter().map(|b| b.len()).sum();
+    ((pts + res.singularities.len()) * 24).max(128)
 }
 
 fn estimate_panel_bytes(panel: &RenderedScene2D) -> usize {
@@ -124,6 +136,14 @@ impl DaemonCache {
         self.touch(handle);
         match self.entries.get(&handle) {
             Some(CachedPayload::RenderedPanel(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    pub fn get_curve_branches(&mut self, handle: GeomHandle) -> Option<&CachedCurveBranches> {
+        self.touch(handle);
+        match self.entries.get(&handle) {
+            Some(CachedPayload::CurveBranches(b)) => Some(b),
             _ => None,
         }
     }
@@ -190,6 +210,21 @@ impl DaemonCache {
         let bytes = estimate_panel_bytes(&panel);
         self.insert_payload(
             CachedPayload::RenderedPanel(panel),
+            bytes,
+            content_hash,
+            session_pins,
+        )
+    }
+
+    pub fn insert_curve_branches(
+        &mut self,
+        res: CachedCurveBranches,
+        content_hash: u64,
+        session_pins: &mut HashSet<GeomHandle>,
+    ) -> GeomHandle {
+        let bytes = estimate_branches_bytes(&res);
+        self.insert_payload(
+            CachedPayload::CurveBranches(res),
             bytes,
             content_hash,
             session_pins,

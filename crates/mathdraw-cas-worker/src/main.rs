@@ -20,7 +20,7 @@ fn handle_line(line: &str, backend: &dyn SymbolicBackend) -> CasResponse {
 }
 
 fn main() {
-    let backend = GiacCliBackend;
+    let backend = GiacCliBackend::new();
     let stdin = io::stdin();
     let mut stdout = io::stdout();
 

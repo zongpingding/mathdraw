@@ -4,10 +4,11 @@ use std::io::{self, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 
+use mathdraw_cas_worker::CasWorkerClient;
 use mathdraw_core::GeomHandle;
 
 use crate::cache::DaemonCache;
-use crate::dispatch::dispatch_request;
+use crate::dispatch::{dispatch_request, locate_cas_worker_binary};
 use crate::protocol::{EngineError, RpcRequest, RpcResponse};
 
 /// Reads a single 4-byte big-endian length-prefixed MessagePack frame.
@@ -35,12 +36,16 @@ fn write_frame(stream: &mut UnixStream, resp: &RpcResponse) -> io::Result<()> {
     stream.flush()
 }
 
-fn handle_client(mut stream: UnixStream, cache: &mut DaemonCache) {
+fn handle_client(
+    mut stream: UnixStream,
+    cache: &mut DaemonCache,
+    cas_client: &mut CasWorkerClient,
+) {
     let mut session_pins: HashSet<GeomHandle> = HashSet::new();
 
     while let Ok(Some(payload)) = read_frame(&mut stream) {
         let resp = match rmp_serde::from_slice::<RpcRequest>(&payload) {
-            Ok(req) => dispatch_request(req, cache, &mut session_pins),
+            Ok(req) => dispatch_request(req, cache, &mut session_pins, cas_client),
             Err(e) => RpcResponse::Err {
                 error: EngineError::new("DECODE_ERROR", e.to_string()),
             },
@@ -62,9 +67,10 @@ pub fn serve_unix_socket(socket_path: &Path, cache: &mut DaemonCache) -> io::Res
     let listener = UnixListener::bind(socket_path)?;
     eprintln!("mathdraw-daemon listening on {}", socket_path.display());
 
+    let mut cas_client = CasWorkerClient::new(locate_cas_worker_binary());
     for incoming in listener.incoming() {
         match incoming {
-            Ok(stream) => handle_client(stream, cache),
+            Ok(stream) => handle_client(stream, cache, &mut cas_client),
             Err(e) => eprintln!("accept error: {}", e),
         }
     }

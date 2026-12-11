@@ -60,7 +60,7 @@ flowchart LR
 3. **跨 `ghcid` 重载的字节级 LRU 缓存与 Session Pinning**：
    - `ghcid` 每次保存文件重载都会清空 Haskell 进程堆，而常驻 `mathdraw-daemon` 内存中的 `(算子名, 输入内容哈希, 参数) -> GeomHandle` 缓存跨越重载持久有效。单次渲染包含 20 ~ 30 步 `Draw` 调用时，Unix Domain Socket 百字节往返仅 **~0.02 ms**，未修改步骤全部毫秒级缓存命中。
    - **有界内存管理（默认 `512 MB` LRU + 会话钉住）**：为防止一天保存数百次微调参数导致内存无界膨胀，守护进程按三角网格顶点/索引与 BVH 的估算字节数统计缓存占用；同时每个 Socket 连接维护活跃集 `session_pins: HashSet<GeomHandle>`，**当前 `runMathDraw` 会话未结束前产出的句柄一律 Pin 住不参与淘汰**（杜绝长脚本中途报 `InvalidHandle`）。在收到 `EndSession` 或连接断开后统一 Unpin 转入温缓存池，超预算时优先淘汰旧会话冷网格。
-4. **CAS 进程级超时熔断与 GPLv3 隔离**：用户在 `ghcid` 编辑到一半的高次隐式方程极易引发 Gröbner 基计算卡死或 OOM。将 `libgiac` 隔离在 `mathdraw-cas-worker` 子进程后，主守护进程可设定 `1.5 s` 超时硬杀并自动拉起新 Worker，预览不死锁；同时 Giac 成为真正可选的外部组件，GPLv3 传染边界清晰可控。
+4. **CAS 进程级超时熔断与 GPLv3 隔离**：用户在 `ghcid` 编辑到一半的高次隐式方程极易引发 Gröbner 基计算卡死或 OOM。将 `libgiac` 隔离在 `mathdraw-cas-worker` 子进程后，主守护进程默认设定 `1.5 s` 超时硬杀并自动拉起新 Worker，预览不死锁；同时支持全局配置（`mathdraw-daemon --cas-timeout-ms`）与 EDSL 单次算子超时覆盖（面向高次复杂符号计算任务）；同时 Giac 成为真正可选的外部组件，GPLv3 传染边界清晰可控。
 
 ### 2.2 各层成熟库与抽象接口选型矩阵
 
@@ -567,7 +567,7 @@ pub enum RpcResponse {
 | :--- | :--- | :--- | :--- |
 | **1** | **开放曲面 vs. 水密流形冲突** | 数学薄壳与开放 `sweep` 曲面无厚度，Manifold 直接拒收 | `Auto` 默认路由 `LightCut`；显式 `withSolver Manifold` 传入开放曲面时当场返回清晰 `DrawError` |
 | **2** | **`libgmp` 全局分配器崩溃 & 缓存内存泄漏** | GHC RTS 与 Giac/CGAL 共处同进程会篡改内存钩子；长驻缓存只存不删会涨内存 | Unix Socket 跨进程隔离 + `512 MB` 字节级 LRU 淘汰 + 会话级 `Session Pinning` |
-| **3** | **Giac 病态方程卡死预览** | 半成品方程触发 Gröbner 基指数爆炸或 OOM | `mathdraw-cas-worker` 独立子进程 + `1.5s` 超时熔断强杀重启 |
+| **3** | **Giac 病态方程卡死预览** | 半成品方程触发 Gröbner 基指数爆炸或 OOM | `mathdraw-cas-worker` 独立常驻子进程 + 默认 `1.5s`（可全局/单次配置）超时熔断强杀重启 |
 | **4** | **SSI 奇点梯度叉积归零** | 如维维安尼曲线在 $(2,0,0)$ 处 $\nabla F_1 \times \nabla F_2 = \mathbf{0}$ | 网格 `parry3d` BVH 种子 + Gauss-Newton 投影 + Giac 奇点锚定 |
 | **5** | **切分后 UV 丢失与跨 $\pm\pi$ 横穿** | Manifold 切完丢失参数域；`unwrapUV` 跨越 $\pm\pi$ 画横穿伪影线 | 保留 `ParametricHost` 句柄与 `uPeriodic` 标记，跨周期跳变自动切分折线 |
 | **6** | **前景误裁、3D 穿透漏判与贴面抖动** | 纯 2D `i_overlay` 误裁前景曲线；只按 2D 边打断漏掉 3D 面内穿透；贴面线浮点碎切 | 「2D 轮廓/投影边 $\cup$ 3D 面片穿透点」联合打断 + 跨越 $[-\epsilon,+\epsilon]$ 过滤 + 射线起点向相机微移 $\epsilon_{\text{ray}}$ |
@@ -601,7 +601,7 @@ pub enum RpcResponse {
    - 跑通 `ghcid` 保存代码 $\to$ `mathdraw-daemon` 缓存命中增量重绘的秒级预览闭环。
 5. **Phase 3：工业级布尔、完整 HLR 与公式引擎接入（预计 4 ~ 6 周）**
    - 接入 **Manifold**（保留 CGAL 评估接口）实现自动路由与 `ParametricHost` 无损透传；补齐非接触面片的 Newell 偏序 + Tarjan SCC 局部切分与 `wrapOnto` 折痕 + `i_overlay` 裁剪。
-   - 对接 `realtime-tex`（或其他 TeX 引擎）实现 `FormulaProvider`，完善 `unwrapUV` 跨周期自动切缝、2D 滤镜 UV 重采样兜底、`PerSheetGroup` 与 `outputGltf`/`outputSvg`。
+   - 对接 `realtime-tex`（或其他 TeX 引擎）实现 `FormulaProvider`，完善 `unwrapUV` 跨周期自动切缝、2D 滤镜 UV 重采样兜底、`PerSheetGroup` 与 `outputGltf`/`outputSvg`；补齐 CAS 超时双层配置（`mathdraw-daemon --cas-timeout-ms` 与 EDSL 单次算子覆盖）。
 6. **Phase 4：上层生态库与 LaTeX `.pdf_tex` 出版工作流**
    - 完善 `MathDraw.Std.{Surfaces, Plot, Fields, Decorations, Spherical, Hyperbolic, Mol}`。
    - 补齐 `.pdf` + `.pdf_tex` 双文件导出模式与 LaTeX 宏包胶水层（Freeze/外部化缓存模式），完成完整出版级回归测试。

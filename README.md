@@ -32,6 +32,19 @@
 - `crates/mathdraw-cas-worker`：
   - 独立子进程 `mathdraw-cas-worker`（`trait SymbolicBackend` + `GiacCliBackend`）与带 `1.5s` 硬超时强杀的 `CasWorkerClient`，并已接入 `mathdraw-daemon` 的 `Sweep` / `IntersectSurfaces` RPC。
 
+### Phase 2（纯核心 Haskell2010 EDSL 与 `ghcid` 热重载体验）
+- 零 `{-# LANGUAGE ... #-}` 扩展、单态 `Double` 公共接口，严格遵循 `ARCHITECTURE.md` 第 5 节运算符优先级体系（`infixl 8 |>`、`infixl 6 |||`、`infixl 5 ===`、`infixr 6 <>`、`Control.Arrow.(>>>)`）：
+  - `MathDraw.Core.Dual`：一阶对偶数前向自动微分（`Dual !Double !Double`），显式实现仅比较实部的 `Eq`/`Ord`、导出 `constD :: Double -> Dual`，并在 `sqrt`/`asin`/`acos`/`acosh`/`atanh` 奇异极点做导数零保护。
+  - `MathDraw.Std.Layout`：物理 PostScript `pt` 单位 2D 排版（`viewport`、`mm`、`cm`、`strutX`、`strutY`、`|||`、`===`、`hcat`、`vcat`、`grid`）。
+  - `MathDraw.Core` & `MathDraw.Core.Wire`：完善 `Semigroup`/`Monoid Scene3D`、`sphere`、`curve3d`（基于 `Dual`）、`Profile2D`（`circle2d`/`arc2d`）、`sweep`、`intersectSurfaces`、`withSolver`、对象置后流式修饰器（`material`/`transparency`/`shading`/`silhouette`/`lighting`/`camera`/`stroke3d`）以及安全分支提取（`firstBranch` / `requireSingleBranch`，零偏函数 `head`）。
+  - `test/DualSpec.hs`：`MathDraw.Core.Dual` 纯 Haskell2010 单元测试套件。
+  - `app/Phase2Demo.hs` & `haskell/.ghcid`：完整复现 Phase 1 场景的纯 Haskell2010 EDSL 演示与开箱即用 `ghcid` 热重载入口（`renderPreview :: IO ()`），输出至 `review/phase2_demo.pdf`。
+  - **常驻 CAS Worker 与全算子 `DaemonCache` 缓存**：`IntersectSurfaces` 已接入 `DaemonCache`，`mathdraw-daemon` 内部常驻复用 `mathdraw-cas-worker` 与交互式 `giac` 会话（默认 `1.5 s` 超时硬杀与自动重拉，退出 0 残留子进程）。
+  - **Arch Linux 实测验收记录**：
+    - `cargo test --workspace` 与 `cd haskell && cabal test` 全部通过；
+    - `cabal run phase2-demo`：首次运行 **72 ms**，后续缓存命中稳定 **55–58 ms**（含 `cabal run` 启动开销，与 `viviani-m0b` 持平；对比不经守护进程全链路冷启动的独立 Rust 二进制 `phase1_demo` 约 **271–283 ms**）；
+    - `ghcid` 热重载保存 `.hs` 文件可实现**毫秒级 PDF 自动刷新**（`Rendered ../review/phase2_demo.pdf via mathdraw-daemon`）。
+
 ## 构建与运行
 
 ### 1. 运行 Milestone 0a（纯 Rust）
@@ -39,23 +52,36 @@
 cargo run --release -p mathdraw-pdf
 ```
 
-### 2. 运行 Milestone 0b（Rust 守护进程 + 纯 Haskell2010 客户端）
-终端 1 启动常驻守护进程：
+### 2. 运行 Milestone 0b / Phase 2（Rust 常驻守护进程 + 纯 Haskell2010 客户端）
+终端 1 启动常驻守护进程（确保同目录下已编译 `mathdraw-cas-worker`）：
 ```bash
-cargo run --release -p mathdraw-daemon -- --socket /tmp/mathdraw-daemon.sock --max-cache-mb 512
+cargo build --release --workspace
+./target/release/mathdraw-daemon --socket /tmp/mathdraw-daemon.sock --max-cache-mb 512
 ```
-终端 2 运行 Haskell2010 基准客户端（使用 Cabal 或直接 `ghc -XHaskell2010`）：
+终端 2 运行 Phase 2 Haskell2010 EDSL 演示（Arch Linux 实测含 `cabal run` 约 72 ms / 缓存命中 55 ms）：
+```bash
+cd haskell && cabal run phase2-demo -- /tmp/mathdraw-daemon.sock ../review/phase2_demo.pdf
+```
+或运行 M0b 向后兼容基准客户端：
 ```bash
 cd haskell && cabal run viviani-m0b -- /tmp/mathdraw-daemon.sock ../review/vivianim0b.pdf
 ```
 
-### 3. 运行 Phase 1 验证 Demo（需系统已安装 `giac`，否则自动降级纯数值 SSI）
+### 3. 启动 `ghcid` 热重载工作流
+在终端 1 保持 `mathdraw-daemon` 常驻运行，在终端 2 进入 `haskell/` 目录启动 `ghcid`（自动读取 `haskell/.ghcid`）：
+```bash
+cd haskell && ghcid
+```
+配合 `zathura` / `sioyek` / `okular` 打开 `review/phase2_demo.pdf`，在编辑器中保存 `.hs` 文件即可触发毫秒级增量重绘与 PDF 自动刷新。
+
+### 4. 运行 Phase 1 纯 Rust 验证 Demo（需系统已安装 `giac`，否则自动降级纯数值 SSI）
 ```bash
 cargo build --release --workspace
 ./target/release/phase1_demo review/phase1_demo.pdf
 ```
 
-### 4. 运行单元测试
+### 5. 运行全部单元测试
 ```bash
 cargo test --workspace
+cd haskell && cabal test
 ```
