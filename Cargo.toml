@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/mathdraw-core",
+    "crates/mathdraw-pdf",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+glam = { version = "0.29", features = ["serde"] }
+parry3d-f64 = "0.17"
+earcutr = "0.4"
+pdf-writer = "0.12"
+serde = { version = "1", features = ["derive"] }
