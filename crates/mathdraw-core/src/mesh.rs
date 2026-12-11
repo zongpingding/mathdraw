@@ -29,6 +29,14 @@ pub struct CylinderSpec {
     pub capped: bool,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct SphereSpec {
+    pub center: DVec3,
+    pub radius: f64,
+    pub u_segs: usize,
+    pub v_segs: usize,
+}
+
 fn append_cylinder_wall(
     vertices: &mut Vec<MeshVertex>,
     indices: &mut Vec<[usize; 3]>,
@@ -109,6 +117,45 @@ fn append_cylinder_cap(
     }
 }
 
+fn append_sphere_grid(
+    vertices: &mut Vec<MeshVertex>,
+    indices: &mut Vec<[usize; 3]>,
+    spec: SphereSpec,
+    u_segs: usize,
+    v_segs: usize,
+) {
+    for iv in 0..=v_segs {
+        let phi = (iv as f64 / v_segs as f64) * PI;
+        let (sp, cp) = phi.sin_cos();
+        for iu in 0..=u_segs {
+            let theta = -PI + (iu as f64 / u_segs as f64) * (2.0 * PI);
+            let (st, ct) = theta.sin_cos();
+            let n = DVec3::new(sp * ct, sp * st, cp);
+            vertices.push(MeshVertex {
+                pos: spec.center + n * spec.radius,
+                normal: n,
+                uv: DVec2::new(theta, phi),
+            });
+        }
+    }
+
+    let stride = u_segs + 1;
+    for iv in 0..v_segs {
+        for iu in 0..u_segs {
+            let a = iv * stride + iu;
+            let b = a + 1;
+            let c = a + stride;
+            let d = c + 1;
+            if iv > 0 {
+                indices.push([a, c, b]);
+            }
+            if iv + 1 < v_segs {
+                indices.push([b, c, d]);
+            }
+        }
+    }
+}
+
 fn translate_host(host: &ParametricHost, delta: DVec3) -> ParametricHost {
     let mut updated = host.clone();
     updated.center = [
@@ -160,6 +207,20 @@ impl TriMesh3D {
             vertices,
             indices,
             host: Some(host),
+        }
+    }
+
+    /// Generates a parametric sphere with exact outward unit normals.
+    pub fn sphere(spec: SphereSpec) -> Self {
+        let u_segs = spec.u_segs.max(12);
+        let v_segs = spec.v_segs.max(8);
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        append_sphere_grid(&mut vertices, &mut indices, spec, u_segs, v_segs);
+        Self {
+            vertices,
+            indices,
+            host: None,
         }
     }
 

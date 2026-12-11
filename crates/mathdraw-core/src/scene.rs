@@ -4,8 +4,9 @@ use glam::{DVec2, DVec3};
 
 use crate::camera::CameraSpec;
 use crate::hlr::{clip_curve_hlr, CurveSegment2D};
-use crate::mesh::TriMesh3D;
-use crate::types::{ColorRgba, MaterialSpec, StrokeStyle};
+use crate::mesh::{MeshVertex, TriMesh3D};
+use crate::silhouette::{extract_smooth_silhouettes, CubicBezier2D};
+use crate::types::{ColorRgba, MaterialSpec, ShadingMode, StrokeStyle};
 use crate::wrap::WrappedPolygon3D;
 
 #[derive(Clone, Copy, Debug)]
@@ -58,6 +59,7 @@ pub struct ProjectedTri2D {
     pub p: [DVec2; 3],
     pub depth: f64,
     pub color: ColorRgba,
+    pub vertex_colors: [ColorRgba; 3],
     pub front_facing: bool,
 }
 
@@ -76,6 +78,7 @@ pub struct ProjectedMesh2D {
     pub back_mesh_edges: Vec<ProjectedEdge2D>,
     pub front_mesh_edges: Vec<ProjectedEdge2D>,
     pub silhouette_edges: Vec<ProjectedEdge2D>,
+    pub smooth_silhouettes: Vec<CubicBezier2D>,
     pub silhouette_stroke: Option<StrokeStyle>,
     pub avg_depth: f64,
 }
@@ -217,22 +220,43 @@ fn shade_color(
     }
 }
 
-fn is_silhouette_or_crease(adj: &[EdgeAdjEntry]) -> bool {
+fn shade_vertex(
+    v: MeshVertex,
+    geo_normal: DVec3,
+    material: &MaterialSpec,
+    camera: &CameraSpec,
+    lighting: LightingSpec,
+) -> ColorRgba {
+    let n = if v.normal.length_squared() > 0.25 {
+        v.normal
+    } else {
+        geo_normal
+    };
+    let view_dir = camera.view_dir_from(v.pos);
+    shade_color(material.base_color, n, view_dir, lighting, material.specular)
+}
+
+fn is_silhouette_or_crease(adj: &[EdgeAdjEntry], creases_only: bool) -> bool {
     if adj.len() == 1 {
         return true;
     }
     let has_front = adj.iter().any(|x| x.0);
     let has_back = adj.iter().any(|x| !x.0);
     let is_crease = adj[0].1.dot(adj[1].1) < 0.65;
-    (has_front && has_back) || (is_crease && has_front)
+    if creases_only {
+        is_crease && has_front
+    } else {
+        (has_front && has_back) || (is_crease && has_front)
+    }
 }
 
 fn extract_silhouette_edges(
     edge_adj: &HashMap<EdgeKey, Vec<EdgeAdjEntry>>,
+    creases_only: bool,
 ) -> Vec<ProjectedEdge2D> {
     let mut out = Vec::new();
     for adj in edge_adj.values() {
-        if is_silhouette_or_crease(adj) {
+        if is_silhouette_or_crease(adj, creases_only) {
             let (_, _, sa, sb, ez) = adj[0];
             out.push(ProjectedEdge2D {
                 a: sa,
@@ -285,16 +309,24 @@ fn process_mesh_triangle(
     acc.depth_sum += depth;
     acc.depth_cnt += 1;
 
+    let color = shade_color(
+        sm.material.base_color,
+        shade_normal,
+        view_dir,
+        lighting,
+        sm.material.specular,
+    );
+    let vertex_colors = [
+        shade_vertex(v0, geo_normal, &sm.material, camera, lighting),
+        shade_vertex(v1, geo_normal, &sm.material, camera, lighting),
+        shade_vertex(v2, geo_normal, &sm.material, camera, lighting),
+    ];
+
     let tri = ProjectedTri2D {
         p: [s0, s1, s2],
         depth,
-        color: shade_color(
-            sm.material.base_color,
-            shade_normal,
-            view_dir,
-            lighting,
-            sm.material.specular,
-        ),
+        color,
+        vertex_colors,
         front_facing,
     };
     if front_facing {
@@ -329,8 +361,14 @@ fn project_mesh_2d(
     acc.back_tris.sort_by(|a, b| b.depth.total_cmp(&a.depth));
     acc.front_tris.sort_by(|a, b| b.depth.total_cmp(&a.depth));
 
+    let use_smooth = sm.material.shading == ShadingMode::Gouraud;
     let silhouette_edges = if sm.silhouette_stroke.is_some() {
-        extract_silhouette_edges(&acc.edge_adj)
+        extract_silhouette_edges(&acc.edge_adj, use_smooth)
+    } else {
+        Vec::new()
+    };
+    let smooth_silhouettes = if sm.silhouette_stroke.is_some() && use_smooth {
+        extract_smooth_silhouettes(&sm.mesh, camera, viewport_pt)
     } else {
         Vec::new()
     };
@@ -347,6 +385,7 @@ fn project_mesh_2d(
         back_mesh_edges: acc.back_mesh_edges,
         front_mesh_edges: acc.front_mesh_edges,
         silhouette_edges,
+        smooth_silhouettes,
         silhouette_stroke: sm.silhouette_stroke.clone(),
         avg_depth,
     }

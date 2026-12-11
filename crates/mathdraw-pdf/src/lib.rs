@@ -1,10 +1,14 @@
+mod gouraud;
+
 use std::collections::HashMap;
 
 use glam::DVec2;
 use mathdraw_core::scene::{ProjectedEdge2D, ProjectedMesh2D, ProjectedTri2D, RenderedScene2D};
-use mathdraw_core::{ColorRgba, StrokeStyle, TransparencyMode};
+use mathdraw_core::{ColorRgba, CubicBezier2D, ShadingMode, StrokeStyle, TransparencyMode};
 use pdf_writer::types::{LineCapStyle, LineJoinStyle};
 use pdf_writer::{Content, Name, Pdf, Rect, Ref};
+
+use crate::gouraud::{encode_gouraud_stream, write_gouraud_object, GouraudShadingStream};
 
 /// Physical placement (in pt) of a rendered 2D viewport panel on a PDF page.
 pub struct ViewportPanel<'a> {
@@ -13,10 +17,26 @@ pub struct ViewportPanel<'a> {
     pub scene: &'a RenderedScene2D,
 }
 
+struct FormXObjEntry {
+    name: String,
+    obj_ref: Ref,
+    bbox: Rect,
+    stream: Vec<u8>,
+    shading_refs: Vec<(String, Ref)>,
+}
+
+struct ShadingEntry {
+    name: String,
+    obj_ref: Ref,
+    data: GouraudShadingStream,
+    page_level: bool,
+}
+
 struct PdfRenderCtx {
     next_id: i32,
     alpha_map: HashMap<u16, (String, Ref)>,
-    xobjects: Vec<(String, Ref, Rect, Vec<u8>)>,
+    xobjects: Vec<FormXObjEntry>,
+    shadings: Vec<ShadingEntry>,
 }
 
 impl PdfRenderCtx {
@@ -25,6 +45,7 @@ impl PdfRenderCtx {
             next_id: first_dynamic_id,
             alpha_map: HashMap::new(),
             xobjects: Vec::new(),
+            shadings: Vec::new(),
         }
     }
 
@@ -45,11 +66,38 @@ impl PdfRenderCtx {
         name
     }
 
-    fn register_xobject(&mut self, bbox: Rect, stream: Vec<u8>) -> String {
+    fn register_xobject(
+        &mut self,
+        bbox: Rect,
+        stream: Vec<u8>,
+        shading_refs: Vec<(String, Ref)>,
+    ) -> String {
         let name = format!("XO{}", self.xobjects.len());
-        let id = self.alloc_ref();
-        self.xobjects.push((name.clone(), id, bbox, stream));
+        let obj_ref = self.alloc_ref();
+        self.xobjects.push(FormXObjEntry {
+            name: name.clone(),
+            obj_ref,
+            bbox,
+            stream,
+            shading_refs,
+        });
         name
+    }
+
+    fn register_shading(
+        &mut self,
+        data: GouraudShadingStream,
+        page_level: bool,
+    ) -> (String, Ref) {
+        let name = format!("SH{}", self.shadings.len());
+        let obj_ref = self.alloc_ref();
+        self.shadings.push(ShadingEntry {
+            name: name.clone(),
+            obj_ref,
+            data,
+            page_level,
+        });
+        (name, obj_ref)
     }
 }
 
@@ -111,6 +159,35 @@ fn draw_edges_stream(
     for e in edges {
         content.move_to(ox + e.a.x as f32, oy + e.a.y as f32);
         content.line_to(ox + e.b.x as f32, oy + e.b.y as f32);
+    }
+    content.stroke();
+    content.restore_state();
+}
+
+fn draw_beziers_stream(
+    content: &mut Content,
+    beziers: &[CubicBezier2D],
+    style: &StrokeStyle,
+    ox: f32,
+    oy: f32,
+    ctx: &mut PdfRenderCtx,
+) {
+    if beziers.is_empty() {
+        return;
+    }
+    let gs = ctx.gs_name_for(style.color.a);
+    content.save_state();
+    apply_stroke_style(content, style, &gs);
+    for b in beziers {
+        content.move_to(ox + b.p0.x as f32, oy + b.p0.y as f32);
+        content.cubic_to(
+            ox + b.p1.x as f32,
+            oy + b.p1.y as f32,
+            ox + b.p2.x as f32,
+            oy + b.p2.y as f32,
+            ox + b.p3.x as f32,
+            oy + b.p3.y as f32,
+        );
     }
     content.stroke();
     content.restore_state();
@@ -178,9 +255,45 @@ fn draw_filled_poly_stream(
     content.restore_state();
 }
 
+fn emit_gouraud_sheet(
+    page_content: &mut Content,
+    tris: &[ProjectedTri2D],
+    alpha: f32,
+    ox: f32,
+    oy: f32,
+    vp: (f32, f32),
+    ctx: &mut PdfRenderCtx,
+) {
+    let is_opaque = alpha >= 0.999;
+    let gs = ctx.gs_name_for(alpha);
+    if is_opaque {
+        let data = encode_gouraud_stream(tris, ox, oy);
+        let (sh_name, _) = ctx.register_shading(data, true);
+        page_content.save_state();
+        page_content.set_parameters(Name(gs.as_bytes()));
+        page_content.shading(Name(sh_name.as_bytes()));
+        page_content.restore_state();
+        return;
+    }
+
+    let data = encode_gouraud_stream(tris, 0.0, 0.0);
+    let (sh_name, sh_ref) = ctx.register_shading(data, false);
+    let mut x_content = Content::new();
+    x_content.shading(Name(sh_name.as_bytes()));
+    let bbox = Rect::new(0.0, 0.0, vp.0, vp.1);
+    let x_name = ctx.register_xobject(bbox, x_content.finish(), vec![(sh_name, sh_ref)]);
+
+    page_content.save_state();
+    page_content.set_parameters(Name(gs.as_bytes()));
+    page_content.transform([1.0, 0.0, 0.0, 1.0, ox, oy]);
+    page_content.x_object(Name(x_name.as_bytes()));
+    page_content.restore_state();
+}
+
 /// Emits one mesh sheet (back or front) honoring ARCHITECTURE.md section 4.4:
-/// - PerSheetGroup (semi-transparent): Isolated Form XObject with opaque fill + 0.12pt bevel.
-/// - PerFacet / opaque: direct stream; 0.12pt bevel only when opaque and no meshEdge.
+/// - Gouraud: single PDF Shading Type 4 stream (Isolated XObject if semi-transparent).
+/// - Faceted PerSheetGroup (semi-transparent): Isolated Form XObject + 0.12pt bevel.
+/// - Faceted PerFacet / opaque: direct stream; 0.12pt bevel only when opaque without meshEdge.
 fn emit_sheet_tris(
     page_content: &mut Content,
     mesh: &ProjectedMesh2D,
@@ -195,15 +308,19 @@ fn emit_sheet_tris(
     }
     let mat = &mesh.material;
     let alpha = mat.base_color.a;
+    if mat.shading == ShadingMode::Gouraud {
+        emit_gouraud_sheet(page_content, tris, alpha, ox, oy, vp, ctx);
+        return;
+    }
+
     let is_opaque = alpha >= 0.999;
     let gs = ctx.gs_name_for(alpha);
-
     if mat.transparency == TransparencyMode::PerSheetGroup && !is_opaque {
         let mut x_content = Content::new();
         let use_bevel = mat.mesh_edge.is_none();
         draw_triangles_stream(&mut x_content, tris, 0.0, 0.0, use_bevel);
         let bbox = Rect::new(0.0, 0.0, vp.0, vp.1);
-        let x_name = ctx.register_xobject(bbox, x_content.finish());
+        let x_name = ctx.register_xobject(bbox, x_content.finish(), Vec::new());
 
         page_content.save_state();
         page_content.set_parameters(Name(gs.as_bytes()));
@@ -277,6 +394,7 @@ fn draw_panel_front_pass(
         }
         if let Some(ref sil) = mesh.silhouette_stroke {
             draw_edges_stream(content, &mesh.silhouette_edges, sil, ox, oy, ctx);
+            draw_beziers_stream(content, &mesh.smooth_silhouettes, sil, ox, oy, ctx);
         }
     }
 }
@@ -338,7 +456,14 @@ fn draw_viewport_panel(
     content.restore_state();
 }
 
-fn write_page_resources(pdf: &mut Pdf, page_id: Ref, pages_id: Ref, content_id: Ref, page_rect: Rect, ctx: &PdfRenderCtx) {
+fn write_page_resources(
+    pdf: &mut Pdf,
+    page_id: Ref,
+    pages_id: Ref,
+    content_id: Ref,
+    page_rect: Rect,
+    ctx: &PdfRenderCtx,
+) {
     let mut page = pdf.page(page_id);
     page.parent(pages_id);
     page.media_box(page_rect);
@@ -352,8 +477,38 @@ fn write_page_resources(pdf: &mut Pdf, page_id: Ref, pages_id: Ref, content_id: 
     }
     if !ctx.xobjects.is_empty() {
         let mut xobjs = resources.x_objects();
-        for (name, x_ref, _, _) in &ctx.xobjects {
-            xobjs.pair(Name(name.as_bytes()), *x_ref);
+        for xo in &ctx.xobjects {
+            xobjs.pair(Name(xo.name.as_bytes()), xo.obj_ref);
+        }
+    }
+    if ctx.shadings.iter().any(|s| s.page_level) {
+        let mut shs = resources.shadings();
+        for sh in ctx.shadings.iter().filter(|s| s.page_level) {
+            shs.pair(Name(sh.name.as_bytes()), sh.obj_ref);
+        }
+    }
+}
+
+fn write_pdf_indirect_objects(pdf: &mut Pdf, ctx: &PdfRenderCtx) {
+    for (&key, (_, gs_ref)) in &ctx.alpha_map {
+        let a = key as f32 / 1000.0;
+        let mut gs = pdf.ext_graphics(*gs_ref);
+        gs.non_stroking_alpha(a);
+        gs.stroking_alpha(a);
+    }
+    for sh in &ctx.shadings {
+        write_gouraud_object(pdf, sh.obj_ref, &sh.data);
+    }
+    for xo in &ctx.xobjects {
+        let mut form = pdf.form_xobject(xo.obj_ref, &xo.stream);
+        form.bbox(xo.bbox);
+        form.group().transparency().isolated(true);
+        if !xo.shading_refs.is_empty() {
+            let mut res = form.resources();
+            let mut shs = res.shadings();
+            for (name, sref) in &xo.shading_refs {
+                shs.pair(Name(name.as_bytes()), *sref);
+            }
         }
     }
 }
@@ -387,18 +542,7 @@ pub fn write_vector_pdf(page_w_pt: f32, page_h_pt: f32, panels: &[ViewportPanel<
         Rect::new(0.0, 0.0, page_w_pt, page_h_pt),
         &ctx,
     );
-
-    for (&key, (_, gs_ref)) in &ctx.alpha_map {
-        let a = key as f32 / 1000.0;
-        let mut gs = pdf.ext_graphics(*gs_ref);
-        gs.non_stroking_alpha(a);
-        gs.stroking_alpha(a);
-    }
-    for (_, x_ref, bbox, data) in &ctx.xobjects {
-        let mut form = pdf.form_xobject(*x_ref, data);
-        form.bbox(*bbox);
-        form.group().transparency().isolated(true);
-    }
+    write_pdf_indirect_objects(&mut pdf, &ctx);
 
     let page_bytes = page_content.finish();
     pdf.stream(content_id, &page_bytes);

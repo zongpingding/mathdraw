@@ -15,6 +15,12 @@ pub enum PrimitiveSpec {
         u_segs: usize,
         v_segs: usize,
     },
+    Sphere {
+        center: [f64; 3],
+        radius: f64,
+        u_segs: usize,
+        v_segs: usize,
+    },
 }
 
 /// Unified geometry input accepting either a cached handle or an inline primitive.

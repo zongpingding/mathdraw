@@ -1,12 +1,15 @@
 use std::collections::HashSet;
+use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use glam::{DVec2, DVec3};
+use mathdraw_cas_worker::{CasRequest, CasResponse, CasWorkerClient};
 use mathdraw_core::{
-    cut_by_plane, wrap_onto_cylinder, CameraSpec, ColorRgba, Curve3D, CutOptions, CylinderSpec,
-    GeomHandle, GeomInput, GeometrySolver, LightingSpec, Polygon2D, PrimitiveSpec, Scene3D,
-    SceneMesh, SceneWrappedPoly, TriMesh3D, UVRect, WrapOptions,
+    cut_by_plane, intersect_implicit_surfaces, sweep_profile, wrap_onto_cylinder, CameraSpec,
+    ColorRgba, Curve3D, CutOptions, CylinderSpec, GeomHandle, GeomInput, GeometrySolver,
+    LightingSpec, Polygon2D, PrimitiveSpec, Profile2D, Scene3D, SceneMesh, SceneWrappedPoly,
+    SphereSpec, SsiConfig, SweepOptions, TriMesh3D, UVRect, WrapOptions,
 };
 use mathdraw_pdf::{write_vector_pdf, ViewportPanel};
 
@@ -42,6 +45,17 @@ fn build_primitive_mesh(spec: &PrimitiveSpec, host_id: u64) -> TriMesh3D {
             },
             host_id,
         ),
+        PrimitiveSpec::Sphere {
+            center,
+            radius,
+            u_segs,
+            v_segs,
+        } => TriMesh3D::sphere(SphereSpec {
+            center: DVec3::from_array(*center),
+            radius: *radius,
+            u_segs: *u_segs,
+            v_segs: *v_segs,
+        }),
     }
 }
 
@@ -88,8 +102,8 @@ fn handle_cut_by_plane(
     if matches!(solver, GeometrySolver::Manifold | GeometrySolver::Cgal) {
         return RpcResponse::Err {
             error: EngineError::new(
-                "SOLVER_UNAVAILABLE_M0B",
-                "only Auto and LightCut solvers are active in Milestone 0b",
+                "SOLVER_UNAVAILABLE",
+                "only Auto and LightCut solvers are active in Phase 1",
             ),
         };
     }
@@ -152,9 +166,7 @@ fn handle_wrap_onto(
         return RpcResponse::Handle { handle: cached[0] };
     }
 
-    let host_meta = cache
-        .get_mesh(host_h)
-        .and_then(|m| m.host.clone());
+    let host_meta = cache.get_mesh(host_h).and_then(|m| m.host.clone());
     let Some(host) = host_meta else {
         return RpcResponse::Err {
             error: EngineError::new("MISSING_HOST", "target mesh lacks ParametricHost metadata"),
@@ -179,6 +191,85 @@ fn handle_wrap_onto(
     let handle = cache.insert_wrapped(wrapped, out_hash, pins);
     cache.insert_op_result(key, vec![handle]);
     RpcResponse::Handle { handle }
+}
+
+fn handle_sweep(
+    spine: &[[f64; 3]],
+    profile: &Profile2D,
+    opts: SweepOptions,
+    cache: &mut DaemonCache,
+    pins: &mut HashSet<GeomHandle>,
+) -> RpcResponse {
+    let params_hash = hash_serde(&(spine, profile, opts));
+    let key = OpCacheKey {
+        op_name: "sweep",
+        input_hashes: Vec::new(),
+        params_hash,
+    };
+    if let Some(cached) = cache.lookup_op(&key, pins) {
+        return RpcResponse::Handle { handle: cached[0] };
+    }
+
+    let spine_pts: Vec<DVec3> = spine.iter().map(|p| DVec3::from_array(*p)).collect();
+    let mesh = sweep_profile(&spine_pts, profile, opts);
+    let handle = cache.insert_mesh(mesh, params_hash, pins);
+    cache.insert_op_result(key, vec![handle]);
+    RpcResponse::Handle { handle }
+}
+
+fn locate_cas_worker_binary() -> PathBuf {
+    if let Ok(exe) = env::current_exe() {
+        let sibling = exe.with_file_name("mathdraw-cas-worker");
+        if sibling.exists() {
+            return sibling;
+        }
+    }
+    PathBuf::from("mathdraw-cas-worker")
+}
+
+fn handle_intersect_surfaces(
+    eq1: &str,
+    eq2: &str,
+    bbox_min: [f64; 3],
+    bbox_max: [f64; 3],
+    grid_res: usize,
+) -> RpcResponse {
+    let cas_client = CasWorkerClient::new(locate_cas_worker_binary());
+    let cas_req = CasRequest::FindSsiSingularities {
+        eq1: eq1.to_string(),
+        eq2: eq2.to_string(),
+    };
+    let singularities = match cas_client.query_with_timeout(&cas_req) {
+        Ok(CasResponse::Points { points }) => points,
+        _ => Vec::new(),
+    };
+
+    let sing_vecs: Vec<DVec3> = singularities
+        .iter()
+        .map(|p| DVec3::from_array(*p))
+        .collect();
+    let cfg = SsiConfig {
+        bbox_min: DVec3::from_array(bbox_min),
+        bbox_max: DVec3::from_array(bbox_max),
+        grid_res: grid_res.clamp(8, 64),
+        ..SsiConfig::default()
+    };
+
+    match intersect_implicit_surfaces(eq1, eq2, &sing_vecs, cfg) {
+        Ok(branches) => {
+            let wire = branches
+                .into_iter()
+                .map(|b| b.into_iter().map(|p| p.to_array()).collect())
+                .collect();
+            RpcResponse::CurveBranches {
+                branches: wire,
+                singularities,
+            }
+        }
+        Err(msg) => RpcResponse::Err {
+            error: EngineError::new("SSI_ERROR", msg),
+        },
+    }
 }
 
 fn build_scene_from_ref(
@@ -380,6 +471,18 @@ pub fn dispatch_request(
             cache,
             pins,
         ),
+        RpcRequest::Sweep {
+            spine,
+            profile,
+            opts,
+        } => handle_sweep(&spine, &profile, opts, cache, pins),
+        RpcRequest::IntersectSurfaces {
+            eq1,
+            eq2,
+            bbox_min,
+            bbox_max,
+            grid_res,
+        } => handle_intersect_surfaces(&eq1, &eq2, bbox_min, bbox_max, grid_res),
         RpcRequest::Render2D { viewport_pt, scene } => {
             handle_render_2d(viewport_pt, &scene, cache, pins)
         }

@@ -1,5 +1,6 @@
 use mathdraw_core::{
-    ColorRgba, GeometrySolver, MaterialSpec, PrimitiveSpec, StrokeStyle, UVRect,
+    ColorRgba, GeometrySolver, MaterialSpec, PrimitiveSpec, Profile2D, StrokeStyle, SweepOptions,
+    UVRect,
 };
 use mathdraw_core::{GeomHandle, GeomInput};
 use serde::{Deserialize, Serialize};
@@ -120,6 +121,18 @@ pub enum RpcRequest {
         fill_visible: ColorRgba,
         fill_hidden: Option<ColorRgba>,
     },
+    Sweep {
+        spine: Vec<[f64; 3]>,
+        profile: Profile2D,
+        opts: SweepOptions,
+    },
+    IntersectSurfaces {
+        eq1: String,
+        eq2: String,
+        bbox_min: [f64; 3],
+        bbox_max: [f64; 3],
+        grid_res: usize,
+    },
     Render2D {
         viewport_pt: [f64; 2],
         scene: Scene3DRef,
@@ -142,6 +155,10 @@ pub enum RpcResponse {
     CutHandles {
         lower: GeomHandle,
         upper: GeomHandle,
+    },
+    CurveBranches {
+        branches: Vec<Vec<[f64; 3]>>,
+        singularities: Vec<[f64; 3]>,
     },
     Diagram {
         diagram: Diagram2DRef,

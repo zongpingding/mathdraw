@@ -1,0 +1,257 @@
+use std::f64::consts::PI;
+
+use glam::{DVec2, DVec3};
+use serde::{Deserialize, Serialize};
+
+use crate::mesh::{MeshVertex, TriMesh3D};
+
+/// 2D cross-section profile for RMF sweeping.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Profile2D {
+    Closed { points: Vec<[f64; 2]> },
+    Open { points: Vec<[f64; 2]> },
+}
+
+impl Profile2D {
+    pub fn circle(radius: f64, segs: usize) -> Self {
+        let n = segs.max(6);
+        let points = (0..n)
+            .map(|i| {
+                let a = (i as f64 / n as f64) * 2.0 * PI;
+                [radius * a.cos(), radius * a.sin()]
+            })
+            .collect();
+        Self::Closed { points }
+    }
+
+    pub fn arc(radius: f64, start_rad: f64, end_rad: f64, segs: usize) -> Self {
+        let n = segs.max(2);
+        let points = (0..=n)
+            .map(|i| {
+                let a = start_rad + (i as f64 / n as f64) * (end_rad - start_rad);
+                [radius * a.cos(), radius * a.sin()]
+            })
+            .collect();
+        Self::Open { points }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct SweepOptions {
+    pub sweep_cap: bool,
+}
+
+impl Default for SweepOptions {
+    fn default() -> Self {
+        Self { sweep_cap: true }
+    }
+}
+
+/// Orthonormal Rotation-Minimizing Frame (RMF) at a spine sample.
+#[derive(Clone, Copy, Debug)]
+struct RmfFrame {
+    pos: DVec3,
+    tangent: DVec3,
+    normal: DVec3,
+    binormal: DVec3,
+}
+
+fn compute_tangents(spine: &[DVec3]) -> Vec<DVec3> {
+    let n = spine.len();
+    let mut tangents = Vec::with_capacity(n);
+    for i in 0..n {
+        let dir = if i == 0 {
+            spine[1] - spine[0]
+        } else if i + 1 == n {
+            spine[n - 1] - spine[n - 2]
+        } else {
+            spine[i + 1] - spine[i - 1]
+        };
+        tangents.push(dir.normalize_or_zero());
+    }
+    tangents
+}
+
+/// Propagates a twist-free frame along `spine` via Double Reflection (Wang et al., 2008).
+fn compute_rmf_frames(spine: &[DVec3]) -> Vec<RmfFrame> {
+    let tangents = compute_tangents(spine);
+    let t0 = tangents[0];
+    let helper = if t0.z.abs() < 0.9 { DVec3::Z } else { DVec3::X };
+    let n0 = t0.cross(helper).normalize_or_zero();
+    let b0 = t0.cross(n0).normalize_or_zero();
+
+    let mut frames = Vec::with_capacity(spine.len());
+    frames.push(RmfFrame {
+        pos: spine[0],
+        tangent: t0,
+        normal: n0,
+        binormal: b0,
+    });
+
+    for i in 0..(spine.len() - 1) {
+        let prev = frames[i];
+        let v1 = spine[i + 1] - spine[i];
+        let c1 = v1.length_squared().max(1e-12);
+        let r_l = prev.normal - (2.0 / c1) * v1.dot(prev.normal) * v1;
+        let t_l = prev.tangent - (2.0 / c1) * v1.dot(prev.tangent) * v1;
+
+        let t_next = tangents[i + 1];
+        let v2 = t_next - t_l;
+        let c2 = v2.length_squared().max(1e-12);
+        let n_next = (r_l - (2.0 / c2) * v2.dot(r_l) * v2).normalize_or_zero();
+        let b_next = t_next.cross(n_next).normalize_or_zero();
+
+        frames.push(RmfFrame {
+            pos: spine[i + 1],
+            tangent: t_next,
+            normal: n_next,
+            binormal: b_next,
+        });
+    }
+    frames
+}
+
+fn profile_2d_normals(pts: &[DVec2], closed: bool) -> Vec<DVec2> {
+    let m = pts.len();
+    let mut normals = Vec::with_capacity(m);
+    for j in 0..m {
+        let tangent = if closed {
+            pts[(j + 1) % m] - pts[(j + m - 1) % m]
+        } else if j == 0 {
+            pts[1] - pts[0]
+        } else if j + 1 == m {
+            pts[m - 1] - pts[m - 2]
+        } else {
+            pts[j + 1] - pts[j - 1]
+        };
+        // Outward normal for CCW 2D profile is (ty, -tx).
+        normals.push(DVec2::new(tangent.y, -tangent.x).normalize_or_zero());
+    }
+    normals
+}
+
+fn append_sweep_cap(
+    mesh: &mut TriMesh3D,
+    frame: RmfFrame,
+    prof_pts: &[DVec2],
+    is_end: bool,
+) {
+    if prof_pts.len() < 3 {
+        return;
+    }
+    let mut flat = Vec::with_capacity(prof_pts.len() * 2);
+    for p in prof_pts {
+        flat.push(p.x);
+        flat.push(p.y);
+    }
+    let Ok(tri_idx) = earcutr::earcut(&flat, &[], 2) else {
+        return;
+    };
+
+    let cap_normal = if is_end { frame.tangent } else { -frame.tangent };
+    let base = mesh.vertices.len();
+    for p in prof_pts {
+        let pos = frame.pos + frame.normal * p.x + frame.binormal * p.y;
+        mesh.vertices.push(MeshVertex {
+            pos,
+            normal: cap_normal,
+            uv: *p,
+        });
+    }
+
+    for c in tri_idx.chunks_exact(3) {
+        let (i0, i1, i2) = (base + c[0], base + c[1], base + c[2]);
+        let n = (mesh.vertices[i1].pos - mesh.vertices[i0].pos)
+            .cross(mesh.vertices[i2].pos - mesh.vertices[i0].pos);
+        if n.dot(cap_normal) >= 0.0 {
+            mesh.indices.push([i0, i1, i2]);
+        } else {
+            mesh.indices.push([i0, i2, i1]);
+        }
+    }
+}
+
+fn build_sweep_surface(
+    frames: &[RmfFrame],
+    prof_pts: &[DVec2],
+    closed: bool,
+    cap: bool,
+) -> TriMesh3D {
+    let m = prof_pts.len();
+    let prof_norms = profile_2d_normals(prof_pts, closed);
+    let mut mesh = TriMesh3D::new();
+
+    for (i, frame) in frames.iter().enumerate() {
+        let v_coord = i as f64 / (frames.len() - 1).max(1) as f64;
+        for (j, p) in prof_pts.iter().enumerate() {
+            let u_coord = j as f64 / m.max(1) as f64;
+            let pos = frame.pos + frame.normal * p.x + frame.binormal * p.y;
+            let n2 = prof_norms[j];
+            let normal = (frame.normal * n2.x + frame.binormal * n2.y).normalize_or_zero();
+            mesh.vertices.push(MeshVertex {
+                pos,
+                normal,
+                uv: DVec2::new(u_coord, v_coord),
+            });
+        }
+    }
+
+    let seg_count = if closed { m } else { m - 1 };
+    for i in 0..(frames.len() - 1) {
+        let row0 = i * m;
+        let row1 = (i + 1) * m;
+        for j in 0..seg_count {
+            let j_next = (j + 1) % m;
+            let (a, b, c, d) = (row0 + j, row0 + j_next, row1 + j, row1 + j_next);
+            mesh.indices.push([a, d, c]);
+            mesh.indices.push([a, b, d]);
+        }
+    }
+
+    if closed && cap {
+        append_sweep_cap(&mut mesh, frames[0], prof_pts, false);
+        append_sweep_cap(&mut mesh, frames[frames.len() - 1], prof_pts, true);
+    }
+    mesh
+}
+
+/// Sweeps a closed or open 2D profile along a 3D spine using a twist-free RMF.
+pub fn sweep_profile(spine: &[DVec3], profile: &Profile2D, opts: SweepOptions) -> TriMesh3D {
+    if spine.len() < 2 {
+        return TriMesh3D::new();
+    }
+    let (raw_pts, closed) = match profile {
+        Profile2D::Closed { points } => (points.as_slice(), true),
+        Profile2D::Open { points } => (points.as_slice(), false),
+    };
+    if raw_pts.len() < 2 {
+        return TriMesh3D::new();
+    }
+
+    let prof_pts: Vec<DVec2> = raw_pts.iter().map(|p| DVec2::from_array(*p)).collect();
+    let frames = compute_rmf_frames(spine);
+    build_sweep_surface(&frames, &prof_pts, closed, opts.sweep_cap)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sweep_closed_and_open_profiles_produce_valid_meshes() {
+        let spine: Vec<DVec3> = (0..=20)
+            .map(|i| {
+                let t = (i as f64 / 20.0) * 2.0 * PI;
+                DVec3::new(t.cos(), t.sin(), 0.25 * t)
+            })
+            .collect();
+        let pipe = sweep_profile(&spine, &Profile2D::circle(0.2, 12), SweepOptions { sweep_cap: true });
+        let ribbon = sweep_profile(
+            &spine,
+            &Profile2D::arc(0.2, -PI / 3.0, PI / 3.0, 8),
+            SweepOptions { sweep_cap: false },
+        );
+        assert!(pipe.indices.len() > 400);
+        assert!(ribbon.indices.len() > 200);
+    }
+}

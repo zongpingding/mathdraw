@@ -4,6 +4,7 @@ members = [
     "crates/mathdraw-core",
     "crates/mathdraw-pdf",
     "crates/mathdraw-daemon",
+    "crates/mathdraw-cas-worker",
 ]
 
 [workspace.package]

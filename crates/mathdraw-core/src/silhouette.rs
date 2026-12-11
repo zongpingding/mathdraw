@@ -1,0 +1,379 @@
+use glam::{DVec2, DVec3};
+use parry3d_f64::na::{Point3, Vector3};
+use parry3d_f64::query::{Ray, RayCast};
+use parry3d_f64::shape::TriMesh as ParryTriMesh;
+
+use crate::camera::CameraSpec;
+use crate::mesh::TriMesh3D;
+
+/// Cubic Bezier curve segment in physical PDF pt coordinates.
+#[derive(Clone, Copy, Debug)]
+pub struct CubicBezier2D {
+    pub p0: DVec2,
+    pub p1: DVec2,
+    pub p2: DVec2,
+    pub p3: DVec2,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct IsoSample3D {
+    pos: DVec3,
+    normal: DVec3,
+}
+
+impl IsoSample3D {
+    fn lerp(self, other: Self, t: f64) -> Self {
+        Self {
+            pos: self.pos.lerp(other.pos, t),
+            normal: self.normal.lerp(other.normal, t).normalize_or_zero(),
+        }
+    }
+}
+
+fn find_zero_crossing(
+    p0: DVec3,
+    p1: DVec3,
+    n0: DVec3,
+    n1: DVec3,
+    g0: f64,
+    g1: f64,
+) -> Option<IsoSample3D> {
+    if (g0 > 0.0 && g1 > 0.0) || (g0 < 0.0 && g1 < 0.0) {
+        return None;
+    }
+    let denom = g0 - g1;
+    if denom.abs() < 1e-12 {
+        return None;
+    }
+    let t = (g0 / denom).clamp(0.0, 1.0);
+    Some(IsoSample3D {
+        pos: p0.lerp(p1, t),
+        normal: n0.lerp(n1, t).normalize_or_zero(),
+    })
+}
+
+fn extract_tri_isocontour(
+    p: [DVec3; 3],
+    n: [DVec3; 3],
+    g: [f64; 3],
+) -> Option<(IsoSample3D, IsoSample3D)> {
+    let mut hits: Vec<IsoSample3D> = Vec::with_capacity(3);
+    for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+        if let Some(sample) = find_zero_crossing(p[a], p[b], n[a], n[b], g[a], g[b]) {
+            if hits
+                .iter()
+                .all(|h| h.pos.distance_squared(sample.pos) > 1e-12)
+            {
+                hits.push(sample);
+            }
+        }
+    }
+    if hits.len() == 2 {
+        Some((hits[0], hits[1]))
+    } else {
+        None
+    }
+}
+
+fn find_connected_seg_3d(
+    remaining: &[(IsoSample3D, IsoSample3D)],
+    end_pos: DVec3,
+    eps: f64,
+) -> Option<(usize, bool)> {
+    let mut best: Option<(usize, bool, f64)> = None;
+    for (idx, &(a, b)) in remaining.iter().enumerate() {
+        let da = end_pos.distance(a.pos);
+        if da <= eps && best.map_or(true, |(_, _, d)| da < d) {
+            best = Some((idx, false, da));
+        }
+        let db = end_pos.distance(b.pos);
+        if db <= eps && best.map_or(true, |(_, _, d)| db < d) {
+            best = Some((idx, true, db));
+        }
+    }
+    best.map(|(i, rev, _)| (i, rev))
+}
+
+/// Chains silhouette segments in 3D space so crossing branches at different depths never merge.
+fn chain_3d_segments(
+    segments: &[(IsoSample3D, IsoSample3D)],
+    eps: f64,
+) -> Vec<Vec<IsoSample3D>> {
+    let mut remaining: Vec<(IsoSample3D, IsoSample3D)> = segments
+        .iter()
+        .copied()
+        .filter(|(a, b)| a.pos.distance_squared(b.pos) > 1e-12)
+        .collect();
+    let mut chains = Vec::new();
+
+    while let Some((s, e)) = remaining.pop() {
+        let mut chain = vec![s, e];
+        while let Some((idx, rev)) =
+            find_connected_seg_3d(&remaining, chain.last().unwrap().pos, eps)
+        {
+            let (a, b) = remaining.swap_remove(idx);
+            chain.push(if rev { a } else { b });
+        }
+        chain.reverse();
+        while let Some((idx, rev)) =
+            find_connected_seg_3d(&remaining, chain.last().unwrap().pos, eps)
+        {
+            let (a, b) = remaining.swap_remove(idx);
+            chain.push(if rev { a } else { b });
+        }
+        chains.push(chain);
+    }
+    chains
+}
+
+fn build_mesh_bvh(mesh: &TriMesh3D) -> Option<(ParryTriMesh, f64)> {
+    if mesh.indices.is_empty() {
+        return None;
+    }
+    let mut min_p = DVec3::splat(f64::INFINITY);
+    let mut max_p = DVec3::splat(f64::NEG_INFINITY);
+    let pts: Vec<Point3<f64>> = mesh
+        .vertices
+        .iter()
+        .map(|v| {
+            min_p = min_p.min(v.pos);
+            max_p = max_p.max(v.pos);
+            Point3::new(v.pos.x, v.pos.y, v.pos.z)
+        })
+        .collect();
+    let tris: Vec<[u32; 3]> = mesh
+        .indices
+        .iter()
+        .map(|&[a, b, c]| [a as u32, b as u32, c as u32])
+        .collect();
+    let scale = (max_p - min_p).length().max(1.0);
+    Some((ParryTriMesh::new(pts, tris), scale))
+}
+
+fn is_sample_self_visible(
+    sample: IsoSample3D,
+    bvh_opt: Option<&(ParryTriMesh, f64)>,
+    camera: &CameraSpec,
+) -> bool {
+    let Some((bvh, scale)) = bvh_opt else {
+        return true;
+    };
+    let to_eye = camera.eye - sample.pos;
+    let dist = to_eye.length();
+    if dist < 1e-9 {
+        return true;
+    }
+    let dir = to_eye / dist;
+    // Shift slightly outward along the silhouette normal and toward the camera
+    // to avoid grazing hits on adjacent facets while catching foreground loops.
+    let eps_n = 0.0005 * scale;
+    let eps_d = 0.0005 * scale;
+    let origin = sample.pos + sample.normal * eps_n + dir * eps_d;
+    let max_toi = (dist - 2.0 * eps_d).max(0.0);
+    let ray = Ray::new(
+        Point3::new(origin.x, origin.y, origin.z),
+        Vector3::new(dir.x, dir.y, dir.z),
+    );
+    bvh.cast_local_ray(&ray, max_toi, false).is_none()
+}
+
+fn find_visibility_split_t(
+    a: IsoSample3D,
+    b: IsoSample3D,
+    a_vis: bool,
+    bvh_opt: Option<&(ParryTriMesh, f64)>,
+    camera: &CameraSpec,
+) -> f64 {
+    let mut lo = 0.0_f64;
+    let mut hi = 1.0_f64;
+    for _ in 0..7 {
+        let mid = 0.5 * (lo + hi);
+        if is_sample_self_visible(a.lerp(b, mid), bvh_opt, camera) == a_vis {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+fn push_projected_segment(
+    current: &mut Vec<DVec2>,
+    a: DVec3,
+    b: DVec3,
+    camera: &CameraSpec,
+    viewport_pt: (f64, f64),
+) {
+    if let (Some((a2, _)), Some((b2, _))) = (
+        camera.project_point(a, viewport_pt),
+        camera.project_point(b, viewport_pt),
+    ) {
+        if current.is_empty() {
+            current.push(a2);
+        }
+        current.push(b2);
+    }
+}
+
+fn flush_run(runs: &mut Vec<Vec<DVec2>>, current: &mut Vec<DVec2>) {
+    if current.len() >= 2 {
+        runs.push(std::mem::take(current));
+    } else {
+        current.clear();
+    }
+}
+
+fn split_visible_subchains(
+    chain: &[IsoSample3D],
+    bvh_opt: Option<&(ParryTriMesh, f64)>,
+    camera: &CameraSpec,
+    viewport_pt: (f64, f64),
+) -> Vec<Vec<DVec2>> {
+    let vis: Vec<bool> = chain
+        .iter()
+        .map(|&s| is_sample_self_visible(s, bvh_opt, camera))
+        .collect();
+    let mut runs = Vec::new();
+    let mut current = Vec::new();
+
+    for i in 0..(chain.len().saturating_sub(1)) {
+        let (a, b) = (chain[i], chain[i + 1]);
+        match (vis[i], vis[i + 1]) {
+            (true, true) => push_projected_segment(&mut current, a.pos, b.pos, camera, viewport_pt),
+            (false, false) => flush_run(&mut runs, &mut current),
+            (true, false) => {
+                let t = find_visibility_split_t(a, b, true, bvh_opt, camera);
+                let cut = a.lerp(b, t).pos;
+                push_projected_segment(&mut current, a.pos, cut, camera, viewport_pt);
+                flush_run(&mut runs, &mut current);
+            }
+            (false, true) => {
+                flush_run(&mut runs, &mut current);
+                let t = find_visibility_split_t(a, b, false, bvh_opt, camera);
+                let cut = a.lerp(b, t).pos;
+                push_projected_segment(&mut current, cut, b.pos, camera, viewport_pt);
+            }
+        }
+    }
+    flush_run(&mut runs, &mut current);
+    runs
+}
+
+fn simplify_micro_steps(pts: &[DVec2], min_step_pt: f64) -> Vec<DVec2> {
+    if pts.len() <= 2 {
+        return pts.to_vec();
+    }
+    let mut out = vec![pts[0]];
+    for &p in &pts[1..(pts.len() - 1)] {
+        if out.last().unwrap().distance(p) >= min_step_pt {
+            out.push(p);
+        }
+    }
+    let last = *pts.last().unwrap();
+    if out.last().unwrap().distance(last) >= 1e-3 {
+        out.push(last);
+    }
+    out
+}
+
+fn trim_cusp_hairpins(pts: &[DVec2]) -> Vec<DVec2> {
+    let mut out = simplify_micro_steps(pts, 0.35);
+    let closed = out.len() >= 4 && out[0].distance(*out.last().unwrap()) < 0.8;
+    if closed {
+        return out;
+    }
+    while out.len() >= 3 {
+        let n = out.len();
+        let d_prev = (out[n - 2] - out[n - 3]).normalize_or_zero();
+        let d_last = (out[n - 1] - out[n - 2]).normalize_or_zero();
+        if d_prev.dot(d_last) < 0.15 {
+            out.pop();
+        } else {
+            break;
+        }
+    }
+    while out.len() >= 3 {
+        let d_first = (out[1] - out[0]).normalize_or_zero();
+        let d_next = (out[2] - out[1]).normalize_or_zero();
+        if d_first.dot(d_next) < 0.15 {
+            out.remove(0);
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+/// Converts a 2D polyline chain into smooth Catmull-Rom cubic Bezier segments.
+fn fit_catmull_rom_beziers(pts: &[DVec2], out: &mut Vec<CubicBezier2D>) {
+    let n = pts.len();
+    if n < 2 {
+        return;
+    }
+    let closed = n >= 4 && pts[0].distance(pts[n - 1]) < 0.8;
+    for i in 0..(n - 1) {
+        let p0 = if i > 0 {
+            pts[i - 1]
+        } else if closed {
+            pts[n - 2]
+        } else {
+            pts[0]
+        };
+        let p1 = pts[i];
+        let p2 = pts[i + 1];
+        let p3 = if i + 2 < n {
+            pts[i + 2]
+        } else if closed {
+            pts[1]
+        } else {
+            pts[n - 1]
+        };
+
+        let seg_len = p1.distance(p2);
+        let max_h = seg_len * 0.35;
+        let h1 = ((p2 - p0) / 6.0).clamp_length_max(max_h);
+        let h2 = ((p3 - p1) / 6.0).clamp_length_max(max_h);
+        let c1 = p1 + h1;
+        let c2 = p2 - h2;
+        out.push(CubicBezier2D {
+            p0: p1,
+            p1: c1,
+            p2: c2,
+            p3: p2,
+        });
+    }
+}
+
+/// Extracts smooth zero-isocontour (n . v = 0) silhouette curves as cubic Beziers,
+/// chained in 3D space and self-occlusion clipped against the host mesh.
+pub fn extract_smooth_silhouettes(
+    mesh: &TriMesh3D,
+    camera: &CameraSpec,
+    viewport_pt: (f64, f64),
+) -> Vec<CubicBezier2D> {
+    let mut segs_3d = Vec::new();
+    for &[i0, i1, i2] in &mesh.indices {
+        let v = [mesh.vertices[i0], mesh.vertices[i1], mesh.vertices[i2]];
+        let p = [v[0].pos, v[1].pos, v[2].pos];
+        let n = [v[0].normal, v[1].normal, v[2].normal];
+        let g = [
+            n[0].dot(camera.view_dir_from(p[0])),
+            n[1].dot(camera.view_dir_from(p[1])),
+            n[2].dot(camera.view_dir_from(p[2])),
+        ];
+        if let Some(seg) = extract_tri_isocontour(p, n, g) {
+            segs_3d.push(seg);
+        }
+    }
+
+    let bvh_opt = build_mesh_bvh(mesh);
+    let chains_3d = chain_3d_segments(&segs_3d, 1e-3);
+    let mut beziers = Vec::new();
+    for chain in &chains_3d {
+        for run_2d in split_visible_subchains(chain, bvh_opt.as_ref(), camera, viewport_pt) {
+            let cleaned = trim_cusp_hairpins(&run_2d);
+            fit_catmull_rom_beziers(&cleaned, &mut beziers);
+        }
+    }
+    beziers
+}
