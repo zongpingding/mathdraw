@@ -5,6 +5,7 @@ use parry3d_f64::shape::TriMesh as ParryTriMesh;
 
 use crate::camera::CameraSpec;
 use crate::mesh::TriMesh3D;
+use crate::types::TuningSpec;
 
 /// Cubic Bezier curve segment in physical PDF pt coordinates.
 #[derive(Clone, Copy, Debug)]
@@ -15,17 +16,33 @@ pub struct CubicBezier2D {
     pub p3: DVec2,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SampleKind {
+    Smooth,
+    Crease,
+    OpenBoundary,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct IsoSample3D {
     pos: DVec3,
     normal: DVec3,
+    kind: SampleKind,
 }
 
 impl IsoSample3D {
     fn lerp(self, other: Self, t: f64) -> Self {
+        let kind = if self.kind == SampleKind::OpenBoundary || other.kind == SampleKind::OpenBoundary {
+            SampleKind::OpenBoundary
+        } else if self.kind == SampleKind::Crease || other.kind == SampleKind::Crease {
+            SampleKind::Crease
+        } else {
+            SampleKind::Smooth
+        };
         Self {
             pos: self.pos.lerp(other.pos, t),
             normal: self.normal.lerp(other.normal, t).normalize_or_zero(),
+            kind,
         }
     }
 }
@@ -49,6 +66,7 @@ fn find_zero_crossing(
     Some(IsoSample3D {
         pos: p0.lerp(p1, t),
         normal: n0.lerp(n1, t).normalize_or_zero(),
+        kind: SampleKind::Smooth,
     })
 }
 
@@ -154,6 +172,7 @@ fn is_sample_visible_against(
     sample: IsoSample3D,
     bvhs: &[(ParryTriMesh, f64)],
     camera: &CameraSpec,
+    tuning: &TuningSpec,
 ) -> bool {
     if bvhs.is_empty() {
         return true;
@@ -167,15 +186,35 @@ fn is_sample_visible_against(
         crate::camera::Projection::Orthographic { .. } => 1000.0,
     };
     for (bvh, scale) in bvhs {
-        let (origin, eps_d) = if sample.normal.length_squared() < 0.25 {
-            // Crease and open-boundary edges: offset strictly toward the camera so open-rim
-            // back walls never self-occlude behind their own outward normal.
-            let ed = 0.004 * scale;
-            (sample.pos + dir * ed, ed)
-        } else {
-            let en = 0.0015 * scale;
-            let ed = 0.0004 * scale;
-            (sample.pos + sample.normal * en + dir * ed, ed)
+        let (origin, eps_d) = match sample.kind {
+            SampleKind::Crease => {
+                // Sharp creases (e.g. capped cylinder/cone rims) carry the outward bisector
+                // normal of both adjacent faces; always push outward along it so grazing rims
+                // meet smooth silhouettes seamlessly even when one adjacent cap faces away.
+                let en = tuning.sil_smooth_normal_bias * scale;
+                let ed = tuning.sil_open_ray_bias * scale;
+                if sample.normal.length_squared() >= 0.25 {
+                    (sample.pos + sample.normal * en + dir * ed, ed)
+                } else {
+                    (sample.pos + dir * ed, ed)
+                }
+            }
+            SampleKind::OpenBoundary => {
+                // Open boundaries: push outward on front/grazing faces, but offset strictly
+                // toward the camera on back-facing open rims (e.g. hollow loft tops).
+                let ed = tuning.sil_open_ray_bias * scale;
+                if sample.normal.length_squared() >= 0.25 && sample.normal.dot(dir) >= -0.05 {
+                    let en = tuning.sil_smooth_normal_bias * scale;
+                    (sample.pos + sample.normal * en + dir * ed, ed)
+                } else {
+                    (sample.pos + dir * ed, ed)
+                }
+            }
+            SampleKind::Smooth => {
+                let en = tuning.sil_smooth_normal_bias * scale;
+                let ed = tuning.sil_smooth_view_bias * scale;
+                (sample.pos + sample.normal * en + dir * ed, ed)
+            }
         };
         let max_toi = (dist - 2.0 * eps_d).max(0.0);
         let ray = Ray::new(
@@ -195,12 +234,13 @@ fn find_visibility_split_t(
     a_vis: bool,
     bvhs: &[(ParryTriMesh, f64)],
     camera: &CameraSpec,
+    tuning: &TuningSpec,
 ) -> f64 {
     let mut lo = 0.0_f64;
     let mut hi = 1.0_f64;
     for _ in 0..7 {
         let mid = 0.5 * (lo + hi);
-        if is_sample_visible_against(a.lerp(b, mid), bvhs, camera) == a_vis {
+        if is_sample_visible_against(a.lerp(b, mid), bvhs, camera, tuning) == a_vis {
             lo = mid;
         } else {
             hi = mid;
@@ -240,10 +280,11 @@ fn split_vis_hid_subchains(
     bvhs: &[(ParryTriMesh, f64)],
     camera: &CameraSpec,
     viewport_pt: (f64, f64),
+    tuning: &TuningSpec,
 ) -> (Vec<Vec<DVec2>>, Vec<Vec<DVec2>>) {
     let vis: Vec<bool> = chain
         .iter()
-        .map(|&s| is_sample_visible_against(s, bvhs, camera))
+        .map(|&s| is_sample_visible_against(s, bvhs, camera, tuning))
         .collect();
     let mut vis_runs = Vec::new();
     let mut hid_runs = Vec::new();
@@ -262,14 +303,14 @@ fn split_vis_hid_subchains(
                 push_projected_segment(&mut cur_hid, a.pos, b.pos, camera, viewport_pt);
             }
             (true, false) => {
-                let t = find_visibility_split_t(a, b, true, bvhs, camera);
+                let t = find_visibility_split_t(a, b, true, bvhs, camera, tuning);
                 let cut = a.lerp(b, t).pos;
                 push_projected_segment(&mut cur_vis, a.pos, cut, camera, viewport_pt);
                 flush_run(&mut vis_runs, &mut cur_vis);
                 push_projected_segment(&mut cur_hid, cut, b.pos, camera, viewport_pt);
             }
             (false, true) => {
-                let t = find_visibility_split_t(a, b, false, bvhs, camera);
+                let t = find_visibility_split_t(a, b, false, bvhs, camera, tuning);
                 let cut = a.lerp(b, t).pos;
                 push_projected_segment(&mut cur_hid, a.pos, cut, camera, viewport_pt);
                 flush_run(&mut hid_runs, &mut cur_hid);
@@ -299,8 +340,8 @@ fn simplify_micro_steps(pts: &[DVec2], min_step_pt: f64) -> Vec<DVec2> {
     out
 }
 
-fn trim_cusp_hairpins(pts: &[DVec2]) -> Vec<DVec2> {
-    let mut out = simplify_micro_steps(pts, 0.35);
+fn trim_cusp_hairpins(pts: &[DVec2], min_step_pt: f64) -> Vec<DVec2> {
+    let mut out = simplify_micro_steps(pts, min_step_pt);
     let closed = out.len() >= 4 && out[0].distance(*out.last().unwrap()) < 0.8;
     if closed {
         return out;
@@ -328,7 +369,7 @@ fn trim_cusp_hairpins(pts: &[DVec2]) -> Vec<DVec2> {
 }
 
 /// Converts a 2D polyline chain into smooth Catmull-Rom cubic Bezier segments.
-fn fit_catmull_rom_beziers(pts: &[DVec2], out: &mut Vec<CubicBezier2D>) {
+fn fit_catmull_rom_beziers(pts: &[DVec2], corner_cos: f64, out: &mut Vec<CubicBezier2D>) {
     let n = pts.len();
     if n < 2 {
         return;
@@ -357,10 +398,10 @@ fn fit_catmull_rom_beziers(pts: &[DVec2], out: &mut Vec<CubicBezier2D>) {
         let d_seg = (p2 - p1).normalize_or_zero();
         let sharp_p1 = (i > 0 || closed)
             && (p1 - p0).length_squared() > 1e-10
-            && (p1 - p0).normalize_or_zero().dot(d_seg) < 0.75;
+            && (p1 - p0).normalize_or_zero().dot(d_seg) < corner_cos;
         let sharp_p2 = (i + 2 < n || closed)
             && (p3 - p2).length_squared() > 1e-10
-            && d_seg.dot((p3 - p2).normalize_or_zero()) < 0.75;
+            && d_seg.dot((p3 - p2).normalize_or_zero()) < corner_cos;
         let raw_h1 = if sharp_p1 { (p2 - p1) / 6.0 } else { (p2 - p0) / 6.0 };
         let raw_h2 = if sharp_p2 { (p2 - p1) / 6.0 } else { (p3 - p1) / 6.0 };
         let h1 = raw_h1.clamp_length_max(max_h);
@@ -386,6 +427,23 @@ pub fn extract_smooth_silhouettes_hlr(
     camera: &CameraSpec,
     viewport_pt: (f64, f64),
 ) -> (Vec<CubicBezier2D>, Vec<CubicBezier2D>) {
+    extract_smooth_silhouettes_hlr_with_tuning(
+        mesh,
+        occluders,
+        camera,
+        viewport_pt,
+        &TuningSpec::default(),
+    )
+}
+
+/// Extracts smooth silhouettes with explicit TuningSpec ray biases and Bezier corner threshold.
+pub fn extract_smooth_silhouettes_hlr_with_tuning(
+    mesh: &TriMesh3D,
+    occluders: &[&TriMesh3D],
+    camera: &CameraSpec,
+    viewport_pt: (f64, f64),
+    tuning: &TuningSpec,
+) -> (Vec<CubicBezier2D>, Vec<CubicBezier2D>) {
     let mut segs_3d = Vec::new();
     for &[i0, i1, i2] in &mesh.indices {
         let v = [mesh.vertices[i0], mesh.vertices[i1], mesh.vertices[i2]];
@@ -410,15 +468,17 @@ pub fn extract_smooth_silhouettes_hlr(
     let chains_3d = chain_3d_segments(&segs_3d, 1e-3);
     let mut vis_beziers = Vec::new();
     let mut hid_beziers = Vec::new();
+    let corner_cos = tuning.sil_corner_split_deg.clamp(0.0, 180.0).to_radians().cos();
+    let step_pt = tuning.sil_simplify_pt.max(0.0);
     for chain in &chains_3d {
-        let (vis_runs, hid_runs) = split_vis_hid_subchains(chain, &bvhs, camera, viewport_pt);
+        let (vis_runs, hid_runs) = split_vis_hid_subchains(chain, &bvhs, camera, viewport_pt, tuning);
         for run_2d in vis_runs {
-            let cleaned = trim_cusp_hairpins(&run_2d);
-            fit_catmull_rom_beziers(&cleaned, &mut vis_beziers);
+            let cleaned = trim_cusp_hairpins(&run_2d, step_pt);
+            fit_catmull_rom_beziers(&cleaned, corner_cos, &mut vis_beziers);
         }
         for run_2d in hid_runs {
-            let cleaned = simplify_micro_steps(&run_2d, 0.35);
-            fit_catmull_rom_beziers(&cleaned, &mut hid_beziers);
+            let cleaned = simplify_micro_steps(&run_2d, step_pt);
+            fit_catmull_rom_beziers(&cleaned, corner_cos, &mut hid_beziers);
         }
     }
     (vis_beziers, hid_beziers)
@@ -453,7 +513,7 @@ fn polyline_to_linear_beziers(pts: &[DVec2]) -> Vec<CubicBezier2D> {
     out
 }
 
-fn collect_crease_segments_3d(mesh: &TriMesh3D) -> Vec<(IsoSample3D, IsoSample3D)> {
+fn collect_crease_segments_3d(mesh: &TriMesh3D, crease_angle_deg: f64) -> Vec<(IsoSample3D, IsoSample3D)> {
     use std::collections::HashMap;
     type Key = ((i64, i64, i64), (i64, i64, i64));
     type EdgeFace = (DVec3, DVec3, DVec3);
@@ -489,17 +549,31 @@ fn collect_crease_segments_3d(mesh: &TriMesh3D) -> Vec<(IsoSample3D, IsoSample3D
         } else {
             1.0
         };
+        let crease_cos = crease_angle_deg.clamp(0.0, 180.0).to_radians().cos();
         let is_crease = faces.len() >= 2
-            && (face_dot < 0.85
+            && (face_dot < crease_cos
                 || (face_dot < 0.96
                     && (faces[0].1.dot(faces[1].1) < 0.90
                         || faces[0].2.dot(faces[1].2) < 0.90)));
         if !is_boundary && !is_crease {
             continue;
         }
+        let (na_out, nb_out) = if is_boundary {
+            let na = if faces[0].1.length_squared() >= 0.25 { faces[0].1 } else { faces[0].0 };
+            let nb = if faces[0].2.length_squared() >= 0.25 { faces[0].2 } else { faces[0].0 };
+            (na.normalize_or_zero(), nb.normalize_or_zero())
+        } else {
+            let avg = (faces[0].0 + faces[1].0).normalize_or_zero();
+            (avg, avg)
+        };
+        let kind = if is_boundary {
+            SampleKind::OpenBoundary
+        } else {
+            SampleKind::Crease
+        };
         segs.push((
-            IsoSample3D { pos: pa, normal: DVec3::ZERO },
-            IsoSample3D { pos: pb, normal: DVec3::ZERO },
+            IsoSample3D { pos: pa, normal: na_out, kind },
+            IsoSample3D { pos: pb, normal: nb_out, kind },
         ));
     }
     segs
@@ -513,7 +587,26 @@ pub fn extract_crease_edges_hlr(
     camera: &CameraSpec,
     viewport_pt: (f64, f64),
 ) -> (Vec<CubicBezier2D>, Vec<CubicBezier2D>) {
-    let segs = collect_crease_segments_3d(mesh);
+    extract_crease_edges_hlr_with_tuning(
+        mesh,
+        occluders,
+        camera,
+        viewport_pt,
+        32.0,
+        &TuningSpec::default(),
+    )
+}
+
+/// Extracts sharp crease and open-boundary edges with explicit dihedral threshold and TuningSpec.
+pub fn extract_crease_edges_hlr_with_tuning(
+    mesh: &TriMesh3D,
+    occluders: &[&TriMesh3D],
+    camera: &CameraSpec,
+    viewport_pt: (f64, f64),
+    crease_angle_deg: f64,
+    tuning: &TuningSpec,
+) -> (Vec<CubicBezier2D>, Vec<CubicBezier2D>) {
+    let segs = collect_crease_segments_3d(mesh, crease_angle_deg);
     if segs.is_empty() {
         return (Vec::new(), Vec::new());
     }
@@ -528,7 +621,7 @@ pub fn extract_crease_edges_hlr(
     let mut vis_out = Vec::new();
     let mut hid_out = Vec::new();
     for chain in &chains {
-        let (vis_runs, hid_runs) = split_vis_hid_subchains(chain, &bvhs, camera, viewport_pt);
+        let (vis_runs, hid_runs) = split_vis_hid_subchains(chain, &bvhs, camera, viewport_pt, tuning);
         for run in &vis_runs {
             vis_out.extend(polyline_to_linear_beziers(run));
         }
@@ -537,4 +630,57 @@ pub fn extract_crease_edges_hlr(
         }
     }
     (vis_out, hid_out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mesh::{CylinderSpec, TriMesh3D};
+
+    #[test]
+    fn cylinder_bottom_rim_closes_with_smooth_silhouette() {
+        let cam = CameraSpec::perspective(
+            DVec3::new(5.4, -4.4, 2.2),
+            DVec3::new(0.1, 0.0, 0.0),
+            34.0,
+        );
+        let vp = (245.0, 215.0);
+        for capped in [false, true] {
+            let cyl = TriMesh3D::cylinder(
+                CylinderSpec {
+                    center: DVec3::ZERO,
+                    radius: 1.25,
+                    z_min: -1.85,
+                    z_max: 1.85,
+                    u_segs: 48,
+                    v_segs: 12,
+                    capped,
+                },
+                1,
+            );
+            let (sv, _) = extract_smooth_silhouettes_hlr(&cyl, &[&cyl], &cam, vp);
+            let (cv, _) = extract_crease_edges_hlr(&cyl, &[&cyl], &cam, vp);
+
+            let smooth_bottom_y = sv
+                .iter()
+                .flat_map(|b| [b.p0, b.p3])
+                .filter(|p| p.x > 130.0 && p.y < 100.0)
+                .map(|p| p.y)
+                .fold(f64::INFINITY, f64::min);
+            let rim_right_y = cv
+                .iter()
+                .flat_map(|b| [b.p0, b.p3])
+                .filter(|p| p.x > 170.0 && p.y < 100.0)
+                .map(|p| p.y)
+                .fold(f64::NEG_INFINITY, f64::max);
+
+            assert!(
+                rim_right_y >= smooth_bottom_y,
+                "capped={}: visible rim ({:.3}) must reach smooth silhouette bottom ({:.3}) without a gap",
+                capped,
+                rim_right_y,
+                smooth_bottom_y
+            );
+        }
+    }
 }

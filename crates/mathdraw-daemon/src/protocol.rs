@@ -1,7 +1,7 @@
 use mathdraw_core::{
-    MeshImportOpts,
-    BoolOp, ColorRgba, Colormap, GeometrySolver, MaterialSpec, Path2DItem, PathCmd, PrimitiveSpec,
-    Profile2D, StrokeStyle, SweepOptions, UVRect,
+    AssetFlattenOpts, BoolOp, ColorRgba, Colormap, GeometrySolver, MaterialSpec, MeshImportOpts,
+    Path2DItem, PathCmd, PrimitiveSpec, Profile2D, RevolveOptions, StrokeStyle, SweepOptions,
+    TuningSpec, UVRect,
 };
 use mathdraw_core::{GeomHandle, GeomInput};
 use serde::{Deserialize, Serialize};
@@ -22,10 +22,17 @@ impl EngineError {
     }
 }
 
+fn default_cut_plane_eps() -> f64 { 1e-8 }
+fn default_cut_cap_weld_eps() -> f64 { 1e-5 }
+
 /// Wire options for plane cutting.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct RpcCutOptions {
     pub cut_cap: bool,
+    #[serde(default = "default_cut_plane_eps")]
+    pub plane_eps: f64,
+    #[serde(default = "default_cut_cap_weld_eps")]
+    pub cap_weld_eps: f64,
 }
 
 /// Wire options for 2D-to-3D surface wrapping.
@@ -156,6 +163,10 @@ pub struct CameraRef {
     pub fov_y_deg: f64,
     #[serde(default)]
     pub ortho_half_height: Option<f64>,
+    #[serde(default)]
+    pub near: Option<f64>,
+    #[serde(default)]
+    pub far: Option<f64>,
 }
 
 /// Wire 3D scene description sent to Render2D or ExportGltf.
@@ -172,6 +183,8 @@ pub struct Scene3DRef {
     pub overlays_2d: Vec<Overlay2DLayerRef>,
     pub lighting: LightingRef,
     pub camera: CameraRef,
+    #[serde(default)]
+    pub tuning: TuningSpec,
 }
 
 /// Composable 2D physical-pt layout tree referencing rendered panels in daemon memory.
@@ -229,6 +242,8 @@ pub enum RpcRequest {
         a: GeomInput,
         b: GeomInput,
         solver: GeometrySolver,
+        #[serde(default)]
+        crease_angle_deg: Option<f64>,
     },
     ProjectMesh {
         target: GeomInput,
@@ -255,6 +270,8 @@ pub enum RpcRequest {
         #[serde(default)]
         font_path: Option<String>,
         color: ColorRgba,
+        #[serde(default)]
+        flatten_opts: Option<AssetFlattenOpts>,
     },
     ImportAsset {
         path: String,
@@ -298,6 +315,12 @@ pub enum RpcRequest {
         grid_res: usize,
         #[serde(default)]
         timeout_ms: Option<u64>,
+        #[serde(default)]
+        max_newton_iters: Option<usize>,
+        #[serde(default)]
+        tol: Option<f64>,
+        #[serde(default)]
+        max_trace_steps: Option<usize>,
     },
     IntersectCurveSurface {
         curve: Vec<[f64; 3]>,
@@ -312,6 +335,8 @@ pub enum RpcRequest {
         fill: Option<ColorRgba>,
         #[serde(default)]
         stroke: Option<StrokeStyle>,
+        #[serde(default)]
+        flatten_opts: Option<AssetFlattenOpts>,
     },
     RegisterCone {
         center: [f64; 3],
@@ -321,6 +346,8 @@ pub enum RpcRequest {
         u_segs: usize,
         v_segs: usize,
         capped: bool,
+        #[serde(default)]
+        apex_eps_ratio: Option<f64>,
     },
     RegisterLoft {
         sections: Vec<Vec<[f64; 3]>>,
@@ -337,6 +364,8 @@ pub enum RpcRequest {
         profile_rz: Vec<[f64; 2]>,
         angle_range: (f64, f64),
         u_segs: usize,
+        #[serde(default)]
+        opts: RevolveOptions,
     },
     RegisterExtrude {
         profile_xy: Vec<[f64; 2]>,
@@ -352,6 +381,8 @@ pub enum RpcRequest {
         target: GeomInput,
         scalars: Vec<f64>,
         palette: Colormap,
+        #[serde(default)]
+        range: Option<(f64, f64)>,
     },
     SetVertexColors {
         target: GeomInput,
@@ -440,4 +471,75 @@ pub enum RpcResponse {
     Err {
         error: EngineError,
     },
+}
+
+#[cfg(test)]
+mod protocol_tuning_tests {
+    use mathdraw_core::{MaterialSpec, RevolveOptions, SweepOptions, TuningSpec};
+    use serde::Serialize;
+
+    #[derive(Serialize)]
+    struct EmptyMap {}
+
+    #[derive(Serialize)]
+    struct PartialTuning {
+        panel_border_width_pt: f32,
+        raster_max_px: u32,
+    }
+
+    #[derive(Serialize)]
+    struct LegacySweep {
+        sweep_cap: bool,
+    }
+
+    #[test]
+    fn tuning_and_sweep_rmp_defaults_preserve_backward_compat() {
+        let empty_buf = rmp_serde::to_vec_named(&EmptyMap {}).unwrap();
+        let t: TuningSpec = rmp_serde::from_slice(&empty_buf).expect("empty map deserializes");
+        assert!((t.anti_seam_bevel_pt - 0.18).abs() < 1e-6);
+        assert!((t.panel_border_width_pt - 0.5).abs() < 1e-6);
+        assert_eq!(t.raster_max_px, 420);
+
+        let part_buf = rmp_serde::to_vec_named(&PartialTuning {
+            panel_border_width_pt: 0.0,
+            raster_max_px: 800,
+        })
+        .unwrap();
+        let pt: TuningSpec = rmp_serde::from_slice(&part_buf).expect("partial map deserializes");
+        assert!((pt.panel_border_width_pt).abs() < 1e-6);
+        assert_eq!(pt.raster_max_px, 800);
+        assert!((pt.hlr_ray_bias - 0.0025).abs() < 1e-9);
+
+        let sw_buf = rmp_serde::to_vec_named(&LegacySweep { sweep_cap: true }).unwrap();
+        let sw: SweepOptions = rmp_serde::from_slice(&sw_buf).expect("legacy sweep deserializes");
+        assert!(sw.sweep_cap);
+        assert_eq!(sw.closed_spine, None);
+        assert!((sw.closure_eps - 1e-4).abs() < 1e-9);
+
+        let rev: RevolveOptions = rmp_serde::from_slice(&empty_buf).expect("default revolve");
+        assert!(rev.clamp_full_turn);
+        assert!(!rev.closed_v);
+
+        #[derive(Serialize)]
+        struct LegacyMat {
+            base_color: mathdraw_core::ColorRgba,
+            specular: f32,
+            cel_bands: Option<u8>,
+            mesh_edge: Option<mathdraw_core::StrokeStyle>,
+            transparency: mathdraw_core::TransparencyMode,
+            shading: mathdraw_core::ShadingMode,
+        }
+        let mat_buf = rmp_serde::to_vec_named(&LegacyMat {
+            base_color: mathdraw_core::ColorRgba::rgb(0.5, 0.5, 0.5),
+            specular: 0.2,
+            cel_bands: None,
+            mesh_edge: None,
+            transparency: mathdraw_core::TransparencyMode::PerSheetGroup,
+            shading: mathdraw_core::ShadingMode::Gouraud,
+        })
+        .unwrap();
+        let mat: MaterialSpec = rmp_serde::from_slice(&mat_buf).expect("legacy material");
+        assert!((mat.shininess - 24.0).abs() < 1e-5);
+        assert!((mat.crease_angle_deg - 32.0).abs() < 1e-5);
+    }
 }

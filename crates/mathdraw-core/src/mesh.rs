@@ -316,8 +316,42 @@ impl TriMesh3D {
                 let b = a + 1;
                 let c = a + grid.u_count;
                 let d = c + 1;
-                indices.push([a, b, d]);
-                indices.push([a, d, c]);
+                let fn1 = (vertices[b].pos - vertices[a].pos).cross(vertices[d].pos - vertices[a].pos);
+                if fn1.length_squared() > 1e-18 {
+                    indices.push([a, b, d]);
+                }
+                let fn2 = (vertices[d].pos - vertices[a].pos).cross(vertices[c].pos - vertices[a].pos);
+                if fn2.length_squared() > 1e-18 {
+                    indices.push([a, d, c]);
+                }
+            }
+        }
+
+        // Repair degenerate zero-length analytical normals (e.g. polar apex r == 0)
+        // by averaging non-degenerate incident face normals.
+        let mut pole_accum: Vec<DVec3> = vec![DVec3::ZERO; vertices.len()];
+        let mut has_zero = false;
+        for v in &vertices {
+            if v.normal.length_squared() < 1e-12 {
+                has_zero = true;
+                break;
+            }
+        }
+        if has_zero {
+            for &[i0, i1, i2] in &indices {
+                let fnrm = (vertices[i1].pos - vertices[i0].pos)
+                    .cross(vertices[i2].pos - vertices[i0].pos)
+                    .normalize_or_zero();
+                if fnrm.length_squared() > 0.25 {
+                    pole_accum[i0] += fnrm;
+                    pole_accum[i1] += fnrm;
+                    pole_accum[i2] += fnrm;
+                }
+            }
+            for (v, acc) in vertices.iter_mut().zip(pole_accum.into_iter()) {
+                if v.normal.length_squared() < 1e-12 && acc.length_squared() > 1e-12 {
+                    v.normal = acc.normalize();
+                }
             }
         }
 
@@ -432,18 +466,33 @@ impl TriMesh3D {
 
     /// Assigns per-vertex RGB colors by mapping scalar values through a perceptual colormap.
     pub fn with_scalar_colormap(&self, scalars: &[f64], palette: crate::solids::Colormap) -> Self {
+        self.with_scalar_colormap_range(scalars, None, palette)
+    }
+
+    /// Assigns per-vertex RGB colors with an optional fixed scalar range `(v_min, v_max)`.
+    pub fn with_scalar_colormap_range(
+        &self,
+        scalars: &[f64],
+        range: Option<(f64, f64)>,
+        palette: crate::solids::Colormap,
+    ) -> Self {
         let mut out = self.clone();
         if scalars.len() != self.vertices.len() || scalars.is_empty() {
             return out;
         }
-        let mut s_min = f64::INFINITY;
-        let mut s_max = f64::NEG_INFINITY;
-        for &s in scalars {
-            if s.is_finite() {
-                s_min = s_min.min(s);
-                s_max = s_max.max(s);
+        let (s_min, s_max) = if let Some((lo, hi)) = range {
+            (lo, hi)
+        } else {
+            let mut mn = f64::INFINITY;
+            let mut mx = f64::NEG_INFINITY;
+            for &s in scalars {
+                if s.is_finite() {
+                    mn = mn.min(s);
+                    mx = mx.max(s);
+                }
             }
-        }
+            (mn, mx)
+        };
         let span = (s_max - s_min).max(1e-12);
         let vcs: Vec<[f32; 3]> = scalars
             .iter()

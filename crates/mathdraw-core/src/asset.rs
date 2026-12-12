@@ -9,7 +9,7 @@ use hayro_svg::{RenderCache, SvgRenderSettings};
 use ttf_parser::{Face, OutlineBuilder};
 use usvg::tiny_skia_path::PathSegment;
 
-use crate::types::{Asset2D, ColorRgba, RasterImage2D, StrokeStyle, VectorShape2D};
+use crate::types::{Asset2D, AssetFlattenOpts, ColorRgba, RasterImage2D, StrokeStyle, VectorShape2D};
 
 static DEFAULT_FONT_BYTES: &[u8] = include_bytes!("../assets/LiberationSans-Regular.ttf");
 
@@ -156,7 +156,9 @@ fn apply_usvg_xf(xf: usvg::Transform, x: f32, y: f32) -> DVec2 {
     DVec2::new(tx, ty)
 }
 
-fn extract_usvg_rings(path: &usvg::Path) -> Vec<(Vec<DVec2>, bool)> {
+fn extract_usvg_rings(path: &usvg::Path, curve_steps: usize) -> Vec<(Vec<DVec2>, bool)> {
+    let q_steps = curve_steps.max(2);
+    let c_steps = curve_steps.max(2);
     let xf = path.abs_transform();
     let mut rings: Vec<(Vec<DVec2>, bool)> = Vec::new();
     let mut cur: Vec<DVec2> = Vec::new();
@@ -180,14 +182,14 @@ fn extract_usvg_rings(path: &usvg::Path) -> Vec<(Vec<DVec2>, bool)> {
             PathSegment::QuadTo(p1, p2) => {
                 let c1 = apply_usvg_xf(xf, p1.x, p1.y);
                 let c2 = apply_usvg_xf(xf, p2.x, p2.y);
-                flatten_quad(&mut cur, last, c1, c2, 8);
+                flatten_quad(&mut cur, last, c1, c2, q_steps);
                 last = c2;
             }
             PathSegment::CubicTo(p1, p2, p3) => {
                 let c1 = apply_usvg_xf(xf, p1.x, p1.y);
                 let c2 = apply_usvg_xf(xf, p2.x, p2.y);
                 let c3 = apply_usvg_xf(xf, p3.x, p3.y);
-                flatten_cubic(&mut cur, last, c1, c2, c3, 10);
+                flatten_cubic(&mut cur, last, c1, c2, c3, c_steps);
                 last = c3;
             }
             PathSegment::Close => {
@@ -238,11 +240,11 @@ fn paint_to_rgba(paint: &usvg::Paint, opacity: f32) -> Option<ColorRgba> {
     }
 }
 
-fn collect_usvg_group(group: &usvg::Group, group_opacity: f32, out: &mut Vec<RawShape2D>) {
+fn collect_usvg_group(group: &usvg::Group, group_opacity: f32, curve_steps: usize, out: &mut Vec<RawShape2D>) {
     let eff_op = group_opacity * group.opacity().get();
     for node in group.children() {
         match node {
-            usvg::Node::Group(g) => collect_usvg_group(g, eff_op, out),
+            usvg::Node::Group(g) => collect_usvg_group(g, eff_op, curve_steps, out),
             usvg::Node::Path(p) => {
                 if !p.is_visible() {
                     continue;
@@ -257,7 +259,7 @@ fn collect_usvg_group(group: &usvg::Group, group_opacity: f32, out: &mut Vec<Raw
                 if fill.is_none() && stroke.is_none() {
                     continue;
                 }
-                let rings = extract_usvg_rings(p);
+                let rings = extract_usvg_rings(p, curve_steps);
                 if !rings.is_empty() {
                     out.push(RawShape2D { rings, fill, stroke });
                 }
@@ -267,7 +269,7 @@ fn collect_usvg_group(group: &usvg::Group, group_opacity: f32, out: &mut Vec<Raw
     }
 }
 
-fn miter_offset(prev_dir: DVec2, next_dir: DVec2, half_w: f64) -> DVec2 {
+fn miter_offset(prev_dir: DVec2, next_dir: DVec2, half_w: f64, miter_min_cos: f64) -> DVec2 {
     let n_prev = DVec2::new(-prev_dir.y, prev_dir.x);
     let n_next = DVec2::new(-next_dir.y, next_dir.x);
     let bis = n_prev + n_next;
@@ -275,11 +277,16 @@ fn miter_offset(prev_dir: DVec2, next_dir: DVec2, half_w: f64) -> DVec2 {
         return n_prev * half_w;
     }
     let m = bis.normalize();
-    let denom = m.dot(n_prev).abs().max(0.35);
+    let denom = m.dot(n_prev).abs().max(miter_min_cos.clamp(0.05, 1.0));
     m * (half_w / denom)
 }
 
-fn expand_stroke_shape(pts: &[DVec2], closed: bool, half_w: f64) -> Option<(Vec<DVec2>, Vec<Vec<DVec2>>)> {
+fn expand_stroke_shape(
+    pts: &[DVec2],
+    closed: bool,
+    half_w: f64,
+    miter_min_cos: f64,
+) -> Option<(Vec<DVec2>, Vec<Vec<DVec2>>)> {
     let n = pts.len();
     if n < 2 {
         return None;
@@ -293,7 +300,7 @@ fn expand_stroke_shape(pts: &[DVec2], closed: bool, half_w: f64) -> Option<(Vec<
             let p_next = pts[(i + 1) % n];
             let d_prev = (p_cur - p_prev).normalize_or_zero();
             let d_next = (p_next - p_cur).normalize_or_zero();
-            let off = miter_offset(d_prev, d_next, half_w);
+            let off = miter_offset(d_prev, d_next, half_w, miter_min_cos);
             left.push(p_cur + off);
             right.push(p_cur - off);
         }
@@ -315,7 +322,7 @@ fn expand_stroke_shape(pts: &[DVec2], closed: bool, half_w: f64) -> Option<(Vec<
         } else {
             let d_prev = (pts[i] - pts[i - 1]).normalize_or_zero();
             let d_next = (pts[i + 1] - pts[i]).normalize_or_zero();
-            miter_offset(d_prev, d_next, half_w)
+            miter_offset(d_prev, d_next, half_w, miter_min_cos)
         };
         left.push(pts[i] + off);
         right.push(pts[i] - off);
@@ -330,6 +337,7 @@ fn normalize_raw_shapes(
     fallback_w: f64,
     fallback_h: f64,
     flip_y: bool,
+    miter_min_cos: f64,
 ) -> Asset2D {
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
@@ -390,7 +398,7 @@ fn normalize_raw_shapes(
         if let Some(st) = s.stroke {
             let half_w = (st.width_pt as f64 * 0.5).max(0.004 * w.max(h));
             for (ring, closed) in &s.rings {
-                if let Some((ext, holes)) = expand_stroke_shape(ring, *closed, half_w) {
+                if let Some((ext, holes)) = expand_stroke_shape(ring, *closed, half_w, miter_min_cos) {
                     shapes.push(VectorShape2D {
                         exterior: ext.into_iter().map(norm_pt).collect(),
                         holes: holes
@@ -414,6 +422,11 @@ fn normalize_raw_shapes(
 
 /// Parses raw SVG bytes into a normalized multi-color Vector Asset2D using pure Rust `usvg`.
 pub fn load_svg_bytes(bytes: &[u8]) -> Result<Asset2D, String> {
+    load_svg_bytes_with_opts(bytes, &AssetFlattenOpts::default())
+}
+
+/// Parses raw SVG bytes into a normalized Asset2D with explicit curve flattening and miter options.
+pub fn load_svg_bytes_with_opts(bytes: &[u8], flatten: &AssetFlattenOpts) -> Result<Asset2D, String> {
     let mut opts = usvg::Options::default();
     opts.fontdb_mut()
         .load_font_data(DEFAULT_FONT_BYTES.to_vec());
@@ -421,8 +434,14 @@ pub fn load_svg_bytes(bytes: &[u8]) -> Result<Asset2D, String> {
         .map_err(|e| format!("usvg parse error: {}", e))?;
     let size = tree.size();
     let mut raw = Vec::new();
-    collect_usvg_group(tree.root(), 1.0, &mut raw);
-    Ok(normalize_raw_shapes(raw, size.width() as f64, size.height() as f64, true))
+    collect_usvg_group(tree.root(), 1.0, flatten.curve_steps, &mut raw);
+    Ok(normalize_raw_shapes(
+        raw,
+        size.width() as f64,
+        size.height() as f64,
+        true,
+        flatten.miter_min_cos,
+    ))
 }
 
 /// Loads an SVG file from disk into a normalized multi-color Vector Asset2D.
@@ -514,6 +533,7 @@ pub fn load_asset_auto(path: &Path) -> Result<Asset2D, (String, String)> {
 struct GlyphCollector {
     offset: DVec2,
     scale: f64,
+    curve_steps: usize,
     rings: Vec<Vec<DVec2>>,
     cur: Vec<DVec2>,
     last: DVec2,
@@ -544,7 +564,7 @@ impl OutlineBuilder for GlyphCollector {
     fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
         let c1 = self.map(x1, y1);
         let c2 = self.map(x, y);
-        flatten_quad(&mut self.cur, self.last, c1, c2, 6);
+        flatten_quad(&mut self.cur, self.last, c1, c2, self.curve_steps.max(2));
         self.last = c2;
     }
 
@@ -552,7 +572,7 @@ impl OutlineBuilder for GlyphCollector {
         let c1 = self.map(x1, y1);
         let c2 = self.map(x2, y2);
         let c3 = self.map(x, y);
-        flatten_cubic(&mut self.cur, self.last, c1, c2, c3, 8);
+        flatten_cubic(&mut self.cur, self.last, c1, c2, c3, self.curve_steps.max(2));
         self.last = c3;
     }
 
@@ -571,6 +591,17 @@ pub fn layout_plain_text(
     font_size_pt: f64,
     font_path: Option<&Path>,
     color: ColorRgba,
+) -> Result<Asset2D, String> {
+    layout_plain_text_with_opts(text, font_size_pt, font_path, color, &AssetFlattenOpts { curve_steps: 6, miter_min_cos: 0.35 })
+}
+
+/// Vectorizes plain text into normalized Asset2D outlines with explicit flattening options.
+pub fn layout_plain_text_with_opts(
+    text: &str,
+    font_size_pt: f64,
+    font_path: Option<&Path>,
+    color: ColorRgba,
+    flatten: &AssetFlattenOpts,
 ) -> Result<Asset2D, String> {
     let custom_bytes = match font_path {
         Some(p) => Some(fs::read(p).map_err(|e| format!("failed to read font {}: {}", p.display(), e))?),
@@ -593,6 +624,7 @@ pub fn layout_plain_text(
             let mut collector = GlyphCollector {
                 offset: DVec2::new(cursor_x, baseline_y),
                 scale,
+                curve_steps: flatten.curve_steps.max(2),
                 rings: Vec::new(),
                 cur: Vec::new(),
                 last: DVec2::ZERO,
@@ -610,7 +642,7 @@ pub fn layout_plain_text(
         }
     }
 
-    Ok(normalize_raw_shapes(raw_shapes, font_size_pt, font_size_pt, false))
+    Ok(normalize_raw_shapes(raw_shapes, font_size_pt, font_size_pt, false, flatten.miter_min_cos))
 }
 
 #[cfg(test)]

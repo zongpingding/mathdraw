@@ -365,15 +365,96 @@ impl StrokeStyle {
     }
 }
 
+fn default_shininess() -> f32 {
+    24.0
+}
+
+fn default_crease_angle_deg() -> f64 {
+    32.0
+}
+
 /// Rendering material decoupled from underlying geometry.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MaterialSpec {
     pub base_color: ColorRgba,
     pub specular: f32,
+    #[serde(default = "default_shininess")]
+    pub shininess: f32,
+    #[serde(default = "default_crease_angle_deg")]
+    pub crease_angle_deg: f64,
     pub cel_bands: Option<u8>,
     pub mesh_edge: Option<StrokeStyle>,
     pub transparency: TransparencyMode,
     pub shading: ShadingMode,
+}
+
+/// Scene-level numerical and export tuning parameters (Tier 2 escape hatches).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TuningSpec {
+    pub hlr_ray_bias: f64,
+    pub hlr_ray_bias_min: f64,
+    pub hlr_pierce_eps: f64,
+    pub sil_open_ray_bias: f64,
+    pub sil_smooth_normal_bias: f64,
+    pub sil_smooth_view_bias: f64,
+    pub sil_corner_split_deg: f64,
+    pub sil_simplify_pt: f64,
+    pub raster_max_px: u32,
+    pub anti_seam_bevel_pt: f32,
+    pub panel_border_width_pt: f32,
+}
+
+impl Default for TuningSpec {
+    fn default() -> Self {
+        Self {
+            hlr_ray_bias: 0.0025,
+            hlr_ray_bias_min: 0.012,
+            hlr_pierce_eps: 1e-4,
+            sil_open_ray_bias: 0.004,
+            sil_smooth_normal_bias: 0.0015,
+            sil_smooth_view_bias: 0.0004,
+            sil_corner_split_deg: 41.4,
+            sil_simplify_pt: 0.35,
+            raster_max_px: 420,
+            anti_seam_bevel_pt: 0.18,
+            panel_border_width_pt: 0.5,
+        }
+    }
+}
+
+/// Options controlling Bezier curve flattening and stroke miter clamping for 2D vector assets.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AssetFlattenOpts {
+    pub curve_steps: usize,
+    pub miter_min_cos: f64,
+}
+
+impl Default for AssetFlattenOpts {
+    fn default() -> Self {
+        Self {
+            curve_steps: 10,
+            miter_min_cos: 0.35,
+        }
+    }
+}
+
+/// Boundary closure options for surfaces of revolution (`revolve`).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RevolveOptions {
+    pub clamp_full_turn: bool,
+    pub closed_v: bool,
+}
+
+impl Default for RevolveOptions {
+    fn default() -> Self {
+        Self {
+            clamp_full_turn: true,
+            closed_v: false,
+        }
+    }
 }
 
 /// Parametric UV target rectangle for wrapOnto.

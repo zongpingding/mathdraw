@@ -204,6 +204,26 @@ module MathDraw.Core
   , projectPoint
   , evalCurveTangent
   , evalCurveFrame
+  , TuningSpec (..)
+  , defaultTuning
+  , tuning
+  , cameraClip
+  , shininess
+  , creaseAngle
+  , RevolveOptions (..)
+  , defaultRevolve
+  , revolveWith
+  , SsiOptions (..)
+  , defaultSsi
+  , intersectSurfacesWith
+  , AssetFlattenOpts (..)
+  , defaultFlattenOpts
+  , svgPathWith
+  , textLayoutWithOpts
+  , boolOpWithCrease
+  , coneWithApexEps
+  , applyScalarColormapRange
+  , paramSurfaceWithScalarRange
   ) where
 
 import Data.Word (Word64)
@@ -317,26 +337,36 @@ data FormulaLayout2D = FormulaLayout2D
   } deriving (Show, Eq)
 
 data MaterialSpec = MaterialSpec
-  { matBaseColor    :: Color
-  , matSpecular     :: Double
-  , matCelBands     :: Maybe Int
-  , matMeshEdge     :: Maybe StrokeStyle
-  , matTransparency :: TransparencyMode
-  , matShading      :: ShadingMode
+  { matBaseColor      :: Color
+  , matSpecular       :: Double
+  , matShininess      :: Double
+  , matCreaseAngleDeg :: Double
+  , matCelBands       :: Maybe Int
+  , matMeshEdge       :: Maybe StrokeStyle
+  , matTransparency   :: TransparencyMode
+  , matShading        :: ShadingMode
   } deriving (Show, Eq)
 
 defaultMat :: MaterialSpec
 defaultMat = MaterialSpec
-  { matBaseColor    = Color 0.70 0.78 0.87 0.56
-  , matSpecular     = 0.18
-  , matCelBands     = Nothing
-  , matMeshEdge     = Nothing
-  , matTransparency = PerSheetGroup
-  , matShading      = Faceted
+  { matBaseColor      = Color 0.70 0.78 0.87 0.56
+  , matSpecular       = 0.18
+  , matShininess      = 24.0
+  , matCreaseAngleDeg = 32.0
+  , matCelBands       = Nothing
+  , matMeshEdge       = Nothing
+  , matTransparency   = PerSheetGroup
+  , matShading        = Faceted
   }
 
 celBands :: Int -> MaterialSpec -> MaterialSpec
 celBands k m = m { matCelBands = Just (max 2 k) }
+
+shininess :: Double -> MaterialSpec -> MaterialSpec
+shininess p m = m { matShininess = max 1.0 p }
+
+creaseAngle :: Double -> MaterialSpec -> MaterialSpec
+creaseAngle deg m = m { matCreaseAngleDeg = deg }
 
 data LightingSpec = LightingSpec
   { lightDir     :: Vec3
@@ -382,9 +412,14 @@ data SphereSpec = SphereSpec
 defaultSphere :: SphereSpec
 defaultSphere = SphereSpec (0.0, 0.0, 0.0) 2.0 48 28
 
-data CutOptions = CutOptions { cutCap :: Bool } deriving (Show, Eq)
+data CutOptions = CutOptions
+  { cutCap        :: Bool
+  , cutPlaneEps   :: Double
+  , cutCapWeldEps :: Double
+  } deriving (Show, Eq)
+
 defaultCut :: CutOptions
-defaultCut = CutOptions True
+defaultCut = CutOptions True 1.0e-8 1.0e-5
 
 data UVRect = UVRect Double Double Double Double deriving (Show, Eq)
 
@@ -422,9 +457,71 @@ arc2d r startRad endRad segs =
             ]
   in OpenProfile pts
 
-data SweepOptions = SweepOptions { sweepCap :: Bool } deriving (Show, Eq)
+data SweepOptions = SweepOptions
+  { sweepCap        :: Bool
+  , sweepClosed     :: Maybe Bool
+  , sweepClosureEps :: Double
+  } deriving (Show, Eq)
+
 defaultSweep :: SweepOptions
-defaultSweep = SweepOptions True
+defaultSweep = SweepOptions True Nothing 1.0e-4
+
+data RevolveOptions = RevolveOptions
+  { revolveClampFull :: Bool
+  , revolveClosedV   :: Bool
+  } deriving (Show, Eq)
+
+defaultRevolve :: RevolveOptions
+defaultRevolve = RevolveOptions True False
+
+data SsiOptions = SsiOptions
+  { ssiBbox           :: (Pt3, Pt3)
+  , ssiGridRes        :: Int
+  , ssiTimeoutMs      :: Maybe Int
+  , ssiMaxNewtonIters :: Int
+  , ssiTol            :: Double
+  , ssiMaxTraceSteps  :: Int
+  } deriving (Show, Eq)
+
+defaultSsi :: SsiOptions
+defaultSsi = SsiOptions ((-2.5, -2.5, -2.5), (2.5, 2.5, 2.5)) 30 Nothing 14 1.0e-9 400
+
+data AssetFlattenOpts = AssetFlattenOpts
+  { flattenCurveSteps  :: Int
+  , flattenMiterMinCos :: Double
+  } deriving (Show, Eq)
+
+defaultFlattenOpts :: AssetFlattenOpts
+defaultFlattenOpts = AssetFlattenOpts 10 0.35
+
+data TuningSpec = TuningSpec
+  { tunHlrRayBias         :: Double
+  , tunHlrRayBiasMin      :: Double
+  , tunHlrPierceEps       :: Double
+  , tunSilOpenRayBias     :: Double
+  , tunSilSmoothNormBias  :: Double
+  , tunSilSmoothViewBias  :: Double
+  , tunSilCornerSplitDeg  :: Double
+  , tunSilSimplifyPt      :: Double
+  , tunRasterMaxPx        :: Int
+  , tunAntiSeamBevelPt    :: Double
+  , tunPanelBorderWidthPt :: Double
+  } deriving (Show, Eq)
+
+defaultTuning :: TuningSpec
+defaultTuning = TuningSpec
+  { tunHlrRayBias         = 0.0025
+  , tunHlrRayBiasMin      = 0.012
+  , tunHlrPierceEps       = 1.0e-4
+  , tunSilOpenRayBias     = 0.004
+  , tunSilSmoothNormBias  = 0.0015
+  , tunSilSmoothViewBias  = 0.0004
+  , tunSilCornerSplitDeg  = 41.4
+  , tunSilSimplifyPt      = 0.35
+  , tunRasterMaxPx        = 420
+  , tunAntiSeamBevelPt    = 0.18
+  , tunPanelBorderWidthPt = 0.5
+  }
 
 newtype ImplicitEq = ImplicitEq String deriving (Show, Eq)
 
@@ -569,6 +666,8 @@ data Scene3D = Scene3D
   , sceneOverlays2d   :: [Overlay2DLayer]
   , sceneLighting     :: LightingSpec
   , sceneCamera       :: CameraSpec
+  , sceneCameraClip   :: Maybe (Double, Double)
+  , sceneTuning       :: TuningSpec
   } deriving (Show, Eq)
 
 instance Semigroup Scene3D where
@@ -582,10 +681,12 @@ instance Semigroup Scene3D where
     , sceneOverlays2d   = sceneOverlays2d a ++ sceneOverlays2d b
     , sceneLighting     = sceneLighting b
     , sceneCamera       = sceneCamera b
+    , sceneCameraClip   = maybe (sceneCameraClip a) Just (sceneCameraClip b)
+    , sceneTuning       = if sceneTuning b /= defaultTuning then sceneTuning b else sceneTuning a
     }
 
 instance Monoid Scene3D where
-  mempty = Scene3D [] [] [] [] [] [] [] defaultLight defaultCamera
+  mempty = Scene3D [] [] [] [] [] [] [] defaultLight defaultCamera Nothing defaultTuning
   mappend = (<>)
 
 cylinder :: CylinderSpec -> Geometry3D
@@ -628,6 +729,12 @@ lighting l s = s { sceneLighting = l }
 
 camera :: CameraSpec -> Scene3D -> Scene3D
 camera c s = s { sceneCamera = c }
+
+cameraClip :: (Double, Double) -> Scene3D -> Scene3D
+cameraClip nf s = s { sceneCameraClip = Just nf }
+
+tuning :: TuningSpec -> Scene3D -> Scene3D
+tuning t s = s { sceneTuning = t }
 
 stroke3d :: StrokeStyle -> Maybe StrokeStyle -> Curve3DData -> Scene3D
 stroke3d vis hid c = mempty { sceneCurves = [Curve3D (curveDataPts c) vis hid Nothing] }
@@ -772,10 +879,33 @@ encMaterial :: MaterialSpec -> MpVal
 encMaterial m = MpMap
   [ ("base_color", encColor (matBaseColor m))
   , ("specular", MpFloat (matSpecular m))
+  , ("shininess", MpFloat (matShininess m))
+  , ("crease_angle_deg", MpFloat (matCreaseAngleDeg m))
   , ("cel_bands", encMaybe (MpUInt . fromIntegral) (matCelBands m))
   , ("mesh_edge", encMaybe encStroke (matMeshEdge m))
   , ("transparency", encTransparency (matTransparency m))
   , ("shading", encShading (matShading m))
+  ]
+
+encTuning :: TuningSpec -> MpVal
+encTuning t = MpMap
+  [ ("hlr_ray_bias", MpFloat (tunHlrRayBias t))
+  , ("hlr_ray_bias_min", MpFloat (tunHlrRayBiasMin t))
+  , ("hlr_pierce_eps", MpFloat (tunHlrPierceEps t))
+  , ("sil_open_ray_bias", MpFloat (tunSilOpenRayBias t))
+  , ("sil_smooth_normal_bias", MpFloat (tunSilSmoothNormBias t))
+  , ("sil_smooth_view_bias", MpFloat (tunSilSmoothViewBias t))
+  , ("sil_corner_split_deg", MpFloat (tunSilCornerSplitDeg t))
+  , ("sil_simplify_pt", MpFloat (tunSilSimplifyPt t))
+  , ("raster_max_px", MpUInt (fromIntegral (max 16 (tunRasterMaxPx t))))
+  , ("anti_seam_bevel_pt", MpFloat (tunAntiSeamBevelPt t))
+  , ("panel_border_width_pt", MpFloat (tunPanelBorderWidthPt t))
+  ]
+
+encFlattenOpts :: AssetFlattenOpts -> MpVal
+encFlattenOpts o = MpMap
+  [ ("curve_steps", MpUInt (fromIntegral (max 2 (flattenCurveSteps o))))
+  , ("miter_min_cos", MpFloat (flattenMiterMinCos o))
   ]
 
 encDiagram :: Diagram2D -> MpVal
@@ -801,7 +931,11 @@ cutByPlane (a, b, c, d) opts target =
         , ("target", encGeomInput target)
         , ("plane", MpArr [MpFloat a, MpFloat b, MpFloat c, MpFloat d])
         , ("solver", encSolver (geomSolver target))
-        , ("opts", MpMap [("cut_cap", MpBool (cutCap opts))])
+        , ("opts", MpMap
+            [ ("cut_cap", MpBool (cutCap opts))
+            , ("plane_eps", MpFloat (cutPlaneEps opts))
+            , ("cap_weld_eps", MpFloat (cutCapWeldEps opts))
+            ])
         ]
       parse kvs = do
         lo <- lookupKey "lower" kvs >>= expectUInt
@@ -837,7 +971,11 @@ sweep prof opts spine =
         [ ("op", MpStr "Sweep")
         , ("spine", MpArr (map encVec3 (curveDataPts spine)))
         , ("profile", encProfile prof)
-        , ("opts", MpMap [("sweep_cap", MpBool (sweepCap opts))])
+        , ("opts", MpMap
+            [ ("sweep_cap", MpBool (sweepCap opts))
+            , ("closed_spine", encMaybe MpBool (sweepClosed opts))
+            , ("closure_eps", MpFloat (sweepClosureEps opts))
+            ])
         ]
       parse kvs = do
         h <- lookupKey "handle" kvs >>= expectUInt
@@ -858,27 +996,40 @@ intersectSurfacesWithTimeout timeoutMs (bmin, bmax) gridRes (ImplicitEq eq1) (Im
       parse kvs = fmap (map curve3dFromPts) (decodeBranches kvs)
   in rpcDraw req parse
 
-intersectSurfacesIn :: (Pt3, Pt3) -> Int -> ImplicitEq -> ImplicitEq -> Draw [Curve3DData]
-intersectSurfacesIn (bmin, bmax) gridRes (ImplicitEq eq1) (ImplicitEq eq2) =
-  let req = MpMap
+intersectSurfacesWith :: SsiOptions -> ImplicitEq -> ImplicitEq -> Draw [Curve3DData]
+intersectSurfacesWith opts (ImplicitEq eq1) (ImplicitEq eq2) =
+  let (bmin, bmax) = ssiBbox opts
+      req = MpMap
         [ ("op", MpStr "IntersectSurfaces")
         , ("eq1", MpStr eq1)
         , ("eq2", MpStr eq2)
         , ("bbox_min", encVec3 bmin)
         , ("bbox_max", encVec3 bmax)
-        , ("grid_res", MpInt gridRes)
+        , ("grid_res", MpInt (ssiGridRes opts))
+        , ("timeout_ms", encMaybe (MpUInt . fromIntegral . max 100) (ssiTimeoutMs opts))
+        , ("max_newton_iters", MpUInt (fromIntegral (max 1 (ssiMaxNewtonIters opts))))
+        , ("tol", MpFloat (ssiTol opts))
+        , ("max_trace_steps", MpUInt (fromIntegral (max 16 (ssiMaxTraceSteps opts))))
         ]
       parse kvs = fmap (map curve3dFromPts) (decodeBranches kvs)
   in rpcDraw req parse
 
+intersectSurfacesIn :: (Pt3, Pt3) -> Int -> ImplicitEq -> ImplicitEq -> Draw [Curve3DData]
+intersectSurfacesIn bbox gridRes =
+  intersectSurfacesWith defaultSsi { ssiBbox = bbox, ssiGridRes = gridRes }
+
 boolOp :: BoolOp -> Geometry3D -> Geometry3D -> Draw Geometry3D
-boolOp op a b =
+boolOp = boolOpWithCrease 32.0
+
+boolOpWithCrease :: Double -> BoolOp -> Geometry3D -> Geometry3D -> Draw Geometry3D
+boolOpWithCrease creaseDeg op a b =
   let req = MpMap
         [ ("op", MpStr "BoolOp")
         , ("bool_op", encBoolOp op)
         , ("a", encGeomInput a)
         , ("b", encGeomInput b)
         , ("solver", encSolver (geomSolver a))
+        , ("crease_angle_deg", MpFloat creaseDeg)
         ]
       parse kvs = do
         h <- lookupKey "handle" kvs >>= expectUInt
@@ -985,7 +1136,10 @@ encScene3D scene = MpMap
       , ("target", encVec3 (camTarget (sceneCamera scene)))
       , ("fov_y_deg", MpFloat (camFovDeg (sceneCamera scene)))
       , ("ortho_half_height", encMaybe MpFloat (camOrthoHalfHeight (sceneCamera scene)))
+      , ("near", encMaybe MpFloat (fmap fst (sceneCameraClip scene)))
+      , ("far", encMaybe MpFloat (fmap snd (sceneCameraClip scene)))
       ])
+  , ("tuning", encTuning (sceneTuning scene))
   ]
 
 encCurve :: Curve3D -> MpVal
@@ -1339,14 +1493,20 @@ textLayout txt sizePt =
   in rpcDraw req parseAssetInfo
 
 textLayoutWithFont :: FilePath -> String -> Double -> Draw Asset2D
-textLayoutWithFont fontPath txt sizePt = Draw $ \conn -> do
-  absFont <- makeAbsolute fontPath
+textLayoutWithFont fontPath = textLayoutWithOpts defaultFlattenOpts (Just fontPath)
+
+textLayoutWithOpts :: AssetFlattenOpts -> Maybe FilePath -> String -> Double -> Draw Asset2D
+textLayoutWithOpts opts mFontPath txt sizePt = Draw $ \conn -> do
+  mpFont <- case mFontPath of
+    Nothing -> pure MpNil
+    Just fp -> fmap MpStr (makeAbsolute fp)
   let req = MpMap
         [ ("op", MpStr "TextLayout")
         , ("text", MpStr txt)
         , ("font_size_pt", MpFloat sizePt)
-        , ("font_path", MpStr absFont)
+        , ("font_path", mpFont)
         , ("color", encColor (rgb 0.08 0.10 0.14))
+        , ("flatten_opts", encFlattenOpts opts)
         ]
   unDraw (rpcDraw req parseAssetInfo) conn
 
@@ -1597,12 +1757,16 @@ path2d items =
   in rpcDraw req parseAssetInfo
 
 svgPath :: String -> Maybe Color -> Maybe StrokeStyle -> Draw Asset2D
-svgPath dStr mFill mStroke =
+svgPath = svgPathWith defaultFlattenOpts
+
+svgPathWith :: AssetFlattenOpts -> String -> Maybe Color -> Maybe StrokeStyle -> Draw Asset2D
+svgPathWith opts dStr mFill mStroke =
   let req = MpMap
         [ ("op", MpStr "ParseSvgPath")
         , ("d", MpStr dStr)
         , ("fill", maybe MpNil encColor mFill)
         , ("stroke", maybe MpNil encStroke mStroke)
+        , ("flatten_opts", encFlattenOpts opts)
         ]
   in rpcDraw req parseAssetInfo
 
@@ -1654,7 +1818,10 @@ marker3d pos a w h col dt =
   mempty { sceneMarkers3d = [Marker3D pos a w h col dt] }
 
 cone :: Pt3 -> Double -> Double -> Double -> Int -> Int -> Bool -> Draw Geometry3D
-cone center rb rt h uSegs vSegs capped =
+cone = coneWithApexEps 1.0e-4
+
+coneWithApexEps :: Double -> Pt3 -> Double -> Double -> Double -> Int -> Int -> Bool -> Draw Geometry3D
+coneWithApexEps apexEps center rb rt h uSegs vSegs capped =
   let req = MpMap
         [ ("op", MpStr "RegisterCone")
         , ("center", encVec3 center)
@@ -1664,6 +1831,7 @@ cone center rb rt h uSegs vSegs capped =
         , ("u_segs", MpUInt (fromIntegral uSegs))
         , ("v_segs", MpUInt (fromIntegral vSegs))
         , ("capped", MpBool capped)
+        , ("apex_eps_ratio", MpFloat apexEps)
         ]
       parse kvs = do
         hid <- lookupKey "handle" kvs >>= expectUInt
@@ -1698,12 +1866,19 @@ polyhedron verts faces =
   in rpcDraw req parse
 
 revolve :: [(Double, Double)] -> (Double, Double) -> Int -> Draw Geometry3D
-revolve profRz (a0, a1) uSegs =
+revolve = revolveWith defaultRevolve
+
+revolveWith :: RevolveOptions -> [(Double, Double)] -> (Double, Double) -> Int -> Draw Geometry3D
+revolveWith opts profRz (a0, a1) uSegs =
   let req = MpMap
         [ ("op", MpStr "RegisterRevolve")
         , ("profile_rz", MpArr [MpArr [MpFloat r, MpFloat z] | (r, z) <- profRz])
         , ("angle_range", MpArr [MpFloat a0, MpFloat a1])
         , ("u_segs", MpUInt (fromIntegral uSegs))
+        , ("opts", MpMap
+            [ ("clamp_full_turn", MpBool (revolveClampFull opts))
+            , ("closed_v", MpBool (revolveClosedV opts))
+            ])
         ]
       parse kvs = do
         hid <- lookupKey "handle" kvs >>= expectUInt
@@ -1765,13 +1940,23 @@ mat4FromPosDirScale (px, py, pz) (dx, dy, dz) s =
      ]
 
 applyScalarColormap :: Geometry3D -> [Double] -> Colormap -> Draw Geometry3D
-applyScalarColormap gRaw scalars pal = do
+applyScalarColormap gRaw scalars pal = applyScalarColormapRange gRaw scalars Nothing pal
+
+applyScalarColormapRange
+  :: Geometry3D
+  -> [Double]
+  -> Maybe (Double, Double)
+  -> Colormap
+  -> Draw Geometry3D
+applyScalarColormapRange gRaw scalars mRange pal = do
   g <- bakeTranslate gRaw
-  let req = MpMap
+  let encRange (lo, hi) = MpArr [MpFloat lo, MpFloat hi]
+      req = MpMap
         [ ("op", MpStr "ApplyScalarColormap")
         , ("target", encGeomInput g)
         , ("scalars", MpArr (map MpFloat scalars))
         , ("palette", encColormap pal)
+        , ("range", encMaybe encRange mRange)
         ]
       parse kvs = do
         hid <- lookupKey "handle" kvs >>= expectUInt
@@ -1800,14 +1985,26 @@ paramSurfaceWithScalar
   -> (Bool, Bool)
   -> Colormap
   -> Draw Geometry3D
-paramSurfaceWithScalar surfFn scalarFn (u0, u1) (v0, v1) (uSegs, vSegs) periodic pal = do
+paramSurfaceWithScalar surfFn scalarFn = paramSurfaceWithScalarRange surfFn scalarFn Nothing
+
+paramSurfaceWithScalarRange
+  :: (Dual -> Dual -> (Dual, Dual, Dual))
+  -> (Double -> Double -> Double)
+  -> Maybe (Double, Double)
+  -> (Double, Double)
+  -> (Double, Double)
+  -> (Int, Int)
+  -> (Bool, Bool)
+  -> Colormap
+  -> Draw Geometry3D
+paramSurfaceWithScalarRange surfFn scalarFn mRange (u0, u1) (v0, v1) (uSegs, vSegs) periodic pal = do
   mesh <- paramSurface surfFn (u0, u1) (v0, v1) (uSegs, vSegs) periodic
   let us = max 1 uSegs
       vs = max 1 vSegs
       uVals = [u0 + (u1 - u0) * fromIntegral i / fromIntegral us | i <- [0 .. us]]
       vVals = [v0 + (v1 - v0) * fromIntegral j / fromIntegral vs | j <- [0 .. vs]]
       scalars = [scalarFn u v | v <- vVals, u <- uVals]
-  applyScalarColormap mesh scalars pal
+  applyScalarColormapRange mesh scalars mRange pal
 
 boundingBox :: Geometry3D -> Draw (Pt3, Pt3)
 boundingBox gRaw = do

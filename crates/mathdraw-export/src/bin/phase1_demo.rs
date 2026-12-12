@@ -70,6 +70,8 @@ fn build_ssi_viviani_scene(branches: &[Vec<DVec3>]) -> Scene3D {
     let sphere_mat = MaterialSpec {
         base_color: ColorRgba::new(0.28, 0.54, 0.88, 0.42),
         specular: 0.25,
+        shininess: 24.0,
+        crease_angle_deg: 32.0,
         cel_bands: None,
         mesh_edge: None,
         transparency: TransparencyMode::PerSheetGroup,
@@ -78,6 +80,8 @@ fn build_ssi_viviani_scene(branches: &[Vec<DVec3>]) -> Scene3D {
     let cyl_mat = MaterialSpec {
         base_color: ColorRgba::new(0.90, 0.52, 0.22, 0.45),
         specular: 0.20,
+        shininess: 24.0,
+        crease_angle_deg: 32.0,
         cel_bands: None,
         mesh_edge: None,
         transparency: TransparencyMode::PerSheetGroup,
@@ -132,6 +136,7 @@ fn build_ssi_viviani_scene(branches: &[Vec<DVec3>]) -> Scene3D {
             DVec3::new(0.2, 0.0, 0.0),
             34.0,
         ),
+        tuning: mathdraw_core::TuningSpec::default(),
     }
 }
 
@@ -155,17 +160,19 @@ fn build_rmf_sweep_scene() -> Scene3D {
     let pipe_mesh = sweep_profile(
         &pipe_spine,
         &Profile2D::circle(0.24, 28),
-        SweepOptions { sweep_cap: true },
+        SweepOptions { sweep_cap: true, ..SweepOptions::default() },
     );
     let ribbon_mesh = sweep_profile(
         &ribbon_spine,
         &Profile2D::arc(0.32, -PI * 0.42, PI * 0.42, 12),
-        SweepOptions { sweep_cap: false },
+        SweepOptions { sweep_cap: false, ..SweepOptions::default() },
     );
 
     let pipe_mat = MaterialSpec {
         base_color: ColorRgba::new(0.22, 0.56, 0.78, 1.0),
         specular: 0.32,
+        shininess: 24.0,
+        crease_angle_deg: 32.0,
         cel_bands: None,
         mesh_edge: None,
         transparency: TransparencyMode::PerSheetGroup,
@@ -174,6 +181,8 @@ fn build_rmf_sweep_scene() -> Scene3D {
     let ribbon_mat = MaterialSpec {
         base_color: ColorRgba::new(0.88, 0.38, 0.32, 0.82),
         specular: 0.22,
+        shininess: 24.0,
+        crease_angle_deg: 32.0,
         cel_bands: None,
         mesh_edge: None,
         transparency: TransparencyMode::PerSheetGroup,
@@ -217,6 +226,7 @@ fn build_rmf_sweep_scene() -> Scene3D {
             DVec3::new(0.0, 0.0, 0.0),
             34.0,
         ),
+        tuning: mathdraw_core::TuningSpec::default(),
     }
 }
 

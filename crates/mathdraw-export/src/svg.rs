@@ -43,6 +43,7 @@ fn stroke_attrs(style: &StrokeStyle) -> String {
     s
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_svg_tris(
     out: &mut String,
     tris: &[ProjectedTri2D],
@@ -51,6 +52,7 @@ fn emit_svg_tris(
     ox: f32,
     oy: f32,
     page_h: f32,
+    bevel_pt: f32,
 ) {
     if tris.is_empty() {
         return;
@@ -69,11 +71,11 @@ fn emit_svg_tris(
         let y1 = page_h - (oy + tri.p[1].y as f32);
         let x2 = ox + tri.p[2].x as f32;
         let y2 = page_h - (oy + tri.p[2].y as f32);
-        if tri_alpha >= 0.999 {
+        if tri_alpha >= 0.999 && bevel_pt > 0.0 {
             let _ = writeln!(
                 out,
-                "<path d=\"M{:.2} {:.2}L{:.2} {:.2}L{:.2} {:.2}Z\" fill=\"{}\" stroke=\"{}\" stroke-width=\"0.18\" stroke-linejoin=\"bevel\"/>",
-                x0, y0, x1, y1, x2, y2, fill, fill
+                "<path d=\"M{:.2} {:.2}L{:.2} {:.2}L{:.2} {:.2}Z\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{:.3}\" stroke-linejoin=\"bevel\"/>",
+                x0, y0, x1, y1, x2, y2, fill, fill, bevel_pt
             );
         } else {
             let _ = writeln!(
@@ -95,9 +97,43 @@ fn emit_svg_wrapped_polys(
     ox: f32,
     oy: f32,
     page_h: f32,
+    bevel_pt: f32,
 ) {
-    for poly in polys.iter().filter(|p| p.front_facing == front_only && !p.tris.is_empty()) {
+    for poly in polys.iter().filter(|p| p.front_facing == front_only && (!p.contours.is_empty() || !p.tris.is_empty())) {
         let fill = fmt_rgb(poly.color);
+        if !poly.contours.is_empty() {
+            let mut d = String::new();
+            for ring in &poly.contours {
+                if ring.len() < 3 {
+                    continue;
+                }
+                let x0 = ox + ring[0].x as f32;
+                let y0 = page_h - (oy + ring[0].y as f32);
+                let _ = write!(d, "M{:.2} {:.2}", x0, y0);
+                for p in &ring[1..] {
+                    let x = ox + p.x as f32;
+                    let y = page_h - (oy + p.y as f32);
+                    let _ = write!(d, "L{:.2} {:.2}", x, y);
+                }
+                d.push('Z');
+            }
+            if !d.is_empty() {
+                if poly.color.a < 0.999 {
+                    let _ = writeln!(
+                        out,
+                        "<path d=\"{}\" fill=\"{}\" fill-opacity=\"{:.3}\" fill-rule=\"evenodd\"/>",
+                        d, fill, poly.color.a
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "<path d=\"{}\" fill=\"{}\" fill-rule=\"evenodd\"/>",
+                        d, fill
+                    );
+                }
+            }
+            continue;
+        }
         let grouped = poly.color.a < 0.999;
         if grouped {
             let _ = writeln!(out, "<g opacity=\"{:.3}\">", poly.color.a);
@@ -112,11 +148,15 @@ fn emit_svg_wrapped_polys(
             let y2 = page_h - (oy + tri[2].y as f32);
             let _ = write!(d, "M{:.2} {:.2}L{:.2} {:.2}L{:.2} {:.2}Z", x0, y0, x1, y1, x2, y2);
         }
-        let _ = writeln!(
-            out,
-            "<path d=\"{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"0.18\" stroke-linejoin=\"bevel\"/>",
-            d, fill, fill
-        );
+        if bevel_pt > 0.0 {
+            let _ = writeln!(
+                out,
+                "<path d=\"{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{:.3}\" stroke-linejoin=\"bevel\"/>",
+                d, fill, fill, bevel_pt
+            );
+        } else {
+            let _ = writeln!(out, "<path d=\"{}\" fill=\"{}\"/>", d, fill);
+        }
         if grouped {
             let _ = writeln!(out, "</g>");
         }
@@ -300,33 +340,37 @@ fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_
     let vp_w = panel.scene.viewport_pt.0 as f32;
     let vp_h = panel.scene.viewport_pt.1 as f32;
     let y_top = page_h_pt - (oy + vp_h);
-    let _ = writeln!(
-        out,
-        "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"none\" stroke=\"#d6dbe3\" stroke-width=\"0.5\"/>",
-        ox, y_top, vp_w, vp_h
-    );
+    let bevel_pt = panel.scene.tuning.anti_seam_bevel_pt.max(0.0);
+    let border_w = panel.scene.tuning.panel_border_width_pt;
+    if border_w > 0.0 {
+        let _ = writeln!(
+            out,
+            "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"none\" stroke=\"#d6dbe3\" stroke-width=\"{:.3}\"/>",
+            ox, y_top, vp_w, vp_h, border_w
+        );
+    }
     let _ = writeln!(out, "<g clip-path=\"url(#vp_{})\">", idx);
     for mesh in &panel.scene.meshes {
         let per_sheet = mesh.material.transparency == TransparencyMode::PerSheetGroup;
-        emit_svg_tris(out, &mesh.back_tris, mesh.material.base_color.a, per_sheet, ox, oy, page_h_pt);
+        emit_svg_tris(out, &mesh.back_tris, mesh.material.base_color.a, per_sheet, ox, oy, page_h_pt, bevel_pt);
     }
     for mesh in &panel.scene.meshes {
         emit_svg_mesh_hidden_silhouettes(out, mesh, ox, oy, page_h_pt);
     }
-    emit_svg_wrapped_polys(out, &panel.scene.wrapped_polys, false, ox, oy, page_h_pt);
-    emit_svg_wrapped_polys(out, &panel.scene.hidden_markers, false, ox, oy, page_h_pt);
+    emit_svg_wrapped_polys(out, &panel.scene.wrapped_polys, false, ox, oy, page_h_pt, bevel_pt);
+    emit_svg_wrapped_polys(out, &panel.scene.hidden_markers, false, ox, oy, page_h_pt, bevel_pt);
     emit_svg_curves(out, panel, ox, oy, page_h_pt, false);
     for mesh in &panel.scene.meshes {
         let per_sheet = mesh.material.transparency == TransparencyMode::PerSheetGroup;
-        emit_svg_tris(out, &mesh.front_tris, mesh.material.base_color.a, per_sheet, ox, oy, page_h_pt);
+        emit_svg_tris(out, &mesh.front_tris, mesh.material.base_color.a, per_sheet, ox, oy, page_h_pt, bevel_pt);
     }
     emit_svg_wrapped_rasters(out, idx, &panel.scene.wrapped_rasters, ox, oy, page_h_pt);
-    emit_svg_wrapped_polys(out, &panel.scene.wrapped_polys, true, ox, oy, page_h_pt);
+    emit_svg_wrapped_polys(out, &panel.scene.wrapped_polys, true, ox, oy, page_h_pt, bevel_pt);
     for mesh in &panel.scene.meshes {
         emit_svg_mesh_visible_silhouettes(out, mesh, ox, oy, page_h_pt);
     }
     emit_svg_curves(out, panel, ox, oy, page_h_pt, true);
-    emit_svg_wrapped_polys(out, &panel.scene.labels, true, ox, oy, page_h_pt);
+    emit_svg_wrapped_polys(out, &panel.scene.labels, true, ox, oy, page_h_pt, bevel_pt);
     for (li, layer) in panel.scene.overlays_2d.iter().enumerate() {
         crate::overlay::emit_svg_overlay_layer(out, idx, li, layer, ox, oy, page_h_pt);
     }

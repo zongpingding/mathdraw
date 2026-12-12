@@ -148,6 +148,16 @@ pub fn project_wrapped_raster_2d(
     camera: &CameraSpec,
     viewport_pt: (f64, f64),
 ) -> Option<ProjectedRaster2D> {
+    project_wrapped_raster_2d_with_max_px(wr, camera, viewport_pt, 420)
+}
+
+/// Projects a WrappedRaster3D with a configurable maximum raster dimension (in pixels).
+pub fn project_wrapped_raster_2d_with_max_px(
+    wr: &WrappedRaster3D,
+    camera: &CameraSpec,
+    viewport_pt: (f64, f64),
+    max_px: u32,
+) -> Option<ProjectedRaster2D> {
     let mut tris = Vec::new();
     let mut bbox_min = DVec2::splat(f64::INFINITY);
     let mut bbox_max = DVec2::splat(f64::NEG_INFINITY);
@@ -179,10 +189,12 @@ pub fn project_wrapped_raster_2d(
         return None;
     }
 
+    let cap = max_px.clamp(16, 2048);
     let span = (bbox_max - bbox_min).max(DVec2::splat(1.0));
-    let scale = (320.0 / span.x.max(span.y)).clamp(1.5, 4.0);
-    let bw = ((span.x * scale).ceil() as u32).clamp(16, 420);
-    let bh = ((span.y * scale).ceil() as u32).clamp(16, 420);
+    let target = (cap as f64 * 0.76).max(32.0);
+    let scale = (target / span.x.max(span.y)).clamp(1.5, 8.0);
+    let bw = ((span.x * scale).ceil() as u32).clamp(16, cap);
+    let bh = ((span.y * scale).ceil() as u32).clamp(16, cap);
 
     let mut rgb = vec![255u8; (bw * bh * 3) as usize];
     let mut zbuf = vec![f64::INFINITY; (bw * bh) as usize];
@@ -231,44 +243,32 @@ pub fn project_label_3d(
         if shape.exterior.len() < 3 {
             continue;
         }
-        let mut flat = Vec::with_capacity(shape.exterior.len() * 2);
-        let mut holes = Vec::with_capacity(shape.holes.len());
-        for &[nx, ny] in &shape.exterior {
-            flat.push(origin.x + nx * label.width_pt);
-            flat.push(origin.y + ny * label.height_pt);
-        }
+        let mut contours = Vec::with_capacity(1 + shape.holes.len());
+        contours.push(
+            shape
+                .exterior
+                .iter()
+                .map(|&[nx, ny]| DVec2::new(origin.x + nx * label.width_pt, origin.y + ny * label.height_pt))
+                .collect(),
+        );
         for hr in &shape.holes {
             if hr.len() >= 3 {
-                holes.push(flat.len() / 2);
-                for &[nx, ny] in hr {
-                    flat.push(origin.x + nx * label.width_pt);
-                    flat.push(origin.y + ny * label.height_pt);
-                }
+                contours.push(
+                    hr.iter()
+                        .map(|&[nx, ny]| DVec2::new(origin.x + nx * label.width_pt, origin.y + ny * label.height_pt))
+                        .collect(),
+                );
             }
         }
-        let Ok(idxs) = earcutr::earcut(&flat, &holes, 2) else {
-            continue;
-        };
-        let tris: Vec<[DVec2; 3]> = idxs
-            .chunks_exact(3)
-            .map(|c| {
-                [
-                    DVec2::new(flat[c[0] * 2], flat[c[0] * 2 + 1]),
-                    DVec2::new(flat[c[1] * 2], flat[c[1] * 2 + 1]),
-                    DVec2::new(flat[c[2] * 2], flat[c[2] * 2 + 1]),
-                ]
-            })
-            .collect();
-        if !tris.is_empty() {
-            let color = label
-                .color_override
-                .or(shape.fill)
-                .unwrap_or_else(|| ColorRgba::rgb(0.08, 0.10, 0.14));
-            out.push(ProjectedPoly2D {
-                tris,
-                color,
-                front_facing: true,
-            });
-        }
+        let color = label
+            .color_override
+            .or(shape.fill)
+            .unwrap_or_else(|| ColorRgba::rgb(0.08, 0.10, 0.14));
+        out.push(ProjectedPoly2D {
+            tris: Vec::new(),
+            contours,
+            color,
+            front_facing: true,
+        });
     }
 }

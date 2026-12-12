@@ -181,6 +181,8 @@ mod tests {
                 material: MaterialSpec {
                     base_color: ColorRgba::rgb(0.4, 0.6, 0.8),
                     specular: 0.25,
+                    shininess: 24.0,
+                    crease_angle_deg: 32.0,
                     cel_bands: None,
                     mesh_edge: None,
                     transparency: TransparencyMode::PerSheetGroup,
@@ -197,6 +199,7 @@ mod tests {
             overlays_2d: Vec::new(),
             lighting: LightingSpec::default(),
             camera: CameraSpec::perspective(DVec3::new(3.0, 3.0, 3.0), DVec3::ZERO, 35.0),
+            tuning: mathdraw_core::TuningSpec::default(),
         };
         let bytes = write_scene_glb(&scene);
         assert_eq!(&bytes[0..4], b"glTF");

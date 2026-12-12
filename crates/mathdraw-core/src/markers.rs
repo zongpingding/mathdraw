@@ -89,6 +89,8 @@ pub fn build_curve_cone_mesh(
         material: MaterialSpec {
             base_color: color,
             specular: 0.25,
+            shininess: 24.0,
+            crease_angle_deg: 32.0,
             mesh_edge: None,
             transparency: TransparencyMode::PerFacet,
             shading: ShadingMode::Gouraud,
@@ -162,50 +164,31 @@ pub fn project_screen_marker(
         if shape.exterior.len() < 3 {
             continue;
         }
-        let mut flat = Vec::with_capacity((shape.exterior.len() + shape.holes.iter().map(|h| h.len()).sum::<usize>()) * 2);
-        let mut hole_idx = Vec::with_capacity(shape.holes.len());
-        let mut pts_2d = Vec::new();
-        for &p in &shape.exterior {
-            let lx = (p[0] - 0.5) * width_pt;
-            let ly = (p[1] - 0.5) * height_pt;
-            let sx = anchor_2d.x + lx * ca - ly * sa;
-            let sy = anchor_2d.y + lx * sa + ly * ca;
-            flat.push(sx);
-            flat.push(sy);
-            pts_2d.push(DVec2::new(sx, sy));
-        }
-        for hole in &shape.holes {
-            if hole.len() < 3 {
-                continue;
-            }
-            hole_idx.push(pts_2d.len());
-            for &p in hole {
-                let lx = (p[0] - 0.5) * width_pt;
-                let ly = (p[1] - 0.5) * height_pt;
-                let sx = anchor_2d.x + lx * ca - ly * sa;
-                let sy = anchor_2d.y + lx * sa + ly * ca;
-                flat.push(sx);
-                flat.push(sy);
-                pts_2d.push(DVec2::new(sx, sy));
-            }
-        }
-        let Ok(ear) = earcutr::earcut(&flat, &hole_idx, 2) else {
-            continue;
+        let map_ring = |ring: &[[f64; 2]]| -> Vec<DVec2> {
+            ring.iter()
+                .map(|&p| {
+                    let lx = (p[0] - 0.5) * width_pt;
+                    let ly = (p[1] - 0.5) * height_pt;
+                    DVec2::new(anchor_2d.x + lx * ca - ly * sa, anchor_2d.y + lx * sa + ly * ca)
+                })
+                .collect()
         };
-        let mut tris = Vec::with_capacity(ear.len() / 3);
-        for tri in ear.chunks_exact(3) {
-            tris.push([pts_2d[tri[0]], pts_2d[tri[1]], pts_2d[tri[2]]]);
-        }
-        if !tris.is_empty() {
-            let mut col = color_override.or(shape.fill).unwrap_or(ColorRgba::new(0.12, 0.16, 0.22, 1.0));
-            if !visible {
-                col.a *= 0.45;
+        let mut contours = Vec::with_capacity(1 + shape.holes.len());
+        contours.push(map_ring(&shape.exterior));
+        for hole in &shape.holes {
+            if hole.len() >= 3 {
+                contours.push(map_ring(hole));
             }
-            target.push(ProjectedPoly2D {
-                tris,
-                color: col,
-                front_facing: visible,
-            });
         }
+        let mut col = color_override.or(shape.fill).unwrap_or(ColorRgba::new(0.12, 0.16, 0.22, 1.0));
+        if !visible {
+            col.a *= 0.45;
+        }
+        target.push(ProjectedPoly2D {
+            tris: Vec::new(),
+            contours,
+            color: col,
+            front_facing: visible,
+        });
     }
 }

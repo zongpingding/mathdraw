@@ -193,7 +193,7 @@ buildDemo = do
   potM <- paramSurfaceWithScalar
     potentialPolarSurf
     potentialPolarScalar
-    (0.02, 1.62) (-pi, pi) (36, 64) (False, True) Turbo
+    (0.0, 1.62) (-pi, pi) (36, 64) (False, True) Turbo
   ov4 <- panelOverlay Turbo "min V" "max V" "V(x,y) = 0.38(r^2-1.25)^2 + 0.1x" 11.5
   eqDot <- svgPath "M8 1 A7 7 0 1 0 8 15 A7 7 0 1 0 8 1 Z" (Just (rgb 0.98 0.98 1.0)) (Just (strokeSolid (rgb 0.08 0.12 0.20) 2.2))
   let minRing = curve3dFromPts

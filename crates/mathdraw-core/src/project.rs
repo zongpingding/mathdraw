@@ -280,8 +280,10 @@ pub fn unwrap_uv_scene(
             tris.push([to_screen(u0), to_screen(u1), to_screen(u2)]);
         }
         if !tris.is_empty() {
+            let contours = crate::scene::dissolve_tris_to_contours(&tris);
             out_polys.push(ProjectedPoly2D {
-                tris,
+                tris: Vec::new(),
+                contours,
                 color: wp.fill_visible,
                 front_facing: true,
             });
@@ -297,6 +299,7 @@ pub fn unwrap_uv_scene(
         hidden_markers: Vec::new(),
         overlays_2d: Vec::new(),
         curves: out_curves,
+        tuning: crate::types::TuningSpec::default(),
     }
 }
 

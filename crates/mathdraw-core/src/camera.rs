@@ -26,27 +26,50 @@ fn safe_up_vector(eye: DVec3, target: DVec3) -> DVec3 {
 
 impl CameraSpec {
     pub fn perspective(eye: DVec3, target: DVec3, fov_y_deg: f64) -> Self {
+        Self::perspective_with_clip(eye, target, fov_y_deg, 0.1, 200.0)
+    }
+
+    pub fn perspective_with_clip(
+        eye: DVec3,
+        target: DVec3,
+        fov_y_deg: f64,
+        near: f64,
+        far: f64,
+    ) -> Self {
+        let n = near.max(1e-6);
+        let f = far.max(n + 1e-3);
         Self {
             eye,
             target,
             up: safe_up_vector(eye, target),
             projection: Projection::Perspective {
                 fov_y_deg,
-                near: 0.1,
-                far: 200.0,
+                near: n,
+                far: f,
             },
         }
     }
 
     pub fn orthographic(eye: DVec3, target: DVec3, half_height: f64) -> Self {
+        Self::orthographic_with_clip(eye, target, half_height, -200.0, 200.0)
+    }
+
+    pub fn orthographic_with_clip(
+        eye: DVec3,
+        target: DVec3,
+        half_height: f64,
+        near: f64,
+        far: f64,
+    ) -> Self {
+        let f = if far > near + 1e-3 { far } else { near + 1.0 };
         Self {
             eye,
             target,
             up: safe_up_vector(eye, target),
             projection: Projection::Orthographic {
                 half_height: half_height.max(1e-3),
-                near: -200.0,
-                far: 200.0,
+                near,
+                far: f,
             },
         }
     }

@@ -16,7 +16,7 @@ use std::time::Duration;
 use glam::{DVec2, DVec3};
 use mathdraw_cas_worker::{CasRequest, CasResponse, CasWorkerClient};
 use mathdraw_core::{
-    boolean_meshes, cut_by_plane, intersect_implicit_surfaces, project_mesh_onto_plane,
+    boolean_meshes_with_crease, cut_by_plane, intersect_implicit_surfaces, project_mesh_onto_plane,
     split_by_plane_manifold, sweep_profile, unwrap_uv_scene, wrap_onto_cylinder, BoolOp,
     CameraSpec, ColorRgba, Curve3D, CutOptions, CylinderSpec, DvisvgmProvider, FormulaProvider,
     GeomHandle, GeomInput, GeometrySolver, LightingSpec, Polygon2D, PrimitiveSpec, Profile2D,
@@ -172,7 +172,7 @@ fn handle_cut_by_plane(
             }
         }
     } else {
-        let cut = cut_by_plane(&mesh, plane, CutOptions { cut_cap: opts.cut_cap });
+        let cut = cut_by_plane(&mesh, plane, CutOptions { cut_cap: opts.cut_cap, plane_eps: opts.plane_eps, cap_weld_eps: opts.cap_weld_eps });
         (cut.lower, cut.upper)
     };
 
@@ -189,6 +189,7 @@ fn handle_bool_op(
     a: &GeomInput,
     b: &GeomInput,
     solver: GeometrySolver,
+    crease_angle_deg: Option<f64>,
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
@@ -201,7 +202,8 @@ fn handle_bool_op(
         Err(error) => return RpcResponse::Err { error },
     };
 
-    let params_hash = hash_serde(&(op, solver));
+    let crease_deg = crease_angle_deg.unwrap_or(32.0);
+    let params_hash = hash_serde(&(op, solver, crease_deg));
     let key = OpCacheKey {
         op_name: "bool_op",
         input_hashes: vec![hash_a, hash_b],
@@ -218,7 +220,7 @@ fn handle_bool_op(
         };
     };
 
-    match boolean_meshes(op, &mesh_a, &mesh_b, solver) {
+    match boolean_meshes_with_crease(op, &mesh_a, &mesh_b, solver, crease_deg) {
         Ok(out_mesh) => {
             let out_hash = hash_serde(&(hash_a, hash_b, params_hash));
             let handle = cache.insert_mesh(out_mesh, out_hash, pins);
@@ -477,6 +479,7 @@ pub fn locate_cas_worker_binary() -> PathBuf {
     PathBuf::from("mathdraw-cas-worker")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_intersect_surfaces(
     eq1: &str,
     eq2: &str,
@@ -484,11 +487,14 @@ fn handle_intersect_surfaces(
     bbox_max: [f64; 3],
     grid_res: usize,
     timeout_ms: Option<u64>,
+    max_newton_iters: Option<usize>,
+    tol: Option<f64>,
+    max_trace_steps: Option<usize>,
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
     cas_client: &mut CasWorkerClient,
 ) -> RpcResponse {
-    let params_hash = hash_serde(&(eq1, eq2, bbox_min, bbox_max, grid_res));
+    let params_hash = hash_serde(&(eq1, eq2, bbox_min, bbox_max, grid_res, max_newton_iters, tol, max_trace_steps));
     let key = OpCacheKey {
         op_name: "intersect_surfaces",
         input_hashes: Vec::new(),
@@ -517,11 +523,14 @@ fn handle_intersect_surfaces(
         .iter()
         .map(|p| DVec3::from_array(*p))
         .collect();
+    let def = SsiConfig::default();
     let cfg = SsiConfig {
         bbox_min: DVec3::from_array(bbox_min),
         bbox_max: DVec3::from_array(bbox_max),
         grid_res: grid_res.clamp(8, 64),
-        ..SsiConfig::default()
+        max_newton_iters: max_newton_iters.unwrap_or(def.max_newton_iters),
+        tol: tol.unwrap_or(def.tol),
+        max_trace_steps: max_trace_steps.unwrap_or(def.max_trace_steps),
     };
 
     match intersect_implicit_surfaces(eq1, eq2, &sing_vecs, cfg) {
@@ -634,9 +643,11 @@ fn build_scene_from_ref(
 
     let eye = DVec3::from_array(scene_ref.camera.eye);
     let target = DVec3::from_array(scene_ref.camera.target);
+    let near = scene_ref.camera.near.unwrap_or(0.05);
+    let far = scene_ref.camera.far.unwrap_or(500.0);
     let camera = match scene_ref.camera.ortho_half_height {
-        Some(hh) => CameraSpec::orthographic(eye, target, hh),
-        None => CameraSpec::perspective(eye, target, scene_ref.camera.fov_y_deg),
+        Some(hh) => CameraSpec::orthographic_with_clip(eye, target, hh, near, far),
+        None => CameraSpec::perspective_with_clip(eye, target, scene_ref.camera.fov_y_deg, near, far),
     };
 
     let scene = Scene3D {
@@ -657,6 +668,7 @@ fn build_scene_from_ref(
             diffuse: scene_ref.lighting.diffuse,
         },
         camera,
+        tuning: scene_ref.tuning.clone(),
     };
     Ok((scene, input_hashes))
 }
@@ -833,7 +845,7 @@ pub fn dispatch_request(
             solver,
             opts,
         } => handle_cut_by_plane(&target, plane, solver, opts, cache, pins),
-        RpcRequest::BoolOp { bool_op, a, b, solver } => handle_bool_op(bool_op, &a, &b, solver, cache, pins),
+        RpcRequest::BoolOp { bool_op, a, b, solver, crease_angle_deg } => handle_bool_op(bool_op, &a, &b, solver, crease_angle_deg, cache, pins),
         RpcRequest::ProjectMesh { target, plane, dir } => {
             handle_project_mesh(&target, plane, dir, cache, pins)
         }
@@ -850,7 +862,8 @@ pub fn dispatch_request(
             font_size_pt,
             font_path,
             color,
-        } => handle_text_layout(&text, font_size_pt, font_path.as_deref(), color, cache, pins),
+            flatten_opts,
+        } => handle_text_layout(&text, font_size_pt, font_path.as_deref(), color, flatten_opts, cache, pins),
         RpcRequest::ImportAsset { path, kind } => handle_import_asset(&path, &kind, cache, pins),
         RpcRequest::ImportPdfDoc { path } => handle_import_pdf_doc(&path, cache, pins),
         RpcRequest::ExtractPdfPage { doc, page } => {
@@ -877,8 +890,8 @@ pub fn dispatch_request(
             handle_intersect_curve_surface(&curve, &target, cache, pins)
         }
         RpcRequest::BuildPath2D { items } => handle_build_path2d(&items, cache, pins),
-        RpcRequest::ParseSvgPath { d, fill, stroke } => {
-            handle_parse_svg_path(&d, fill, stroke, cache, pins)
+        RpcRequest::ParseSvgPath { d, fill, stroke, flatten_opts } => {
+            handle_parse_svg_path(&d, fill, stroke, flatten_opts, cache, pins)
         }
         RpcRequest::RegisterCone {
             center,
@@ -888,7 +901,8 @@ pub fn dispatch_request(
             u_segs,
             v_segs,
             capped,
-        } => handle_register_cone(center, r_bottom, r_top, height, u_segs, v_segs, capped, cache, pins),
+            apex_eps_ratio,
+        } => handle_register_cone(center, r_bottom, r_top, height, u_segs, v_segs, capped, apex_eps_ratio, cache, pins),
         RpcRequest::RegisterLoft {
             sections,
             u_segs,
@@ -903,7 +917,8 @@ pub fn dispatch_request(
             profile_rz,
             angle_range,
             u_segs,
-        } => handle_register_revolve(&profile_rz, angle_range, u_segs, cache, pins),
+            opts,
+        } => handle_register_revolve(&profile_rz, angle_range, u_segs, opts, cache, pins),
         RpcRequest::RegisterExtrude {
             profile_xy,
             height,
@@ -917,7 +932,8 @@ pub fn dispatch_request(
             target,
             scalars,
             palette,
-        } => handle_apply_scalar_colormap(&target, &scalars, palette, cache, pins),
+            range,
+        } => handle_apply_scalar_colormap(&target, &scalars, palette, range, cache, pins),
         RpcRequest::SetVertexColors { target, colors } => {
             handle_set_vertex_colors(&target, &colors, cache, pins)
         }
@@ -960,6 +976,9 @@ pub fn dispatch_request(
             bbox_max,
             grid_res,
             timeout_ms,
+            max_newton_iters,
+            tol,
+            max_trace_steps,
         } => handle_intersect_surfaces(
             &eq1,
             &eq2,
@@ -967,6 +986,9 @@ pub fn dispatch_request(
             bbox_max,
             grid_res,
             timeout_ms,
+            max_newton_iters,
+            tol,
+            max_trace_steps,
             cache,
             pins,
             cas_client,

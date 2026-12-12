@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use glam::{DVec2, DVec3};
 
 use crate::camera::CameraSpec;
-use crate::hlr::{clip_curve_hlr_colored, CurveSegment2D};
+use crate::hlr::{clip_curve_hlr_colored_with_tuning, CurveSegment2D};
 use crate::markers::{build_curve_cone_mesh, eval_polyline_point_tangent, project_screen_marker, CurveMarker, Marker3D, MarkerKind};
 use crate::mesh::{MeshVertex, TriMesh3D};
 use crate::path2d::Overlay2DLayer;
@@ -11,9 +11,9 @@ use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::float::single::SingleFloatOverlay;
 use crate::newell::{sort_newell_scc, NewellTri};
-use crate::silhouette::{extract_crease_edges_hlr, extract_smooth_silhouettes_hlr, CubicBezier2D};
-use crate::types::{ColorRgba, MaterialSpec, ShadingMode, StrokeStyle};
-use crate::raster_proj::{project_label_3d, project_wrapped_raster_2d, Label3D, ProjectedRaster2D};
+use crate::silhouette::{extract_crease_edges_hlr_with_tuning, extract_smooth_silhouettes_hlr_with_tuning, CubicBezier2D};
+use crate::types::{ColorRgba, MaterialSpec, ShadingMode, StrokeStyle, TuningSpec};
+use crate::raster_proj::{project_label_3d, project_wrapped_raster_2d_with_max_px, Label3D, ProjectedRaster2D};
 use crate::wrap::{WrappedPolygon3D, WrappedRaster3D};
 
 #[derive(Clone, Copy, Debug)]
@@ -66,6 +66,7 @@ pub struct Scene3D {
     pub overlays_2d: Vec<Overlay2DLayer>,
     pub lighting: LightingSpec,
     pub camera: CameraSpec,
+    pub tuning: TuningSpec,
 }
 
 #[derive(Clone, Debug)]
@@ -109,6 +110,7 @@ pub struct ProjectedCurve2D {
 #[derive(Clone, Debug)]
 pub struct ProjectedPoly2D {
     pub tris: Vec<[DVec2; 3]>,
+    pub contours: Vec<Vec<DVec2>>,
     pub color: ColorRgba,
     pub front_facing: bool,
 }
@@ -123,6 +125,7 @@ pub struct RenderedScene2D {
     pub labels: Vec<ProjectedPoly2D>,
     pub hidden_markers: Vec<ProjectedPoly2D>,
     pub overlays_2d: Vec<Overlay2DLayer>,
+    pub tuning: TuningSpec,
 }
 
 type QuantPos = (i64, i64, i64);
@@ -208,12 +211,14 @@ fn canonical_edge(a: DVec3, b: DVec3) -> EdgeKey {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn shade_color(
     base: ColorRgba,
     normal: DVec3,
     view_dir: DVec3,
     light: LightingSpec,
     specular: f32,
+    shininess: f32,
     cel_bands: Option<u8>,
 ) -> ColorRgba {
     let mut n = normal.normalize_or_zero();
@@ -232,7 +237,7 @@ fn shade_color(
     };
     let half_vec = (l + view_dir).normalize_or_zero();
     let spec = if specular > 0.0 && cel_bands.is_none() {
-        (n.dot(half_vec).max(0.0).powf(24.0) as f32) * specular
+        (n.dot(half_vec).max(0.0).powf(shininess.max(1.0) as f64) as f32) * specular
     } else {
         0.0
     };
@@ -262,16 +267,16 @@ fn shade_vertex(
         geo_normal
     };
     let view_dir = camera.view_dir_from(v.pos);
-    shade_color(base_col, n, view_dir, lighting, material.specular, material.cel_bands)
+    shade_color(base_col, n, view_dir, lighting, material.specular, material.shininess, material.cel_bands)
 }
 
-fn is_silhouette_or_crease(adj: &[EdgeAdjEntry], creases_only: bool) -> bool {
+fn is_silhouette_or_crease(adj: &[EdgeAdjEntry], creases_only: bool, crease_cos: f64) -> bool {
     if adj.len() == 1 {
         return true;
     }
     let has_front = adj.iter().any(|x| x.0);
     let has_back = adj.iter().any(|x| !x.0);
-    let is_crease = adj[0].1.dot(adj[1].1) < 0.65;
+    let is_crease = adj[0].1.dot(adj[1].1) < crease_cos;
     if creases_only {
         is_crease && has_front
     } else {
@@ -282,10 +287,12 @@ fn is_silhouette_or_crease(adj: &[EdgeAdjEntry], creases_only: bool) -> bool {
 fn extract_silhouette_edges(
     edge_adj: &HashMap<EdgeKey, Vec<EdgeAdjEntry>>,
     creases_only: bool,
+    crease_angle_deg: f64,
 ) -> Vec<ProjectedEdge2D> {
+    let crease_cos = crease_angle_deg.clamp(0.0, 180.0).to_radians().cos();
     let mut out = Vec::new();
     for adj in edge_adj.values() {
-        if is_silhouette_or_crease(adj, creases_only) {
+        if is_silhouette_or_crease(adj, creases_only, crease_cos) {
             let (_, _, sa, sb, ez) = adj[0];
             out.push(ProjectedEdge2D {
                 a: sa,
@@ -359,6 +366,7 @@ fn process_mesh_triangle(
         view_dir,
         lighting,
         sm.material.specular,
+        sm.material.shininess,
         sm.material.cel_bands,
     );
     let vertex_colors = [
@@ -397,6 +405,7 @@ fn project_mesh_2d(
     camera: &CameraSpec,
     lighting: LightingSpec,
     viewport_pt: (f64, f64),
+    tuning: &TuningSpec,
 ) -> ProjectedMesh2D {
     let mut acc = MeshProjectionAcc::new();
     for &tri_idx in &sm.mesh.indices {
@@ -409,15 +418,27 @@ fn project_mesh_2d(
 
     let use_smooth = sm.material.shading == ShadingMode::Gouraud;
     let silhouette_edges = if sm.silhouette_stroke.is_some() && !use_smooth {
-        extract_silhouette_edges(&acc.edge_adj, false)
+        extract_silhouette_edges(&acc.edge_adj, false, sm.material.crease_angle_deg)
     } else {
         Vec::new()
     };
     let want_sil = sm.silhouette_stroke.is_some() || sm.hidden_silhouette_stroke.is_some();
     let (smooth_silhouettes, hidden_smooth_silhouettes) = if want_sil && use_smooth {
-        let (mut vis, mut hid) =
-            extract_smooth_silhouettes_hlr(&sm.mesh, occluders, camera, viewport_pt);
-        let (c_vis, c_hid) = extract_crease_edges_hlr(&sm.mesh, occluders, camera, viewport_pt);
+        let (mut vis, mut hid) = extract_smooth_silhouettes_hlr_with_tuning(
+            &sm.mesh,
+            occluders,
+            camera,
+            viewport_pt,
+            tuning,
+        );
+        let (c_vis, c_hid) = extract_crease_edges_hlr_with_tuning(
+            &sm.mesh,
+            occluders,
+            camera,
+            viewport_pt,
+            sm.material.crease_angle_deg,
+            tuning,
+        );
         vis.extend(c_vis);
         hid.extend(c_hid);
         let vis_out = if sm.silhouette_stroke.is_some() { vis } else { Vec::new() };
@@ -484,6 +505,7 @@ fn project_wrapped_poly_2d(
         if let Some(color) = poly.fill_hidden {
             out.push(ProjectedPoly2D {
                 tris: back_tris,
+                contours: Vec::new(),
                 color,
                 front_facing: false,
             });
@@ -492,6 +514,7 @@ fn project_wrapped_poly_2d(
     if !front_tris.is_empty() {
         out.push(ProjectedPoly2D {
             tris: front_tris,
+            contours: Vec::new(),
             color: poly.fill_visible,
             front_facing: true,
         });
@@ -588,57 +611,73 @@ fn collect_true_occluder_tris(
     clips
 }
 
-fn clip_wrapped_against_occluders(
-    front_tris: Vec<[DVec2; 3]>,
+pub(crate) fn dissolve_tris_to_contours(tris: &[[DVec2; 3]]) -> Vec<Vec<DVec2>> {
+    if tris.is_empty() {
+        return Vec::new();
+    }
+    let subj: Vec<Vec<[f64; 2]>> = tris
+        .iter()
+        .filter_map(|t| ccw_tri_2d(t[0], t[1], t[2]))
+        .collect();
+    if subj.is_empty() {
+        return Vec::new();
+    }
+    let empty: Vec<Vec<[f64; 2]>> = Vec::new();
+    let shapes = subj.overlay(&empty, OverlayRule::Union, FillRule::NonZero);
+    let mut contours = Vec::new();
+    for shape in shapes {
+        for ring in shape {
+            if ring.len() >= 3 {
+                contours.push(ring.into_iter().map(|[x, y]| DVec2::new(x, y)).collect());
+            }
+        }
+    }
+    contours
+}
+
+fn clip_wrapped_to_contours(
+    front_tris: &[[DVec2; 3]],
     wp_pts: &[(DVec2, f64)],
     scene_meshes: &[SceneMesh],
     camera: &CameraSpec,
     viewport_pt: (f64, f64),
-) -> Vec<[DVec2; 3]> {
-    if front_tris.is_empty() || wp_pts.is_empty() {
-        return front_tris;
-    }
-    let mut wp_min = DVec2::splat(f64::INFINITY);
-    let mut wp_max = DVec2::splat(f64::NEG_INFINITY);
-    for &(q, _) in wp_pts {
-        wp_min = wp_min.min(q);
-        wp_max = wp_max.max(q);
-    }
-    let clips = collect_true_occluder_tris(wp_pts, wp_min, wp_max, scene_meshes, camera, viewport_pt);
-    if clips.is_empty() || front_tris.is_empty() {
-        return front_tris;
+) -> Vec<Vec<DVec2>> {
+    if front_tris.is_empty() {
+        return Vec::new();
     }
     let subj: Vec<Vec<[f64; 2]>> = front_tris
         .iter()
         .filter_map(|t| ccw_tri_2d(t[0], t[1], t[2]))
         .collect();
-    let diff = subj.overlay(&clips, OverlayRule::Difference, FillRule::NonZero);
-    let mut out = Vec::new();
-    for shape in &diff {
-        if shape.is_empty() || shape[0].len() < 3 {
-            continue;
+    if subj.is_empty() {
+        return Vec::new();
+    }
+    let clips = if wp_pts.is_empty() {
+        Vec::new()
+    } else {
+        let mut wp_min = DVec2::splat(f64::INFINITY);
+        let mut wp_max = DVec2::splat(f64::NEG_INFINITY);
+        for &(q, _) in wp_pts {
+            wp_min = wp_min.min(q);
+            wp_max = wp_max.max(q);
         }
-        let mut flat = Vec::new();
-        let mut holes = Vec::new();
-        for (ri, ring) in shape.iter().enumerate() {
-            if ri > 0 {
-                holes.push(flat.len() / 2);
-            }
-            for &[x, y] in ring {
-                flat.push(x);
-                flat.push(y);
-            }
-        }
-        if let Ok(idxs) = earcutr::earcut(&flat, &holes, 2) {
-            for t in idxs.chunks_exact(3) {
-                let p0 = DVec2::new(flat[t[0] * 2], flat[t[0] * 2 + 1]);
-                let p1 = DVec2::new(flat[t[1] * 2], flat[t[1] * 2 + 1]);
-                let p2 = DVec2::new(flat[t[2] * 2], flat[t[2] * 2 + 1]);
-                out.push([p0, p1, p2]);
+        collect_true_occluder_tris(wp_pts, wp_min, wp_max, scene_meshes, camera, viewport_pt)
+    };
+    let shapes = if clips.is_empty() {
+        let empty: Vec<Vec<[f64; 2]>> = Vec::new();
+        subj.overlay(&empty, OverlayRule::Union, FillRule::NonZero)
+    } else {
+        subj.overlay(&clips, OverlayRule::Difference, FillRule::NonZero)
+    };
+    let mut contours = Vec::new();
+    for shape in shapes {
+        for ring in shape {
+            if ring.len() >= 3 {
+                contours.push(ring.into_iter().map(|[x, y]| DVec2::new(x, y)).collect());
             }
         }
     }
-    out
+    contours
 }
 
 fn order_meshes_newell(meshes: Vec<ProjectedMesh2D>) -> Vec<ProjectedMesh2D> {
@@ -690,7 +729,7 @@ impl Scene3D {
         let occluders: Vec<&TriMesh3D> = all_meshes.iter().map(|m| &m.mesh).collect();
         let meshes: Vec<ProjectedMesh2D> = all_meshes
             .iter()
-            .map(|sm| project_mesh_2d(sm, &occluders, &self.camera, self.lighting, viewport_pt))
+            .map(|sm| project_mesh_2d(sm, &occluders, &self.camera, self.lighting, viewport_pt, &self.tuning))
             .collect();
         let meshes = order_meshes_newell(meshes);
 
@@ -698,7 +737,7 @@ impl Scene3D {
             .curves
             .iter()
             .map(|c| ProjectedCurve2D {
-                segments: clip_curve_hlr_colored(&c.points, c.vertex_colors.as_deref(), &occluders, &self.camera, viewport_pt)
+                segments: clip_curve_hlr_colored_with_tuning(&c.points, c.vertex_colors.as_deref(), &occluders, &self.camera, viewport_pt, &self.tuning)
                     .polylines,
                 visible_stroke: c.visible_stroke.clone(),
                 hidden_stroke: c.hidden_stroke.clone(),
@@ -716,23 +755,19 @@ impl Scene3D {
                 .filter_map(|&p| self.camera.project_point(p, viewport_pt))
                 .collect();
             for poly in &mut wrapped_polys[start..] {
-                if poly.front_facing && !wp_pts.is_empty() {
-                    let tris = std::mem::take(&mut poly.tris);
-                    poly.tris = clip_wrapped_against_occluders(
-                        tris,
-                        &wp_pts,
-                        &self.meshes,
-                        &self.camera,
-                        viewport_pt,
-                    );
-                }
+                let tris = std::mem::take(&mut poly.tris);
+                poly.contours = if poly.front_facing {
+                    clip_wrapped_to_contours(&tris, &wp_pts, &self.meshes, &self.camera, viewport_pt)
+                } else {
+                    dissolve_tris_to_contours(&tris)
+                };
             }
         }
 
         let wrapped_rasters: Vec<ProjectedRaster2D> = self
             .wrapped_rasters
             .iter()
-            .filter_map(|wr| project_wrapped_raster_2d(wr, &self.camera, viewport_pt))
+            .filter_map(|wr| project_wrapped_raster_2d_with_max_px(wr, &self.camera, viewport_pt, self.tuning.raster_max_px))
             .collect();
 
         let mut labels = Vec::new();
@@ -770,6 +805,7 @@ impl Scene3D {
             labels,
             hidden_markers,
             overlays_2d: self.overlays_2d.clone(),
+            tuning: self.tuning.clone(),
         }
     }
 }

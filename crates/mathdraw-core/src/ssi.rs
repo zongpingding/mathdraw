@@ -10,6 +10,7 @@ pub struct SsiConfig {
     pub grid_res: usize,
     pub max_newton_iters: usize,
     pub tol: f64,
+    pub max_trace_steps: usize,
 }
 
 impl Default for SsiConfig {
@@ -20,6 +21,7 @@ impl Default for SsiConfig {
             grid_res: 28,
             max_newton_iters: 8,
             tol: 1e-10,
+            max_trace_steps: 400,
         }
     }
 }
@@ -245,11 +247,12 @@ pub fn intersect_implicit_surfaces(
             continue;
         }
 
-        let fwd = trace_branch_dir(&f1, &f2, start, t0, step_len, singularities, 400);
+        let max_steps = cfg.max_trace_steps.max(16);
+        let fwd = trace_branch_dir(&f1, &f2, start, t0, step_len, singularities, max_steps);
         let is_closed = fwd.last().map_or(false, |&end| end.distance(start) < step_len * 0.5);
         let mut branch = Vec::new();
         if !is_closed {
-            let mut bwd = trace_branch_dir(&f1, &f2, start, -t0, step_len, singularities, 400);
+            let mut bwd = trace_branch_dir(&f1, &f2, start, -t0, step_len, singularities, max_steps);
             bwd.reverse();
             branch.extend(bwd);
         }

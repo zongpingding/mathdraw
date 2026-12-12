@@ -119,7 +119,7 @@ buildDemo = do
   let spine = curve3d ribbonSpine (-1.0, 1.0) 44
       -- Open shallow arc profile; rotateX (-pi / 2.2) turns the wrapped +normal face toward the +Y camera
       arcProf = arc2d 0.92 (-0.68) 0.68 18
-  ribbonRaw <- sweep arcProf (SweepOptions False) spine
+  ribbonRaw <- sweep arcProf (defaultSweep { sweepCap = False }) spine
   ribbonRot <- rotateX (-2.45) ribbonRaw
   let ribbon = translate3d (1.30, 0.15, 0.0) ribbonRot
   wrappedP2 <- wrapOntoAsset

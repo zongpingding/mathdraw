@@ -5,7 +5,7 @@ use parry3d_f64::shape::TriMesh as ParryTriMesh;
 
 use crate::camera::CameraSpec;
 use crate::mesh::TriMesh3D;
-use crate::types::ColorRgba;
+use crate::types::{ColorRgba, TuningSpec};
 
 #[derive(Clone, Debug)]
 pub struct CurveSegment2D {
@@ -217,6 +217,7 @@ fn is_midpoint_visible(
     mid_3d: DVec3,
     bvh_opt: Option<&(ParryTriMesh, f64)>,
     camera: &CameraSpec,
+    tuning: &TuningSpec,
 ) -> bool {
     let Some((bvh, scale)) = bvh_opt else {
         return true;
@@ -228,7 +229,7 @@ fn is_midpoint_visible(
     }
 
     let view_dir = to_cam / dist_to_cam;
-    let ray_eps = (0.0025 * scale).max(0.012);
+    let ray_eps = (tuning.hlr_ray_bias * scale).max(tuning.hlr_ray_bias_min);
     let start = mid_3d + view_dir * ray_eps;
     let max_toi = (dist_to_cam - ray_eps - 1e-4).max(0.0);
     let ray = Ray::new(
@@ -238,6 +239,7 @@ fn is_midpoint_visible(
     bvh.cast_local_ray(&ray, max_toi, false).is_none()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn split_curve_segment(
     p0: DVec3,
     p1: DVec3,
@@ -245,6 +247,7 @@ fn split_curve_segment(
     bvh_opt: Option<&(ParryTriMesh, f64)>,
     camera: &CameraSpec,
     viewport_pt: (f64, f64),
+    tuning: &TuningSpec,
     out_pieces: &mut Vec<(DVec2, DVec2, bool)>,
 ) {
     let (Some((s0, _)), Some((s1, _))) = (
@@ -257,7 +260,7 @@ fn split_curve_segment(
     let mut split_ts = vec![0.0_f64, 1.0_f64];
     grid.collect_intersections(s0, s1, &mut split_ts);
     if let Some((bvh, _)) = bvh_opt {
-        collect_3d_penetration_ts(p0, p1, bvh, 1e-4, &mut split_ts);
+        collect_3d_penetration_ts(p0, p1, bvh, tuning.hlr_pierce_eps, &mut split_ts);
     }
 
     split_ts.sort_by(|a, b| a.total_cmp(b));
@@ -269,7 +272,7 @@ fn split_curve_segment(
             continue;
         }
         let mid_3d = p0.lerp(p1, 0.5 * (ta + tb));
-        let visible = is_midpoint_visible(mid_3d, bvh_opt, camera);
+        let visible = is_midpoint_visible(mid_3d, bvh_opt, camera, tuning);
         out_pieces.push((s0.lerp(s1, ta), s0.lerp(s1, tb), visible));
     }
 }
@@ -336,6 +339,25 @@ pub fn clip_curve_hlr_colored(
     camera: &CameraSpec,
     viewport_pt: (f64, f64),
 ) -> HlrCurveResult {
+    clip_curve_hlr_colored_with_tuning(
+        curve_pts,
+        vertex_colors,
+        occluders,
+        camera,
+        viewport_pt,
+        &TuningSpec::default(),
+    )
+}
+
+/// Exact 1D space-curve HLR with explicit TuningSpec ray biases and pierce tolerance.
+pub fn clip_curve_hlr_colored_with_tuning(
+    curve_pts: &[DVec3],
+    vertex_colors: Option<&[ColorRgba]>,
+    occluders: &[&TriMesh3D],
+    camera: &CameraSpec,
+    viewport_pt: (f64, f64),
+    tuning: &TuningSpec,
+) -> HlrCurveResult {
     if curve_pts.len() < 2 {
         return HlrCurveResult {
             polylines: Vec::new(),
@@ -359,6 +381,7 @@ pub fn clip_curve_hlr_colored(
             bvh_opt.as_ref(),
             camera,
             viewport_pt,
+            tuning,
             &mut seg_pieces,
         );
         if let Some(cols) = use_cols {

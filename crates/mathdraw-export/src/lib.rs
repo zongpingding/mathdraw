@@ -53,6 +53,7 @@ struct PdfRenderCtx {
     xobjects: Vec<FormXObjEntry>,
     images: Vec<ImageXObjEntry>,
     shadings: Vec<ShadingEntry>,
+    anti_seam_bevel_pt: f32,
 }
 
 impl PdfRenderCtx {
@@ -63,6 +64,7 @@ impl PdfRenderCtx {
             xobjects: Vec::new(),
             images: Vec::new(),
             shadings: Vec::new(),
+            anti_seam_bevel_pt: 0.18,
         }
     }
 
@@ -136,24 +138,25 @@ fn draw_triangles_stream(
     tris: &[ProjectedTri2D],
     ox: f32,
     oy: f32,
-    use_anti_seam_bevel: bool,
+    bevel_pt: f32,
 ) {
-    if use_anti_seam_bevel {
-        content.set_line_width(0.18);
+    let use_bevel = bevel_pt > 0.0;
+    if use_bevel {
+        content.set_line_width(bevel_pt);
         content.set_line_join(LineJoinStyle::BevelJoin);
     }
 
     for tri in tris {
         let c = tri.color;
         content.set_fill_rgb(c.r, c.g, c.b);
-        if use_anti_seam_bevel {
+        if use_bevel {
             content.set_stroke_rgb(c.r, c.g, c.b);
         }
         content.move_to(ox + tri.p[0].x as f32, oy + tri.p[0].y as f32);
         content.line_to(ox + tri.p[1].x as f32, oy + tri.p[1].y as f32);
         content.line_to(ox + tri.p[2].x as f32, oy + tri.p[2].y as f32);
         content.close_path();
-        if use_anti_seam_bevel {
+        if use_bevel {
             content.fill_nonzero_and_stroke();
         } else {
             content.fill_nonzero();
@@ -255,42 +258,88 @@ fn draw_polylines_stream(
     content.restore_state();
 }
 
-fn emit_solid_poly_tris(content: &mut Content, tris: &[[DVec2; 3]], color: ColorRgba, ox: f32, oy: f32) {
-    content.set_fill_rgb(color.r, color.g, color.b);
-    content.set_stroke_rgb(color.r, color.g, color.b);
-    content.set_line_width(0.18);
-    content.set_line_join(LineJoinStyle::BevelJoin);
-    for tri in tris {
-        content.move_to(ox + tri[0].x as f32, oy + tri[0].y as f32);
-        content.line_to(ox + tri[1].x as f32, oy + tri[1].y as f32);
-        content.line_to(ox + tri[2].x as f32, oy + tri[2].y as f32);
-        content.close_path();
-        content.fill_nonzero_and_stroke();
-    }
-}
-
-fn draw_filled_poly_stream(
+fn emit_solid_poly_tris(
     content: &mut Content,
     tris: &[[DVec2; 3]],
     color: ColorRgba,
     ox: f32,
     oy: f32,
+    bevel_pt: f32,
+) {
+    let use_bevel = bevel_pt > 0.0;
+    content.set_fill_rgb(color.r, color.g, color.b);
+    if use_bevel {
+        content.set_stroke_rgb(color.r, color.g, color.b);
+        content.set_line_width(bevel_pt);
+        content.set_line_join(LineJoinStyle::BevelJoin);
+    }
+    for tri in tris {
+        content.move_to(ox + tri[0].x as f32, oy + tri[0].y as f32);
+        content.line_to(ox + tri[1].x as f32, oy + tri[1].y as f32);
+        content.line_to(ox + tri[2].x as f32, oy + tri[2].y as f32);
+        content.close_path();
+        if use_bevel {
+            content.fill_nonzero_and_stroke();
+        } else {
+            content.fill_nonzero();
+        }
+    }
+}
+
+fn emit_poly_contours(
+    content: &mut Content,
+    contours: &[Vec<DVec2>],
+    color: ColorRgba,
+    ox: f32,
+    oy: f32,
+) {
+    content.set_fill_rgb(color.r, color.g, color.b);
+    let mut has_any = false;
+    for ring in contours {
+        if ring.len() < 3 {
+            continue;
+        }
+        content.move_to(ox + ring[0].x as f32, oy + ring[0].y as f32);
+        for p in &ring[1..] {
+            content.line_to(ox + p.x as f32, oy + p.y as f32);
+        }
+        content.close_path();
+        has_any = true;
+    }
+    if has_any {
+        content.fill_even_odd();
+    }
+}
+
+fn draw_filled_poly_stream(
+    content: &mut Content,
+    poly: &mathdraw_core::ProjectedPoly2D,
+    ox: f32,
+    oy: f32,
     vp: (f32, f32),
     ctx: &mut PdfRenderCtx,
 ) {
-    if tris.is_empty() {
-        return;
-    }
-    let gs = ctx.gs_name_for(color.a);
-    if color.a >= 0.999 {
+    if !poly.contours.is_empty() {
+        let gs = ctx.gs_name_for(poly.color.a);
         content.save_state();
         content.set_parameters(Name(gs.as_bytes()));
-        emit_solid_poly_tris(content, tris, color, ox, oy);
+        emit_poly_contours(content, &poly.contours, poly.color, ox, oy);
+        content.restore_state();
+        return;
+    }
+    if poly.tris.is_empty() {
+        return;
+    }
+    let gs = ctx.gs_name_for(poly.color.a);
+    if poly.color.a >= 0.999 {
+        content.save_state();
+        content.set_parameters(Name(gs.as_bytes()));
+        emit_solid_poly_tris(content, &poly.tris, poly.color, ox, oy, ctx.anti_seam_bevel_pt);
         content.restore_state();
         return;
     }
     let mut x_content = Content::new();
-    emit_solid_poly_tris(&mut x_content, tris, color, 0.0, 0.0);
+    emit_solid_poly_tris(&mut x_content, &poly.tris, poly.color, 0.0, 0.0, ctx.anti_seam_bevel_pt);
     let bbox = Rect::new(0.0, 0.0, vp.0, vp.1);
     let x_name = ctx.register_xobject(bbox, x_content.finish(), Vec::new());
 
@@ -363,8 +412,8 @@ fn emit_sheet_tris(
     let gs = ctx.gs_name_for(alpha);
     if mat.transparency == TransparencyMode::PerSheetGroup && !is_opaque {
         let mut x_content = Content::new();
-        let use_bevel = mat.mesh_edge.is_none();
-        draw_triangles_stream(&mut x_content, tris, 0.0, 0.0, use_bevel);
+        let bevel = if mat.mesh_edge.is_none() { ctx.anti_seam_bevel_pt } else { 0.0 };
+        draw_triangles_stream(&mut x_content, tris, 0.0, 0.0, bevel);
         let bbox = Rect::new(0.0, 0.0, vp.0, vp.1);
         let x_name = ctx.register_xobject(bbox, x_content.finish(), Vec::new());
 
@@ -376,10 +425,10 @@ fn emit_sheet_tris(
         return;
     }
 
-    let use_bevel = is_opaque && mat.mesh_edge.is_none();
+    let bevel = if is_opaque && mat.mesh_edge.is_none() { ctx.anti_seam_bevel_pt } else { 0.0 };
     page_content.save_state();
     page_content.set_parameters(Name(gs.as_bytes()));
-    draw_triangles_stream(page_content, tris, ox, oy, use_bevel);
+    draw_triangles_stream(page_content, tris, ox, oy, bevel);
     page_content.restore_state();
 }
 
@@ -449,11 +498,11 @@ fn draw_panel_hidden_pass(
     }
     for wp in &scene.wrapped_polys {
         if !wp.front_facing {
-            draw_filled_poly_stream(content, &wp.tris, wp.color, ox, oy, vp, ctx);
+            draw_filled_poly_stream(content, wp, ox, oy, vp, ctx);
         }
     }
     for hm in &scene.hidden_markers {
-        draw_filled_poly_stream(content, &hm.tris, hm.color, ox, oy, vp, ctx);
+        draw_filled_poly_stream(content, hm, ox, oy, vp, ctx);
     }
     for curve in &scene.curves {
         let Some(ref h_style) = curve.hidden_stroke else {
@@ -545,7 +594,7 @@ fn draw_panel_visible_pass(
     }
     for wp in &scene.wrapped_polys {
         if wp.front_facing {
-            draw_filled_poly_stream(content, &wp.tris, wp.color, ox, oy, vp, ctx);
+            draw_filled_poly_stream(content, wp, ox, oy, vp, ctx);
         }
     }
     for curve in &scene.curves {
@@ -568,7 +617,7 @@ fn draw_panel_visible_pass(
         draw_polylines_stream(content, &plain_lines, &curve.visible_stroke, ox, oy, ctx);
     }
     for lbl in &scene.labels {
-        draw_filled_poly_stream(content, &lbl.tris, lbl.color, ox, oy, vp, ctx);
+        draw_filled_poly_stream(content, lbl, ox, oy, vp, ctx);
     }
     for layer in &scene.overlays_2d {
         overlay::draw_pdf_overlay_layer(content, layer, ox, oy, |c, fa, sa| {
@@ -590,13 +639,18 @@ fn draw_viewport_panel(
         panel.scene.viewport_pt.1 as f32,
     );
 
-    // Subtle border delineating the physical pt viewport.
-    content.save_state();
-    content.set_stroke_rgb(0.84, 0.86, 0.89);
-    content.set_line_width(0.5);
-    content.rect(ox, oy, vp.0, vp.1);
-    content.stroke();
-    content.restore_state();
+    ctx.anti_seam_bevel_pt = panel.scene.tuning.anti_seam_bevel_pt.max(0.0);
+
+    // Subtle border delineating the physical pt viewport (disabled when <= 0).
+    let border_w = panel.scene.tuning.panel_border_width_pt;
+    if border_w > 0.0 {
+        content.save_state();
+        content.set_stroke_rgb(0.84, 0.86, 0.89);
+        content.set_line_width(border_w);
+        content.rect(ox, oy, vp.0, vp.1);
+        content.stroke();
+        content.restore_state();
+    }
 
     // Clip all panel geometry to the viewport rectangle.
     content.save_state();

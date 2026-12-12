@@ -3,8 +3,9 @@ use std::collections::HashSet;
 use glam::DVec3;
 use mathdraw_core::{
     load_mesh_file, MeshImportOpts,
-    build_cone, build_extrude, build_instanced_mesh, build_loft, build_path2d_asset,
-    build_polyhedron, build_revolve, parse_svg_path_asset, Asset2D, CameraSpec,
+    build_cone_with_apex_eps, build_extrude, build_instanced_mesh, build_loft,
+    build_path2d_asset, build_polyhedron, build_revolve_with_opts, parse_svg_path_asset_with_opts,
+    Asset2D, AssetFlattenOpts, CameraSpec, RevolveOptions, TuningSpec,
     ColorRgba, Colormap, CurveMarker, GeomHandle, GeomInput, Marker3D, MarkerKind, Overlay2DLayer,
     Path2DItem, RenderedScene2D, StampedAsset2D, StrokeStyle, TriMesh3D,
 };
@@ -116,14 +117,16 @@ pub fn handle_parse_svg_path(
     d: &str,
     fill: Option<ColorRgba>,
     stroke: Option<StrokeStyle>,
+    flatten_opts: Option<AssetFlattenOpts>,
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
-    let params_hash = hash_serde(&(d, fill, &stroke));
+    let opts = flatten_opts.unwrap_or_default();
+    let params_hash = hash_serde(&(d, fill, &stroke, opts));
     cache_asset_with_key(
         "ParseSvgPath",
         params_hash,
-        || parse_svg_path_asset(d, fill, stroke),
+        || parse_svg_path_asset_with_opts(d, fill, stroke, &opts),
         cache,
         pins,
     )
@@ -138,16 +141,18 @@ pub fn handle_register_cone(
     u_segs: usize,
     v_segs: usize,
     capped: bool,
+    apex_eps_ratio: Option<f64>,
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
-    let params_hash = hash_serde(&(center, r_bottom, r_top, height, u_segs, v_segs, capped));
+    let eps = apex_eps_ratio.unwrap_or(1e-4);
+    let params_hash = hash_serde(&(center, r_bottom, r_top, height, u_segs, v_segs, capped, eps));
     cache_mesh_with_key(
         "RegisterCone",
         Vec::new(),
         params_hash,
         || {
-            Ok(build_cone(
+            Ok(build_cone_with_apex_eps(
                 DVec3::from_array(center),
                 r_bottom,
                 r_top,
@@ -155,6 +160,7 @@ pub fn handle_register_cone(
                 u_segs,
                 v_segs,
                 capped,
+                eps,
             ))
         },
         cache,
@@ -212,17 +218,18 @@ pub fn handle_register_revolve(
     profile_rz: &[[f64; 2]],
     angle_range: (f64, f64),
     u_segs: usize,
+    opts: RevolveOptions,
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
-    let params_hash = hash_serde(&(profile_rz, angle_range, u_segs));
+    let params_hash = hash_serde(&(profile_rz, angle_range, u_segs, opts));
     cache_mesh_with_key(
         "RegisterRevolve",
         Vec::new(),
         params_hash,
         || {
             let prof: Vec<(f64, f64)> = profile_rz.iter().map(|p| (p[0], p[1])).collect();
-            build_revolve(&prof, angle_range, u_segs)
+            build_revolve_with_opts(&prof, angle_range, u_segs, opts)
         },
         cache,
         pins,
@@ -281,6 +288,7 @@ pub fn handle_apply_scalar_colormap(
     target: &GeomInput,
     scalars: &[f64],
     palette: Colormap,
+    range: Option<(f64, f64)>,
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
@@ -293,12 +301,12 @@ pub fn handle_apply_scalar_colormap(
             error: EngineError::new("INVALID_HANDLE", "target mesh not found"),
         };
     };
-    let params_hash = hash_serde(&(scalars, palette));
+    let params_hash = hash_serde(&(scalars, palette, range));
     cache_mesh_with_key(
         "ApplyScalarColormap",
         vec![hash_in],
         params_hash,
-        || Ok(mesh.with_scalar_colormap(scalars, palette)),
+        || Ok(mesh.with_scalar_colormap_range(scalars, range, palette)),
         cache,
         pins,
     )
@@ -355,9 +363,11 @@ pub fn handle_project_point(
 ) -> RpcResponse {
     let eye = DVec3::from_array(camera.eye);
     let target = DVec3::from_array(camera.target);
+    let near = camera.near.unwrap_or(0.05);
+    let far = camera.far.unwrap_or(500.0);
     let cam = match camera.ortho_half_height {
-        Some(hh) => CameraSpec::orthographic(eye, target, hh),
-        None => CameraSpec::perspective(eye, target, camera.fov_y_deg),
+        Some(hh) => CameraSpec::orthographic_with_clip(eye, target, hh, near, far),
+        None => CameraSpec::perspective_with_clip(eye, target, camera.fov_y_deg, near, far),
     };
     let pt = cam
         .project_point(DVec3::from_array(point), (viewport_pt[0], viewport_pt[1]))
@@ -473,6 +483,7 @@ pub fn handle_render_2d_overlay(
         labels: Vec::new(),
         hidden_markers: Vec::new(),
         overlays_2d: vec![layer],
+        tuning: TuningSpec::default(),
     };
     let h = hash_serde(&(viewport_pt, layer_ref));
     let panel_id = cache.insert_panel(rendered, h, pins);

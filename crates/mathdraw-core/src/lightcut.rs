@@ -5,11 +5,17 @@ use crate::mesh::{MeshVertex, TriMesh3D};
 #[derive(Clone, Copy, Debug)]
 pub struct CutOptions {
     pub cut_cap: bool,
+    pub plane_eps: f64,
+    pub cap_weld_eps: f64,
 }
 
 impl Default for CutOptions {
     fn default() -> Self {
-        Self { cut_cap: true }
+        Self {
+            cut_cap: true,
+            plane_eps: 1e-8,
+            cap_weld_eps: 1e-5,
+        }
     }
 }
 
@@ -189,6 +195,7 @@ fn cap_cut_meshes(
     upper: &mut TriMesh3D,
     plane: [f64; 4],
     cut_segments: &[(DVec3, DVec3)],
+    cap_weld_eps: f64,
 ) {
     let n_plane = DVec3::new(plane[0], plane[1], plane[2]).normalize_or_zero();
     if cut_segments.is_empty() || n_plane.length_squared() <= 0.5 {
@@ -203,7 +210,7 @@ fn cap_cut_meshes(
     let t1 = n_plane.cross(helper).normalize();
     let t2 = n_plane.cross(t1).normalize();
     let origin = cut_segments[0].0;
-    let loops = chain_segments_into_loops(cut_segments, 1e-5);
+    let loops = chain_segments_into_loops(cut_segments, cap_weld_eps.max(1e-9));
 
     for ring in &loops {
         // Lower half-space outward normal points along +n_plane; upper along -n_plane.
@@ -214,7 +221,7 @@ fn cap_cut_meshes(
 
 /// LightCut: lightweight plane splitter with earcutr capping and ParametricHost propagation.
 pub fn cut_by_plane(mesh: &TriMesh3D, plane: [f64; 4], opts: CutOptions) -> CutResult {
-    let eps = 1e-8;
+    let eps = opts.plane_eps.max(1e-12);
     let mut lower = TriMesh3D::new();
     let mut upper = TriMesh3D::new();
     let mut cut_segments = Vec::new();
@@ -225,7 +232,7 @@ pub fn cut_by_plane(mesh: &TriMesh3D, plane: [f64; 4], opts: CutOptions) -> CutR
     }
 
     if opts.cut_cap {
-        cap_cut_meshes(&mut lower, &mut upper, plane, &cut_segments);
+        cap_cut_meshes(&mut lower, &mut upper, plane, &cut_segments, opts.cap_weld_eps);
     }
 
     if let Some(host) = &mesh.host {

@@ -37,14 +37,31 @@ impl Profile2D {
     }
 }
 
+fn default_closure_eps() -> f64 {
+    1e-4
+}
+
+fn default_sweep_cap() -> bool {
+    true
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct SweepOptions {
+    #[serde(default = "default_sweep_cap")]
     pub sweep_cap: bool,
+    #[serde(default)]
+    pub closed_spine: Option<bool>,
+    #[serde(default = "default_closure_eps")]
+    pub closure_eps: f64,
 }
 
 impl Default for SweepOptions {
     fn default() -> Self {
-        Self { sweep_cap: true }
+        Self {
+            sweep_cap: true,
+            closed_spine: None,
+            closure_eps: 1e-4,
+        }
     }
 }
 
@@ -308,8 +325,13 @@ pub fn sweep_profile(spine: &[DVec3], profile: &Profile2D, opts: SweepOptions) -
     }
 
     let prof_pts: Vec<DVec2> = raw_pts.iter().map(|p| DVec2::from_array(*p)).collect();
-    let closed_spine =
-        spine.len() >= 4 && spine[0].distance(*spine.last().unwrap()) < 1e-4 && !opts.sweep_cap;
+    let eps = opts.closure_eps.max(1e-9);
+    let auto_closed = spine.len() >= 4 && spine[0].distance(*spine.last().unwrap()) < eps;
+    let closed_spine = match opts.closed_spine {
+        Some(true) => spine.len() >= 4,
+        Some(false) => false,
+        None => auto_closed,
+    };
     let mut frames = compute_rmf_frames(spine);
     if closed_spine {
         distribute_closure_twist(&mut frames);
@@ -329,11 +351,11 @@ mod tests {
                 DVec3::new(t.cos(), t.sin(), 0.25 * t)
             })
             .collect();
-        let pipe = sweep_profile(&spine, &Profile2D::circle(0.2, 12), SweepOptions { sweep_cap: true });
+        let pipe = sweep_profile(&spine, &Profile2D::circle(0.2, 12), SweepOptions::default());
         let ribbon = sweep_profile(
             &spine,
             &Profile2D::arc(0.2, -PI / 3.0, PI / 3.0, 8),
-            SweepOptions { sweep_cap: false },
+            SweepOptions { sweep_cap: false, ..SweepOptions::default() },
         );
         assert!(pipe.indices.len() > 400);
         assert!(ribbon.indices.len() > 200);

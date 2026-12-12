@@ -3,7 +3,8 @@ use std::path::Path;
 
 use glam::{DMat4, DVec3};
 use mathdraw_core::{
-    extract_pdf_page, intersect_curve_surface, layout_plain_text,
+    extract_pdf_page, intersect_curve_surface, layout_plain_text, layout_plain_text_with_opts,
+    AssetFlattenOpts,
     load_asset_auto, load_pdf_doc, load_raster_image, load_svg_file, wrap_asset_onto_host,
     ColorRgba, DvisvgmProvider, GeomHandle, GeomInput, ParamSurfaceGrid,
     TriMesh3D, UVRect, WrapOptions,
@@ -248,18 +249,20 @@ pub fn handle_extract_pdf_page(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn handle_text_layout(
     text: &str,
     font_size_pt: f64,
     font_path: Option<&str>,
     color: ColorRgba,
+    flatten_opts: Option<AssetFlattenOpts>,
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
     let key = OpCacheKey {
         op_name: "text_layout",
         input_hashes: Vec::new(),
-        params_hash: hash_serde(&(text, font_size_pt, font_path, color)),
+        params_hash: hash_serde(&(text, font_size_pt, font_path, color, flatten_opts)),
     };
     if let Some(cached) = cache.lookup_op(&key, pins) {
         if let Some(asset) = cache.get_asset(cached[0]) {
@@ -271,7 +274,11 @@ pub fn handle_text_layout(
             };
         }
     }
-    match layout_plain_text(text, font_size_pt, font_path.map(Path::new), color) {
+    let res = match flatten_opts {
+        Some(opts) => layout_plain_text_with_opts(text, font_size_pt, font_path.map(Path::new), color, &opts),
+        None => layout_plain_text(text, font_size_pt, font_path.map(Path::new), color),
+    };
+    match res {
         Ok(asset) => {
             let (width_pt, height_pt) = asset.size_pt();
             let ch = key.params_hash ^ key.input_hashes.first().copied().unwrap_or(0);

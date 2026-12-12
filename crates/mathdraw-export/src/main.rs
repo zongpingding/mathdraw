@@ -53,7 +53,7 @@ fn build_benchmark_scene(material: MaterialSpec) -> Scene3D {
     );
 
     // 2. LightCut plane split at z = 0.65 with capping; translate upper part by +0.65 Z.
-    let cut = cut_by_plane(&cyl, [0.0, 0.0, 1.0, -0.65], CutOptions { cut_cap: true });
+    let cut = cut_by_plane(&cyl, [0.0, 0.0, 1.0, -0.65], CutOptions { cut_cap: true, ..CutOptions::default() });
     let cyl_lower = cut.lower;
     let cyl_upper = cut.upper.translate(DVec3::new(0.0, 0.0, 0.65));
 
@@ -125,6 +125,7 @@ fn build_benchmark_scene(material: MaterialSpec) -> Scene3D {
             DVec3::new(0.95, 0.0, 0.32),
             35.0,
         ),
+        tuning: mathdraw_core::TuningSpec::default(),
     }
 }
 
@@ -138,6 +139,8 @@ fn main() {
     let mat_faceted = MaterialSpec {
         base_color: ColorRgba::new(0.70, 0.78, 0.87, 0.56),
         specular: 0.18,
+        shininess: 24.0,
+        crease_angle_deg: 32.0,
         cel_bands: None,
         mesh_edge: Some(StrokeStyle::solid(
             ColorRgba::new(0.28, 0.36, 0.46, 0.36),
@@ -151,6 +154,8 @@ fn main() {
     let mat_sheet_group = MaterialSpec {
         base_color: ColorRgba::new(0.70, 0.78, 0.87, 0.56),
         specular: 0.22,
+        shininess: 24.0,
+        crease_angle_deg: 32.0,
         cel_bands: None,
         mesh_edge: None,
         transparency: TransparencyMode::PerSheetGroup,

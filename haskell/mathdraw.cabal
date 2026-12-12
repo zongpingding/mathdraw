@@ -139,3 +139,11 @@ executable phase39-colorfunction-demo
   build-depends:
     base >= 4.14 && < 5,
     mathdraw
+
+executable phase39-tuning-demo
+  main-is:             Phase39TuningDemo.hs
+  hs-source-dirs:      app
+  default-language:    Haskell2010
+  ghc-options:         -Wall -Werror
+  build-depends:       base >= 4.14 && < 5
+                     , mathdraw

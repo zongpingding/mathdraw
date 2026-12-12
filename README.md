@@ -44,12 +44,14 @@
 - **曲面 + 曲线双侧 `ColorFunction` 逐顶点着色**：内置 `Colormap`（`Viridis`/`Plasma`/`CoolWarm`/`Turbo`），曲面侧 `applyScalarColormap`/`setVertexColors`/`paramSurfaceWithScalar` 直连 PDF Type 4 Gouraud 插值；曲线侧 `stroke3dColored`/`colorFunctionCurve`/`evalColormapHs` 在 HLR 消隐分割时沿切分参数线性插值端点色，可见与隐藏虚线段渐变一致。
 - **实体原语、批量实例化与反查**：新增 `cone`（解析侧母线法向 + 微半径尖顶闭合 + 尖角切向分裂防 S 弯）、`loft`（相机向射线偏置防顶边自遮挡虚线）、`polyhedron`、`revolve`、`extrude`、`marker3d`、`instancedMesh`（`mat4FromPosDirScale`）、`evalCurveTangent`、`evalCurveFrame`、`projectPoint`、`boundingBox`。
 - **纯 Rust 外部三维网格导入与导出层重构**：新增 `mathdraw-core::mesh_io`（`importMesh3d` / `importObj` / `importStl`），支持 `.obj` 与 ASCII/Binary `.stl` 按折痕角计算混合法向及可选居中单位化；原 `crates/mathdraw-pdf` 正式更名为 **`crates/mathdraw-export`**；`defaultMat` 默认改为 `PerSheetGroup` 且抗接缝 `BevelJoin` 统一为 `0.18 pt`，根治半透明平面白缝。
-- **新增 5 个 Phase 3.9 专项演示**（全部同步输出 PDF + SVG）：
+- **两层可配置参数体系与掠射轮廓闭合修复**：全量打通第 1 层按原语选项（`SweepOptions`、`RevolveOptions`/`revolveWith`、`SsiOptions`/`intersectSurfacesWith`、`CutOptions`、`boolOpWithCrease`、`coneWithApexEps`、`AssetFlattenOpts`/`svgPathWith`/`textLayoutWithOpts`、`applyScalarColormapRange`/`paramSurfaceWithScalarRange`、`MaterialSpec` `shininess`/`creaseAngle`、`cameraClip`）与第 2 层场景级 `TuningSpec`/`tuning`（全量 `#[serde(default)]` 零破坏兼容）；修复圆柱光滑轮廓与底面圆环切点交界处 ~1.19 pt 断裂缺口并固化回归测试。
+- **新增 6 个 Phase 3.9 专项演示**（全部同步输出 PDF + SVG）：
   - `phase39-path-arrow-demo`：手写 `Path2D`、SVG `d` 路径、`overlay2d`/`clipBy2d` 与 2D/3D 曲线箭头（`review/phase39_path_arrow_demo.{pdf,svg}`）。
   - `phase39-solids-field-demo`：`cone`/`loft`/`polyhedron`/`revolve`/`extrude`、`instancedMesh` 3D 向量场、`marker3d` 与 `projectPoint` 引线标注（`review/phase39_solids_field_demo.{pdf,svg}`）。
   - `phase39-curvature-heatmap-demo`：曲面高斯曲率 $K$、平均曲率 $H$ 与高程/势能热力图（`review/phase39_curvature_heatmap_demo.{pdf,svg}`）。
   - `phase39-mesh-import-demo`：外部 `.obj`（三叶结）与二进制 `.stl`（10 齿直齿轮）导入与轮廓/热力图渲染（`review/phase39_mesh_import_demo.{pdf,svg}`）。
   - `phase39-colorfunction-demo`：曲面 + 3D 空间轨道曲线联合 `ColorFunction` 渐变与 HLR 虚线消隐演示（`review/phase39_colorfunction_demo.{pdf,svg}`）。
+  - `phase39-tuning-demo`：4 面板集中展示两层默认参数覆写（`revolveWith` 闭合环面、`coneWithApexEps`、`sweepClosed` 闭合三叶结 vs 封盖开口弧、`paramSurfaceWithScalarRange` 固定值域色带、无边框 `TuningSpec` 与 `boolOpWithCrease`）（`review/phase39_tuning_demo.{pdf,svg}`）。
 
 ## 构建与运行
 
@@ -76,6 +78,7 @@ cabal run phase39-solids-field-demo
 cabal run phase39-curvature-heatmap-demo
 cabal run phase39-mesh-import-demo
 cabal run phase39-colorfunction-demo
+cabal run phase39-tuning-demo
 
 # Phase 3.5 & 历史里程碑演示
 cabal run phase35-primitives-demo

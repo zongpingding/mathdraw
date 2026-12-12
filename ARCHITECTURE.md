@@ -582,10 +582,28 @@ pub enum TransparencyMode {
 pub struct MaterialSpec {
     pub base_color: [f32; 4],
     pub specular: f32,
+    pub shininess: f32,                      // Blinn-Phong 高光指数（默认 24.0）
+    pub crease_angle_deg: f64,               // 轮廓硬棱二面角阈值（默认 32.0°）
     pub cel_bands: Option<u8>,
     pub mesh_edge: Option<StrokeStyle>,      // 共享边去重绘制
     pub transparency: TransparencyMode,      // PerFacet | PerSheetGroup | WholeObjectGroup
     pub shading: ShadingMode,                // Faceted | Gouraud | CoonsPatch
+}
+
+/// 第 2 层场景级底层数值与导出调优参数（全部字段 #[serde(default)] 零破坏兼容）
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TuningSpec {
+    pub hlr_ray_bias: f64,            // 默认 0.0025
+    pub hlr_ray_bias_min: f64,        // 默认 0.012
+    pub hlr_pierce_eps: f64,          // 默认 1e-4
+    pub sil_open_ray_bias: f64,       // 默认 0.004
+    pub sil_smooth_normal_bias: f64,  // 默认 0.0015
+    pub sil_smooth_view_bias: f64,    // 默认 0.0004
+    pub sil_corner_split_deg: f64,    // 默认 41.4°
+    pub sil_simplify_pt: f64,         // 默认 0.35 pt
+    pub raster_max_px: u32,           // 默认 420（钳位 16..2048）
+    pub anti_seam_bevel_pt: f64,      // 默认 0.18 pt
+    pub panel_border_width_pt: f64,   // 默认 0.5 pt（<= 0 关闭外框）
 }
 
 /// 抽象公式排版接口：解耦 realtime-tex 与其他 TeX/Typst 引擎
@@ -740,11 +758,15 @@ pub enum RpcResponse {
    * **纯 Rust 外部三维网格导入原语（`.obj` / `.stl`）与导出层重构**：
      * 新增 `importMesh3d :: FilePath -> MeshImportOpts -> Draw Geometry3D`（便捷别名 `importObj`、`importStl`），由 `mathdraw-core::mesh_io` 直接解析 Wavefront `.obj`（支持 `v`/`vt`/`vn`、多边形扇形三角化与负索引）与 ASCII / Binary `.stl`，支持按折痕角（`crease_angle_deg`，默认 `35°`）自动计算平滑/硬棱混合法向及可选居中单位化（`normalize_unit`）；
      * 原 `crates/mathdraw-pdf` 正式重构更名为 **`crates/mathdraw-export`**，统一承接 PDF / SVG / glTF 2.0 多后端导出。
+   * **两层参数可配置化架构（端到端零破坏收口）**：
+     * 针对几何构造边界、数值求解容差、轮廓拟合与导出样式中的硬编码常量，采用「**两层收口**」统一暴露到 Rust Core、MessagePack RPC（全量新增字段标注 `#[serde(default)]` 严格向后兼容，缓存哈希同步纳入）与零扩展 Haskell2010 `MathDraw.Core`：
+       1. **第 1 层（按原语语义选项）**：`SweepOptions`（新增 `sweepClosed :: Maybe Bool`、`sweepClosureEps`，闭合脊线自动忽略 `sweepCap` 避免内部隔板）、`RevolveOptions`（`revolveClampFull`、`revolveClosedV` 与 `revolveWith`）、`MaterialSpec`（`matShininess`、`matCreaseAngleDeg` 与 `shininess`/`creaseAngle`）、`boolOpWithCrease`、`applyScalarColormapRange`/`paramSurfaceWithScalarRange`（多图共享固定值域色阶）、`cameraClip`（自定义 `(near, far)` 裁剪面）、`SsiOptions`/`intersectSurfacesWith`、`CutOptions`（`cutPlaneEps`/`cutCapWeldEps`）、`coneWithApexEps` 与 `AssetFlattenOpts`（`svgPathWith`/`textLayoutWithOpts`）；
+       2. **第 2 层（场景级 `TuningSpec` 专家调优包）**：通过 `tuning :: TuningSpec -> Scene3D -> Scene3D` 统一覆写 HLR 射线偏置与穿透防抖、轮廓拟合尖角分裂与简化容差、位图采样上限、`anti_seam_bevel_pt` 及 `panel_border_width_pt`（设为 `<= 0` 关闭面板外框）。
    * **渲染鲁棒性与视觉细节收口**：
-     * `silhouette.rs`：开放边界/折痕 HLR 射线起点统一采用纯相机向偏置（消除 `loft` 顶边自遮挡虚线）；收紧折痕角检测并引入圆锥微半径尖顶闭合与 Catmull-Rom 尖角切向分裂（消除锥顶黑块与轮廓 S 弯）；
+     * `silhouette.rs`：**法向感知的掠射边缘可见性判定**——在 `collect_crease_segments_3d` 中保留外法向并以 `SampleKind` 区分 `Smooth`、`Crease`（双面硬折痕）与 `OpenBoundary`（单面开放边界）；在 `is_sample_visible_against` 中对 `Crease` 始终沿双面外角平分线叠加外法向推离 `sil_smooth_normal_bias * scale`（不受底盖背向影响），仅对 `OpenBoundary` 背面（$\mathbf{n}\cdot\mathbf{d} < -0.05$）保持纯相机向偏置 `sil_open_ray_bias`，既消除 `loft` 顶边自遮挡虚线，又彻底根治圆柱光滑侧轮廓与底面圆环交界处的 ~1.19 pt 断裂白缝（已纳入永久回归测试 `cylinder_bottom_rim_closes_with_smooth_silhouette`）；同时引入圆锥微半径尖顶闭合与 Catmull-Rom 尖角切向分裂（消除锥顶黑块与轮廓 S 弯）；
      * `asset.rs`：保留 `usvg::PathSegment::Close` 闭合标记，补齐闭合描边 miter 钳位外扩与包围盒半线宽外扩（修复 `svgPath` 五角星闭合缺边）；
-     * `mathdraw-export` & `MathDraw.Core`：将 `defaultMat` 默认透明模式升级为 `PerSheetGroup`，抗接缝 `BevelJoin` 描边统一为 `0.18 pt`，根治半透明平面三角对角线抗锯齿白缝。
-   * **终版冻结验收基准（已完成）**：新增 5 个 Phase 3.9 专项演示（`phase39-path-arrow-demo`、`phase39-solids-field-demo`、`phase39-curvature-heatmap-demo`、`phase39-mesh-import-demo`、`phase39-colorfunction-demo`），全量 14 个 PDF 演示、23 项 Rust 单元测试与 Haskell `DualSpec` 全部通过；全量底层原语接口冻结并归档于 `docs/PRIMITIVES.md`，正式进入 Phase 4。
+     * `mathdraw-export` & `MathDraw.Core`：将 `defaultMat` 默认透明模式升级为 `PerSheetGroup`，抗接缝 `BevelJoin` 描边默认统一为 `0.18 pt`（可通过 `TuningSpec` 覆写），根治半透明平面三角对角线抗锯齿白缝；`ProjectedPoly2D` 新增原生闭合轮廓通道 `contours`（`label3d`/`marker3d` 跳过三角化直出外环+孔洞，`wrapped_polys`/`unwrap_uv` 经 `i_overlay` 溶解内部三角边），PDF `f*` / SVG `fill-rule=\"evenodd\"` 无描边单路径填充彻底消除小字号与贴面文字锯齿；`TriMesh3D::from_param_grid` 自动过滤退化三角并修复极点（如 $r=0$）零法向。
+   * **终版冻结验收基准（已完成）**：新增 6 个 Phase 3.9 专项演示（`phase39-path-arrow-demo`、`phase39-solids-field-demo`、`phase39-curvature-heatmap-demo`、`phase39-mesh-import-demo`、`phase39-colorfunction-demo` 与 4 面板参数覆写演示 `phase39-tuning-demo`），全量 15 个演示、26 项 Rust 单元测试与 Haskell `DualSpec` 全部通过；全量底层原语接口冻结并归档于 `docs/PRIMITIVES.md`，正式进入 Phase 4。
 
 8. **Phase 4：上层生态库与 LaTeX `.pdf_tex` 出版工作流**
 

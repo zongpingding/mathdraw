@@ -108,14 +108,27 @@ pub fn build_cone(
     v_segs: usize,
     capped: bool,
 ) -> TriMesh3D {
+    build_cone_with_apex_eps(center, r_bottom, r_top, height, u_segs, v_segs, capped, 1e-4)
+}
+
+/// Builds a cone or frustum with a configurable micro-radius apex closure ratio.
+pub fn build_cone_with_apex_eps(
+    center: DVec3,
+    r_bottom: f64,
+    r_top: f64,
+    height: f64,
+    u_segs: usize,
+    v_segs: usize,
+    capped: bool,
+    apex_eps_ratio: f64,
+) -> TriMesh3D {
     let us = u_segs.max(8);
     let vs = v_segs.max(2);
     let h = height.max(1e-6);
     let rb = r_bottom.max(0.0);
     let rt = r_top.max(0.0);
-    // Use an imperceptible apex micro-radius when rt == 0 so smooth n.v = 0 silhouette
-    // generators stay exact straight lines all the way to the tip and close cleanly.
-    let rt_eff = if rt <= 1e-9 { (rb * 1e-4).max(1e-5) } else { rt };
+    let eps_r = apex_eps_ratio.clamp(1e-7, 1e-1);
+    let rt_eff = if rt <= 1e-9 { (rb * eps_r).max(1e-5) } else { rt };
     let dr = rb - rt;
     let slant = (dr * dr + h * h).sqrt().max(1e-12);
     let nr = h / slant;
@@ -358,34 +371,66 @@ pub fn build_polyhedron(vertices: &[DVec3], faces: &[Vec<usize>]) -> Result<TriM
     })
 }
 
-/// Revolves a 2D (r, z) profile curve around the Z axis with analytical normals and ParametricHost.
+/// Revolves a 2D (r, z) profile curve around the Z axis with default boundary closure options.
 pub fn build_revolve(
     profile_rz: &[(f64, f64)],
     angle_range: (f64, f64),
     u_segs: usize,
+) -> Result<TriMesh3D, String> {
+    build_revolve_with_opts(profile_rz, angle_range, u_segs, crate::types::RevolveOptions::default())
+}
+
+/// Revolves a 2D (r, z) profile curve around the Z axis with explicit closure options.
+pub fn build_revolve_with_opts(
+    profile_rz: &[(f64, f64)],
+    angle_range: (f64, f64),
+    u_segs: usize,
+    opts: crate::types::RevolveOptions,
 ) -> Result<TriMesh3D, String> {
     if profile_rz.len() < 2 {
         return Err("revolve requires at least 2 (r, z) profile points".to_string());
     }
     let us = u_segs.max(8);
     let u_count = us + 1;
-    let v_count = profile_rz.len();
-    let is_full = ((angle_range.1 - angle_range.0).abs() - 2.0 * PI).abs() < 1e-4;
-
+    let raw_span = angle_range.1 - angle_range.0;
+    let (eff_range, is_full) = if opts.clamp_full_turn && raw_span.abs() >= 2.0 * PI - 1e-4 {
+        let sign = if raw_span >= 0.0 { 1.0 } else { -1.0 };
+        ((angle_range.0, angle_range.0 + sign * 2.0 * PI), true)
+    } else {
+        (angle_range, (raw_span.abs() - 2.0 * PI).abs() < 1e-4)
+    };
+    let closed_v = opts.closed_v && profile_rz.len() >= 3;
+    let mut prof: Vec<(f64, f64)> = profile_rz.to_vec();
+    if closed_v {
+        let first = prof[0];
+        let last = *prof.last().unwrap();
+        if (first.0 - last.0).hypot(first.1 - last.1) > 1e-9 {
+            prof.push(first);
+        }
+    }
+    let v_count = prof.len();
     let mut points = Vec::with_capacity(u_count * v_count);
     let mut normals = Vec::with_capacity(u_count * v_count);
 
     for iv in 0..v_count {
-        let (r, z) = profile_rz[iv];
-        let (r0, z0) = profile_rz[iv.saturating_sub(1)];
-        let (r1, z1) = profile_rz[(iv + 1).min(v_count - 1)];
-        let dr = r1 - r0;
-        let dz = z1 - z0;
+        let (r, z) = prof[iv];
+        let i_prev = if iv == 0 {
+            if closed_v { v_count - 2 } else { 0 }
+        } else {
+            iv - 1
+        };
+        let i_next = if iv + 1 >= v_count {
+            if closed_v { 1 } else { v_count - 1 }
+        } else {
+            iv + 1
+        };
+        let dr = prof[i_next].0 - prof[i_prev].0;
+        let dz = prof[i_next].1 - prof[i_prev].1;
         let len = (dr * dr + dz * dz).sqrt().max(1e-12);
         let nr = dz / len;
         let nz = -dr / len;
         for iu in 0..u_count {
-            let u = angle_range.0 + (angle_range.1 - angle_range.0) * (iu as f64) / (us as f64);
+            let u = eff_range.0 + (eff_range.1 - eff_range.0) * (iu as f64) / (us as f64);
             let (su, cu) = u.sin_cos();
             points.push([r * cu, r * su, z]);
             normals.push([nr * cu, nr * su, nz]);
@@ -395,12 +440,12 @@ pub fn build_revolve(
     Ok(TriMesh3D::from_param_grid(ParamSurfaceGrid {
         u_count,
         v_count,
-        u_range: angle_range,
+        u_range: eff_range,
         v_range: (0.0, 1.0),
         points,
         normals,
         u_periodic: is_full,
-        v_periodic: false,
+        v_periodic: closed_v,
     }, 23))
 }
 
@@ -543,6 +588,31 @@ mod tests {
             assert!(v.normal.is_finite());
             assert!(v.normal.length() > 0.9);
         }
+    }
+
+    #[test]
+    fn revolve_closed_v_and_clamp_full_turn() {
+        use std::f64::consts::TAU;
+        let n = 16;
+        let mut prof = Vec::with_capacity(n + 1);
+        for i in 0..=n {
+            let a = TAU * (i as f64) / (n as f64);
+            prof.push((2.0 + 0.5 * a.cos(), 0.5 * a.sin()));
+        }
+        let opts = crate::types::RevolveOptions {
+            clamp_full_turn: true,
+            closed_v: true,
+        };
+        let mesh = build_revolve_with_opts(&prof, (0.0, TAU * 1.5), 24, opts).unwrap();
+        // With clamp_full_turn, u wraps cleanly and closed_v welds seam normals.
+        let n0 = mesh.vertices[0].normal;
+        let u_count = 25;
+        let n_last_v = mesh.vertices[n * u_count].normal;
+        let n_last_u = mesh.vertices[24].normal;
+        assert!(n0.dot(n_last_v) > 0.99, "closed_v must produce matching v-seam normals");
+        assert!(n0.dot(n_last_u) > 0.99, "clamp_full_turn must produce matching u-seam normals");
+        let col_mesh = mesh.with_scalar_colormap_range(&vec![0.0; mesh.vertices.len()], Some((-1.0, 1.0)), Colormap::Viridis);
+        assert_eq!(col_mesh.vertex_colors.as_ref().unwrap().len(), mesh.vertices.len());
     }
 
     #[test]

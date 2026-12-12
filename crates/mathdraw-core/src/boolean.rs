@@ -131,7 +131,7 @@ fn assign_smooth_cluster(
     idx
 }
 
-fn from_manifold(m: &Manifold, host: Option<ParametricHost>) -> TriMesh3D {
+fn from_manifold(m: &Manifold, host: Option<ParametricHost>, crease_angle_deg: f64) -> TriMesh3D {
     let gl = m.get_mesh_gl64(-1);
     let n_verts = gl.num_vert();
     let stride = gl.num_prop.max(3) as usize;
@@ -147,7 +147,7 @@ fn from_manifold(m: &Manifold, host: Option<ParametricHost>) -> TriMesh3D {
 
     // Split vertices across distinct source solids (orig_id) and sharp creases (> ~26 deg)
     // so Gouraud shading and silhouettes never bleed normals across boolean or plane-cut seams.
-    const CREASE_COS: f64 = 0.90;
+    let crease_cos = crease_angle_deg.clamp(0.0, 180.0).to_radians().cos();
     let orig_ids = triangle_original_ids(&gl);
     let mut raw_tris = Vec::with_capacity(gl.num_tri());
     let mut clusters: Vec<Vec<(u32, DVec3, DVec3)>> = vec![Vec::new(); n_verts];
@@ -165,9 +165,9 @@ fn from_manifold(m: &Manifold, host: Option<ParametricHost>) -> TriMesh3D {
         if fnrm.length_squared() < 0.25 {
             continue;
         }
-        let ca = assign_smooth_cluster(&mut clusters[a], orig_id, fnrm, area_n, CREASE_COS);
-        let cb = assign_smooth_cluster(&mut clusters[b], orig_id, fnrm, area_n, CREASE_COS);
-        let cc = assign_smooth_cluster(&mut clusters[c], orig_id, fnrm, area_n, CREASE_COS);
+        let ca = assign_smooth_cluster(&mut clusters[a], orig_id, fnrm, area_n, crease_cos);
+        let cb = assign_smooth_cluster(&mut clusters[b], orig_id, fnrm, area_n, crease_cos);
+        let cc = assign_smooth_cluster(&mut clusters[c], orig_id, fnrm, area_n, crease_cos);
         raw_tris.push([a, b, c]);
         tri_clusters.push([ca, cb, cc]);
     }
@@ -206,6 +206,17 @@ pub fn boolean_meshes(
     b: &TriMesh3D,
     solver: GeometrySolver,
 ) -> Result<TriMesh3D, String> {
+    boolean_meshes_with_crease(op, a, b, solver, 32.0)
+}
+
+/// Runs a 3D boolean operation with a configurable crease angle threshold (degrees) for vertex normals.
+pub fn boolean_meshes_with_crease(
+    op: BoolOp,
+    a: &TriMesh3D,
+    b: &TriMesh3D,
+    solver: GeometrySolver,
+    crease_angle_deg: f64,
+) -> Result<TriMesh3D, String> {
     if solver == GeometrySolver::Cgal {
         return Err(
             "SOLVER_UNAVAILABLE: CGAL backend is reserved as an optional plugin in Phase 3"
@@ -234,7 +245,7 @@ pub fn boolean_meshes(
     if result.status() != MError::NoError {
         return Err(format!("Manifold boolean failed: {:?}", result.status()));
     }
-    Ok(from_manifold(&result, a.host.clone()))
+    Ok(from_manifold(&result, a.host.clone(), crease_angle_deg))
 }
 
 /// Splits a watertight mesh by plane n.x + d = 0 using Manifold::split_by_plane.
@@ -255,8 +266,8 @@ pub fn split_by_plane_manifold(mesh: &TriMesh3D, plane: [f64; 4]) -> Result<CutR
     let m = to_manifold(mesh)?;
     let (upper_m, lower_m) = m.split_by_plane(MVec3::new(unit_n.x, unit_n.y, unit_n.z), origin_offset);
     Ok(CutResult {
-        lower: from_manifold(&lower_m, mesh.host.clone()),
-        upper: from_manifold(&upper_m, mesh.host.clone()),
+        lower: from_manifold(&lower_m, mesh.host.clone(), 32.0),
+        upper: from_manifold(&upper_m, mesh.host.clone(), 32.0),
     })
 }
 
