@@ -119,6 +119,8 @@ fn build_ssi_viviani_scene(branches: &[Vec<DVec3>]) -> Scene3D {
             },
         ],
         curves,
+        wrapped_rasters: Vec::new(),
+        labels: Vec::new(),
         wrapped_polys: Vec::new(),
         lighting: LightingSpec::default(),
         camera: CameraSpec::perspective(
@@ -200,6 +202,8 @@ fn build_rmf_sweep_scene() -> Scene3D {
             },
         ],
         curves: Vec::new(),
+        wrapped_rasters: Vec::new(),
+        labels: Vec::new(),
         wrapped_polys: Vec::new(),
         lighting: LightingSpec::default(),
         camera: CameraSpec::perspective(

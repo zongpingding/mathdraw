@@ -1,3 +1,8 @@
+use std::io::Cursor;
+
+use base64::Engine;
+use image::{ImageFormat, RgbImage};
+use mathdraw_core::ProjectedRaster2D;
 use std::fmt::Write as FmtWrite;
 
 use mathdraw_core::scene::{ProjectedMesh2D, ProjectedPoly2D, ProjectedTri2D};
@@ -231,6 +236,51 @@ fn emit_svg_curves(
     }
 }
 
+fn emit_svg_wrapped_rasters(
+    out: &mut String,
+    panel_idx: usize,
+    rasters: &[ProjectedRaster2D],
+    ox: f32,
+    oy: f32,
+    page_h: f32,
+) {
+    for (ri, wr) in rasters.iter().enumerate() {
+        if wr.clip_rings.is_empty() || wr.width == 0 || wr.height == 0 {
+            continue;
+        }
+        let Some(img_buf) = RgbImage::from_raw(wr.width, wr.height, wr.rgb.clone()) else {
+            continue;
+        };
+        let mut png_bytes = Vec::new();
+        if img_buf
+            .write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
+            .is_err()
+        {
+            continue;
+        }
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+        let cid = format!("rc_{}_{}", panel_idx, ri);
+        let mut d = String::new();
+        for ring in &wr.clip_rings {
+            for (i, p) in ring.iter().enumerate() {
+                let cmd = if i == 0 { "M" } else { "L" };
+                let _ = write!(d, "{}{:.2} {:.2}", cmd, ox + p.x as f32, page_h - (oy + p.y as f32));
+            }
+            d.push('Z');
+        }
+        let x = ox + wr.bbox_min.x as f32;
+        let w = (wr.bbox_max.x - wr.bbox_min.x) as f32;
+        let h = (wr.bbox_max.y - wr.bbox_min.y) as f32;
+        let y = page_h - (oy + wr.bbox_max.y as f32);
+        let _ = writeln!(out, "<clipPath id=\"{}\"><path d=\"{}\"/></clipPath>", cid, d);
+        let _ = writeln!(
+            out,
+            "<image x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" preserveAspectRatio=\"none\" clip-path=\"url(#{})\" href=\"data:image/png;base64,{}\"/>",
+            x, y, w, h, cid, b64
+        );
+    }
+}
+
 fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_h_pt: f32) {
     let ox = panel.offset_x_pt;
     let oy = panel.offset_y_pt;
@@ -247,20 +297,22 @@ fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_
         let per_sheet = mesh.material.transparency == TransparencyMode::PerSheetGroup;
         emit_svg_tris(out, &mesh.back_tris, mesh.material.base_color.a, per_sheet, ox, oy, page_h_pt);
     }
+    for mesh in &panel.scene.meshes {
+        emit_svg_mesh_hidden_silhouettes(out, mesh, ox, oy, page_h_pt);
+    }
     emit_svg_wrapped_polys(out, &panel.scene.wrapped_polys, false, ox, oy, page_h_pt);
     emit_svg_curves(out, panel, ox, oy, page_h_pt, false);
     for mesh in &panel.scene.meshes {
         let per_sheet = mesh.material.transparency == TransparencyMode::PerSheetGroup;
         emit_svg_tris(out, &mesh.front_tris, mesh.material.base_color.a, per_sheet, ox, oy, page_h_pt);
     }
+    emit_svg_wrapped_rasters(out, idx, &panel.scene.wrapped_rasters, ox, oy, page_h_pt);
     emit_svg_wrapped_polys(out, &panel.scene.wrapped_polys, true, ox, oy, page_h_pt);
-    for mesh in &panel.scene.meshes {
-        emit_svg_mesh_hidden_silhouettes(out, mesh, ox, oy, page_h_pt);
-    }
     for mesh in &panel.scene.meshes {
         emit_svg_mesh_visible_silhouettes(out, mesh, ox, oy, page_h_pt);
     }
     emit_svg_curves(out, panel, ox, oy, page_h_pt, true);
+    emit_svg_wrapped_polys(out, &panel.scene.labels, true, ox, oy, page_h_pt);
     let _ = writeln!(out, "</g>");
 }
 

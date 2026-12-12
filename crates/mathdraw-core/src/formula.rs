@@ -436,6 +436,55 @@ impl FormulaProvider for DvisvgmProvider {
     }
 }
 
+
+impl DvisvgmProvider {
+    /// Compiles LaTeX with dvisvgm --no-fonts and parses the resulting SVG via pure-Rust usvg
+    /// so all <defs>/<use>/transform/compound-holes are resolved faithfully.
+    pub fn layout_tex_asset(&self, source: &str) -> Result<crate::types::Asset2D, String> {
+        let dir = make_temp_work_dir()?;
+        let tex_path = dir.join("formula.tex");
+        let dvi_path = dir.join("formula.dvi");
+        let svg_path = dir.join("formula.svg");
+
+        let tex_doc = format!(
+            "\\documentclass[10pt]{{article}}\n\\usepackage{{amsmath,amssymb}}\n\\pagestyle{{empty}}\n\\begin{{document}}\n${}$\n\\end{{document}}\n",
+            source.trim().trim_matches('$')
+        );
+        fs::write(&tex_path, tex_doc).map_err(|e| e.to_string())?;
+
+        let latex_status = Command::new("latex")
+            .args(["-interaction=nonstopmode", "-halt-on-error", "formula.tex"])
+            .current_dir(&dir)
+            .output()
+            .map_err(|e| format!("failed to invoke latex: {}", e))?;
+        if !latex_status.status.success() || !dvi_path.exists() {
+            let _ = fs::remove_dir_all(&dir);
+            return Err("latex failed to compile formula".to_string());
+        }
+
+        let dvisvgm_out = Command::new("dvisvgm")
+            .args([
+                "--no-fonts",
+                "--exact-bbox",
+                "-n",
+                "-o",
+                "formula.svg",
+                "formula.dvi",
+            ])
+            .current_dir(&dir)
+            .output()
+            .map_err(|e| format!("failed to invoke dvisvgm: {}", e))?;
+        if !dvisvgm_out.status.success() || !svg_path.exists() {
+            let _ = fs::remove_dir_all(&dir);
+            return Err("dvisvgm failed to convert DVI to SVG".to_string());
+        }
+
+        let svg_bytes = fs::read(&svg_path).map_err(|e| e.to_string())?;
+        let _ = fs::remove_dir_all(&dir);
+        crate::asset::load_svg_bytes(&svg_bytes)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

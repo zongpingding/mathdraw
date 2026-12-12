@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use mathdraw_core::scene::RenderedScene2D;
-use mathdraw_core::{GeomHandle, TriMesh3D, VectorLayout2D, WrappedPolygon3D};
+use mathdraw_core::{Asset2D, GeomHandle, PdfDocData, TriMesh3D, VectorLayout2D, WrappedAsset3D, WrappedPolygon3D};
 
 /// Content-addressed operator cache key persisting across ghcid reloads.
 #[derive(Hash, Eq, PartialEq, Clone, Debug)]
@@ -45,6 +45,9 @@ pub struct CachedCurveBranches {
 pub enum CachedPayload {
     Mesh(TriMesh3D),
     WrappedPoly(WrappedPolygon3D),
+    WrappedAsset(WrappedAsset3D),
+    Asset2D(Asset2D),
+    PdfDoc(PdfDocData),
     RenderedPanel(RenderedScene2D),
     CurveBranches(CachedCurveBranches),
     FormulaLayout(VectorLayout2D),
@@ -78,6 +81,20 @@ fn estimate_wrapped_bytes(poly: &WrappedPolygon3D) -> usize {
     let v_bytes = poly.vertices_3d.len() * 48;
     let t_bytes = poly.triangles.len() * 24;
     (v_bytes + t_bytes).max(128)
+}
+
+fn estimate_wrapped_asset_bytes(wa: &WrappedAsset3D) -> usize {
+    match wa {
+        WrappedAsset3D::Polys(ps) => ps.iter().map(estimate_wrapped_bytes).sum::<usize>().max(128),
+        WrappedAsset3D::Raster(r) => (r.image.rgba.len() + r.vertices_3d.len() * 48).max(256),
+    }
+}
+
+fn estimate_asset_bytes(a: &Asset2D) -> usize {
+    match a {
+        Asset2D::Vector { shapes, .. } => (shapes.len() * 256).max(256),
+        Asset2D::Raster { image, .. } => image.rgba.len().max(256),
+    }
 }
 
 fn estimate_branches_bytes(res: &CachedCurveBranches) -> usize {
@@ -134,6 +151,30 @@ impl DaemonCache {
         self.touch(handle);
         match self.entries.get(&handle) {
             Some(CachedPayload::WrappedPoly(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    pub fn get_wrapped_asset(&mut self, handle: GeomHandle) -> Option<&WrappedAsset3D> {
+        self.touch(handle);
+        match self.entries.get(&handle) {
+            Some(CachedPayload::WrappedAsset(a)) => Some(a),
+            _ => None,
+        }
+    }
+
+    pub fn get_asset(&mut self, handle: GeomHandle) -> Option<&Asset2D> {
+        self.touch(handle);
+        match self.entries.get(&handle) {
+            Some(CachedPayload::Asset2D(a)) => Some(a),
+            _ => None,
+        }
+    }
+
+    pub fn get_pdf_doc(&mut self, handle: GeomHandle) -> Option<&PdfDocData> {
+        self.touch(handle);
+        match self.entries.get(&handle) {
+            Some(CachedPayload::PdfDoc(d)) => Some(d),
             _ => None,
         }
     }
@@ -209,6 +250,51 @@ impl DaemonCache {
         let bytes = estimate_wrapped_bytes(&poly);
         self.insert_payload(
             CachedPayload::WrappedPoly(poly),
+            bytes,
+            content_hash,
+            session_pins,
+        )
+    }
+
+    pub fn insert_wrapped_asset(
+        &mut self,
+        wa: WrappedAsset3D,
+        content_hash: u64,
+        session_pins: &mut HashSet<GeomHandle>,
+    ) -> GeomHandle {
+        let bytes = estimate_wrapped_asset_bytes(&wa);
+        self.insert_payload(
+            CachedPayload::WrappedAsset(wa),
+            bytes,
+            content_hash,
+            session_pins,
+        )
+    }
+
+    pub fn insert_asset(
+        &mut self,
+        asset: Asset2D,
+        content_hash: u64,
+        session_pins: &mut HashSet<GeomHandle>,
+    ) -> GeomHandle {
+        let bytes = estimate_asset_bytes(&asset);
+        self.insert_payload(
+            CachedPayload::Asset2D(asset),
+            bytes,
+            content_hash,
+            session_pins,
+        )
+    }
+
+    pub fn insert_pdf_doc(
+        &mut self,
+        doc: PdfDocData,
+        content_hash: u64,
+        session_pins: &mut HashSet<GeomHandle>,
+    ) -> GeomHandle {
+        let bytes = doc.bytes.len().max(256);
+        self.insert_payload(
+            CachedPayload::PdfDoc(doc),
             bytes,
             content_hash,
             session_pins,

@@ -67,6 +67,24 @@ executable phase3-tex-wrap-demo
     base >= 4.14 && < 5,
     mathdraw
 
+executable phase35-wrap-demo
+  hs-source-dirs:   app
+  main-is:          Phase35WrapDemo.hs
+  default-language: Haskell2010
+  ghc-options:      -Wall
+  build-depends:
+    base >= 4.14 && < 5,
+    mathdraw
+
+executable phase35-primitives-demo
+  hs-source-dirs:   app
+  main-is:          Phase35PrimitivesDemo.hs
+  default-language: Haskell2010
+  ghc-options:      -Wall
+  build-depends:
+    base >= 4.14 && < 5,
+    mathdraw
+
 test-suite mathdraw-test
   type:             exitcode-stdio-1.0
   hs-source-dirs:   test

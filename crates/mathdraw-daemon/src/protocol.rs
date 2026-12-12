@@ -53,6 +53,28 @@ pub struct Curve3DRef {
     pub hidden_stroke: Option<StrokeStyle>,
 }
 
+/// Wire specification for a 3D-anchored billboard label (texLabel3d / textLabel3d).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Label3DRef {
+    pub anchor: [f64; 3],
+    pub offset_pt: [f64; 2],
+    pub asset: GeomHandle,
+    pub width_pt: f64,
+    pub height_pt: f64,
+    #[serde(default)]
+    pub color_override: Option<ColorRgba>,
+}
+
+/// Asset import dispatch mode for pure-Rust `input*` operators.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum AssetImportKind {
+    Auto,
+    Svg,
+    Image,
+    PdfPage { page: usize },
+}
+
 /// Wire lighting specification.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct LightingRef {
@@ -77,6 +99,8 @@ pub struct Scene3DRef {
     pub meshes: Vec<SceneMeshRef>,
     pub curves: Vec<Curve3DRef>,
     pub wrapped_polys: Vec<GeomHandle>,
+    #[serde(default)]
+    pub labels: Vec<Label3DRef>,
     pub lighting: LightingRef,
     pub camera: CameraRef,
 }
@@ -111,6 +135,20 @@ pub enum RpcRequest {
     RegisterPrimitive {
         spec: PrimitiveSpec,
     },
+    RegisterParamSurface {
+        u_count: usize,
+        v_count: usize,
+        u_range: (f64, f64),
+        v_range: (f64, f64),
+        points: Vec<[f64; 3]>,
+        normals: Vec<[f64; 3]>,
+        u_periodic: bool,
+        v_periodic: bool,
+    },
+    TransformMesh {
+        target: GeomInput,
+        matrix: [f64; 16],
+    },
     CutByPlane {
         target: GeomInput,
         plane: [f64; 4],
@@ -132,10 +170,33 @@ pub enum RpcRequest {
     UnwrapUv {
         host: GeomInput,
         curves: Vec<Curve3DRef>,
+        #[serde(default)]
+        wrapped_polys: Vec<GeomHandle>,
         viewport_pt: [f64; 2],
     },
     TexLayout {
         source: String,
+    },
+    TexAsset {
+        source: String,
+    },
+    TextLayout {
+        text: String,
+        font_size_pt: f64,
+        #[serde(default)]
+        font_path: Option<String>,
+        color: ColorRgba,
+    },
+    ImportAsset {
+        path: String,
+        kind: AssetImportKind,
+    },
+    ImportPdfDoc {
+        path: String,
+    },
+    ExtractPdfPage {
+        doc: GeomHandle,
+        page: usize,
     },
     WrapOnto {
         host: GeomInput,
@@ -143,6 +204,16 @@ pub enum RpcRequest {
         opts: RpcWrapOptions,
         path: Vec<[f64; 2]>,
         fill_visible: ColorRgba,
+        fill_hidden: Option<ColorRgba>,
+    },
+    WrapAssetOnto {
+        host: GeomInput,
+        rect: UVRect,
+        opts: RpcWrapOptions,
+        asset: GeomHandle,
+        #[serde(default)]
+        fill_visible: Option<ColorRgba>,
+        #[serde(default)]
         fill_hidden: Option<ColorRgba>,
     },
     Sweep {
@@ -158,6 +229,10 @@ pub enum RpcRequest {
         grid_res: usize,
         #[serde(default)]
         timeout_ms: Option<u64>,
+    },
+    IntersectCurveSurface {
+        curve: Vec<[f64; 3]>,
+        target: GeomInput,
     },
     Render2D {
         viewport_pt: [f64; 2],
@@ -194,10 +269,22 @@ pub enum RpcResponse {
         branches: Vec<Vec<[f64; 3]>>,
         singularities: Vec<[f64; 3]>,
     },
+    Points3D {
+        points: Vec<[f64; 3]>,
+    },
     FormulaLayout {
         width_pt: f64,
         height_pt: f64,
         paths: Vec<Vec<[f64; 2]>>,
+    },
+    AssetInfo {
+        handle: GeomHandle,
+        width_pt: f64,
+        height_pt: f64,
+    },
+    PdfDocInfo {
+        handle: GeomHandle,
+        page_count: usize,
     },
     Diagram {
         diagram: Diagram2DRef,

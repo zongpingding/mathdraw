@@ -11,7 +11,8 @@ use i_overlay::float::single::SingleFloatOverlay;
 use crate::newell::{sort_newell_scc, NewellTri};
 use crate::silhouette::{extract_crease_edges_hlr, extract_smooth_silhouettes_hlr, CubicBezier2D};
 use crate::types::{ColorRgba, MaterialSpec, ShadingMode, StrokeStyle};
-use crate::wrap::WrappedPolygon3D;
+use crate::raster_proj::{project_label_3d, project_wrapped_raster_2d, Label3D, ProjectedRaster2D};
+use crate::wrap::{WrappedPolygon3D, WrappedRaster3D};
 
 #[derive(Clone, Copy, Debug)]
 pub struct LightingSpec {
@@ -55,6 +56,8 @@ pub struct Scene3D {
     pub meshes: Vec<SceneMesh>,
     pub curves: Vec<Curve3D>,
     pub wrapped_polys: Vec<SceneWrappedPoly>,
+    pub wrapped_rasters: Vec<WrappedRaster3D>,
+    pub labels: Vec<Label3D>,
     pub lighting: LightingSpec,
     pub camera: CameraSpec,
 }
@@ -110,6 +113,8 @@ pub struct RenderedScene2D {
     pub meshes: Vec<ProjectedMesh2D>,
     pub curves: Vec<ProjectedCurve2D>,
     pub wrapped_polys: Vec<ProjectedPoly2D>,
+    pub wrapped_rasters: Vec<ProjectedRaster2D>,
+    pub labels: Vec<ProjectedPoly2D>,
 }
 
 type QuantPos = (i64, i64, i64);
@@ -201,6 +206,7 @@ fn shade_color(
     view_dir: DVec3,
     light: LightingSpec,
     specular: f32,
+    cel_bands: Option<u8>,
 ) -> ColorRgba {
     let mut n = normal.normalize_or_zero();
     let is_back = n.dot(view_dir) < 0.0;
@@ -208,9 +214,16 @@ fn shade_color(
         n = -n;
     }
     let l = light.dir.normalize_or_zero();
-    let ndotl = n.dot(l).max(0.0) as f32;
+    let raw_ndotl = n.dot(l).max(0.0) as f32;
+    let ndotl = match cel_bands {
+        Some(k) if k >= 2 => {
+            let steps = k as f32;
+            ((raw_ndotl * steps).floor() / (steps - 1.0)).clamp(0.0, 1.0)
+        }
+        _ => raw_ndotl,
+    };
     let half_vec = (l + view_dir).normalize_or_zero();
-    let spec = if specular > 0.0 {
+    let spec = if specular > 0.0 && cel_bands.is_none() {
         (n.dot(half_vec).max(0.0).powf(24.0) as f32) * specular
     } else {
         0.0
@@ -240,7 +253,7 @@ fn shade_vertex(
         geo_normal
     };
     let view_dir = camera.view_dir_from(v.pos);
-    shade_color(material.base_color, n, view_dir, lighting, material.specular)
+    shade_color(material.base_color, n, view_dir, lighting, material.specular, material.cel_bands)
 }
 
 fn is_silhouette_or_crease(adj: &[EdgeAdjEntry], creases_only: bool) -> bool {
@@ -322,6 +335,7 @@ fn process_mesh_triangle(
         view_dir,
         lighting,
         sm.material.specular,
+        sm.material.cel_bands,
     );
     let vertex_colors = [
         shade_vertex(v0, geo_normal, &sm.material, camera, lighting),
@@ -681,11 +695,24 @@ impl Scene3D {
             }
         }
 
+        let wrapped_rasters: Vec<ProjectedRaster2D> = self
+            .wrapped_rasters
+            .iter()
+            .filter_map(|wr| project_wrapped_raster_2d(wr, &self.camera, viewport_pt))
+            .collect();
+
+        let mut labels = Vec::new();
+        for lbl in &self.labels {
+            project_label_3d(lbl, &self.camera, viewport_pt, &mut labels);
+        }
+
         RenderedScene2D {
             viewport_pt,
             meshes,
             curves,
             wrapped_polys,
+            wrapped_rasters,
+            labels,
         }
     }
 }

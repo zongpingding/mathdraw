@@ -118,13 +118,51 @@ module MathDraw.Core
   , cm
   , strutX
   , strutY
+  , Asset2D (..)
+  , PdfDoc (..)
+  , Quat (..)
+  , Label3D (..)
+  , celBands
+  , quatIdentity
+  , quatNormalize
+  , quatMul
+  , quatAxisAngle
+  , quatFromTo
+  , paramSurface
+  , paramSurfaceNum
+  , transformMesh
+  , rotateQuat
+  , rotateAxis
+  , rotateX
+  , rotateY
+  , rotateZ
+  , rotateFromTo
+  , scale3d
+  , input
+  , inputSvg
+  , inputPdfPage
+  , inputPdfDoc
+  , pdfPage
+  , inputImage
+  , textLayout
+  , textLayoutWithFont
+  , texAsset
+  , labelNode
+  , label3dAt
+  , textLabel3d
+  , texLabel3d
+  , wrapOntoAsset
+  , unwrapUVWithPolys
+  , intersectCurveSurface
+  , segment3d
+  , evalCurveAtArc
   ) where
 
 import Data.Word (Word64)
 import System.Directory (makeAbsolute)
 import System.Environment (lookupEnv)
-import MathDraw.Core.Dual (Dual, evalWithDeriv)
-import MathDraw.Core.Wire (decodeBranches, decodePaths2D, parseResponse)
+import MathDraw.Core.Dual (Dual, evalSurfaceWithNormal, evalWithDeriv)
+import MathDraw.Core.Wire (decodeBranches, decodePaths2D, decodePointList, parseResponse)
 import MathDraw.Std.Layout
   ( Diagram2D (..)
   , Viewport (..)
@@ -233,6 +271,7 @@ data FormulaLayout2D = FormulaLayout2D
 data MaterialSpec = MaterialSpec
   { matBaseColor    :: Color
   , matSpecular     :: Double
+  , matCelBands     :: Maybe Int
   , matMeshEdge     :: Maybe StrokeStyle
   , matTransparency :: TransparencyMode
   , matShading      :: ShadingMode
@@ -242,10 +281,14 @@ defaultMat :: MaterialSpec
 defaultMat = MaterialSpec
   { matBaseColor    = Color 0.70 0.78 0.87 0.56
   , matSpecular     = 0.18
+  , matCelBands     = Nothing
   , matMeshEdge     = Nothing
   , matTransparency = PerFacet
   , matShading      = Faceted
   }
+
+celBands :: Int -> MaterialSpec -> MaterialSpec
+celBands k m = m { matCelBands = Just (max 2 k) }
 
 data LightingSpec = LightingSpec
   { lightDir     :: Vec3
@@ -394,10 +437,33 @@ data Curve3D = Curve3D
 
 data SceneItem = SceneMeshItem Geometry3D MaterialSpec (Maybe StrokeStyle) (Maybe StrokeStyle) deriving (Show, Eq)
 
+data Asset2D = Asset2D
+  { assetHandle   :: Word64
+  , assetWidthPt  :: Double
+  , assetHeightPt :: Double
+  } deriving (Show, Eq)
+
+data PdfDoc = PdfDoc
+  { pdfDocHandle :: Word64
+  , pdfPageCount :: Int
+  } deriving (Show, Eq)
+
+data Quat = Quat !Double !Double !Double !Double deriving (Show, Eq)
+
+data Label3D = Label3D
+  { labelAnchor   :: Pt3
+  , labelOffsetPt :: Pt2
+  , labelAsset    :: Asset2D
+  , labelWidthPt  :: Double
+  , labelHeightPt :: Double
+  , labelColor    :: Maybe Color
+  } deriving (Show, Eq)
+
 data Scene3D = Scene3D
   { sceneMeshes   :: [SceneItem]
   , sceneCurves   :: [Curve3D]
   , sceneWrapped  :: [WrappedPoly3D]
+  , sceneLabels   :: [Label3D]
   , sceneLighting :: LightingSpec
   , sceneCamera   :: CameraSpec
   } deriving (Show, Eq)
@@ -407,12 +473,13 @@ instance Semigroup Scene3D where
     { sceneMeshes   = sceneMeshes a ++ sceneMeshes b
     , sceneCurves   = sceneCurves a ++ sceneCurves b
     , sceneWrapped  = sceneWrapped a ++ sceneWrapped b
+    , sceneLabels   = sceneLabels a ++ sceneLabels b
     , sceneLighting = sceneLighting b
     , sceneCamera   = sceneCamera b
     }
 
 instance Monoid Scene3D where
-  mempty = Scene3D [] [] [] defaultLight defaultCamera
+  mempty = Scene3D [] [] [] [] defaultLight defaultCamera
   mappend = (<>)
 
 cylinder :: CylinderSpec -> Geometry3D
@@ -599,7 +666,7 @@ encMaterial :: MaterialSpec -> MpVal
 encMaterial m = MpMap
   [ ("base_color", encColor (matBaseColor m))
   , ("specular", MpFloat (matSpecular m))
-  , ("cel_bands", MpNil)
+  , ("cel_bands", encMaybe (MpUInt . fromIntegral) (matCelBands m))
   , ("mesh_edge", encMaybe encStroke (matMeshEdge m))
   , ("transparency", encTransparency (matTransparency m))
   , ("shading", encShading (matShading m))
@@ -799,6 +866,7 @@ encScene3D scene = MpMap
   [ ("meshes", MpArr (map encSceneItem (sceneMeshes scene)))
   , ("curves", MpArr (map encCurve (sceneCurves scene)))
   , ("wrapped_polys", MpArr [MpUInt h | WrappedPoly3D h <- sceneWrapped scene])
+  , ("labels", MpArr (map encLabel3D (sceneLabels scene)))
   , ("lighting", MpMap
       [ ("dir", encVec3 (lightDir (sceneLighting scene)))
       , ("ambient", MpFloat (lightAmbient (sceneLighting scene)))
@@ -884,3 +952,400 @@ runMathDrawDefault action = do
   mSock <- lookupEnv "MATHDRAW_SOCKET"
   let sockPath = maybe "/tmp/mathdraw-daemon.sock" id mSock
   runMathDraw sockPath action
+
+-- =========================================================================
+-- Phase 3.5: Quaternions, General ParamSurface, Pure-Rust Assets & Labels
+-- =========================================================================
+
+quatIdentity :: Quat
+quatIdentity = Quat 1.0 0.0 0.0 0.0
+
+quatNormalize :: Quat -> Quat
+quatNormalize (Quat w x y z) =
+  let n = sqrt (w * w + x * x + y * y + z * z)
+  in if n < 1.0e-12 then quatIdentity else Quat (w / n) (x / n) (y / n) (z / n)
+
+quatMul :: Quat -> Quat -> Quat
+quatMul (Quat w1 x1 y1 z1) (Quat w2 x2 y2 z2) = quatNormalize $ Quat
+  (w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2)
+  (w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2)
+  (w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2)
+  (w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2)
+
+quatAxisAngle :: Vec3 -> Double -> Quat
+quatAxisAngle (ax, ay, az) rad =
+  let n = sqrt (ax * ax + ay * ay + az * az)
+      half = 0.5 * rad
+      s = sin half
+  in if n < 1.0e-12
+     then quatIdentity
+     else quatNormalize (Quat (cos half) ((ax / n) * s) ((ay / n) * s) ((az / n) * s))
+
+quatFromTo :: Vec3 -> Vec3 -> Quat
+quatFromTo (x1, y1, z1) (x2, y2, z2) =
+  let n1 = sqrt (x1 * x1 + y1 * y1 + z1 * z1)
+      n2 = sqrt (x2 * x2 + y2 * y2 + z2 * z2)
+      (ax, ay, az) = (x1 / max 1.0e-12 n1, y1 / max 1.0e-12 n1, z1 / max 1.0e-12 n1)
+      (bx, by, bz) = (x2 / max 1.0e-12 n2, y2 / max 1.0e-12 n2, z2 / max 1.0e-12 n2)
+      d = ax * bx + ay * by + az * bz
+      cx = ay * bz - az * by
+      cy = az * bx - ax * bz
+      cz = ax * by - ay * bx
+  in if d < -0.999999
+     then let ortho = if abs ax < 0.9 then (1.0, 0.0, 0.0) else (0.0, 1.0, 0.0)
+              (ox, oy, oz) = ortho
+              px = ay * oz - az * oy
+              py = az * ox - ax * oz
+              pz = ax * oy - ay * ox
+          in quatAxisAngle (px, py, pz) pi
+     else quatNormalize (Quat (1.0 + d) cx cy cz)
+
+quatToMat4Cols :: Quat -> [Double]
+quatToMat4Cols q =
+  let Quat w x y z = quatNormalize q
+      xx = x * x; yy = y * y; zz = z * z
+      xy = x * y; xz = x * z; yz = y * z
+      wx = w * x; wy = w * y; wz = w * z
+  in [ 1.0 - 2.0 * (yy + zz), 2.0 * (xy + wz),       2.0 * (xz - wy),       0.0
+     , 2.0 * (xy - wz),       1.0 - 2.0 * (xx + zz), 2.0 * (yz + wx),       0.0
+     , 2.0 * (xz + wy),       2.0 * (yz - wx),       1.0 - 2.0 * (xx + yy), 0.0
+     , 0.0,                   0.0,                   0.0,                   1.0
+     ]
+
+
+translateToMat4Cols :: Vec3 -> [Double]
+translateToMat4Cols (tx, ty, tz) =
+  [ 1.0, 0.0, 0.0, 0.0
+  , 0.0, 1.0, 0.0, 0.0
+  , 0.0, 0.0, 1.0, 0.0
+  , tx,  ty,  tz,  1.0
+  ]
+
+bakeTranslate :: Geometry3D -> Draw Geometry3D
+bakeTranslate g =
+  let (tx, ty, tz) = geomTranslate g
+  in if tx == 0.0 && ty == 0.0 && tz == 0.0
+     then pure g
+     else transformMesh (translateToMat4Cols (tx, ty, tz)) g { geomTranslate = (0.0, 0.0, 0.0) }
+
+scaleToMat4Cols :: Vec3 -> [Double]
+scaleToMat4Cols (sx, sy, sz) =
+  [ sx,  0.0, 0.0, 0.0
+  , 0.0, sy,  0.0, 0.0
+  , 0.0, 0.0, sz,  0.0
+  , 0.0, 0.0, 0.0, 1.0
+  ]
+
+encLabel3D :: Label3D -> MpVal
+encLabel3D lbl = MpMap
+  [ ("anchor", encVec3 (labelAnchor lbl))
+  , ("offset_pt", let (ox, oy) = labelOffsetPt lbl in MpArr [MpFloat ox, MpFloat oy])
+  , ("asset", MpUInt (assetHandle (labelAsset lbl)))
+  , ("width_pt", MpFloat (labelWidthPt lbl))
+  , ("height_pt", MpFloat (labelHeightPt lbl))
+  , ("color_override", encMaybe encColor (labelColor lbl))
+  ]
+
+labelNode :: Label3D -> Scene3D
+labelNode lbl = mempty { sceneLabels = [lbl] }
+
+label3dAt :: Pt3 -> Pt2 -> Double -> Maybe Color -> Asset2D -> Scene3D
+label3dAt anchor offPt heightPt mCol asset =
+  let aspect = assetWidthPt asset / max 1.0e-6 (assetHeightPt asset)
+      wPt = heightPt * aspect
+  in labelNode (Label3D anchor offPt asset wPt heightPt mCol)
+
+registerParamGrid
+  :: (Double, Double)
+  -> (Double, Double)
+  -> (Int, Int)
+  -> (Bool, Bool)
+  -> [Pt3]
+  -> [Vec3]
+  -> Draw Geometry3D
+registerParamGrid (u0, u1) (v0, v1) (uc, vc) (up, vp) pts nrms =
+  let req = MpMap
+        [ ("op", MpStr "RegisterParamSurface")
+        , ("u_count", MpUInt (fromIntegral uc))
+        , ("v_count", MpUInt (fromIntegral vc))
+        , ("u_range", MpArr [MpFloat u0, MpFloat u1])
+        , ("v_range", MpArr [MpFloat v0, MpFloat v1])
+        , ("points", MpArr (map encVec3 pts))
+        , ("normals", MpArr (map encVec3 nrms))
+        , ("u_periodic", MpBool up)
+        , ("v_periodic", MpBool vp)
+        ]
+      parse kvs = do
+        h <- lookupKey "handle" kvs >>= expectUInt
+        Right (Geometry3D (GeomHandleRef h) (0.0, 0.0, 0.0) SolverAuto)
+  in rpcDraw req parse
+
+-- Analytic AD parametric surface S(u, v) -> (x, y, z) with exact normals and ParametricHost.
+paramSurface
+  :: (Dual -> Dual -> (Dual, Dual, Dual))
+  -> (Double, Double)
+  -> (Double, Double)
+  -> (Int, Int)
+  -> (Bool, Bool)
+  -> Draw Geometry3D
+paramSurface fn (u0, u1) (v0, v1) (uSegs, vSegs) periodic =
+  let uc = max 2 (uSegs + 1)
+      vc = max 2 (vSegs + 1)
+      samples =
+        [ let tv = fromIntegral iv / fromIntegral (vc - 1)
+              tu = fromIntegral iu / fromIntegral (uc - 1)
+              u = u0 + tu * (u1 - u0)
+              v = v0 + tv * (v1 - v0)
+          in evalSurfaceWithNormal fn u v
+        | iv <- [0 .. vc - 1]
+        , iu <- [0 .. uc - 1]
+        ]
+  in registerParamGrid (u0, u1) (v0, v1) (uc, vc) periodic (map fst samples) (map snd samples)
+
+-- Numerical parametric surface S(u, v) -> Pt3 using central differences for normals.
+paramSurfaceNum
+  :: (Double -> Double -> Pt3)
+  -> (Double, Double)
+  -> (Double, Double)
+  -> (Int, Int)
+  -> (Bool, Bool)
+  -> Draw Geometry3D
+paramSurfaceNum fn (u0, u1) (v0, v1) (uSegs, vSegs) periodic =
+  let uc = max 2 (uSegs + 1)
+      vc = max 2 (vSegs + 1)
+      eps = 1.0e-5
+      evalAt u v =
+        let p = fn u v
+            (px1, py1, pz1) = fn (u + eps) v
+            (px0, py0, pz0) = fn (u - eps) v
+            (qx1, qy1, qz1) = fn u (v + eps)
+            (qx0, qy0, qz0) = fn u (v - eps)
+            (ux, uy, uz) = (px1 - px0, py1 - py0, pz1 - pz0)
+            (vx, vy, vz) = (qx1 - qx0, qy1 - qy0, qz1 - qz0)
+        in (p, (uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx))
+      samples =
+        [ let tv = fromIntegral iv / fromIntegral (vc - 1)
+              tu = fromIntegral iu / fromIntegral (uc - 1)
+          in evalAt (u0 + tu * (u1 - u0)) (v0 + tv * (v1 - v0))
+        | iv <- [0 .. vc - 1]
+        , iu <- [0 .. uc - 1]
+        ]
+  in registerParamGrid (u0, u1) (v0, v1) (uc, vc) periodic (map fst samples) (map snd samples)
+
+-- Applies a column-major 4x4 affine transform matrix to a Geometry3D in the Rust backend.
+transformMesh :: [Double] -> Geometry3D -> Draw Geometry3D
+transformMesh mat16 g =
+  let req = MpMap
+        [ ("op", MpStr "TransformMesh")
+        , ("target", encGeomInput g)
+        , ("matrix", MpArr (map MpFloat mat16))
+        ]
+      parse kvs = do
+        h <- lookupKey "handle" kvs >>= expectUInt
+        Right (Geometry3D (GeomHandleRef h) (0.0, 0.0, 0.0) (geomSolver g))
+  in rpcDraw req parse
+
+rotateQuat :: Quat -> Geometry3D -> Draw Geometry3D
+rotateQuat q = transformMesh (quatToMat4Cols q)
+
+rotateAxis :: Vec3 -> Double -> Geometry3D -> Draw Geometry3D
+rotateAxis axis rad = rotateQuat (quatAxisAngle axis rad)
+
+rotateX :: Double -> Geometry3D -> Draw Geometry3D
+rotateX = rotateAxis (1.0, 0.0, 0.0)
+
+rotateY :: Double -> Geometry3D -> Draw Geometry3D
+rotateY = rotateAxis (0.0, 1.0, 0.0)
+
+rotateZ :: Double -> Geometry3D -> Draw Geometry3D
+rotateZ = rotateAxis (0.0, 0.0, 1.0)
+
+rotateFromTo :: Vec3 -> Vec3 -> Geometry3D -> Draw Geometry3D
+rotateFromTo a b = rotateQuat (quatFromTo a b)
+
+scale3d :: Vec3 -> Geometry3D -> Draw Geometry3D
+scale3d s = transformMesh (scaleToMat4Cols s)
+
+parseAssetInfo :: [(String, MpVal)] -> Either String Asset2D
+parseAssetInfo kvs = do
+  h <- lookupKey "handle" kvs >>= expectUInt
+  w <- lookupKey "width_pt" kvs >>= expectDouble
+  ht <- lookupKey "height_pt" kvs >>= expectDouble
+  Right (Asset2D h w ht)
+
+importAssetKind :: FilePath -> MpVal -> Draw Asset2D
+importAssetKind path kindVal = Draw $ \conn -> do
+  absPath <- makeAbsolute path
+  let req = MpMap
+        [ ("op", MpStr "ImportAsset")
+        , ("path", MpStr absPath)
+        , ("kind", kindVal)
+        ]
+  unDraw (rpcDraw req parseAssetInfo) conn
+
+input :: FilePath -> Draw Asset2D
+input path = importAssetKind path (MpMap [("kind", MpStr "Auto")])
+
+inputSvg :: FilePath -> Draw Asset2D
+inputSvg path = importAssetKind path (MpMap [("kind", MpStr "Svg")])
+
+inputImage :: FilePath -> Draw Asset2D
+inputImage path = importAssetKind path (MpMap [("kind", MpStr "Image")])
+
+inputPdfPage :: FilePath -> Int -> Draw Asset2D
+inputPdfPage path pageNum =
+  importAssetKind path (MpMap [("kind", MpStr "PdfPage"), ("page", MpUInt (fromIntegral pageNum))])
+
+inputPdfDoc :: FilePath -> Draw PdfDoc
+inputPdfDoc path = Draw $ \conn -> do
+  absPath <- makeAbsolute path
+  let req = MpMap
+        [ ("op", MpStr "ImportPdfDoc")
+        , ("path", MpStr absPath)
+        ]
+      parse kvs = do
+        h <- lookupKey "handle" kvs >>= expectUInt
+        n <- lookupKey "page_count" kvs >>= expectUInt
+        Right (PdfDoc h (fromIntegral n))
+  unDraw (rpcDraw req parse) conn
+
+pdfPage :: Int -> PdfDoc -> Draw Asset2D
+pdfPage pageNum doc =
+  let req = MpMap
+        [ ("op", MpStr "ExtractPdfPage")
+        , ("doc", MpUInt (pdfDocHandle doc))
+        , ("page", MpUInt (fromIntegral pageNum))
+        ]
+  in rpcDraw req parseAssetInfo
+
+textLayout :: String -> Double -> Draw Asset2D
+textLayout txt sizePt =
+  let req = MpMap
+        [ ("op", MpStr "TextLayout")
+        , ("text", MpStr txt)
+        , ("font_size_pt", MpFloat sizePt)
+        , ("font_path", MpNil)
+        , ("color", encColor (rgb 0.08 0.10 0.14))
+        ]
+  in rpcDraw req parseAssetInfo
+
+textLayoutWithFont :: FilePath -> String -> Double -> Draw Asset2D
+textLayoutWithFont fontPath txt sizePt = Draw $ \conn -> do
+  absFont <- makeAbsolute fontPath
+  let req = MpMap
+        [ ("op", MpStr "TextLayout")
+        , ("text", MpStr txt)
+        , ("font_size_pt", MpFloat sizePt)
+        , ("font_path", MpStr absFont)
+        , ("color", encColor (rgb 0.08 0.10 0.14))
+        ]
+  unDraw (rpcDraw req parseAssetInfo) conn
+
+texAsset :: String -> Draw Asset2D
+texAsset src =
+  let req = MpMap
+        [ ("op", MpStr "TexAsset")
+        , ("source", MpStr src)
+        ]
+  in rpcDraw req parseAssetInfo
+
+textLabel3d :: Pt3 -> String -> Double -> Color -> Draw Scene3D
+textLabel3d anchor txt sizePt col = do
+  a <- textLayout txt sizePt
+  pure (label3dAt anchor (4.0, 4.0) (assetHeightPt a) (Just col) a)
+
+texLabel3d :: Pt3 -> String -> Double -> Color -> Draw Scene3D
+texLabel3d anchor src heightPt col = do
+  a <- texAsset src
+  pure (label3dAt anchor (4.0, 4.0) heightPt (Just col) a)
+
+wrapOntoAsset
+  :: Geometry3D
+  -> UVRect
+  -> WrapOptions
+  -> Maybe Color
+  -> Maybe Color
+  -> Asset2D
+  -> Draw WrappedPoly3D
+wrapOntoAsset hostRaw (UVRect u0 u1 v0 v1) opts mVis mHid asset = do
+  host <- bakeTranslate hostRaw
+  let req = MpMap
+        [ ("op", MpStr "WrapAssetOnto")
+        , ("host", encGeomInput host)
+        , ("rect", MpMap
+            [ ("u_min", MpFloat u0)
+            , ("u_max", MpFloat u1)
+            , ("v_min", MpFloat v0)
+            , ("v_max", MpFloat v1)
+            ])
+        , ("opts", MpMap
+            [ ("wrap_lift", MpFloat (wrapLift opts))
+            , ("max_subdiv_step", MpFloat (wrapSubdivMax opts))
+            ])
+        , ("asset", MpUInt (assetHandle asset))
+        , ("fill_visible", encMaybe encColor mVis)
+        , ("fill_hidden", encMaybe encColor mHid)
+        ]
+      parse kvs = do
+        h <- lookupKey "handle" kvs >>= expectUInt
+        Right (WrappedPoly3D h)
+  rpcDraw req parse
+
+unwrapUVWithPolys
+  :: Geometry3D
+  -> Viewport
+  -> [Curve3D]
+  -> [WrappedPoly3D]
+  -> Draw Diagram2D
+unwrapUVWithPolys host (Viewport vw vh) curves polys =
+  let req = MpMap
+        [ ("op", MpStr "UnwrapUv")
+        , ("host", encGeomInput host)
+        , ("curves", MpArr (map encCurve curves))
+        , ("wrapped_polys", MpArr [MpUInt h | WrappedPoly3D h <- polys])
+        , ("viewport_pt", MpArr [MpFloat vw, MpFloat vh])
+        ]
+      parse kvs = do
+        dMap <- lookupKey "diagram" kvs >>= expectMap
+        pid  <- lookupKey "id" dMap >>= expectUInt
+        w    <- lookupKey "width_pt" dMap >>= expectDouble
+        h    <- lookupKey "height_pt" dMap >>= expectDouble
+        Right (Panel2D pid w h)
+  in rpcDraw req parse
+
+intersectCurveSurface :: Curve3DData -> Geometry3D -> Draw [Pt3]
+intersectCurveSurface c gRaw = do
+  g <- bakeTranslate gRaw
+  let req = MpMap
+        [ ("op", MpStr "IntersectCurveSurface")
+        , ("curve", MpArr (map encVec3 (curveDataPts c)))
+        , ("target", encGeomInput g)
+        ]
+      parse kvs = lookupKey "points" kvs >>= decodePointList
+  rpcDraw req parse
+
+segment3d :: Pt3 -> Pt3 -> Curve3DData
+segment3d p0 p1 = curve3dFromPts [p0, p1]
+
+evalCurveAtArc :: Double -> Curve3DData -> Pt3
+evalCurveAtArc frac c = case curveDataPts c of
+  [] -> (0.0, 0.0, 0.0)
+  [p] -> p
+  _ ->
+    let segLens = zipWith dist3 (curveDataPts c) (tail (curveDataPts c))
+        total = sum segLens
+        target = max 0.0 (min 1.0 frac) * total
+        walk _ [p] = p
+        walk remD (p:q:rest) =
+          let d = dist3 p q
+          in if remD <= d || d < 1.0e-12
+             then let t = if d < 1.0e-12 then 0.0 else remD / d
+                  in lerp3 p q t
+             else walk (remD - d) (q:rest)
+        walk _ [] = (0.0, 0.0, 0.0)
+    in walk target (curveDataPts c)
+  where
+    dist3 (x1, y1, z1) (x2, y2, z2) =
+      sqrt ((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1) + (z2 - z1) * (z2 - z1))
+    lerp3 (x1, y1, z1) (x2, y2, z2) t =
+      (x1 + t * (x2 - x1), y1 + t * (y2 - y1), z1 + t * (z2 - z1))

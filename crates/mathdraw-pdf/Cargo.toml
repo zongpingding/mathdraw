@@ -10,4 +10,6 @@ mathdraw-cas-worker = { path = "../mathdraw-cas-worker" }
 glam.workspace = true
 pdf-writer.workspace = true
 flate2.workspace = true
+image.workspace = true
+base64 = "0.22"
 serde_json = "1"

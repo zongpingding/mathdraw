@@ -1,3 +1,5 @@
+use mathdraw_core::{Label3D, ParamSurfaceGrid, WrappedAsset3D, WrappedPolygon3D};
+use crate::dispatch_p35::*;
 use std::collections::HashSet;
 use std::env;
 use std::fs;
@@ -64,7 +66,7 @@ fn build_primitive_mesh(spec: &PrimitiveSpec, host_id: u64) -> TriMesh3D {
 }
 
 /// Resolves a GeomInput into a cached handle and its content hash.
-fn resolve_geom_input(
+pub(crate) fn resolve_geom_input(
     input: &GeomInput,
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
@@ -274,6 +276,7 @@ fn handle_project_mesh(
 fn handle_unwrap_uv(
     host_input: &GeomInput,
     curves: &[Curve3DRef],
+    wrapped_handles: &[GeomHandle],
     viewport_pt: [f64; 2],
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
@@ -284,9 +287,22 @@ fn handle_unwrap_uv(
     };
 
     let params_hash = hash_serde(&(curves, viewport_pt));
+    let mut wrapped_polys: Vec<WrappedPolygon3D> = Vec::new();
+    let mut input_hashes = vec![host_hash];
+    for &wh in wrapped_handles {
+        if let Some(wh_hash) = cache.content_hash_of(wh) {
+            input_hashes.push(wh_hash);
+            cache.pin_handle(wh, pins);
+        }
+        if let Some(p) = cache.get_wrapped(wh).cloned() {
+            wrapped_polys.push(p);
+        } else if let Some(WrappedAsset3D::Polys(ps)) = cache.get_wrapped_asset(wh).cloned() {
+            wrapped_polys.extend(ps);
+        }
+    }
     let key = OpCacheKey {
         op_name: "unwrap_uv",
-        input_hashes: vec![host_hash],
+        input_hashes,
         params_hash,
     };
     if let Some(cached) = cache.lookup_op(&key, pins) {
@@ -314,7 +330,7 @@ fn handle_unwrap_uv(
             hidden_stroke: c.hidden_stroke.clone(),
         })
         .collect();
-    let rendered = unwrap_uv_scene(&host, &core_curves, (viewport_pt[0], viewport_pt[1]));
+    let rendered = unwrap_uv_scene(&host, &core_curves, &wrapped_polys, (viewport_pt[0], viewport_pt[1]));
     let handle = cache.insert_panel(rendered, params_hash, pins);
     cache.insert_op_result(key, vec![handle]);
     RpcResponse::Diagram {
@@ -398,6 +414,7 @@ fn handle_wrap_onto(
     };
 
     let poly = Polygon2D {
+        holes: Vec::new(),
         exterior: path.iter().map(|p| DVec2::from_array(*p)).collect(),
     };
     let wrapped = wrap_onto_cylinder(
@@ -550,17 +567,48 @@ fn build_scene_from_ref(
     }
 
     let mut wrapped_polys = Vec::with_capacity(scene_ref.wrapped_polys.len());
+    let mut wrapped_rasters = Vec::new();
     for &wh in &scene_ref.wrapped_polys {
         let hash = cache
             .content_hash_of(wh)
-            .ok_or_else(|| EngineError::new("INVALID_HANDLE", "wrapped poly handle missing"))?;
+            .ok_or_else(|| EngineError::new("INVALID_HANDLE", "wrapped handle missing"))?;
         cache.pin_handle(wh, pins);
         input_hashes.push(hash);
-        let poly = cache
-            .get_wrapped(wh)
-            .ok_or_else(|| EngineError::new("INVALID_HANDLE", "handle is not a wrapped poly"))?
+        if let Some(poly) = cache.get_wrapped(wh).cloned() {
+            wrapped_polys.push(SceneWrappedPoly { poly });
+        } else if let Some(wa) = cache.get_wrapped_asset(wh).cloned() {
+            match wa {
+                WrappedAsset3D::Polys(ps) => {
+                    for poly in ps {
+                        wrapped_polys.push(SceneWrappedPoly { poly });
+                    }
+                }
+                WrappedAsset3D::Raster(r) => wrapped_rasters.push(r),
+            }
+        } else {
+            return Err(EngineError::new("INVALID_HANDLE", "handle is not a wrapped poly or asset"));
+        }
+    }
+
+    let mut labels = Vec::with_capacity(scene_ref.labels.len());
+    for lr in &scene_ref.labels {
+        let hash = cache
+            .content_hash_of(lr.asset)
+            .ok_or_else(|| EngineError::new("INVALID_HANDLE", "label asset handle missing"))?;
+        cache.pin_handle(lr.asset, pins);
+        input_hashes.push(hash);
+        let asset = cache
+            .get_asset(lr.asset)
+            .ok_or_else(|| EngineError::new("INVALID_HANDLE", "handle is not an Asset2D"))?
             .clone();
-        wrapped_polys.push(SceneWrappedPoly { poly });
+        labels.push(Label3D {
+            anchor: DVec3::from_array(lr.anchor),
+            offset_pt: glam::DVec2::from_array(lr.offset_pt),
+            width_pt: lr.width_pt,
+            height_pt: lr.height_pt,
+            asset,
+            color_override: lr.color_override,
+        });
     }
 
     let curves = scene_ref
@@ -584,6 +632,8 @@ fn build_scene_from_ref(
         meshes,
         curves,
         wrapped_polys,
+        wrapped_rasters,
+        labels,
         lighting: LightingSpec {
             dir: DVec3::from_array(scene_ref.lighting.dir).normalize_or_zero(),
             ambient: scene_ref.lighting.ambient,
@@ -734,6 +784,32 @@ pub fn dispatch_request(
 ) -> RpcResponse {
     match req {
         RpcRequest::RegisterPrimitive { spec } => handle_register_primitive(spec, cache, pins),
+        RpcRequest::RegisterParamSurface {
+            u_count,
+            v_count,
+            u_range,
+            v_range,
+            points,
+            normals,
+            u_periodic,
+            v_periodic,
+        } => handle_register_param_surface(
+            ParamSurfaceGrid {
+                u_count,
+                v_count,
+                u_range,
+                v_range,
+                points,
+                normals,
+                u_periodic,
+                v_periodic,
+            },
+            cache,
+            pins,
+        ),
+        RpcRequest::TransformMesh { target, matrix } => {
+            handle_transform_mesh(&target, matrix, cache, pins)
+        }
         RpcRequest::CutByPlane {
             target,
             plane,
@@ -747,9 +823,42 @@ pub fn dispatch_request(
         RpcRequest::UnwrapUv {
             host,
             curves,
+            wrapped_polys,
             viewport_pt,
-        } => handle_unwrap_uv(&host, &curves, viewport_pt, cache, pins),
+        } => handle_unwrap_uv(&host, &curves, &wrapped_polys, viewport_pt, cache, pins),
         RpcRequest::TexLayout { source } => handle_tex_layout(&source, cache, pins),
+        RpcRequest::TexAsset { source } => handle_tex_asset(&source, cache, pins),
+        RpcRequest::TextLayout {
+            text,
+            font_size_pt,
+            font_path,
+            color,
+        } => handle_text_layout(&text, font_size_pt, font_path.as_deref(), color, cache, pins),
+        RpcRequest::ImportAsset { path, kind } => handle_import_asset(&path, &kind, cache, pins),
+        RpcRequest::ImportPdfDoc { path } => handle_import_pdf_doc(&path, cache, pins),
+        RpcRequest::ExtractPdfPage { doc, page } => {
+            handle_extract_pdf_page(doc, page, cache, pins)
+        }
+        RpcRequest::WrapAssetOnto {
+            host,
+            rect,
+            opts,
+            asset,
+            fill_visible,
+            fill_hidden,
+        } => handle_wrap_asset_onto(
+            &host,
+            rect,
+            opts,
+            asset,
+            fill_visible,
+            fill_hidden,
+            cache,
+            pins,
+        ),
+        RpcRequest::IntersectCurveSurface { curve, target } => {
+            handle_intersect_curve_surface(&curve, &target, cache, pins)
+        }
         RpcRequest::WrapOnto {
             host,
             rect,

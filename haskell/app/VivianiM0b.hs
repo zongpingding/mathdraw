@@ -34,6 +34,7 @@ buildPanel cylLower cylUpper badge mat =
             ]
         , sceneCurves   = [viviani]
         , sceneWrapped  = [badge]
+        , sceneLabels   = []
         , sceneLighting = defaultLight
         , sceneCamera   = defaultCamera
         }

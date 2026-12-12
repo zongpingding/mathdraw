@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use glam::DVec2;
 use mathdraw_core::scene::{ProjectedEdge2D, ProjectedMesh2D, ProjectedTri2D, RenderedScene2D};
+use mathdraw_core::ProjectedRaster2D;
 use mathdraw_core::{ColorRgba, CubicBezier2D, ShadingMode, StrokeStyle, TransparencyMode};
 use pdf_writer::types::{LineCapStyle, LineJoinStyle};
 use pdf_writer::{Content, Filter, Name, Pdf, Rect, Ref};
@@ -30,6 +31,14 @@ struct FormXObjEntry {
     shading_refs: Vec<(String, Ref)>,
 }
 
+struct ImageXObjEntry {
+    name: String,
+    obj_ref: Ref,
+    width: u32,
+    height: u32,
+    rgb: Vec<u8>,
+}
+
 struct ShadingEntry {
     name: String,
     obj_ref: Ref,
@@ -41,6 +50,7 @@ struct PdfRenderCtx {
     next_id: i32,
     alpha_map: HashMap<u16, (String, Ref)>,
     xobjects: Vec<FormXObjEntry>,
+    images: Vec<ImageXObjEntry>,
     shadings: Vec<ShadingEntry>,
 }
 
@@ -50,6 +60,7 @@ impl PdfRenderCtx {
             next_id: first_dynamic_id,
             alpha_map: HashMap::new(),
             xobjects: Vec::new(),
+            images: Vec::new(),
             shadings: Vec::new(),
         }
     }
@@ -85,6 +96,19 @@ impl PdfRenderCtx {
             bbox,
             stream,
             shading_refs,
+        });
+        name
+    }
+
+    fn register_image(&mut self, width: u32, height: u32, rgb: Vec<u8>) -> String {
+        let name = format!("IM{}", self.images.len());
+        let obj_ref = self.alloc_ref();
+        self.images.push(ImageXObjEntry {
+            name: name.clone(),
+            obj_ref,
+            width,
+            height,
+            rgb,
         });
         name
     }
@@ -382,6 +406,11 @@ fn draw_panel_hidden_pass(
     vp: (f32, f32),
     ctx: &mut PdfRenderCtx,
 ) {
+    for mesh in &scene.meshes {
+        if let Some(ref hid_sil) = mesh.hidden_silhouette_stroke {
+            draw_beziers_stream(content, &mesh.hidden_smooth_silhouettes, hid_sil, ox, oy, ctx);
+        }
+    }
     for wp in &scene.wrapped_polys {
         if !wp.front_facing {
             draw_filled_poly_stream(content, &wp.tris, wp.color, ox, oy, vp, ctx);
@@ -421,6 +450,47 @@ fn draw_panel_front_pass(
     }
 }
 
+fn draw_wrapped_raster_stream(
+    content: &mut Content,
+    wr: &ProjectedRaster2D,
+    ox: f32,
+    oy: f32,
+    ctx: &mut PdfRenderCtx,
+) {
+    if wr.clip_rings.is_empty() || wr.width == 0 || wr.height == 0 {
+        return;
+    }
+    let img_name = ctx.register_image(wr.width, wr.height, wr.rgb.clone());
+    let bw = (wr.bbox_max.x - wr.bbox_min.x) as f32;
+    let bh = (wr.bbox_max.y - wr.bbox_min.y) as f32;
+    if bw <= 1e-4 || bh <= 1e-4 {
+        return;
+    }
+    content.save_state();
+    for ring in &wr.clip_rings {
+        if ring.len() < 3 {
+            continue;
+        }
+        content.move_to(ox + ring[0].x as f32, oy + ring[0].y as f32);
+        for p in &ring[1..] {
+            content.line_to(ox + p.x as f32, oy + p.y as f32);
+        }
+        content.close_path();
+    }
+    content.clip_nonzero();
+    content.end_path();
+    content.transform([
+        bw,
+        0.0,
+        0.0,
+        bh,
+        ox + wr.bbox_min.x as f32,
+        oy + wr.bbox_min.y as f32,
+    ]);
+    content.x_object(Name(img_name.as_bytes()));
+    content.restore_state();
+}
+
 fn draw_panel_visible_pass(
     content: &mut Content,
     scene: &RenderedScene2D,
@@ -429,10 +499,8 @@ fn draw_panel_visible_pass(
     vp: (f32, f32),
     ctx: &mut PdfRenderCtx,
 ) {
-    for mesh in &scene.meshes {
-        if let Some(ref hid_sil) = mesh.hidden_silhouette_stroke {
-            draw_beziers_stream(content, &mesh.hidden_smooth_silhouettes, hid_sil, ox, oy, ctx);
-        }
+    for wr in &scene.wrapped_rasters {
+        draw_wrapped_raster_stream(content, wr, ox, oy, ctx);
     }
     for wp in &scene.wrapped_polys {
         if wp.front_facing {
@@ -447,6 +515,9 @@ fn draw_panel_visible_pass(
             .map(|s| s.points.as_slice())
             .collect();
         draw_polylines_stream(content, &lines, &curve.visible_stroke, ox, oy, ctx);
+    }
+    for lbl in &scene.labels {
+        draw_filled_poly_stream(content, &lbl.tris, lbl.color, ox, oy, vp, ctx);
     }
 }
 
@@ -503,10 +574,13 @@ fn write_page_resources(
             ext_gs.pair(Name(name.as_bytes()), *gs_ref);
         }
     }
-    if !ctx.xobjects.is_empty() {
+    if !ctx.xobjects.is_empty() || !ctx.images.is_empty() {
         let mut xobjs = resources.x_objects();
-        for xo in &ctx.xobjects {
+            for xo in &ctx.xobjects {
             xobjs.pair(Name(xo.name.as_bytes()), xo.obj_ref);
+        }
+        for im in &ctx.images {
+            xobjs.pair(Name(im.name.as_bytes()), im.obj_ref);
         }
     }
     if ctx.shadings.iter().any(|s| s.page_level) {
@@ -526,6 +600,15 @@ fn write_pdf_indirect_objects(pdf: &mut Pdf, ctx: &PdfRenderCtx) {
     }
     for sh in &ctx.shadings {
         write_gouraud_object(pdf, sh.obj_ref, &sh.data);
+    }
+    for im in &ctx.images {
+        let img_z = compress_zlib(&im.rgb);
+        let mut img = pdf.image_xobject(im.obj_ref, &img_z);
+        img.filter(Filter::FlateDecode);
+        img.width(im.width as i32);
+        img.height(im.height as i32);
+        img.color_space().device_rgb();
+        img.bits_per_component(8);
     }
     for xo in &ctx.xobjects {
         let xo_z = compress_zlib(&xo.stream);

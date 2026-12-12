@@ -11,3 +11,7 @@ earcutr.workspace = true
 serde.workspace = true
 i_overlay.workspace = true
 manifold-rust.workspace = true
+usvg.workspace = true
+hayro-svg.workspace = true
+image.workspace = true
+ttf-parser.workspace = true

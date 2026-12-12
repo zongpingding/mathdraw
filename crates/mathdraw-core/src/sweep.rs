@@ -1,9 +1,10 @@
 use std::f64::consts::PI;
 
-use glam::{DVec2, DVec3};
+use glam::{DMat4, DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 
-use crate::mesh::{MeshVertex, TriMesh3D};
+use crate::mesh::{detect_planar_grid, MeshVertex, TriMesh3D};
+use crate::types::{HostKind, ParametricHost, PeriodicRange};
 
 /// 2D cross-section profile for RMF sweeping.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -194,6 +195,49 @@ fn distribute_closure_twist(frames: &mut [RmfFrame]) {
     }
 }
 
+fn build_sweep_host(
+    frames: &[RmfFrame],
+    prof_pts: &[DVec2],
+    prof_norms: &[DVec2],
+    closed_profile: bool,
+    closed_spine: bool,
+) -> ParametricHost {
+    let u_count = if closed_profile { prof_pts.len() + 1 } else { prof_pts.len() };
+    let v_count = frames.len();
+    let mut points = Vec::with_capacity(u_count * v_count);
+    let mut normals = Vec::with_capacity(u_count * v_count);
+
+    for frame in frames {
+        for j in 0..u_count {
+            let idx = j % prof_pts.len();
+            let p = prof_pts[idx];
+            let n2 = prof_norms[idx];
+            let pos = frame.pos + frame.normal * p.x + frame.binormal * p.y;
+            let n = (frame.normal * n2.x + frame.binormal * n2.y).normalize_or_zero();
+            points.push(pos.to_array());
+            normals.push(n.to_array());
+        }
+    }
+
+    let is_planar = detect_planar_grid(&points, &normals);
+    ParametricHost {
+        host_id: 0,
+        kind: HostKind::ParamGrid {
+            u_count,
+            v_count,
+            u_range: (0.0, 1.0),
+            v_range: (0.0, 1.0),
+            points,
+            normals,
+            is_planar,
+        },
+        u_periodic: closed_profile.then_some(PeriodicRange { min: 0.0, max: 1.0 }),
+        v_periodic: closed_spine.then_some(PeriodicRange { min: 0.0, max: 1.0 }),
+        clip_planes: Vec::new(),
+        transform: DMat4::IDENTITY.to_cols_array(),
+    }
+}
+
 fn build_sweep_surface(
     frames: &[RmfFrame],
     prof_pts: &[DVec2],
@@ -210,7 +254,7 @@ fn build_sweep_surface(
         let frame = frames[i];
         let v_coord = i as f64 / (frames.len() - 1).max(1) as f64;
         for (j, p) in prof_pts.iter().enumerate() {
-            let u_coord = j as f64 / m.max(1) as f64;
+            let u_coord = j as f64 / (if closed_profile { m } else { m - 1 }).max(1) as f64;
             let pos = frame.pos + frame.normal * p.x + frame.binormal * p.y;
             let n2 = prof_norms[j];
             let normal = (frame.normal * n2.x + frame.binormal * n2.y).normalize_or_zero();
@@ -239,6 +283,14 @@ fn build_sweep_surface(
         append_sweep_cap(&mut mesh, frames[0], prof_pts, false);
         append_sweep_cap(&mut mesh, frames[frames.len() - 1], prof_pts, true);
     }
+
+    mesh.host = Some(build_sweep_host(
+        frames,
+        prof_pts,
+        &prof_norms,
+        closed_profile,
+        closed_spine,
+    ));
     mesh
 }
 
@@ -285,5 +337,6 @@ mod tests {
         );
         assert!(pipe.indices.len() > 400);
         assert!(ribbon.indices.len() > 200);
+        assert!(ribbon.host.is_some());
     }
 }

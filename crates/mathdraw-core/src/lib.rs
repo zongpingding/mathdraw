@@ -1,3 +1,4 @@
+pub mod asset;
 pub mod boolean;
 pub mod camera;
 pub mod expr;
@@ -7,6 +8,7 @@ pub mod lightcut;
 pub mod mesh;
 pub mod newell;
 pub mod project;
+pub mod raster_proj;
 pub mod scene;
 pub mod silhouette;
 pub mod ssi;
@@ -14,26 +16,38 @@ pub mod sweep;
 pub mod types;
 pub mod wrap;
 
+pub use asset::{
+    extract_pdf_page, group_rings_with_holes, layout_plain_text, load_asset_auto, load_pdf_doc,
+    load_raster_image, load_svg_bytes, load_svg_file, PdfDocData,
+};
 pub use boolean::{boolean_meshes, is_watertight_mesh, split_by_plane_manifold, BoolOp};
 pub use camera::{CameraSpec, Projection};
 pub use expr::{Expr, Jet3};
 pub use formula::{DvisvgmProvider, FormulaProvider, VectorLayout2D};
 pub use hlr::{clip_curve_hlr, CurveSegment2D, HlrCurveResult};
 pub use lightcut::{cut_by_plane, CutOptions, CutResult};
-pub use mesh::{CylinderSpec, MeshVertex, SphereSpec, TriMesh3D};
+pub use mesh::{
+    intersect_curve_surface, CylinderSpec, MeshVertex, ParamSurfaceGrid, SphereSpec, TriMesh3D,
+};
 pub use newell::{sort_newell_scc, tarjan_scc, NewellTri};
 pub use project::{project_curve_onto_plane, project_mesh_onto_plane, unwrap_uv_scene};
+pub use raster_proj::{project_label_3d, project_wrapped_raster_2d, Label3D, ProjectedRaster2D};
 pub use scene::{
     Curve3D, LightingSpec, ProjectedCurve2D, ProjectedPoly2D, ProjectedTri2D, RenderedScene2D,
     Scene3D, SceneMesh, SceneWrappedPoly,
 };
 pub use silhouette::{
-    extract_crease_edges_hlr, extract_smooth_silhouettes, extract_smooth_silhouettes_hlr, CubicBezier2D,
+    extract_crease_edges_hlr, extract_smooth_silhouettes, extract_smooth_silhouettes_hlr,
+    CubicBezier2D,
 };
 pub use ssi::{gauss_newton_project, intersect_implicit_surfaces, SsiConfig};
 pub use sweep::{sweep_profile, Profile2D, SweepOptions};
 pub use types::{
-    ColorRgba, GeomHandle, GeomInput, GeometrySolver, MaterialSpec, ParametricHost, PeriodicRange,
-    PrimitiveSpec, ShadingMode, StrokeStyle, TransparencyMode, UVRect,
+    Asset2D, ColorRgba, GeomHandle, GeomInput, GeometrySolver, HostKind, MaterialSpec,
+    ParametricHost, PeriodicRange, PrimitiveSpec, RasterImage2D, ShadingMode, StrokeStyle,
+    TransparencyMode, UVRect, VectorShape2D,
 };
-pub use wrap::{wrap_onto_cylinder, Polygon2D, WrapOptions, WrappedPolygon3D};
+pub use wrap::{
+    wrap_asset_onto_host, wrap_onto_cylinder, wrap_onto_host, wrap_raster_onto_host, Polygon2D,
+    WrapOptions, WrappedAsset3D, WrappedPolygon3D, WrappedRaster3D,
+};

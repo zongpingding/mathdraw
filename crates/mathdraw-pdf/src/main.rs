@@ -24,6 +24,7 @@ fn sample_viviani_curve(samples: usize) -> Vec<DVec3> {
 /// Builds a crisp 2D glyph-like "V" polygon in normalized [0, 1]^2 for wrapOnto testing.
 fn sample_badge_polygon_2d() -> Polygon2D {
     Polygon2D {
+        holes: Vec::new(),
         exterior: vec![
             DVec2::new(0.05, 0.92),
             DVec2::new(0.24, 0.92),
@@ -107,6 +108,8 @@ fn build_benchmark_scene(material: MaterialSpec) -> Scene3D {
             },
         ],
         curves: vec![viviani],
+        wrapped_rasters: Vec::new(),
+        labels: Vec::new(),
         wrapped_polys: vec![SceneWrappedPoly { poly: wrapped }],
         lighting: LightingSpec {
             dir: DVec3::new(1.2, 1.0, 2.0).normalize(),

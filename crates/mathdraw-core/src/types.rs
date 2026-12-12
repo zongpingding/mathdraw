@@ -1,3 +1,6 @@
+use std::f64::consts::PI;
+
+use glam::{DMat3, DMat4, DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 
 /// Lightweight geometry handle resident in the Rust daemon (reused in M0b RPC).
@@ -37,17 +40,253 @@ pub struct PeriodicRange {
     pub max: f64,
 }
 
-/// Analytic parametric host metadata preserved across plane cuts and booleans.
+/// Surface representation backing a ParametricHost for generalized wrapOnto and unwrapUV.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum HostKind {
+    Cylinder {
+        center: [f64; 3],
+        radius: f64,
+        z_range: (f64, f64),
+    },
+    Sphere {
+        center: [f64; 3],
+        radius: f64,
+    },
+    /// Bilinearly interpolated parametric grid (paramSurface, sweep ribbons, and planar patches).
+    ParamGrid {
+        u_count: usize,
+        v_count: usize,
+        u_range: (f64, f64),
+        v_range: (f64, f64),
+        points: Vec<[f64; 3]>,
+        normals: Vec<[f64; 3]>,
+        is_planar: bool,
+    },
+}
+
+fn identity_mat4() -> [f64; 16] {
+    DMat4::IDENTITY.to_cols_array()
+}
+
+/// Analytic or grid parametric host metadata preserved across transforms, plane cuts, and booleans.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ParametricHost {
     pub host_id: u64,
-    pub center: [f64; 3],
-    pub radius: f64,
-    pub z_range: (f64, f64),
+    pub kind: HostKind,
     pub u_periodic: Option<PeriodicRange>,
     pub v_periodic: Option<PeriodicRange>,
-    /// Additional clipping half-spaces: ax + by + cz + d >= 0.
+    /// Additional clipping half-spaces in world space: ax + by + cz + d >= 0.
     pub clip_planes: Vec<[f64; 4]>,
+    /// Column-major 4x4 affine transform applied after local surface evaluation.
+    #[serde(default = "identity_mat4")]
+    pub transform: [f64; 16],
+}
+
+fn eval_grid_bilinear(
+    u_count: usize,
+    v_count: usize,
+    u_range: (f64, f64),
+    v_range: (f64, f64),
+    points: &[[f64; 3]],
+    normals: &[[f64; 3]],
+    u: f64,
+    v: f64,
+) -> (DVec3, DVec3) {
+    let tu = ((u - u_range.0) / (u_range.1 - u_range.0).max(1e-12)).clamp(0.0, 1.0);
+    let tv = ((v - v_range.0) / (v_range.1 - v_range.0).max(1e-12)).clamp(0.0, 1.0);
+
+    let fu = tu * (u_count.saturating_sub(1)) as f64;
+    let fv = tv * (v_count.saturating_sub(1)) as f64;
+    let iu0 = (fu.floor() as usize).min(u_count.saturating_sub(2));
+    let iv0 = (fv.floor() as usize).min(v_count.saturating_sub(2));
+    let iu1 = (iu0 + 1).min(u_count - 1);
+    let iv1 = (iv0 + 1).min(v_count - 1);
+    let du = (fu - iu0 as f64).clamp(0.0, 1.0);
+    let dv = (fv - iv0 as f64).clamp(0.0, 1.0);
+
+    let idx = |iv: usize, iu: usize| iv * u_count + iu;
+    let p00 = DVec3::from_array(points[idx(iv0, iu0)]);
+    let p10 = DVec3::from_array(points[idx(iv0, iu1)]);
+    let p01 = DVec3::from_array(points[idx(iv1, iu0)]);
+    let p11 = DVec3::from_array(points[idx(iv1, iu1)]);
+    let pos = p00.lerp(p10, du).lerp(p01.lerp(p11, du), dv);
+
+    let n00 = DVec3::from_array(normals[idx(iv0, iu0)]);
+    let n10 = DVec3::from_array(normals[idx(iv0, iu1)]);
+    let n01 = DVec3::from_array(normals[idx(iv1, iu0)]);
+    let n11 = DVec3::from_array(normals[idx(iv1, iu1)]);
+    let n = n00.lerp(n10, du).lerp(n01.lerp(n11, du), dv).normalize_or_zero();
+    (pos, n)
+}
+
+fn inverse_grid_uv(
+    u_count: usize,
+    v_count: usize,
+    u_range: (f64, f64),
+    v_range: (f64, f64),
+    points: &[[f64; 3]],
+    local_p: DVec3,
+) -> DVec2 {
+    let mut best_dist = f64::INFINITY;
+    let mut best_iu = 0usize;
+    let mut best_iv = 0usize;
+    for iv in 0..v_count {
+        for iu in 0..u_count {
+            let p = DVec3::from_array(points[iv * u_count + iu]);
+            let d = p.distance_squared(local_p);
+            if d < best_dist {
+                best_dist = d;
+                best_iu = iu;
+                best_iv = iv;
+            }
+        }
+    }
+    let tu = best_iu as f64 / (u_count.saturating_sub(1).max(1)) as f64;
+    let tv = best_iv as f64 / (v_count.saturating_sub(1).max(1)) as f64;
+    let mut u = u_range.0 + tu * (u_range.1 - u_range.0);
+    let mut v = v_range.0 + tv * (v_range.1 - v_range.0);
+
+    // One-step local tangent refinement for smooth UV unwrapping.
+    let du = (u_range.1 - u_range.0) / (u_count.saturating_sub(1).max(1)) as f64;
+    let dv = (v_range.1 - v_range.0) / (v_count.saturating_sub(1).max(1)) as f64;
+    let p_cur = DVec3::from_array(points[best_iv * u_count + best_iu]);
+    let dp = local_p - p_cur;
+    if best_iu + 1 < u_count {
+        let pu = DVec3::from_array(points[best_iv * u_count + best_iu + 1]) - p_cur;
+        let len2 = pu.length_squared();
+        if len2 > 1e-12 {
+            u = (u + (dp.dot(pu) / len2).clamp(-1.0, 1.0) * du).clamp(u_range.0, u_range.1);
+        }
+    }
+    if best_iv + 1 < v_count {
+        let pv = DVec3::from_array(points[(best_iv + 1) * u_count + best_iu]) - p_cur;
+        let len2 = pv.length_squared();
+        if len2 > 1e-12 {
+            v = (v + (dp.dot(pv) / len2).clamp(-1.0, 1.0) * dv).clamp(v_range.0, v_range.1);
+        }
+    }
+    DVec2::new(u, v)
+}
+
+impl ParametricHost {
+    pub fn cylinder(host_id: u64, center: [f64; 3], radius: f64, z_range: (f64, f64)) -> Self {
+        Self {
+            host_id,
+            kind: HostKind::Cylinder {
+                center,
+                radius,
+                z_range,
+            },
+            u_periodic: Some(PeriodicRange { min: -PI, max: PI }),
+            v_periodic: None,
+            clip_planes: Vec::new(),
+            transform: identity_mat4(),
+        }
+    }
+
+    pub fn sphere(host_id: u64, center: [f64; 3], radius: f64) -> Self {
+        Self {
+            host_id,
+            kind: HostKind::Sphere { center, radius },
+            u_periodic: Some(PeriodicRange { min: -PI, max: PI }),
+            v_periodic: None,
+            clip_planes: Vec::new(),
+            transform: identity_mat4(),
+        }
+    }
+
+    /// Returns true if the host surface is flat (enables zero-subdivision planar fast-path).
+    pub fn is_planar(&self) -> bool {
+        matches!(self.kind, HostKind::ParamGrid { is_planar: true, .. })
+    }
+
+    /// Returns the natural ((u_min, u_max), (v_min, v_max)) parameter bounds of this host.
+    pub fn uv_bounds(&self) -> ((f64, f64), (f64, f64)) {
+        match &self.kind {
+            HostKind::Cylinder { z_range, .. } => ((-PI, PI), *z_range),
+            HostKind::Sphere { .. } => ((-PI, PI), (0.0, PI)),
+            HostKind::ParamGrid {
+                u_range, v_range, ..
+            } => (*u_range, *v_range),
+        }
+    }
+
+    /// Evaluates world-space (position, unit normal) at parameter (u, v).
+    pub fn eval_uv(&self, u: f64, v: f64) -> (DVec3, DVec3) {
+        let (local_pos, local_n) = match &self.kind {
+            HostKind::Cylinder { center, radius, .. } => {
+                let (su, cu) = u.sin_cos();
+                let pos = DVec3::new(center[0] + radius * cu, center[1] + radius * su, center[2] + v);
+                (pos, DVec3::new(cu, su, 0.0))
+            }
+            HostKind::Sphere { center, radius } => {
+                let (st, ct) = u.sin_cos();
+                let (sp, cp) = v.sin_cos();
+                let n = DVec3::new(sp * ct, sp * st, cp);
+                (DVec3::from_array(*center) + n * *radius, n)
+            }
+            HostKind::ParamGrid {
+                u_count,
+                v_count,
+                u_range,
+                v_range,
+                points,
+                normals,
+                ..
+            } => eval_grid_bilinear(
+                *u_count, *v_count, *u_range, *v_range, points, normals, u, v,
+            ),
+        };
+
+        let mat = DMat4::from_cols_array(&self.transform);
+        let world_pos = mat.transform_point3(local_pos);
+        let lin = DMat3::from_mat4(mat);
+        let norm_mat = lin.inverse().transpose();
+        let world_n = (norm_mat * local_n).normalize_or_zero();
+        (world_pos, world_n)
+    }
+
+    /// Maps a world-space 3D point back into the host's (u, v) parameter space.
+    pub fn inverse_uv(&self, world_p: DVec3) -> DVec2 {
+        let inv = DMat4::from_cols_array(&self.transform).inverse();
+        let p = inv.transform_point3(world_p);
+        match &self.kind {
+            HostKind::Cylinder { center, .. } => {
+                let u = (p.y - center[1]).atan2(p.x - center[0]);
+                DVec2::new(u, p.z - center[2])
+            }
+            HostKind::Sphere { center, .. } => {
+                let d = p - DVec3::from_array(*center);
+                let r = d.length().max(1e-12);
+                let theta = d.y.atan2(d.x);
+                let phi = (d.z / r).clamp(-1.0, 1.0).acos();
+                DVec2::new(theta, phi)
+            }
+            HostKind::ParamGrid {
+                u_count,
+                v_count,
+                u_range,
+                v_range,
+                points,
+                ..
+            } => inverse_grid_uv(*u_count, *v_count, *u_range, *v_range, points, p),
+        }
+    }
+
+    /// Applies a world-space affine transform to the host and its clip planes.
+    pub fn with_transform(&self, mat: DMat4) -> Self {
+        let mut updated = self.clone();
+        let cur = DMat4::from_cols_array(&self.transform);
+        updated.transform = (mat * cur).to_cols_array();
+
+        let inv_t = mat.inverse().transpose();
+        for plane in &mut updated.clip_planes {
+            let v = inv_t * glam::DVec4::from_array(*plane);
+            let n_len = DVec3::new(v.x, v.y, v.z).length().max(1e-12);
+            *plane = [v.x / n_len, v.y / n_len, v.z / n_len, v.w / n_len];
+        }
+        updated
+    }
 }
 
 /// User-facing geometry solver override (defaults to Auto).
@@ -144,4 +383,53 @@ pub struct UVRect {
     pub u_max: f64,
     pub v_min: f64,
     pub v_max: f64,
+}
+
+/// Single 2D vector shape with optional interior holes and fill/stroke styles in normalized [0, 1]^2.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct VectorShape2D {
+    pub exterior: Vec<[f64; 2]>,
+    pub holes: Vec<Vec<[f64; 2]>>,
+    pub fill: Option<ColorRgba>,
+    pub stroke: Option<StrokeStyle>,
+}
+
+/// Decoded RGBA8 raster image for curved-surface UV mapping.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RasterImage2D {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Unified 2D external or synthesized asset (SVG, PDF page, PNG/JPG, or plain text outlines).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Asset2D {
+    Vector {
+        width_pt: f64,
+        height_pt: f64,
+        shapes: Vec<VectorShape2D>,
+    },
+    Raster {
+        width_pt: f64,
+        height_pt: f64,
+        image: RasterImage2D,
+    },
+}
+
+impl Asset2D {
+    pub fn size_pt(&self) -> (f64, f64) {
+        match self {
+            Self::Vector {
+                width_pt,
+                height_pt,
+                ..
+            } => (*width_pt, *height_pt),
+            Self::Raster {
+                width_pt,
+                height_pt,
+                ..
+            } => (*width_pt, *height_pt),
+        }
+    }
 }
