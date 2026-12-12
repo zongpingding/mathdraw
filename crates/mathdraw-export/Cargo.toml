@@ -1,5 +1,5 @@
 [package]
-name = "mathdraw-pdf"
+name = "mathdraw-export"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

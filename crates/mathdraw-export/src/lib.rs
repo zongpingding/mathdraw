@@ -1,5 +1,6 @@
 pub mod gltf_export;
 mod gouraud;
+mod overlay;
 pub mod svg;
 
 pub use gltf_export::write_scene_glb;
@@ -138,7 +139,7 @@ fn draw_triangles_stream(
     use_anti_seam_bevel: bool,
 ) {
     if use_anti_seam_bevel {
-        content.set_line_width(0.12);
+        content.set_line_width(0.18);
         content.set_line_join(LineJoinStyle::BevelJoin);
     }
 
@@ -382,6 +383,41 @@ fn emit_sheet_tris(
     page_content.restore_state();
 }
 
+fn draw_colored_curve_segment(
+    content: &mut Content,
+    pts: &[DVec2],
+    cols: &[ColorRgba],
+    style: &StrokeStyle,
+    ox: f32,
+    oy: f32,
+    ctx: &mut PdfRenderCtx,
+) {
+    if pts.len() < 2 || cols.len() != pts.len() {
+        return;
+    }
+    content.save_state();
+    let gs = ctx.gs_name_for(style.color.a);
+    content.set_parameters(Name(gs.as_bytes()));
+    content.set_line_width(style.width_pt);
+    content.set_line_cap(LineCapStyle::RoundCap);
+    content.set_line_join(LineJoinStyle::RoundJoin);
+    if !style.dash_pt.is_empty() {
+        content.set_dash_pattern(style.dash_pt.iter().copied(), 0.0);
+    }
+    for i in 0..(pts.len() - 1) {
+        let c0 = cols[i];
+        let c1 = cols[i + 1];
+        let r = 0.5 * (c0.r + c1.r);
+        let g = 0.5 * (c0.g + c1.g);
+        let b = 0.5 * (c0.b + c1.b);
+        content.set_stroke_rgb(r, g, b);
+        content.move_to(ox + pts[i].x as f32, oy + pts[i].y as f32);
+        content.line_to(ox + pts[i + 1].x as f32, oy + pts[i + 1].y as f32);
+        content.stroke();
+    }
+    content.restore_state();
+}
+
 fn draw_panel_back_pass(
     content: &mut Content,
     scene: &RenderedScene2D,
@@ -416,17 +452,22 @@ fn draw_panel_hidden_pass(
             draw_filled_poly_stream(content, &wp.tris, wp.color, ox, oy, vp, ctx);
         }
     }
+    for hm in &scene.hidden_markers {
+        draw_filled_poly_stream(content, &hm.tris, hm.color, ox, oy, vp, ctx);
+    }
     for curve in &scene.curves {
         let Some(ref h_style) = curve.hidden_stroke else {
             continue;
         };
-        let lines: Vec<&[DVec2]> = curve
-            .segments
-            .iter()
-            .filter(|s| !s.visible)
-            .map(|s| s.points.as_slice())
-            .collect();
-        draw_polylines_stream(content, &lines, h_style, ox, oy, ctx);
+        let mut plain_lines: Vec<&[DVec2]> = Vec::new();
+        for seg in curve.segments.iter().filter(|s| !s.visible) {
+            if let Some(ref cols) = seg.colors {
+                draw_colored_curve_segment(content, &seg.points, cols, h_style, ox, oy, ctx);
+            } else {
+                plain_lines.push(seg.points.as_slice());
+            }
+        }
+        draw_polylines_stream(content, &plain_lines, h_style, ox, oy, ctx);
     }
 }
 
@@ -508,16 +549,32 @@ fn draw_panel_visible_pass(
         }
     }
     for curve in &scene.curves {
-        let lines: Vec<&[DVec2]> = curve
-            .segments
-            .iter()
-            .filter(|s| s.visible)
-            .map(|s| s.points.as_slice())
-            .collect();
-        draw_polylines_stream(content, &lines, &curve.visible_stroke, ox, oy, ctx);
+        let mut plain_lines: Vec<&[DVec2]> = Vec::new();
+        for seg in curve.segments.iter().filter(|s| s.visible) {
+            if let Some(ref cols) = seg.colors {
+                draw_colored_curve_segment(
+                    content,
+                    &seg.points,
+                    cols,
+                    &curve.visible_stroke,
+                    ox,
+                    oy,
+                    ctx,
+                );
+            } else {
+                plain_lines.push(seg.points.as_slice());
+            }
+        }
+        draw_polylines_stream(content, &plain_lines, &curve.visible_stroke, ox, oy, ctx);
     }
     for lbl in &scene.labels {
         draw_filled_poly_stream(content, &lbl.tris, lbl.color, ox, oy, vp, ctx);
+    }
+    for layer in &scene.overlays_2d {
+        overlay::draw_pdf_overlay_layer(content, layer, ox, oy, |c, fa, sa| {
+            let gs = ctx.gs_name_for(fa.min(sa));
+            c.set_parameters(Name(gs.as_bytes()));
+        });
     }
 }
 

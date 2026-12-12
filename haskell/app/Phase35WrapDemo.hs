@@ -91,18 +91,18 @@ buildDemo = do
 
   -- Panel 2: Rich UV unwrap of torus braided curves + UV grid + multi-color SVG
   let gridCurves =
-        [ Curve3D (curveDataPts c) (if i == (1 :: Int) then axisStroke else gridStroke) Nothing
+        [ Curve3D (curveDataPts c) (if i == (1 :: Int) then axisStroke else gridStroke) Nothing Nothing
         | (i, c) <- zip [0 ..] meridians
         ]
-        ++ [ Curve3D (curveDataPts c) (if i == (1 :: Int) then axisStroke else gridStroke) Nothing
+        ++ [ Curve3D (curveDataPts c) (if i == (1 :: Int) then axisStroke else gridStroke) Nothing Nothing
            | (i, c) <- zip [0 ..] parallels
            ]
   p2 <- unwrapUVWithPolys
     torus
     vp
     ( gridCurves
-      ++ [ Curve3D (curveDataPts waveB) waveBVis Nothing
-         , Curve3D (curveDataPts waveA) waveAVis Nothing
+      ++ [ Curve3D (curveDataPts waveB) waveBVis Nothing Nothing
+         , Curve3D (curveDataPts waveA) waveAVis Nothing Nothing
          ]
     )
     [wrappedSvg]

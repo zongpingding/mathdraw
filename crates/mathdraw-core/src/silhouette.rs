@@ -167,9 +167,16 @@ fn is_sample_visible_against(
         crate::camera::Projection::Orthographic { .. } => 1000.0,
     };
     for (bvh, scale) in bvhs {
-        let eps_n = 0.0015 * scale;
-        let eps_d = 0.0004 * scale;
-        let origin = sample.pos + sample.normal * eps_n + dir * eps_d;
+        let (origin, eps_d) = if sample.normal.length_squared() < 0.25 {
+            // Crease and open-boundary edges: offset strictly toward the camera so open-rim
+            // back walls never self-occlude behind their own outward normal.
+            let ed = 0.004 * scale;
+            (sample.pos + dir * ed, ed)
+        } else {
+            let en = 0.0015 * scale;
+            let ed = 0.0004 * scale;
+            (sample.pos + sample.normal * en + dir * ed, ed)
+        };
         let max_toi = (dist - 2.0 * eps_d).max(0.0);
         let ray = Ray::new(
             Point3::new(origin.x, origin.y, origin.z),
@@ -347,8 +354,17 @@ fn fit_catmull_rom_beziers(pts: &[DVec2], out: &mut Vec<CubicBezier2D>) {
 
         let seg_len = p1.distance(p2);
         let max_h = seg_len * 0.35;
-        let h1 = ((p2 - p0) / 6.0).clamp_length_max(max_h);
-        let h2 = ((p3 - p1) / 6.0).clamp_length_max(max_h);
+        let d_seg = (p2 - p1).normalize_or_zero();
+        let sharp_p1 = (i > 0 || closed)
+            && (p1 - p0).length_squared() > 1e-10
+            && (p1 - p0).normalize_or_zero().dot(d_seg) < 0.75;
+        let sharp_p2 = (i + 2 < n || closed)
+            && (p3 - p2).length_squared() > 1e-10
+            && d_seg.dot((p3 - p2).normalize_or_zero()) < 0.75;
+        let raw_h1 = if sharp_p1 { (p2 - p1) / 6.0 } else { (p2 - p0) / 6.0 };
+        let raw_h2 = if sharp_p2 { (p2 - p1) / 6.0 } else { (p3 - p1) / 6.0 };
+        let h1 = raw_h1.clamp_length_max(max_h);
+        let h2 = raw_h2.clamp_length_max(max_h);
         let c1 = p1 + h1;
         let c2 = p2 - h2;
         out.push(CubicBezier2D {
@@ -468,21 +484,22 @@ fn collect_crease_segments_3d(mesh: &TriMesh3D) -> Vec<(IsoSample3D, IsoSample3D
     let mut segs = Vec::new();
     for (pa, pb, faces) in edge_faces.into_values() {
         let is_boundary = faces.len() == 1;
+        let face_dot = if faces.len() >= 2 {
+            faces[0].0.dot(faces[1].0)
+        } else {
+            1.0
+        };
         let is_crease = faces.len() >= 2
-            && (faces[0].0.dot(faces[1].0) < 0.85
-                || faces[0].1.dot(faces[1].1) < 0.995
-                || faces[0].2.dot(faces[1].2) < 0.995);
+            && (face_dot < 0.85
+                || (face_dot < 0.96
+                    && (faces[0].1.dot(faces[1].1) < 0.90
+                        || faces[0].2.dot(faces[1].2) < 0.90)));
         if !is_boundary && !is_crease {
             continue;
         }
-        let avg_n = faces
-            .iter()
-            .map(|f| f.0)
-            .sum::<DVec3>()
-            .normalize_or_zero();
         segs.push((
-            IsoSample3D { pos: pa, normal: avg_n },
-            IsoSample3D { pos: pb, normal: avg_n },
+            IsoSample3D { pos: pa, normal: DVec3::ZERO },
+            IsoSample3D { pos: pb, normal: DVec3::ZERO },
         ));
     }
     segs

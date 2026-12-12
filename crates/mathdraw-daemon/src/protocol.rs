@@ -1,6 +1,7 @@
 use mathdraw_core::{
-    BoolOp, ColorRgba, GeometrySolver, MaterialSpec, PrimitiveSpec, Profile2D, StrokeStyle,
-    SweepOptions, UVRect,
+    MeshImportOpts,
+    BoolOp, ColorRgba, Colormap, GeometrySolver, MaterialSpec, Path2DItem, PathCmd, PrimitiveSpec,
+    Profile2D, StrokeStyle, SweepOptions, UVRect,
 };
 use mathdraw_core::{GeomHandle, GeomInput};
 use serde::{Deserialize, Serialize};
@@ -47,10 +48,74 @@ pub struct SceneMeshRef {
 
 /// Wire specification for a 3D polyline curve.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum MarkerKindRef {
+    ScreenAsset {
+        asset: GeomHandle,
+        width_pt: f64,
+        height_pt: f64,
+        #[serde(default)]
+        color: Option<ColorRgba>,
+    },
+    Cone3D {
+        radius: f64,
+        length: f64,
+        color: ColorRgba,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CurveMarkerRef {
+    pub position: f64,
+    pub kind: MarkerKindRef,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Marker3DRef {
+    pub position: [f64; 3],
+    pub asset: GeomHandle,
+    pub width_pt: f64,
+    pub height_pt: f64,
+    #[serde(default)]
+    pub color: Option<ColorRgba>,
+    #[serde(default = "default_true")]
+    pub depth_test: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StampedAssetRef {
+    pub x_pt: f64,
+    pub y_pt: f64,
+    pub width_pt: f64,
+    pub height_pt: f64,
+    pub asset: GeomHandle,
+    #[serde(default)]
+    pub color_override: Option<ColorRgba>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Overlay2DLayerRef {
+    #[serde(default)]
+    pub clip_cmds: Option<Vec<PathCmd>>,
+    #[serde(default)]
+    pub items: Vec<Path2DItem>,
+    #[serde(default)]
+    pub stamps: Vec<StampedAssetRef>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Curve3DRef {
     pub points: Vec<[f64; 3]>,
     pub visible_stroke: StrokeStyle,
     pub hidden_stroke: Option<StrokeStyle>,
+    #[serde(default)]
+    pub vertex_colors: Option<Vec<ColorRgba>>,
+    #[serde(default)]
+    pub markers: Vec<CurveMarkerRef>,
 }
 
 /// Wire specification for a 3D-anchored billboard label (texLabel3d / textLabel3d).
@@ -101,6 +166,10 @@ pub struct Scene3DRef {
     pub wrapped_polys: Vec<GeomHandle>,
     #[serde(default)]
     pub labels: Vec<Label3DRef>,
+    #[serde(default)]
+    pub markers_3d: Vec<Marker3DRef>,
+    #[serde(default)]
+    pub overlays_2d: Vec<Overlay2DLayerRef>,
     pub lighting: LightingRef,
     pub camera: CameraRef,
 }
@@ -234,6 +303,77 @@ pub enum RpcRequest {
         curve: Vec<[f64; 3]>,
         target: GeomInput,
     },
+    BuildPath2D {
+        items: Vec<Path2DItem>,
+    },
+    ParseSvgPath {
+        d: String,
+        #[serde(default)]
+        fill: Option<ColorRgba>,
+        #[serde(default)]
+        stroke: Option<StrokeStyle>,
+    },
+    RegisterCone {
+        center: [f64; 3],
+        r_bottom: f64,
+        r_top: f64,
+        height: f64,
+        u_segs: usize,
+        v_segs: usize,
+        capped: bool,
+    },
+    RegisterLoft {
+        sections: Vec<Vec<[f64; 3]>>,
+        u_segs: usize,
+        v_subdivs: usize,
+        closed_u: bool,
+        smooth_v: bool,
+    },
+    RegisterPolyhedron {
+        vertices: Vec<[f64; 3]>,
+        faces: Vec<Vec<usize>>,
+    },
+    RegisterRevolve {
+        profile_rz: Vec<[f64; 2]>,
+        angle_range: (f64, f64),
+        u_segs: usize,
+    },
+    RegisterExtrude {
+        profile_xy: Vec<[f64; 2]>,
+        height: f64,
+        v_segs: usize,
+        capped: bool,
+    },
+    BuildInstancedMesh {
+        target: GeomInput,
+        instances: Vec<([f64; 16], Option<[f32; 3]>)>,
+    },
+    ApplyScalarColormap {
+        target: GeomInput,
+        scalars: Vec<f64>,
+        palette: Colormap,
+    },
+    SetVertexColors {
+        target: GeomInput,
+        colors: Vec<[f32; 3]>,
+    },
+    ImportMesh3D {
+        path: String,
+        #[serde(default)]
+        opts: MeshImportOpts,
+    },
+    BoundingBox {
+        target: GeomInput,
+    },
+    ProjectPoint {
+        camera: CameraRef,
+        viewport_pt: [f64; 2],
+        point: [f64; 3],
+    },
+    Render2DOverlay {
+        viewport_pt: [f64; 2],
+        layer: Overlay2DLayerRef,
+    },
     Render2D {
         viewport_pt: [f64; 2],
         scene: Scene3DRef,
@@ -271,6 +411,13 @@ pub enum RpcResponse {
     },
     Points3D {
         points: Vec<[f64; 3]>,
+    },
+    BBox {
+        min: [f64; 3],
+        max: [f64; 3],
+    },
+    ProjectedPt {
+        point: Option<[f64; 2]>,
     },
     FormulaLayout {
         width_pt: f64,

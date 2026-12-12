@@ -12,7 +12,7 @@
 >
 > 4. **纯核心 Haskell2010 工程化**：API 全面单态化为 `Double` 三元组/二元组；引入纯 Haskell2010 `Dual` 对偶数（含 `constD`、`Eq`/`Ord` 一致实部比较、极点零保护与二维曲面法向求导）；消除偏函数 `head`；统一 `Diagram2D` 为物理排版单位 `pt` 并显式声明视口尺寸。
 >
-> 5. **补齐降维深水区细节**：完善曲线 HLR 的「2D 轮廓/投影边 $\cup$ 3D 穿透点」完备打断与 $\epsilon$ 偏置、限定 `0.12 pt` 防白缝描边仅在「不透明」或「`PerSheetGroup` 组内」启用、落实 `ParametricHost` 周期切缝、Gauss-Newton 多分支空间交线（SSI）、`GeomInput` 纯值/句柄统一协议与 Newell 偏序 + Tarjan SCC 局部切分；并将启动阶段拆分为 M0a / M0b。
+> 5. **补齐降维深水区细节**：完善曲线 HLR 的「2D 轮廓/投影边 $\cup$ 3D 穿透点」完备打断与 $\epsilon$ 偏置、限定 `0.18 pt` 防白缝描边仅在「不透明」或「`PerSheetGroup` 组内」启用、落实 `ParametricHost` 周期切缝、Gauss-Newton 多分支空间交线（SSI）、`GeomInput` 纯值/句柄统一协议与 Newell 偏序 + Tarjan SCC 局部切分；并将启动阶段拆分为 M0a / M0b。
 
 ## 1. 项目目标与核心工程铁律（v8 架构基线）
 
@@ -50,7 +50,7 @@
 
 ```
 flowchart LR
-    IN["外部数据源 CSV / JSON / SVG / PNG / OBJ"] --> B
+    IN["外部数据源 CSV / JSON / SVG / PDF / PNG / OBJ / STL"] --> B
     STD["Haskell 上层库 MathDraw.Std.*"] --> A
     A["纯核心 Haskell2010 EDSL 源码 .hs"] --> B["GHCi / ghcid 热执行 + Dual 严格采样"]
     B -->|"本地 Unix Socket MessagePack 即时 RPC + 轻量句柄"| C["常驻 Rust 核心守护进程 mathdraw-daemon (512MB LRU + Session Pinning)"]
@@ -58,7 +58,7 @@ flowchart LR
     C --> E["公式排版 Trait FormulaProvider (预留 realtime-tex 等)"]
     D --> F["3D 几何切分与 2.5D 矢量消隐桥 (LightCut / Manifold + parry3d + i_overlay)"]
     E --> F
-    F --> G["独立渲染层 (Lighting + Material) & 纯 Rust PDF 写入 (pdf-writer / krilla)"]
+    F --> G["独立渲染层 (Lighting + Material) & 统一导出层 crates/mathdraw-export (PDF / SVG / glTF)"]
     E -.->|"Track 1: 2D 原生悬浮标注 / .pdf_tex"| G
     G --> OUT["多格式导出 PDF / PDF+pdf_tex / SVG / OBJ / glTF / CSV"]
 
@@ -89,7 +89,7 @@ flowchart LR
 | **3D 切分与布尔** | **默认自动路由 + 用户可显式 `withSolver`**：`LightCut` / [Manifold](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Felalish%2Fmanifold) | **CGAL**（GPLv3，保留候选）/ [OCCT HLRBRep](https://www.google.com/search?q=https%3A%2F%2Focct3d.com%2Fdev%2Fdoc%2Frefman%2Fhtml%2Fannotated.html) | 兼顾毫秒级开放曲面切分、复杂闭合实体水密布尔与后端完全透明可控 | 
 | **可见性与 2D 裁剪** | Rust `parry3d`（BVH/射线）+ `i_overlay`（2D 精确布尔） | 参考 Blender Grease Pencil `Line Art` 屏幕空间 Tile 与 Occlusion 架构 | 工业级 BVH 加速遮挡判定与整数精度 2D 矢量裁剪，精确分离 `visible`/`hidden` 路径 | 
 | **矢量 PDF 输出** | **纯 Rust [pdf-writer](https://www.google.com/search?q=https%3A%2F%2Fdocs.rs%2Fpdf-writer%2Flatest%2Fpdf_writer%2Ftypes%2Findex.html)（+ [krilla](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FLaurenzV%2Fkrilla)）** | [Cairo](https://www.google.com/search?q=https%3A%2F%2Fwww.cairographics.org%2Fmanual%2Fcairo-cairo-pattern-t.html)（`cairo-rs`） | Typst 生产验证；同一管线支持「网格片轮廓 + 半透明」、Type 4/6 渐变与 `.pdf_tex` 分离覆盖 | 
-| **通用数据 I/O 与字体** | `usvg`（SVG）、`hayro-svg`/`hayro-interpret`（纯 Rust PDF）、`image`（PNG/JPG）、`ttf-parser`（普通文本轮廓）、`csv`/`serde_json`/`tobj` | 按需扩展 | 全程 100% 纯 Rust 零外部 CLI 依赖，统一输出 `Asset2D` 进 `DaemonCache` | 
+| **通用数据 I/O 与字体** | `usvg`（SVG）、`hayro-svg`/`hayro-interpret`（纯 Rust PDF）、`image`（PNG/JPG）、`ttf-parser`（普通文本轮廓）、纯 Rust `mathdraw-core::mesh_io`（OBJ/STL） | 按需扩展 | 全程 100% 纯 Rust 零外部 CLI 依赖，统一输出 `Asset2D` 进 `DaemonCache` | 
 
 ## 3. 纯核心 Haskell EDSL 设计、即时严格求值模型与完整样例
 
@@ -485,17 +485,17 @@ main = runMathDrawWithDefaultDaemon $ do
 
   * **`Gouraud` 模式**：同一连通可见曲面片必须合并写入**单个 PDF Shading Type 4 自由网格顶点流**（同一 Shading 流内部光栅化无边界抗锯齿接缝），绝不可拆成逐三角形 Shading。
 
-  * **`Faceted` 有显式 `meshEdge`**：基于无向边哈希表执行**共享边去重**，防止半透明公共边双重叠加发黑；去重后的网格线本身已覆盖公共边，**不附加** `0.12 pt` 防缝描边。
+  * **`Faceted` 有显式 `meshEdge`**：基于无向边哈希表执行**共享边去重**，防止半透明公共边双重叠加发黑；去重后的网格线本身已覆盖公共边，**不附加** `0.18 pt` 防缝描边。
 
-  * **`Faceted` 无显式 `meshEdge` 且不透明（`alpha == 1.0`）**：对纯色填充三角片自动补 `0.12 pt` 同色 `Bevel` 描边，遮蔽 PDFium / MuPDF / Preview 边缘抗锯齿白缝。
+  * **`Faceted` 无显式 `meshEdge` 且不透明（`alpha == 1.0`）**：对纯色填充三角片自动补 `0.18 pt` 同色 `Bevel` 描边，遮蔽 PDFium / MuPDF / Preview 边缘抗锯齿白缝。
 
-  * **`Faceted` 无显式 `meshEdge` 且半透明（`alpha < 1.0`）**：**严禁在 `PerFacet` 半透明下附加 `0.12 pt` 同色描边**（否则相邻公共边及三角形自身描边内半宽会与填充二次混合，白缝会变成深色蛛网细纹）。此时应走 **`PerSheetGroup`**——组内以 `alpha = 1.0` 不透明填充并启用 `0.12 pt` 同色 `Bevel` 描边彻底消缝，组外再统一施加 `alpha` 透明度。
+  * **`Faceted` 无显式 `meshEdge` 且半透明（`alpha < 1.0`）**：**严禁在 `PerFacet` 半透明下附加 `0.18 pt` 同色描边**（否则相邻公共边及三角形自身描边内半宽会与填充二次混合，白缝会变成深色蛛网细纹）。此时应走 **`PerSheetGroup`**——组内以 `alpha = 1.0` 不透明填充并启用 `0.18 pt` 同色 `Bevel` 描边彻底消缝，组外再统一施加 `alpha` 透明度。
 
 * **三种精细化透明度模式（`TransparencyMode`）**：
 
-  * **`PerFacet`（有网格线时默认推荐）**：切分排序后的逐片透明叠色，配合去重网格线能清晰透过前壁看到闭合柱面/球体的后壁与内部空间交线。
+  * **`PerFacet`（仅建议搭配显式 `meshEdge` 网格线时使用）**：切分排序后的逐片透明叠色，配合去重网格线能清晰透过前壁看到闭合柱面/球体的后壁与内部空间交线。
 
-  * **`PerSheetGroup`（无网格线光滑半透明玻璃质感推荐）**：按法向朝向与深度单调性将前表面片集、后表面片集分别建入各自独立的 PDF Isolated Transparency Group（组内不透明 + `0.12 pt` 防白缝，组外统一半透明），兼顾无白缝、零叠黑线与前后壁透视层次。
+  * **`PerSheetGroup`（`defaultMat` 默认模式，无网格线半透明曲面与平面首选）**：按法向朝向与深度单调性将前表面片集、后表面片集分别建入各自独立的 PDF Isolated Transparency Group（组内不透明 + `0.18 pt` 防白缝，组外统一半透明），兼顾无白缝、零叠黑线与前后壁透视层次。
 
   * **`WholeObjectGroup`**：将整物体放入单一 PDF Transparency Group（内部不透明绘制、组外统一 `alpha`）。**注意**：闭合体使用此模式会使前壁 100% 遮死后壁，成图类似扁平剪影贴纸，文档与 API 注释中需明确提示适用场景（如不需透视后壁的实心装配体）。
 
@@ -505,7 +505,7 @@ main = runMathDrawWithDefaultDaemon $ do
 
 | 自研桥接子模块 | 预估 Rust 代码量 | 实现策略要点 | 
 | ----- | ----- | ----- | 
-| **PDF 防白缝与共享边去重写入** | \~90 行 | 合并 Type 4 流 + 分档控制 `0.12pt` bevel（仅不透明或 `PerSheetGroup` 组内）+ 无向边去重 | 
+| **PDF 防白缝与共享边去重写入** | \~90 行 | 合并 Type 4 流 + 分档控制 `0.18pt` bevel（仅不透明或 `PerSheetGroup` 组内）+ 无向边去重 | 
 | **`unwrapUV` 跨周期切断 & 近平面裁剪** | \~120 行 | 检测 $\vert{}\Delta u\vert{} > \pi$ 插值切缝 + 齐次 Clip-Space 近平面裁剪 | 
 | **Gauss-Newton SSI 投影收敛器** | \~150 行 | `parry3d` 网格种子 + $2\times 3$ 伪逆迭代 + 奇点锚定 | 
 | **光滑轮廓零等值贝塞尔提取** | \~180 行 | 三角形内部 $\mathbf{n}\cdot\mathbf{v}=0$ 等值线段连结与拟合 | 
@@ -655,7 +655,7 @@ pub enum RpcResponse {
 | **5** | **切分后 UV 丢失与跨** $\pm\pi$ **横穿** | Manifold 切完丢失参数域；`unwrapUV` 跨越 $\pm\pi$ 画横穿伪影线 | 保留 `ParametricHost` 句柄与 `uPeriodic` 标记，跨周期跳变自动切分折线 | 
 | **6** | **前景误裁、3D 穿透漏判与贴面抖动** | 纯 2D `i_overlay` 误裁前景曲线；只按 2D 边打断漏掉 3D 面内穿透；贴面线浮点碎切 | 「2D 轮廓/投影边 $\cup$ 3D 面片穿透点」联合打断 + 跨越 $[-\epsilon,+\epsilon]$ 过滤 + 射线起点向相机微移 $\epsilon_{\text{ray}}$ | 
 | **7** | **互不接触面片的深度环** | 空间三个不接触三角面亦可构成 Newell 循环遮挡，3D BVH 扫不出 | 相机空间构建 2D 重叠 + Newell 五项检测有向图，Tarjan SCC 局部切分 | 
-| **8** | **PDF 白缝与半透明描边叠黑** | 不透明相邻片抗锯齿漏白缝；`PerFacet` 半透明加 `0.12pt` 描边反变深色细纹 | `Gouraud` 合并 Type 4 流；`0.12pt` 同色描边仅限 `alpha == 1.0` 或 `PerSheetGroup` 组内 | 
+| **8** | **PDF 白缝与半透明描边叠黑** | 不透明相邻片抗锯齿漏白缝；`PerFacet` 半透明加 `0.18pt` 描边反变深色细纹 | `Gouraud` 合并 Type 4 流；`0.18pt` 同色描边仅限 `alpha == 1.0` 或 `PerSheetGroup` 组内 | 
 | **9** | **`WholeObjectGroup` 抹除后壁** | 整个闭合体进同一 Transparency Group 会导致前壁完全遮死后壁 | 有网格用 `PerFacet`，无网格半透明用 `PerSheetGroup`，闭合体禁用整组剪影透明 | 
 | **10** | **掠射自遮挡 / 极点 / 近裁剪面** | 贴图自遮挡闪烁、球极点法向退化、透视相机跨近平面坐标系翻转 | 宿主正面豁免 Bias + `Dual` 极点零保护回退 + 标准相机空间 Near-Plane Clipping | 
 
@@ -713,9 +713,40 @@ pub enum RpcResponse {
    * **无万向节死锁 3D 旋转与缩放**：底层统一使用单位四元数（`glam::DQuat`）与 4×4 仿射矩阵（法向量同步用逆转置矩阵变换），拒绝欧拉角主接口；EDSL 补齐 `rotateAxis`、`rotateX`/`rotateY`/`rotateZ`、`rotateFromTo`、`rotateQuat` 与 `scale3d`。
    * **曲线-曲面求交与弧长工具**：落地 `intersectCurveSurface :: Curve3D -> Geometry3D -> Draw [Pt3]`（经 `parry3d` BVH 精确求交并即时返回真实三维坐标供 Haskell 原生逻辑反查），补齐 `segment3d` 与 `evalCurveAtArc`。
    * **普通文本矢量化、3D 悬浮标注与渲染收口**：新增纯 Rust `ttf-parser` 驱动的 `textLayout` / `textLabel3d`（离线零 TeX 依赖，既可悬浮也可贴面）与 `texLabel3d`（均为 3D 锚点屏幕对齐 Billboard 标注，1:1 物理 `pt` 字号；空间平面透视/轴测字直接通过 `paramSurface` + `wrapOnto` 实现）；顺带收口 `celBands` 分层色带着色与 `unwrapUV` 对贴面多边形的展开。
-   * **冻结验收基准**：新增 Phase 3.5 综合演示（含纯 Rust `input` 导入 SVG / 多页 PDF 指定页 / PNG 贴合通用参数曲面与平面 + 孔洞字母 + 无死锁旋转 + `intersectCurveSurface` 交点垂线 + `texLabel3d`/`textLabel3d`），`cargo test` / `cabal test` / `ghcid` 热重载与 PDF/SVG 审阅全部通过后冻结 `MathDraw.Core` 协议进入 Phase 4。
+   * **真实显隐遮挡层级**：PDF 与 SVG 渲染后端统一将隐藏轮廓虚线（`hidden_silhouette_stroke`）与隐藏曲线虚线（`hidden_stroke`）置于 `hidden_pass`（背面三角形之后、正面三角形之前），不再强制置顶绘制——正面不透明时完全遮挡，正面半透明时按真实 alpha 混合透出。
+   * **阶段验收基准（已完成）**：新增 Phase 3.5 综合演示（含纯 Rust `input` 导入 SVG / 多页 PDF 指定页 / PNG 贴合通用参数曲面与平面 + 孔洞字母 + 无死锁旋转 + `intersectCurveSurface` 交点垂线 + `texLabel3d`/`textLabel3d`），`cargo test` / `cabal test` / `ghcid` 热重载与 PDF/SVG 审阅全部通过。
 
-7. **Phase 4：上层生态库与 LaTeX `.pdf_tex` 出版工作流**
+7. **Phase 3.9：面向上层 `std` 生态的底层原语终版补全与 Core 协议最终冻结（Phase 4 前置终版基线）**
+
+   在正式启动 Phase 4 编写 `MathDraw.Std.*` 生态库之前，补齐所有无法在 `std` 层低成本模拟的底层几何/绘图原语，完成 `MathDraw.Core` 协议的最终冻结：
+
+   * **通用 2D 自由矢量绘图（`Path2D` / `svgPath`）、裁剪覆盖层与箭头装饰钩子（`MarkerSpec`）**：
+     * Core 提供与 PDF 路径指令（`m`/`l`/`c`/`h`/`f`/`S`）1:1 对应的 `Path2D` 组合子（`moveTo`/`lineTo`/`cubicTo`/`quadTo`/`arcTo`/`closePath`，支持同时指定填充与描边）及薄包装 `svgPath :: String -> Asset2D`（复用 `usvg` 解析 SVG `d` 字符串），统一产出 `Asset2D`；
+     * 在 `StrokeStyle` / `Curve3D` 上新增端点与中段装饰钩子（`startMarker`、`endMarker`、`midMarkers`），支持 **2D 屏幕空间物理 `pt` 箭头**（以任意 `Asset2D` 定义形状）与 **3D 切向锥体箭头**；具体预设样式（`stealthArrow`、`latexArrow`、`barbArrow`、`dotMarker`、`tickMarker` 等）全部放在 `std` 层；
+     * 新增 `overlay2d` 与 `clipBy2d`，允许直接向 `Diagram2D` 叠加 2D 矢量层与裁剪区，服务于图例、色条（Colorbar）、标注引线（Callout）与 2D 平面/交换图。
+   * **每顶点/每面标量场与颜色插值通道（Vertex Color / Scalar Field）**：
+     * 在 `TriMesh3D` 上开放每顶点（或每面）RGB 颜色 / 标量属性通道，直接对接 PDF Type 4 Gouraud 阴影的原生每顶点颜色插值，为 `std` 提供曲面高斯曲率 $K$、平均曲率 $H$、高程热力图与势能面着色能力。
+   * **轻量 3D 点标记与批量实例化（`marker3d` / `instancedMesh`）**：
+     * 提供按真实深度参与遮挡的 2D 物理尺寸 3D 点/符号标记 `marker3d`，以及同构网格的批量变换实例化 `instancedMesh`，避免向量场数百箭头、采样点云与交点高亮逐个构造独立重型网格带来的 HLR 开销。
+   * **显式几何与投影反查原语（`evalCurveTangent` / `projectPoint` / `boundingBox`）**：
+     * 补齐曲线切向量与 Frenet 标架查询（`evalCurveTangent` / `evalCurveFrame`）、3D 世界点到 2D 视口物理 `pt` 坐标的投影反查（`projectPoint`，支撑 `std` 在 2D 覆盖层做精准防重叠引线标注）以及几何/场景包围盒查询（`boundingBox`，支撑 `std` 自动推导坐标轴范围与相机构图）。
+   * **显式多面体、圆锥/圆台、放样与旋转/拉伸实体原语（`polyhedron` / `cone` / `loft` / `revolve` / `extrude`）**：
+     * 新增支持锐边（Sharp Crease）显式标记的顶点+面片构造 `polyhedron`；
+     * 新增解析侧母线法向且无尖顶退化的圆锥/圆台原语 `cone`（支持 `rBottom`/`rTop`/`height` 与锥面 `ParametricHost`，并直接服务于 3D 锥体箭头与圆锥曲线截面）；
+     * 新增多截面平滑蒙皮放样原语 `loft`（支持不同形状 3D 截面曲线间过渡并自动附带 `ParametricHost`），以及 2D 截面绕轴旋转体 `revolve` 与沿轴拉伸体 `extrude`。
+   * **曲线逐顶点渐变着色（Mathematica `ColorFunction` 对等原语）**：
+     * `Curve3D` 新增可选 `vertex_colors: Option<Vec<ColorRgba>>`，HLR 消隐分割时沿切分参数 $t \in [0,1]$ 自动线性插值端点色，可见实线段与隐藏虚线段共享连续渐变色（PDF / SVG 双后端一致支持）；
+     * EDSL 暴露 `stroke3dColored`、`colorFunctionCurve :: (Pt3 -> Double -> Color) -> ...` 与 `evalColormapHs`，与曲面侧 `setVertexColors` / `applyScalarColormap` / `paramSurfaceWithScalar` 共同构成完整的曲线+曲面 `ColorFunction` 底层能力。
+   * **纯 Rust 外部三维网格导入原语（`.obj` / `.stl`）与导出层重构**：
+     * 新增 `importMesh3d :: FilePath -> MeshImportOpts -> Draw Geometry3D`（便捷别名 `importObj`、`importStl`），由 `mathdraw-core::mesh_io` 直接解析 Wavefront `.obj`（支持 `v`/`vt`/`vn`、多边形扇形三角化与负索引）与 ASCII / Binary `.stl`，支持按折痕角（`crease_angle_deg`，默认 `35°`）自动计算平滑/硬棱混合法向及可选居中单位化（`normalize_unit`）；
+     * 原 `crates/mathdraw-pdf` 正式重构更名为 **`crates/mathdraw-export`**，统一承接 PDF / SVG / glTF 2.0 多后端导出。
+   * **渲染鲁棒性与视觉细节收口**：
+     * `silhouette.rs`：开放边界/折痕 HLR 射线起点统一采用纯相机向偏置（消除 `loft` 顶边自遮挡虚线）；收紧折痕角检测并引入圆锥微半径尖顶闭合与 Catmull-Rom 尖角切向分裂（消除锥顶黑块与轮廓 S 弯）；
+     * `asset.rs`：保留 `usvg::PathSegment::Close` 闭合标记，补齐闭合描边 miter 钳位外扩与包围盒半线宽外扩（修复 `svgPath` 五角星闭合缺边）；
+     * `mathdraw-export` & `MathDraw.Core`：将 `defaultMat` 默认透明模式升级为 `PerSheetGroup`，抗接缝 `BevelJoin` 描边统一为 `0.18 pt`，根治半透明平面三角对角线抗锯齿白缝。
+   * **终版冻结验收基准（已完成）**：新增 5 个 Phase 3.9 专项演示（`phase39-path-arrow-demo`、`phase39-solids-field-demo`、`phase39-curvature-heatmap-demo`、`phase39-mesh-import-demo`、`phase39-colorfunction-demo`），全量 14 个 PDF 演示、23 项 Rust 单元测试与 Haskell `DualSpec` 全部通过；全量底层原语接口冻结并归档于 `docs/PRIMITIVES.md`，正式进入 Phase 4。
+
+8. **Phase 4：上层生态库与 LaTeX `.pdf_tex` 出版工作流**
 
    * 完善 `MathDraw.Std.{Surfaces, Plot, Fields, Decorations, Spherical, Hyperbolic, Mol}`。
 

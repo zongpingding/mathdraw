@@ -26,8 +26,9 @@ buildPanel cylLower cylUpper badge mat =
         { curvePoints  = sampleViviani 240
         , curveVisible = strokeSolid (Color 0.80 0.12 0.18 1.0) 1.55
         , curveHidden  = Just (strokeDashed (Color 0.80 0.12 0.18 0.42) 1.10 3.0 2.2)
+          , curveVertexColors = Nothing
         }
-      scene = Scene3D
+      scene = mempty
         { sceneMeshes   =
             [ SceneMeshItem cylLower mat silStroke Nothing
             , SceneMeshItem cylUpper mat silStroke Nothing

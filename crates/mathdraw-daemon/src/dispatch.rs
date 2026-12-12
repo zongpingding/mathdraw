@@ -1,3 +1,10 @@
+use crate::dispatch_p39::{
+    handle_apply_scalar_colormap, handle_bounding_box, handle_import_mesh3d, handle_build_instanced_mesh,
+    handle_build_path2d, handle_parse_svg_path, handle_project_point, handle_register_cone,
+    handle_register_extrude, handle_register_loft, handle_register_polyhedron,
+    handle_register_revolve, handle_render_2d_overlay, handle_set_vertex_colors,
+    resolve_curve_markers, resolve_markers_3d, resolve_overlay_layer,
+};
 use mathdraw_core::{Label3D, ParamSurfaceGrid, WrappedAsset3D, WrappedPolygon3D};
 use crate::dispatch_p35::*;
 use std::collections::HashSet;
@@ -16,7 +23,7 @@ use mathdraw_core::{
     Scene3D, SceneMesh, SceneWrappedPoly, SphereSpec, SsiConfig, SweepOptions, TriMesh3D, UVRect,
     WrapOptions,
 };
-use mathdraw_pdf::{write_scene_glb, write_vector_pdf, write_vector_svg, ViewportPanel};
+use mathdraw_export::{write_scene_glb, write_vector_pdf, write_vector_svg, ViewportPanel};
 
 use crate::cache::{hash_bytes, CachedCurveBranches, DaemonCache, OpCacheKey};
 use crate::layout::{layout_diagram, measure_diagram};
@@ -328,6 +335,8 @@ fn handle_unwrap_uv(
             points: c.points.iter().map(|p| DVec3::from_array(*p)).collect(),
             visible_stroke: c.visible_stroke.clone(),
             hidden_stroke: c.hidden_stroke.clone(),
+            vertex_colors: c.vertex_colors.clone(),
+            markers: resolve_curve_markers(&c.markers, cache),
         })
         .collect();
     let rendered = unwrap_uv_scene(&host, &core_curves, &wrapped_polys, (viewport_pt[0], viewport_pt[1]));
@@ -618,6 +627,8 @@ fn build_scene_from_ref(
             points: c.points.iter().map(|p| DVec3::from_array(*p)).collect(),
             visible_stroke: c.visible_stroke.clone(),
             hidden_stroke: c.hidden_stroke.clone(),
+            vertex_colors: c.vertex_colors.clone(),
+            markers: resolve_curve_markers(&c.markers, cache),
         })
         .collect();
 
@@ -634,6 +645,12 @@ fn build_scene_from_ref(
         wrapped_polys,
         wrapped_rasters,
         labels,
+        markers_3d: resolve_markers_3d(&scene_ref.markers_3d, cache),
+        overlays_2d: scene_ref
+            .overlays_2d
+            .iter()
+            .map(|l| resolve_overlay_layer(l, cache))
+            .collect(),
         lighting: LightingSpec {
             dir: DVec3::from_array(scene_ref.lighting.dir).normalize_or_zero(),
             ambient: scene_ref.lighting.ambient,
@@ -858,6 +875,61 @@ pub fn dispatch_request(
         ),
         RpcRequest::IntersectCurveSurface { curve, target } => {
             handle_intersect_curve_surface(&curve, &target, cache, pins)
+        }
+        RpcRequest::BuildPath2D { items } => handle_build_path2d(&items, cache, pins),
+        RpcRequest::ParseSvgPath { d, fill, stroke } => {
+            handle_parse_svg_path(&d, fill, stroke, cache, pins)
+        }
+        RpcRequest::RegisterCone {
+            center,
+            r_bottom,
+            r_top,
+            height,
+            u_segs,
+            v_segs,
+            capped,
+        } => handle_register_cone(center, r_bottom, r_top, height, u_segs, v_segs, capped, cache, pins),
+        RpcRequest::RegisterLoft {
+            sections,
+            u_segs,
+            v_subdivs,
+            closed_u,
+            smooth_v,
+        } => handle_register_loft(&sections, u_segs, v_subdivs, closed_u, smooth_v, cache, pins),
+        RpcRequest::RegisterPolyhedron { vertices, faces } => {
+            handle_register_polyhedron(&vertices, &faces, cache, pins)
+        }
+        RpcRequest::RegisterRevolve {
+            profile_rz,
+            angle_range,
+            u_segs,
+        } => handle_register_revolve(&profile_rz, angle_range, u_segs, cache, pins),
+        RpcRequest::RegisterExtrude {
+            profile_xy,
+            height,
+            v_segs,
+            capped,
+        } => handle_register_extrude(&profile_xy, height, v_segs, capped, cache, pins),
+        RpcRequest::BuildInstancedMesh { target, instances } => {
+            handle_build_instanced_mesh(&target, &instances, cache, pins)
+        }
+        RpcRequest::ApplyScalarColormap {
+            target,
+            scalars,
+            palette,
+        } => handle_apply_scalar_colormap(&target, &scalars, palette, cache, pins),
+        RpcRequest::SetVertexColors { target, colors } => {
+            handle_set_vertex_colors(&target, &colors, cache, pins)
+        }
+        RpcRequest::ImportMesh3D { path, opts } => handle_import_mesh3d(&path, opts, cache, pins),
+        RpcRequest::BoundingBox { target } => handle_bounding_box(&target, cache, pins),
+        RpcRequest::ProjectPoint {
+            camera,
+            viewport_pt,
+            point,
+        } => handle_project_point(camera, viewport_pt, point),
+        RpcRequest::Render2DOverlay { viewport_pt, layer } => {
+            handle_render_2d_overlay(viewport_pt, &layer, cache, pins)
         }
         RpcRequest::WrapOnto {
             host,

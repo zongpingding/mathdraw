@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 mathdraw-core = { path = "../mathdraw-core" }
-mathdraw-pdf = { path = "../mathdraw-pdf" }
+mathdraw-export = { path = "../mathdraw-export" }
 mathdraw-cas-worker = { path = "../mathdraw-cas-worker" }
 glam.workspace = true
 serde.workspace = true

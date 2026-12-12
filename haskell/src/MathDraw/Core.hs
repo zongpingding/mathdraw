@@ -156,6 +156,54 @@ module MathDraw.Core
   , intersectCurveSurface
   , segment3d
   , evalCurveAtArc
+  , PathCmd (..)
+  , Path2DItem (..)
+  , StampedAsset2D (..)
+  , Overlay2DLayer (..)
+  , MarkerKind (..)
+  , CurveMarker (..)
+  , Marker3D (..)
+  , Colormap (..)
+  , moveTo
+  , lineTo
+  , cubicTo
+  , quadTo
+  , arcTo
+  , closePath
+  , path2dItem
+  , path2d
+  , svgPath
+  , overlay2d
+  , clipBy2d
+  , stampAsset2d
+  , render2dOverlay
+  , startMarker
+  , endMarker
+  , midMarkers
+  , stroke3dMarked
+  , marker3d
+  , cone
+  , loft
+  , polyhedron
+  , revolve
+  , extrude
+  , instancedMesh
+  , mat4FromPosDirScale
+  , applyScalarColormap
+  , setVertexColors
+  , paramSurfaceWithScalar
+  , MeshImportOpts (..)
+  , defaultMeshImportOpts
+  , importMesh3d
+  , importObj
+  , importStl
+  , stroke3dColored
+  , colorFunctionCurve
+  , evalColormapHs
+  , boundingBox
+  , projectPoint
+  , evalCurveTangent
+  , evalCurveFrame
   ) where
 
 import Data.Word (Word64)
@@ -283,7 +331,7 @@ defaultMat = MaterialSpec
   , matSpecular     = 0.18
   , matCelBands     = Nothing
   , matMeshEdge     = Nothing
-  , matTransparency = PerFacet
+  , matTransparency = PerSheetGroup
   , matShading      = Faceted
   }
 
@@ -430,9 +478,10 @@ curve3dFromPts :: [Pt3] -> Curve3DData
 curve3dFromPts pts = Curve3DData pts []
 
 data Curve3D = Curve3D
-  { curvePoints  :: [Pt3]
-  , curveVisible :: StrokeStyle
-  , curveHidden  :: Maybe StrokeStyle
+  { curvePoints       :: [Pt3]
+  , curveVisible      :: StrokeStyle
+  , curveHidden       :: Maybe StrokeStyle
+  , curveVertexColors :: Maybe [Color]
   } deriving (Show, Eq)
 
 data SceneItem = SceneMeshItem Geometry3D MaterialSpec (Maybe StrokeStyle) (Maybe StrokeStyle) deriving (Show, Eq)
@@ -459,27 +508,84 @@ data Label3D = Label3D
   , labelColor    :: Maybe Color
   } deriving (Show, Eq)
 
+data PathCmd
+  = MoveTo Pt2
+  | LineTo Pt2
+  | CubicTo Pt2 Pt2 Pt2
+  | QuadTo Pt2 Pt2
+  | ArcTo Double Double Double Bool Bool Pt2
+  | ClosePath
+  deriving (Show, Eq)
+
+data Path2DItem = Path2DItem
+  { pathCmds   :: [PathCmd]
+  , pathFill   :: Maybe Color
+  , pathStroke :: Maybe StrokeStyle
+  } deriving (Show, Eq)
+
+data StampedAsset2D = StampedAsset2D
+  { stampXPt      :: Double
+  , stampYPt      :: Double
+  , stampWidthPt  :: Double
+  , stampHeightPt :: Double
+  , stampAsset    :: Asset2D
+  , stampColor    :: Maybe Color
+  } deriving (Show, Eq)
+
+data Overlay2DLayer = Overlay2DLayer
+  { overlayClip   :: Maybe [PathCmd]
+  , overlayItems  :: [Path2DItem]
+  , overlayStamps :: [StampedAsset2D]
+  } deriving (Show, Eq)
+
+data MarkerKind
+  = ScreenMarker Asset2D Double Double (Maybe Color)
+  | ConeMarker3D Double Double Color
+  deriving (Show, Eq)
+
+data CurveMarker = CurveMarker
+  { markerPos  :: Double
+  , markerKind :: MarkerKind
+  } deriving (Show, Eq)
+
+data Marker3D = Marker3D
+  { marker3dPos       :: Pt3
+  , marker3dAsset     :: Asset2D
+  , marker3dWidthPt   :: Double
+  , marker3dHeightPt  :: Double
+  , marker3dColor     :: Maybe Color
+  , marker3dDepthTest :: Bool
+  } deriving (Show, Eq)
+
+data Colormap = Viridis | Plasma | CoolWarm | Turbo deriving (Show, Eq)
+
 data Scene3D = Scene3D
-  { sceneMeshes   :: [SceneItem]
-  , sceneCurves   :: [Curve3D]
-  , sceneWrapped  :: [WrappedPoly3D]
-  , sceneLabels   :: [Label3D]
-  , sceneLighting :: LightingSpec
-  , sceneCamera   :: CameraSpec
+  { sceneMeshes       :: [SceneItem]
+  , sceneCurves       :: [Curve3D]
+  , sceneMarkedCurves :: [(Curve3D, [CurveMarker])]
+  , sceneWrapped      :: [WrappedPoly3D]
+  , sceneLabels       :: [Label3D]
+  , sceneMarkers3d    :: [Marker3D]
+  , sceneOverlays2d   :: [Overlay2DLayer]
+  , sceneLighting     :: LightingSpec
+  , sceneCamera       :: CameraSpec
   } deriving (Show, Eq)
 
 instance Semigroup Scene3D where
   a <> b = Scene3D
-    { sceneMeshes   = sceneMeshes a ++ sceneMeshes b
-    , sceneCurves   = sceneCurves a ++ sceneCurves b
-    , sceneWrapped  = sceneWrapped a ++ sceneWrapped b
-    , sceneLabels   = sceneLabels a ++ sceneLabels b
-    , sceneLighting = sceneLighting b
-    , sceneCamera   = sceneCamera b
+    { sceneMeshes       = sceneMeshes a ++ sceneMeshes b
+    , sceneCurves       = sceneCurves a ++ sceneCurves b
+    , sceneMarkedCurves = sceneMarkedCurves a ++ sceneMarkedCurves b
+    , sceneWrapped      = sceneWrapped a ++ sceneWrapped b
+    , sceneLabels       = sceneLabels a ++ sceneLabels b
+    , sceneMarkers3d    = sceneMarkers3d a ++ sceneMarkers3d b
+    , sceneOverlays2d   = sceneOverlays2d a ++ sceneOverlays2d b
+    , sceneLighting     = sceneLighting b
+    , sceneCamera       = sceneCamera b
     }
 
 instance Monoid Scene3D where
-  mempty = Scene3D [] [] [] [] defaultLight defaultCamera
+  mempty = Scene3D [] [] [] [] [] [] [] defaultLight defaultCamera
   mappend = (<>)
 
 cylinder :: CylinderSpec -> Geometry3D
@@ -524,7 +630,7 @@ camera :: CameraSpec -> Scene3D -> Scene3D
 camera c s = s { sceneCamera = c }
 
 stroke3d :: StrokeStyle -> Maybe StrokeStyle -> Curve3DData -> Scene3D
-stroke3d vis hid c = mempty { sceneCurves = [Curve3D (curveDataPts c) vis hid] }
+stroke3d vis hid c = mempty { sceneCurves = [Curve3D (curveDataPts c) vis hid Nothing] }
 
 translate3d :: Vec3 -> Geometry3D -> Geometry3D
 translate3d (dx, dy, dz) g =
@@ -828,7 +934,7 @@ unwrapUV host (Viewport vw vh) curves =
 
 unwrapUVCurves :: Geometry3D -> Viewport -> StrokeStyle -> [Curve3DData] -> Draw Diagram2D
 unwrapUVCurves host vp sty curves =
-  unwrapUV host vp [ Curve3D (curveDataPts c) sty Nothing | c <- curves ]
+  unwrapUV host vp [ Curve3D (curveDataPts c) sty Nothing Nothing | c <- curves ]
 
 texLayout :: String -> Draw FormulaLayout2D
 texLayout src =
@@ -864,9 +970,11 @@ encSceneItem (SceneMeshItem g mat sil hsil) = MpMap
 encScene3D :: Scene3D -> MpVal
 encScene3D scene = MpMap
   [ ("meshes", MpArr (map encSceneItem (sceneMeshes scene)))
-  , ("curves", MpArr (map encCurve (sceneCurves scene)))
+  , ("curves", MpArr (map encCurve (sceneCurves scene) ++ map (uncurry encMarkedCurve) (sceneMarkedCurves scene)))
   , ("wrapped_polys", MpArr [MpUInt h | WrappedPoly3D h <- sceneWrapped scene])
   , ("labels", MpArr (map encLabel3D (sceneLabels scene)))
+  , ("markers_3d", MpArr (map encMarker3D (sceneMarkers3d scene)))
+  , ("overlays_2d", MpArr (map encOverlay2D (sceneOverlays2d scene)))
   , ("lighting", MpMap
       [ ("dir", encVec3 (lightDir (sceneLighting scene)))
       , ("ambient", MpFloat (lightAmbient (sceneLighting scene)))
@@ -885,6 +993,7 @@ encCurve c = MpMap
   [ ("points", MpArr (map encVec3 (curvePoints c)))
   , ("visible_stroke", encStroke (curveVisible c))
   , ("hidden_stroke", encMaybe encStroke (curveHidden c))
+  , ("vertex_colors", encMaybe (MpArr . map encColor) (curveVertexColors c))
   ]
 
 renderViewport :: Viewport -> Scene3D -> Draw Diagram2D
@@ -1349,3 +1458,509 @@ evalCurveAtArc frac c = case curveDataPts c of
       sqrt ((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1) + (z2 - z1) * (z2 - z1))
     lerp3 (x1, y1, z1) (x2, y2, z2) t =
       (x1 + t * (x2 - x1), y1 + t * (y2 - y1), z1 + t * (z2 - z1))
+
+
+-- Phase 3.9: Path2D, svgPath, 2D overlays, markers, solids, colormaps, and geometry queries.
+
+moveTo :: Pt2 -> PathCmd
+moveTo = MoveTo
+
+lineTo :: Pt2 -> PathCmd
+lineTo = LineTo
+
+cubicTo :: Pt2 -> Pt2 -> Pt2 -> PathCmd
+cubicTo = CubicTo
+
+quadTo :: Pt2 -> Pt2 -> PathCmd
+quadTo = QuadTo
+
+arcTo :: Double -> Double -> Double -> Bool -> Bool -> Pt2 -> PathCmd
+arcTo = ArcTo
+
+closePath :: PathCmd
+closePath = ClosePath
+
+path2dItem :: [PathCmd] -> Maybe Color -> Maybe StrokeStyle -> Path2DItem
+path2dItem = Path2DItem
+
+encPathCmd :: PathCmd -> MpVal
+encPathCmd (MoveTo (x, y)) =
+  MpMap [("op", MpStr "MoveTo"), ("x", MpFloat x), ("y", MpFloat y)]
+encPathCmd (LineTo (x, y)) =
+  MpMap [("op", MpStr "LineTo"), ("x", MpFloat x), ("y", MpFloat y)]
+encPathCmd (CubicTo (x1, y1) (x2, y2) (x, y)) =
+  MpMap
+    [ ("op", MpStr "CubicTo")
+    , ("x1", MpFloat x1), ("y1", MpFloat y1)
+    , ("x2", MpFloat x2), ("y2", MpFloat y2)
+    , ("x", MpFloat x), ("y", MpFloat y)
+    ]
+encPathCmd (QuadTo (x1, y1) (x, y)) =
+  MpMap
+    [ ("op", MpStr "QuadTo")
+    , ("x1", MpFloat x1), ("y1", MpFloat y1)
+    , ("x", MpFloat x), ("y", MpFloat y)
+    ]
+encPathCmd (ArcTo rx ry rot la sw (x, y)) =
+  MpMap
+    [ ("op", MpStr "ArcTo")
+    , ("rx", MpFloat rx), ("ry", MpFloat ry), ("x_rot_deg", MpFloat rot)
+    , ("large_arc", MpBool la), ("sweep", MpBool sw)
+    , ("x", MpFloat x), ("y", MpFloat y)
+    ]
+encPathCmd ClosePath = MpMap [("op", MpStr "Close")]
+
+encPath2DItem :: Path2DItem -> MpVal
+encPath2DItem it = MpMap
+  [ ("cmds", MpArr (map encPathCmd (pathCmds it)))
+  , ("fill", maybe MpNil encColor (pathFill it))
+  , ("stroke", maybe MpNil encStroke (pathStroke it))
+  ]
+
+encStampedAsset :: StampedAsset2D -> MpVal
+encStampedAsset st = MpMap
+  [ ("x_pt", MpFloat (stampXPt st))
+  , ("y_pt", MpFloat (stampYPt st))
+  , ("width_pt", MpFloat (stampWidthPt st))
+  , ("height_pt", MpFloat (stampHeightPt st))
+  , ("asset", MpUInt (assetHandle (stampAsset st)))
+  , ("color_override", maybe MpNil encColor (stampColor st))
+  ]
+
+encOverlay2D :: Overlay2DLayer -> MpVal
+encOverlay2D ov = MpMap
+  [ ("clip_cmds", maybe MpNil (MpArr . map encPathCmd) (overlayClip ov))
+  , ("items", MpArr (map encPath2DItem (overlayItems ov)))
+  , ("stamps", MpArr (map encStampedAsset (overlayStamps ov)))
+  ]
+
+encMarkerKind :: MarkerKind -> MpVal
+encMarkerKind (ScreenMarker a w h col) = MpMap
+  [ ("kind", MpStr "ScreenAsset")
+  , ("asset", MpUInt (assetHandle a))
+  , ("width_pt", MpFloat w)
+  , ("height_pt", MpFloat h)
+  , ("color", maybe MpNil encColor col)
+  ]
+encMarkerKind (ConeMarker3D r len col) = MpMap
+  [ ("kind", MpStr "Cone3D")
+  , ("radius", MpFloat r)
+  , ("length", MpFloat len)
+  , ("color", encColor col)
+  ]
+
+encCurveMarker :: CurveMarker -> MpVal
+encCurveMarker cmk = MpMap
+  [ ("position", MpFloat (markerPos cmk))
+  , ("kind", encMarkerKind (markerKind cmk))
+  ]
+
+encMarkedCurve :: Curve3D -> [CurveMarker] -> MpVal
+encMarkedCurve c mks = MpMap
+  [ ("points", MpArr (map encVec3 (curvePoints c)))
+  , ("visible_stroke", encStroke (curveVisible c))
+  , ("hidden_stroke", maybe MpNil encStroke (curveHidden c))
+  , ("vertex_colors", encMaybe (MpArr . map encColor) (curveVertexColors c))
+  , ("markers", MpArr (map encCurveMarker mks))
+  ]
+
+encMarker3D :: Marker3D -> MpVal
+encMarker3D m = MpMap
+  [ ("position", encVec3 (marker3dPos m))
+  , ("asset", MpUInt (assetHandle (marker3dAsset m)))
+  , ("width_pt", MpFloat (marker3dWidthPt m))
+  , ("height_pt", MpFloat (marker3dHeightPt m))
+  , ("color", maybe MpNil encColor (marker3dColor m))
+  , ("depth_test", MpBool (marker3dDepthTest m))
+  ]
+
+encColormap :: Colormap -> MpVal
+encColormap Viridis  = MpStr "Viridis"
+encColormap Plasma   = MpStr "Plasma"
+encColormap CoolWarm = MpStr "CoolWarm"
+encColormap Turbo    = MpStr "Turbo"
+
+encCamSpec :: CameraSpec -> MpVal
+encCamSpec cam = MpMap
+  [ ("eye", encVec3 (camEye cam))
+  , ("target", encVec3 (camTarget cam))
+  , ("fov_y_deg", MpFloat (camFovDeg cam))
+  , ("ortho_half_height", encMaybe MpFloat (camOrthoHalfHeight cam))
+  ]
+
+path2d :: [Path2DItem] -> Draw Asset2D
+path2d items =
+  let req = MpMap
+        [ ("op", MpStr "BuildPath2D")
+        , ("items", MpArr (map encPath2DItem items))
+        ]
+  in rpcDraw req parseAssetInfo
+
+svgPath :: String -> Maybe Color -> Maybe StrokeStyle -> Draw Asset2D
+svgPath dStr mFill mStroke =
+  let req = MpMap
+        [ ("op", MpStr "ParseSvgPath")
+        , ("d", MpStr dStr)
+        , ("fill", maybe MpNil encColor mFill)
+        , ("stroke", maybe MpNil encStroke mStroke)
+        ]
+  in rpcDraw req parseAssetInfo
+
+overlay2d :: Overlay2DLayer -> Scene3D
+overlay2d ov = mempty { sceneOverlays2d = [ov] }
+
+clipBy2d :: [PathCmd] -> Overlay2DLayer -> Overlay2DLayer
+clipBy2d cmds ov = ov { overlayClip = Just cmds }
+
+stampAsset2d :: Double -> Double -> Double -> Double -> Maybe Color -> Asset2D -> StampedAsset2D
+stampAsset2d x y w h col a = StampedAsset2D x y w h a col
+
+render2dOverlay :: Viewport -> Overlay2DLayer -> Draw Diagram2D
+render2dOverlay (Viewport vw vh) ov =
+  let req = MpMap
+        [ ("op", MpStr "Render2DOverlay")
+        , ("viewport_pt", MpArr [MpFloat vw, MpFloat vh])
+        , ("layer", encOverlay2D ov)
+        ]
+      parse kvs = do
+        dMap <- lookupKey "diagram" kvs >>= expectMap
+        pid  <- lookupKey "id" dMap >>= expectUInt
+        w    <- lookupKey "width_pt" dMap >>= expectDouble
+        h    <- lookupKey "height_pt" dMap >>= expectDouble
+        Right (Panel2D pid w h)
+  in rpcDraw req parse
+
+attachCurveMarkers :: [CurveMarker] -> Scene3D -> Scene3D
+attachCurveMarkers mks sc =
+  let promoted = [(c, mks) | c <- sceneCurves sc]
+      updated  = [(c, old ++ mks) | (c, old) <- sceneMarkedCurves sc]
+  in sc { sceneCurves = [], sceneMarkedCurves = updated ++ promoted }
+
+startMarker :: MarkerKind -> Scene3D -> Scene3D
+startMarker mk = attachCurveMarkers [CurveMarker 0.0 mk]
+
+endMarker :: MarkerKind -> Scene3D -> Scene3D
+endMarker mk = attachCurveMarkers [CurveMarker 1.0 mk]
+
+midMarkers :: [(Double, MarkerKind)] -> Scene3D -> Scene3D
+midMarkers pairs = attachCurveMarkers [CurveMarker t mk | (t, mk) <- pairs]
+
+stroke3dMarked :: StrokeStyle -> Maybe StrokeStyle -> [CurveMarker] -> Curve3DData -> Scene3D
+stroke3dMarked vis hid mks c =
+  mempty { sceneMarkedCurves = [(Curve3D (curveDataPts c) vis hid Nothing, mks)] }
+
+marker3d :: Pt3 -> Asset2D -> Double -> Double -> Maybe Color -> Bool -> Scene3D
+marker3d pos a w h col dt =
+  mempty { sceneMarkers3d = [Marker3D pos a w h col dt] }
+
+cone :: Pt3 -> Double -> Double -> Double -> Int -> Int -> Bool -> Draw Geometry3D
+cone center rb rt h uSegs vSegs capped =
+  let req = MpMap
+        [ ("op", MpStr "RegisterCone")
+        , ("center", encVec3 center)
+        , ("r_bottom", MpFloat rb)
+        , ("r_top", MpFloat rt)
+        , ("height", MpFloat h)
+        , ("u_segs", MpUInt (fromIntegral uSegs))
+        , ("v_segs", MpUInt (fromIntegral vSegs))
+        , ("capped", MpBool capped)
+        ]
+      parse kvs = do
+        hid <- lookupKey "handle" kvs >>= expectUInt
+        Right (Geometry3D (GeomHandleRef hid) (0.0, 0.0, 0.0) SolverAuto)
+  in rpcDraw req parse
+
+loft :: [[Pt3]] -> Int -> Int -> Bool -> Bool -> Draw Geometry3D
+loft sections uSegs vSubdivs closedU smoothV =
+  let req = MpMap
+        [ ("op", MpStr "RegisterLoft")
+        , ("sections", MpArr (map (MpArr . map encVec3) sections))
+        , ("u_segs", MpUInt (fromIntegral uSegs))
+        , ("v_subdivs", MpUInt (fromIntegral vSubdivs))
+        , ("closed_u", MpBool closedU)
+        , ("smooth_v", MpBool smoothV)
+        ]
+      parse kvs = do
+        hid <- lookupKey "handle" kvs >>= expectUInt
+        Right (Geometry3D (GeomHandleRef hid) (0.0, 0.0, 0.0) SolverAuto)
+  in rpcDraw req parse
+
+polyhedron :: [Pt3] -> [[Int]] -> Draw Geometry3D
+polyhedron verts faces =
+  let req = MpMap
+        [ ("op", MpStr "RegisterPolyhedron")
+        , ("vertices", MpArr (map encVec3 verts))
+        , ("faces", MpArr (map (MpArr . map (MpUInt . fromIntegral)) faces))
+        ]
+      parse kvs = do
+        hid <- lookupKey "handle" kvs >>= expectUInt
+        Right (Geometry3D (GeomHandleRef hid) (0.0, 0.0, 0.0) SolverAuto)
+  in rpcDraw req parse
+
+revolve :: [(Double, Double)] -> (Double, Double) -> Int -> Draw Geometry3D
+revolve profRz (a0, a1) uSegs =
+  let req = MpMap
+        [ ("op", MpStr "RegisterRevolve")
+        , ("profile_rz", MpArr [MpArr [MpFloat r, MpFloat z] | (r, z) <- profRz])
+        , ("angle_range", MpArr [MpFloat a0, MpFloat a1])
+        , ("u_segs", MpUInt (fromIntegral uSegs))
+        ]
+      parse kvs = do
+        hid <- lookupKey "handle" kvs >>= expectUInt
+        Right (Geometry3D (GeomHandleRef hid) (0.0, 0.0, 0.0) SolverAuto)
+  in rpcDraw req parse
+
+extrude :: [Pt2] -> Double -> Int -> Bool -> Draw Geometry3D
+extrude profXy h vSegs capped =
+  let req = MpMap
+        [ ("op", MpStr "RegisterExtrude")
+        , ("profile_xy", MpArr [MpArr [MpFloat x, MpFloat y] | (x, y) <- profXy])
+        , ("height", MpFloat h)
+        , ("v_segs", MpUInt (fromIntegral vSegs))
+        , ("capped", MpBool capped)
+        ]
+      parse kvs = do
+        hid <- lookupKey "handle" kvs >>= expectUInt
+        Right (Geometry3D (GeomHandleRef hid) (0.0, 0.0, 0.0) SolverAuto)
+  in rpcDraw req parse
+
+instancedMesh :: Geometry3D -> [([Double], Maybe (Double, Double, Double))] -> Draw Geometry3D
+instancedMesh protoRaw insts = do
+  proto <- bakeTranslate protoRaw
+  let encInst (mat16, mRgb) =
+        MpArr
+          [ MpArr (map MpFloat mat16)
+          , case mRgb of
+              Nothing -> MpNil
+              Just (r, g, b) -> MpArr [MpFloat r, MpFloat g, MpFloat b]
+          ]
+      req = MpMap
+        [ ("op", MpStr "BuildInstancedMesh")
+        , ("target", encGeomInput proto)
+        , ("instances", MpArr (map encInst insts))
+        ]
+      parse kvs = do
+        hid <- lookupKey "handle" kvs >>= expectUInt
+        Right (Geometry3D (GeomHandleRef hid) (0.0, 0.0, 0.0) SolverAuto)
+  rpcDraw req parse
+
+-- Builds a column-major 4x4 affine matrix mapping +Z to `dir`, scaled by `s`, translated to `pos`.
+mat4FromPosDirScale :: Pt3 -> Vec3 -> Double -> [Double]
+mat4FromPosDirScale (px, py, pz) (dx, dy, dz) s =
+  let dLen = sqrt (dx * dx + dy * dy + dz * dz)
+      (zx, zy, zz) = if dLen > 1.0e-12 then (dx / dLen, dy / dLen, dz / dLen) else (0.0, 0.0, 1.0)
+      (refX, refY, refZ) = if abs zz < 0.9 then (0.0, 0.0, 1.0) else (1.0, 0.0, 0.0)
+      ux0 = refY * zz - refZ * zy
+      uy0 = refZ * zx - refX * zz
+      uz0 = refX * zy - refY * zx
+      uLen = sqrt (ux0 * ux0 + uy0 * uy0 + uz0 * uz0)
+      (ux, uy, uz) = if uLen > 1.0e-12 then (ux0 / uLen, uy0 / uLen, uz0 / uLen) else (1.0, 0.0, 0.0)
+      vx = zy * uz - zz * uy
+      vy = zz * ux - zx * uz
+      vz = zx * uy - zy * ux
+  in [ ux * s, uy * s, uz * s, 0.0
+     , vx * s, vy * s, vz * s, 0.0
+     , zx * s, zy * s, zz * s, 0.0
+     , px,     py,     pz,     1.0
+     ]
+
+applyScalarColormap :: Geometry3D -> [Double] -> Colormap -> Draw Geometry3D
+applyScalarColormap gRaw scalars pal = do
+  g <- bakeTranslate gRaw
+  let req = MpMap
+        [ ("op", MpStr "ApplyScalarColormap")
+        , ("target", encGeomInput g)
+        , ("scalars", MpArr (map MpFloat scalars))
+        , ("palette", encColormap pal)
+        ]
+      parse kvs = do
+        hid <- lookupKey "handle" kvs >>= expectUInt
+        Right (Geometry3D (GeomHandleRef hid) (0.0, 0.0, 0.0) SolverAuto)
+  rpcDraw req parse
+
+setVertexColors :: Geometry3D -> [(Double, Double, Double)] -> Draw Geometry3D
+setVertexColors gRaw cols = do
+  g <- bakeTranslate gRaw
+  let req = MpMap
+        [ ("op", MpStr "SetVertexColors")
+        , ("target", encGeomInput g)
+        , ("colors", MpArr [MpArr [MpFloat r, MpFloat gC, MpFloat b] | (r, gC, b) <- cols])
+        ]
+      parse kvs = do
+        hid <- lookupKey "handle" kvs >>= expectUInt
+        Right (Geometry3D (GeomHandleRef hid) (0.0, 0.0, 0.0) SolverAuto)
+  rpcDraw req parse
+
+paramSurfaceWithScalar
+  :: (Dual -> Dual -> (Dual, Dual, Dual))
+  -> (Double -> Double -> Double)
+  -> (Double, Double)
+  -> (Double, Double)
+  -> (Int, Int)
+  -> (Bool, Bool)
+  -> Colormap
+  -> Draw Geometry3D
+paramSurfaceWithScalar surfFn scalarFn (u0, u1) (v0, v1) (uSegs, vSegs) periodic pal = do
+  mesh <- paramSurface surfFn (u0, u1) (v0, v1) (uSegs, vSegs) periodic
+  let us = max 1 uSegs
+      vs = max 1 vSegs
+      uVals = [u0 + (u1 - u0) * fromIntegral i / fromIntegral us | i <- [0 .. us]]
+      vVals = [v0 + (v1 - v0) * fromIntegral j / fromIntegral vs | j <- [0 .. vs]]
+      scalars = [scalarFn u v | v <- vVals, u <- uVals]
+  applyScalarColormap mesh scalars pal
+
+boundingBox :: Geometry3D -> Draw (Pt3, Pt3)
+boundingBox gRaw = do
+  g <- bakeTranslate gRaw
+  let req = MpMap
+        [ ("op", MpStr "BoundingBox")
+        , ("target", encGeomInput g)
+        ]
+      decodeV3 (MpArr [a, b, c]) = do
+        x <- expectDouble a
+        y <- expectDouble b
+        z <- expectDouble c
+        Right (x, y, z)
+      decodeV3 _ = Left "expected 3-element point array"
+      parse kvs = do
+        mn <- lookupKey "min" kvs >>= decodeV3
+        mx <- lookupKey "max" kvs >>= decodeV3
+        Right (mn, mx)
+  rpcDraw req parse
+
+projectPoint :: CameraSpec -> Viewport -> Pt3 -> Draw (Maybe Pt2)
+projectPoint cam (Viewport vw vh) pt =
+  let req = MpMap
+        [ ("op", MpStr "ProjectPoint")
+        , ("camera", encCamSpec cam)
+        , ("viewport_pt", MpArr [MpFloat vw, MpFloat vh])
+        , ("point", encVec3 pt)
+        ]
+      parse kvs = case lookupKey "point" kvs of
+        Right MpNil -> Right Nothing
+        Right (MpArr [a, b]) -> do
+          x <- expectDouble a
+          y <- expectDouble b
+          Right (Just (x, y))
+        _ -> Right Nothing
+  in rpcDraw req parse
+
+evalCurveTangent :: Double -> Curve3DData -> Vec3
+evalCurveTangent frac c = case curveDataPts c of
+  [] -> (1.0, 0.0, 0.0)
+  [_] -> (1.0, 0.0, 0.0)
+  pts ->
+    let segLens = zipWith dist3 pts (tail pts)
+        total = sum segLens
+        target = max 0.0 (min 1.0 frac) * total
+        walk [p, q] _ = norm3 (sub3 q p)
+        walk (p:q:rest) remD =
+          let d = dist3 p q
+          in if remD <= d || d < 1.0e-12
+             then norm3 (sub3 q p)
+             else walk (q:rest) (remD - d)
+        walk _ _ = (1.0, 0.0, 0.0)
+    in walk pts target
+  where
+    sub3 (x1, y1, z1) (x2, y2, z2) = (x1 - x2, y1 - y2, z1 - z2)
+    dist3 a b = let (x, y, z) = sub3 a b in sqrt (x * x + y * y + z * z)
+    norm3 (x, y, z) =
+      let l = sqrt (x * x + y * y + z * z)
+      in if l > 1.0e-12 then (x / l, y / l, z / l) else (1.0, 0.0, 0.0)
+
+evalCurveFrame :: Double -> Curve3DData -> (Pt3, Vec3, Vec3, Vec3)
+evalCurveFrame frac c =
+  let p = evalCurveAtArc frac c
+      t = evalCurveTangent frac c
+      tPrev = evalCurveTangent (max 0.0 (frac - 0.015)) c
+      tNext = evalCurveTangent (min 1.0 (frac + 0.015)) c
+      dt = sub3 tNext tPrev
+      (tx, ty, tz) = t
+      dtLen = len3 dt
+      n = if dtLen > 1.0e-8
+          then norm3 dt
+          else let ref = if abs tz < 0.9 then (0.0, 0.0, 1.0) else (1.0, 0.0, 0.0)
+               in norm3 (cross3 ref t)
+      b = norm3 (cross3 t n)
+  in (p, (tx, ty, tz), n, b)
+  where
+    sub3 (x1, y1, z1) (x2, y2, z2) = (x1 - x2, y1 - y2, z1 - z2)
+    len3 (x, y, z) = sqrt (x * x + y * y + z * z)
+    norm3 v = let l = len3 v in if l > 1.0e-12 then (fst3 v / l, snd3 v / l, trd3 v / l) else (0.0, 0.0, 1.0)
+    fst3 (x, _, _) = x
+    snd3 (_, y, _) = y
+    trd3 (_, _, z) = z
+    cross3 (ax, ay, az) (bx, by, bz) = (ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx)
+
+data MeshImportOpts = MeshImportOpts
+  { importCreaseAngleDeg  :: Double
+  , importRecomputeNormals :: Bool
+  , importNormalizeUnit   :: Bool
+  } deriving (Show, Eq)
+
+defaultMeshImportOpts :: MeshImportOpts
+defaultMeshImportOpts = MeshImportOpts
+  { importCreaseAngleDeg = 35.0
+  , importRecomputeNormals = False
+  , importNormalizeUnit = True
+  }
+
+-- | Imports an external 3D mesh file (.obj or ASCII/Binary .stl) as an opaque Geometry3D handle.
+importMesh3d :: FilePath -> MeshImportOpts -> Draw Geometry3D
+importMesh3d fp opts =
+  let req = MpMap
+        [ ("op", MpStr "ImportMesh3D")
+        , ("path", MpStr fp)
+        , ("opts", MpMap
+            [ ("crease_angle_deg", MpFloat (importCreaseAngleDeg opts))
+            , ("recompute_normals", MpBool (importRecomputeNormals opts))
+            , ("normalize_unit", MpBool (importNormalizeUnit opts))
+            ])
+        ]
+      parse kvs = do
+        hid <- lookupKey "handle" kvs >>= expectUInt
+        Right (Geometry3D (GeomHandleRef hid) (0.0, 0.0, 0.0) SolverAuto)
+  in rpcDraw req parse
+
+importObj :: FilePath -> Draw Geometry3D
+importObj fp = importMesh3d fp defaultMeshImportOpts
+
+importStl :: FilePath -> Draw Geometry3D
+importStl fp = importMesh3d fp defaultMeshImportOpts
+
+-- | Evaluates a built-in perceptual colormap at t in [0, 1] on the Haskell side.
+evalColormapHs :: Colormap -> Double -> Color
+evalColormapHs pal tIn =
+  let t = max 0.0 (min 1.0 tIn)
+      stops = case pal of
+        Viridis ->
+          [ (0.267, 0.005, 0.329), (0.230, 0.322, 0.546), (0.128, 0.567, 0.551)
+          , (0.369, 0.789, 0.383), (0.993, 0.906, 0.144) ]
+        Plasma ->
+          [ (0.050, 0.030, 0.528), (0.494, 0.012, 0.658), (0.798, 0.280, 0.470)
+          , (0.973, 0.586, 0.254), (0.940, 0.975, 0.131) ]
+        CoolWarm ->
+          [ (0.230, 0.299, 0.754), (0.553, 0.690, 0.996), (0.865, 0.865, 0.865)
+          , (0.958, 0.605, 0.482), (0.706, 0.016, 0.150) ]
+        Turbo ->
+          [ (0.190, 0.072, 0.232), (0.160, 0.733, 0.925), (0.482, 0.955, 0.355)
+          , (0.985, 0.720, 0.130), (0.480, 0.016, 0.012) ]
+      scaled = t * 4.0
+      i0 = min 3 (floor scaled :: Int)
+      f  = scaled - fromIntegral i0
+      (r0, g0, b0) = stops !! i0
+      (r1, g1, b1) = stops !! (i0 + 1)
+  in rgb (r0 + (r1 - r0) * f) (g0 + (g1 - g0) * f) (b0 + (b1 - b0) * f)
+
+-- | Renders a 3D curve with explicit per-vertex colors (interpolated across HLR splits).
+stroke3dColored :: StrokeStyle -> Maybe StrokeStyle -> [Color] -> Curve3DData -> Scene3D
+stroke3dColored vis hid cols c =
+  mempty { sceneCurves = [Curve3D (curveDataPts c) vis hid (Just cols)] }
+
+-- | Mathematica-style ColorFunction for 3D curves: maps (point, normalized parameter t in [0,1]) to Color.
+colorFunctionCurve :: (Pt3 -> Double -> Color) -> StrokeStyle -> Maybe StrokeStyle -> Curve3DData -> Scene3D
+colorFunctionCurve fn vis hid c =
+  let pts = curveDataPts c
+      n   = max 1 (length pts - 1)
+      cols = [ fn pt (fromIntegral i / fromIntegral n) | (i, pt) <- zip [0 :: Int ..] pts ]
+  in stroke3dColored vis hid cols c

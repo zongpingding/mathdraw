@@ -1,0 +1,310 @@
+use glam::DVec2;
+use serde::{Deserialize, Serialize};
+
+use crate::asset::load_svg_bytes;
+use crate::types::{Asset2D, VectorShape2D};
+use crate::types::{ColorRgba, StrokeStyle};
+
+/// PDF-native 2D path command (1:1 mapping to PDF m/l/c/h operators plus quad/arc helpers).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "op")]
+pub enum PathCmd {
+    MoveTo { x: f64, y: f64 },
+    LineTo { x: f64, y: f64 },
+    CubicTo {
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        x: f64,
+        y: f64,
+    },
+    QuadTo {
+        x1: f64,
+        y1: f64,
+        x: f64,
+        y: f64,
+    },
+    ArcTo {
+        rx: f64,
+        ry: f64,
+        x_rot_deg: f64,
+        large_arc: bool,
+        sweep: bool,
+        x: f64,
+        y: f64,
+    },
+    Close,
+}
+
+/// Styled 2D path primitive carrying optional fill and stroke.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Path2DItem {
+    pub cmds: Vec<PathCmd>,
+    #[serde(default)]
+    pub fill: Option<ColorRgba>,
+    #[serde(default)]
+    pub stroke: Option<StrokeStyle>,
+}
+
+/// Pure-vector 2D overlay layer rendered directly on top of a Diagram2D viewport.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Overlay2DLayer {
+    #[serde(default)]
+    pub clip_cmds: Option<Vec<PathCmd>>,
+    #[serde(default)]
+    pub items: Vec<Path2DItem>,
+    #[serde(default)]
+    pub stamped_assets: Vec<StampedAsset2D>,
+}
+
+/// An Asset2D (e.g. textLayout, texAsset, svgPath) placed at physical pt coordinates in a 2D overlay.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StampedAsset2D {
+    pub x_pt: f64,
+    pub y_pt: f64,
+    pub width_pt: f64,
+    pub height_pt: f64,
+    pub shapes: Vec<VectorShape2D>,
+}
+
+/// Formats a list of PathCmd into an SVG `d` string so usvg can handle arcs, strokes, and holes.
+pub fn path_cmds_to_svg_d(cmds: &[PathCmd]) -> String {
+    let mut d = String::new();
+    for cmd in cmds {
+        match cmd {
+            PathCmd::MoveTo { x, y } => d.push_str(&format!("M{:.4} {:.4} ", x, y)),
+            PathCmd::LineTo { x, y } => d.push_str(&format!("L{:.4} {:.4} ", x, y)),
+            PathCmd::CubicTo { x1, y1, x2, y2, x, y } => {
+                d.push_str(&format!(
+                    "C{:.4} {:.4} {:.4} {:.4} {:.4} {:.4} ",
+                    x1, y1, x2, y2, x, y
+                ));
+            }
+            PathCmd::QuadTo { x1, y1, x, y } => {
+                d.push_str(&format!("Q{:.4} {:.4} {:.4} {:.4} ", x1, y1, x, y));
+            }
+            PathCmd::ArcTo {
+                rx,
+                ry,
+                x_rot_deg,
+                large_arc,
+                sweep,
+                x,
+                y,
+            } => {
+                let la = if *large_arc { 1 } else { 0 };
+                let sw = if *sweep { 1 } else { 0 };
+                d.push_str(&format!(
+                    "A{:.4} {:.4} {:.4} {} {} {:.4} {:.4} ",
+                    rx, ry, x_rot_deg, la, sw, x, y
+                ));
+            }
+            PathCmd::Close => d.push_str("Z "),
+        }
+    }
+    d
+}
+
+fn color_to_hex(c: ColorRgba) -> String {
+    let r = (c.r.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let g = (c.g.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let b = (c.b.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", r, g, b)
+}
+
+/// Compiles structured PDF-native Path2D items into a normalized Asset2D (fills, holes, strokes).
+pub fn build_path2d_asset(items: &[Path2DItem]) -> Result<Asset2D, String> {
+    if items.is_empty() {
+        return Err("path2d requires at least one Path2DItem".to_string());
+    }
+    let mut svg = String::from("<svg xmlns=\"http://www.w3.org/2000/svg\">");
+    for item in items {
+        let d = path_cmds_to_svg_d(&item.cmds);
+        let (fill_attr, fill_op) = match item.fill {
+            Some(c) => (color_to_hex(c), c.a),
+            None => ("none".to_string(), 1.0),
+        };
+        let stroke_attrs = match &item.stroke {
+            Some(st) => format!(
+                "stroke=\"{}\" stroke-opacity=\"{:.3}\" stroke-width=\"{:.4}\" stroke-linejoin=\"round\" stroke-linecap=\"round\"",
+                color_to_hex(st.color),
+                st.color.a,
+                st.width_pt
+            ),
+            None => "stroke=\"none\"".to_string(),
+        };
+        // Flip Y when passing into usvg (SVG Y-down -> MathDraw Y-up) so Path2D stays Y-up!
+        svg.push_str(&format!(
+            "<path transform=\"scale(1,-1)\" d=\"{}\" fill=\"{}\" fill-opacity=\"{:.3}\" {}/>",
+            d, fill_attr, fill_op, stroke_attrs
+        ));
+    }
+    svg.push_str("</svg>");
+    load_svg_bytes(svg.as_bytes())
+}
+
+/// Parses an SVG path `d` string with optional fill & stroke directly into an Asset2D via usvg.
+pub fn parse_svg_path_asset(
+    d: &str,
+    fill: Option<ColorRgba>,
+    stroke: Option<StrokeStyle>,
+) -> Result<Asset2D, String> {
+    let (fill_attr, fill_op) = match fill {
+        Some(c) => (color_to_hex(c), c.a),
+        None => ("none".to_string(), 1.0),
+    };
+    let stroke_attrs = match &stroke {
+        Some(st) => format!(
+            "stroke=\"{}\" stroke-opacity=\"{:.3}\" stroke-width=\"{:.4}\" stroke-linejoin=\"round\" stroke-linecap=\"round\"",
+            color_to_hex(st.color),
+            st.color.a,
+            st.width_pt
+        ),
+        None => "stroke=\"none\"".to_string(),
+    };
+    let svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><path d=\"{}\" fill=\"{}\" fill-opacity=\"{:.3}\" {}/></svg>",
+        d, fill_attr, fill_op, stroke_attrs
+    );
+    load_svg_bytes(svg.as_bytes())
+}
+
+/// Flattens a PathCmd sequence into PDF-native cubic/line segments (converting QuadTo and ArcTo).
+pub fn flatten_cmd_to_pdf_ops(cmds: &[PathCmd]) -> Vec<PathCmd> {
+    let mut out = Vec::with_capacity(cmds.len());
+    let mut cur = DVec2::ZERO;
+    let mut start = DVec2::ZERO;
+    for cmd in cmds {
+        match *cmd {
+            PathCmd::MoveTo { x, y } => {
+                cur = DVec2::new(x, y);
+                start = cur;
+                out.push(PathCmd::MoveTo { x, y });
+            }
+            PathCmd::LineTo { x, y } => {
+                cur = DVec2::new(x, y);
+                out.push(PathCmd::LineTo { x, y });
+            }
+            PathCmd::CubicTo { x1, y1, x2, y2, x, y } => {
+                cur = DVec2::new(x, y);
+                out.push(PathCmd::CubicTo { x1, y1, x2, y2, x, y });
+            }
+            PathCmd::QuadTo { x1, y1, x, y } => {
+                // Exact degree elevation from quadratic Bezier to PDF native cubic Bezier.
+                let q = DVec2::new(x1, y1);
+                let p2 = DVec2::new(x, y);
+                let c1 = cur + (q - cur) * (2.0 / 3.0);
+                let c2 = p2 + (q - p2) * (2.0 / 3.0);
+                cur = p2;
+                out.push(PathCmd::CubicTo {
+                    x1: c1.x,
+                    y1: c1.y,
+                    x2: c2.x,
+                    y2: c2.y,
+                    x,
+                    y,
+                });
+            }
+            PathCmd::ArcTo {
+                rx,
+                ry,
+                x_rot_deg,
+                large_arc,
+                sweep,
+                x,
+                y,
+            } => {
+                let end = DVec2::new(x, y);
+                append_arc_lines(&mut out, cur, end, rx, ry, x_rot_deg, large_arc, sweep);
+                cur = end;
+            }
+            PathCmd::Close => {
+                cur = start;
+                out.push(PathCmd::Close);
+            }
+        }
+    }
+    out
+}
+
+fn append_arc_lines(
+    out: &mut Vec<PathCmd>,
+    p0: DVec2,
+    p1: DVec2,
+    rx_in: f64,
+    ry_in: f64,
+    x_rot_deg: f64,
+    large_arc: bool,
+    sweep: bool,
+) {
+    let mut rx = rx_in.abs();
+    let mut ry = ry_in.abs();
+    if rx < 1e-9 || ry < 1e-9 || p0.distance(p1) < 1e-9 {
+        out.push(PathCmd::LineTo { x: p1.x, y: p1.y });
+        return;
+    }
+    let phi = x_rot_deg.to_radians();
+    let (sp, cp) = phi.sin_cos();
+    let d = (p0 - p1) * 0.5;
+    let x1p = cp * d.x + sp * d.y;
+    let y1p = -sp * d.x + cp * d.y;
+    let lam = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+    if lam > 1.0 {
+        let s = lam.sqrt();
+        rx *= s;
+        ry *= s;
+    }
+    let num = (rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p).max(0.0);
+    let den = (rx * rx * y1p * y1p + ry * ry * x1p * x1p).max(1e-12);
+    let sign = if large_arc == sweep { -1.0 } else { 1.0 };
+    let coef = sign * (num / den).sqrt();
+    let cxp = coef * (rx * y1p / ry);
+    let cyp = coef * (-ry * x1p / rx);
+    let mid = (p0 + p1) * 0.5;
+    let cx = cp * cxp - sp * cyp + mid.x;
+    let cy = sp * cxp + cp * cyp + mid.y;
+
+    let v1 = DVec2::new((x1p - cxp) / rx, (y1p - cyp) / ry);
+    let v2 = DVec2::new((-x1p - cxp) / rx, (-y1p - cyp) / ry);
+    let t1 = v1.y.atan2(v1.x);
+    let mut dt = v2.y.atan2(v2.x) - t1;
+    if sweep && dt < 0.0 {
+        dt += std::f64::consts::TAU;
+    } else if !sweep && dt > 0.0 {
+        dt -= std::f64::consts::TAU;
+    }
+    let segs = ((dt.abs() / (std::f64::consts::PI / 16.0)).ceil() as usize).clamp(4, 64);
+    for i in 1..=segs {
+        let a = t1 + dt * (i as f64) / (segs as f64);
+        let (sa, ca) = a.sin_cos();
+        let lx = rx * ca;
+        let ly = ry * sa;
+        let wx = cp * lx - sp * ly + cx;
+        let wy = sp * lx + cp * ly + cy;
+        out.push(PathCmd::LineTo { x: wx, y: wy });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path2d_and_svg_path_build_vector_assets() {
+        let items = vec![Path2DItem {
+            cmds: vec![
+                PathCmd::MoveTo { x: 0.0, y: 0.0 },
+                PathCmd::LineTo { x: 10.0, y: 0.0 },
+                PathCmd::CubicTo { x1: 12.0, y1: 4.0, x2: 8.0, y2: 10.0, x: 5.0, y: 10.0 },
+                PathCmd::Close,
+            ],
+            fill: Some(ColorRgba::new(0.2, 0.4, 0.8, 1.0)),
+            stroke: None,
+        }];
+        let a1 = build_path2d_asset(&items).unwrap();
+        assert!(matches!(a1, Asset2D::Vector { .. }));
+        let a2 = parse_svg_path_asset("M0 0 L10 5 L0 10 L3 5 Z", Some(ColorRgba::new(0.8, 0.1, 0.1, 1.0)), None).unwrap();
+        assert!(matches!(a2, Asset2D::Vector { .. }));
+    }
+}

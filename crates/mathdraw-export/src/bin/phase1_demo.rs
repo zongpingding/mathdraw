@@ -10,7 +10,7 @@ use mathdraw_core::{
     LightingSpec, MaterialSpec, Profile2D, Scene3D, SceneMesh, ShadingMode, SphereSpec, SsiConfig,
     StrokeStyle, SweepOptions, TransparencyMode, TriMesh3D,
 };
-use mathdraw_pdf::{write_vector_pdf, ViewportPanel};
+use mathdraw_export::{write_vector_pdf, ViewportPanel};
 
 fn locate_cas_worker() -> PathBuf {
     if let Ok(exe) = env::current_exe() {
@@ -94,6 +94,8 @@ fn build_ssi_viviani_scene(branches: &[Vec<DVec3>]) -> Scene3D {
         .map(|pts| Curve3D {
             points: pts.clone(),
             visible_stroke: StrokeStyle::solid(ColorRgba::rgb(0.84, 0.10, 0.14), 1.6),
+            vertex_colors: None,
+        markers: Vec::new(),
             hidden_stroke: Some(StrokeStyle::dashed(
                 ColorRgba::new(0.84, 0.10, 0.14, 0.75),
                 1.0,
@@ -121,6 +123,8 @@ fn build_ssi_viviani_scene(branches: &[Vec<DVec3>]) -> Scene3D {
         curves,
         wrapped_rasters: Vec::new(),
         labels: Vec::new(),
+        markers_3d: Vec::new(),
+        overlays_2d: Vec::new(),
         wrapped_polys: Vec::new(),
         lighting: LightingSpec::default(),
         camera: CameraSpec::perspective(
@@ -204,6 +208,8 @@ fn build_rmf_sweep_scene() -> Scene3D {
         curves: Vec::new(),
         wrapped_rasters: Vec::new(),
         labels: Vec::new(),
+        markers_3d: Vec::new(),
+        overlays_2d: Vec::new(),
         wrapped_polys: Vec::new(),
         lighting: LightingSpec::default(),
         camera: CameraSpec::perspective(

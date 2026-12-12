@@ -19,6 +19,7 @@ pub struct MeshVertex {
 pub struct TriMesh3D {
     pub vertices: Vec<MeshVertex>,
     pub indices: Vec<[usize; 3]>,
+    pub vertex_colors: Option<Vec<[f32; 3]>>,
     pub host: Option<ParametricHost>,
 }
 
@@ -221,6 +222,7 @@ impl TriMesh3D {
         Self {
             vertices: Vec::new(),
             indices: Vec::new(),
+            vertex_colors: None,
             host: None,
         }
     }
@@ -249,6 +251,7 @@ impl TriMesh3D {
         Self {
             vertices,
             indices,
+            vertex_colors: None,
             host: Some(host),
         }
     }
@@ -273,6 +276,7 @@ impl TriMesh3D {
         Self {
             vertices,
             indices,
+            vertex_colors: None,
             host: Some(host),
         }
     }
@@ -343,6 +347,7 @@ impl TriMesh3D {
         Self {
             vertices,
             indices,
+            vertex_colors: None,
             host: Some(host),
         }
     }
@@ -377,6 +382,7 @@ impl TriMesh3D {
         Self {
             vertices,
             indices,
+            vertex_colors: self.vertex_colors.clone(),
             host: self.host.as_ref().map(|h| h.with_transform(mat)),
         }
     }
@@ -408,6 +414,52 @@ impl TriMesh3D {
 
     pub fn scale(&self, factor: DVec3) -> Self {
         self.transform_affine(DMat4::from_scale(factor))
+    }
+
+    /// Computes the world-space axis-aligned bounding box (min, max) of this mesh.
+    pub fn bounding_box(&self) -> ([f64; 3], [f64; 3]) {
+        if self.vertices.is_empty() {
+            return ([0.0; 3], [0.0; 3]);
+        }
+        let mut mn = DVec3::splat(f64::INFINITY);
+        let mut mx = DVec3::splat(f64::NEG_INFINITY);
+        for v in &self.vertices {
+            mn = mn.min(v.pos);
+            mx = mx.max(v.pos);
+        }
+        (mn.to_array(), mx.to_array())
+    }
+
+    /// Assigns per-vertex RGB colors by mapping scalar values through a perceptual colormap.
+    pub fn with_scalar_colormap(&self, scalars: &[f64], palette: crate::solids::Colormap) -> Self {
+        let mut out = self.clone();
+        if scalars.len() != self.vertices.len() || scalars.is_empty() {
+            return out;
+        }
+        let mut s_min = f64::INFINITY;
+        let mut s_max = f64::NEG_INFINITY;
+        for &s in scalars {
+            if s.is_finite() {
+                s_min = s_min.min(s);
+                s_max = s_max.max(s);
+            }
+        }
+        let span = (s_max - s_min).max(1e-12);
+        let vcs: Vec<[f32; 3]> = scalars
+            .iter()
+            .map(|&s| crate::solids::eval_colormap(palette, (s - s_min) / span))
+            .collect();
+        out.vertex_colors = Some(vcs);
+        out
+    }
+
+    /// Assigns explicit per-vertex RGB colors [0..1] for native PDF Type 4 Gouraud shading.
+    pub fn with_vertex_colors(&self, colors: Vec<[f32; 3]>) -> Self {
+        let mut out = self.clone();
+        if colors.len() == self.vertices.len() {
+            out.vertex_colors = Some(colors);
+        }
+        out
     }
 }
 

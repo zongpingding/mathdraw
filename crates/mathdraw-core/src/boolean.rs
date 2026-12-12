@@ -194,6 +194,7 @@ fn from_manifold(m: &Manifold, host: Option<ParametricHost>) -> TriMesh3D {
     TriMesh3D {
         vertices,
         indices,
+        vertex_colors: None,
         host,
     }
 }

@@ -231,7 +231,20 @@ fn emit_svg_curves(
         };
         let attrs = stroke_attrs(style);
         for seg in curve.segments.iter().filter(|s| s.visible == visible_only) {
-            emit_svg_polyline(out, &seg.points, &attrs, ox, oy, page_h);
+            if let Some(ref cols) = seg.colors {
+                for i in 0..(seg.points.len().saturating_sub(1)) {
+                    let c0 = cols[i];
+                    let c1 = cols[i + 1];
+                    let mut seg_st = style.clone();
+                    seg_st.color.r = 0.5 * (c0.r + c1.r);
+                    seg_st.color.g = 0.5 * (c0.g + c1.g);
+                    seg_st.color.b = 0.5 * (c0.b + c1.b);
+                    let seg_attrs = stroke_attrs(&seg_st);
+                    emit_svg_polyline(out, &seg.points[i..=i + 1], &seg_attrs, ox, oy, page_h);
+                }
+            } else {
+                emit_svg_polyline(out, &seg.points, &attrs, ox, oy, page_h);
+            }
         }
     }
 }
@@ -301,6 +314,7 @@ fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_
         emit_svg_mesh_hidden_silhouettes(out, mesh, ox, oy, page_h_pt);
     }
     emit_svg_wrapped_polys(out, &panel.scene.wrapped_polys, false, ox, oy, page_h_pt);
+    emit_svg_wrapped_polys(out, &panel.scene.hidden_markers, false, ox, oy, page_h_pt);
     emit_svg_curves(out, panel, ox, oy, page_h_pt, false);
     for mesh in &panel.scene.meshes {
         let per_sheet = mesh.material.transparency == TransparencyMode::PerSheetGroup;
@@ -313,6 +327,9 @@ fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_
     }
     emit_svg_curves(out, panel, ox, oy, page_h_pt, true);
     emit_svg_wrapped_polys(out, &panel.scene.labels, true, ox, oy, page_h_pt);
+    for (li, layer) in panel.scene.overlays_2d.iter().enumerate() {
+        crate::overlay::emit_svg_overlay_layer(out, idx, li, layer, ox, oy, page_h_pt);
+    }
     let _ = writeln!(out, "</g>");
 }
 

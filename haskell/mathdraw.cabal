@@ -1,7 +1,7 @@
 cabal-version:      2.4
 name:               mathdraw
 version:            0.1.0.0
-synopsis:           Pure Haskell2010 EDSL client for mathdraw-daemon (Phase 3)
+synopsis:           Pure Haskell2010 EDSL client for mathdraw-daemon (Phase 3.9)
 license:            MIT
 build-type:         Simple
 
@@ -91,6 +91,51 @@ test-suite mathdraw-test
   main-is:          DualSpec.hs
   default-language: Haskell2010
   ghc-options:      -Wall
+  build-depends:
+    base >= 4.14 && < 5,
+    mathdraw
+
+executable phase39-path-arrow-demo
+  main-is:             Phase39PathArrowDemo.hs
+  hs-source-dirs:      app
+  default-language:    Haskell2010
+  ghc-options:         -Wall -Werror
+  build-depends:
+    base >= 4.14 && < 5,
+    mathdraw
+
+executable phase39-solids-field-demo
+  main-is:             Phase39SolidsFieldDemo.hs
+  hs-source-dirs:      app
+  default-language:    Haskell2010
+  ghc-options:         -Wall -Werror
+  build-depends:
+    base >= 4.14 && < 5,
+    mathdraw
+
+executable phase39-curvature-heatmap-demo
+  main-is:             Phase39CurvatureHeatmapDemo.hs
+  hs-source-dirs:      app
+  default-language:    Haskell2010
+  ghc-options:         -Wall -Werror
+  build-depends:
+    base >= 4.14 && < 5,
+    mathdraw
+
+executable phase39-mesh-import-demo
+  main-is:          Phase39MeshImportDemo.hs
+  hs-source-dirs:   app
+  default-language: Haskell2010
+  ghc-options:      -Wall -Werror
+  build-depends:
+    base >= 4.14 && < 5,
+    mathdraw
+
+executable phase39-colorfunction-demo
+  main-is:          Phase39ColorFunctionDemo.hs
+  hs-source-dirs:   app
+  default-language: Haskell2010
+  ghc-options:      -Wall -Werror
   build-depends:
     base >= 4.14 && < 5,
     mathdraw

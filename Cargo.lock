@@ -621,13 +621,13 @@ dependencies = [
  "glam",
  "mathdraw-cas-worker",
  "mathdraw-core",
- "mathdraw-pdf",
+ "mathdraw-export",
  "rmp-serde",
  "serde",
 ]
 
 [[package]]
-name = "mathdraw-pdf"
+name = "mathdraw-export"
 version = "0.1.0"
 dependencies = [
  "base64",

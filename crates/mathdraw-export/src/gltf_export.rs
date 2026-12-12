@@ -193,6 +193,8 @@ mod tests {
             wrapped_polys: Vec::new(),
             wrapped_rasters: Vec::new(),
             labels: Vec::new(),
+            markers_3d: Vec::new(),
+            overlays_2d: Vec::new(),
             lighting: LightingSpec::default(),
             camera: CameraSpec::perspective(DVec3::new(3.0, 3.0, 3.0), DVec3::ZERO, 35.0),
         };

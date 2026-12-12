@@ -3,8 +3,10 @@ use std::collections::{HashMap, HashSet};
 use glam::{DVec2, DVec3};
 
 use crate::camera::CameraSpec;
-use crate::hlr::{clip_curve_hlr, CurveSegment2D};
+use crate::hlr::{clip_curve_hlr_colored, CurveSegment2D};
+use crate::markers::{build_curve_cone_mesh, eval_polyline_point_tangent, project_screen_marker, CurveMarker, Marker3D, MarkerKind};
 use crate::mesh::{MeshVertex, TriMesh3D};
+use crate::path2d::Overlay2DLayer;
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::float::single::SingleFloatOverlay;
@@ -36,6 +38,8 @@ pub struct Curve3D {
     pub points: Vec<DVec3>,
     pub visible_stroke: StrokeStyle,
     pub hidden_stroke: Option<StrokeStyle>,
+    pub vertex_colors: Option<Vec<ColorRgba>>,
+    pub markers: Vec<CurveMarker>,
 }
 
 #[derive(Clone, Debug)]
@@ -58,6 +62,8 @@ pub struct Scene3D {
     pub wrapped_polys: Vec<SceneWrappedPoly>,
     pub wrapped_rasters: Vec<WrappedRaster3D>,
     pub labels: Vec<Label3D>,
+    pub markers_3d: Vec<Marker3D>,
+    pub overlays_2d: Vec<Overlay2DLayer>,
     pub lighting: LightingSpec,
     pub camera: CameraSpec,
 }
@@ -115,6 +121,8 @@ pub struct RenderedScene2D {
     pub wrapped_polys: Vec<ProjectedPoly2D>,
     pub wrapped_rasters: Vec<ProjectedRaster2D>,
     pub labels: Vec<ProjectedPoly2D>,
+    pub hidden_markers: Vec<ProjectedPoly2D>,
+    pub overlays_2d: Vec<Overlay2DLayer>,
 }
 
 type QuantPos = (i64, i64, i64);
@@ -242,6 +250,7 @@ fn shade_color(
 
 fn shade_vertex(
     v: MeshVertex,
+    base_col: ColorRgba,
     geo_normal: DVec3,
     material: &MaterialSpec,
     camera: &CameraSpec,
@@ -253,7 +262,7 @@ fn shade_vertex(
         geo_normal
     };
     let view_dir = camera.view_dir_from(v.pos);
-    shade_color(material.base_color, n, view_dir, lighting, material.specular, material.cel_bands)
+    shade_color(base_col, n, view_dir, lighting, material.specular, material.cel_bands)
 }
 
 fn is_silhouette_or_crease(adj: &[EdgeAdjEntry], creases_only: bool) -> bool {
@@ -329,8 +338,23 @@ fn process_mesh_triangle(
     acc.depth_sum += depth;
     acc.depth_cnt += 1;
 
+    let vbase = |idx: usize| -> ColorRgba {
+        if let Some(ref vcs) = sm.mesh.vertex_colors {
+            if let Some(&rgb) = vcs.get(idx) {
+                return ColorRgba::new(rgb[0], rgb[1], rgb[2], sm.material.base_color.a);
+            }
+        }
+        sm.material.base_color
+    };
+    let (b0, b1, b2) = (vbase(i0), vbase(i1), vbase(i2));
+    let avg_base = ColorRgba::new(
+        (b0.r + b1.r + b2.r) / 3.0,
+        (b0.g + b1.g + b2.g) / 3.0,
+        (b0.b + b1.b + b2.b) / 3.0,
+        sm.material.base_color.a,
+    );
     let color = shade_color(
-        sm.material.base_color,
+        avg_base,
         shade_normal,
         view_dir,
         lighting,
@@ -338,9 +362,9 @@ fn process_mesh_triangle(
         sm.material.cel_bands,
     );
     let vertex_colors = [
-        shade_vertex(v0, geo_normal, &sm.material, camera, lighting),
-        shade_vertex(v1, geo_normal, &sm.material, camera, lighting),
-        shade_vertex(v2, geo_normal, &sm.material, camera, lighting),
+        shade_vertex(v0, b0, geo_normal, &sm.material, camera, lighting),
+        shade_vertex(v1, b1, geo_normal, &sm.material, camera, lighting),
+        shade_vertex(v2, b2, geo_normal, &sm.material, camera, lighting),
     ];
 
     let tri = ProjectedTri2D {
@@ -652,9 +676,19 @@ fn order_meshes_newell(meshes: Vec<ProjectedMesh2D>) -> Vec<ProjectedMesh2D> {
 
 impl Scene3D {
     pub fn render_2d(&self, viewport_pt: (f64, f64)) -> RenderedScene2D {
-        let occluders: Vec<&TriMesh3D> = self.meshes.iter().map(|m| &m.mesh).collect();
-        let meshes: Vec<ProjectedMesh2D> = self
-            .meshes
+        let mut cone_meshes = Vec::new();
+        for c in &self.curves {
+            for mk in &c.markers {
+                if let MarkerKind::Cone3D { radius, length, color } = mk.kind {
+                    if let Some((pos, tan)) = eval_polyline_point_tangent(&c.points, mk.position) {
+                        cone_meshes.push(build_curve_cone_mesh(pos, tan, radius, length, color));
+                    }
+                }
+            }
+        }
+        let all_meshes: Vec<&SceneMesh> = self.meshes.iter().chain(cone_meshes.iter()).collect();
+        let occluders: Vec<&TriMesh3D> = all_meshes.iter().map(|m| &m.mesh).collect();
+        let meshes: Vec<ProjectedMesh2D> = all_meshes
             .iter()
             .map(|sm| project_mesh_2d(sm, &occluders, &self.camera, self.lighting, viewport_pt))
             .collect();
@@ -664,7 +698,7 @@ impl Scene3D {
             .curves
             .iter()
             .map(|c| ProjectedCurve2D {
-                segments: clip_curve_hlr(&c.points, &occluders, &self.camera, viewport_pt)
+                segments: clip_curve_hlr_colored(&c.points, c.vertex_colors.as_deref(), &occluders, &self.camera, viewport_pt)
                     .polylines,
                 visible_stroke: c.visible_stroke.clone(),
                 hidden_stroke: c.hidden_stroke.clone(),
@@ -702,6 +736,27 @@ impl Scene3D {
             .collect();
 
         let mut labels = Vec::new();
+        let mut hidden_markers = Vec::new();
+        for c in &self.curves {
+            for mk in &c.markers {
+                if let MarkerKind::ScreenAsset { ref asset, width_pt, height_pt, color } = mk.kind {
+                    if let Some((pos, tan)) = eval_polyline_point_tangent(&c.points, mk.position) {
+                        project_screen_marker(
+                            pos, Some(tan), asset, width_pt, height_pt, color,
+                            &self.camera, viewport_pt, &occluders, true,
+                            &mut labels, &mut hidden_markers,
+                        );
+                    }
+                }
+            }
+        }
+        for m3 in &self.markers_3d {
+            project_screen_marker(
+                m3.position, None, &m3.asset, m3.width_pt, m3.height_pt, m3.color,
+                &self.camera, viewport_pt, &occluders, m3.depth_test,
+                &mut labels, &mut hidden_markers,
+            );
+        }
         for lbl in &self.labels {
             project_label_3d(lbl, &self.camera, viewport_pt, &mut labels);
         }
@@ -713,6 +768,8 @@ impl Scene3D {
             wrapped_polys,
             wrapped_rasters,
             labels,
+            hidden_markers,
+            overlays_2d: self.overlays_2d.clone(),
         }
     }
 }

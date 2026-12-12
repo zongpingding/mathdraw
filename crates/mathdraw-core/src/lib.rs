@@ -5,13 +5,17 @@ pub mod expr;
 pub mod formula;
 pub mod hlr;
 pub mod lightcut;
+pub mod markers;
 pub mod mesh;
+pub mod mesh_io;
 pub mod newell;
 pub mod project;
 pub mod raster_proj;
 pub mod scene;
 pub mod silhouette;
 pub mod ssi;
+pub mod path2d;
+pub mod solids;
 pub mod sweep;
 pub mod types;
 pub mod wrap;
@@ -51,3 +55,15 @@ pub use wrap::{
     wrap_asset_onto_host, wrap_onto_cylinder, wrap_onto_host, wrap_raster_onto_host, Polygon2D,
     WrapOptions, WrappedAsset3D, WrappedPolygon3D, WrappedRaster3D,
 };
+
+pub use path2d::{
+    build_path2d_asset, flatten_cmd_to_pdf_ops, parse_svg_path_asset, path_cmds_to_svg_d,
+    Overlay2DLayer, Path2DItem, PathCmd, StampedAsset2D,
+};
+pub use solids::{
+    build_cone, build_extrude, build_instanced_mesh, build_loft, build_polyhedron,
+    build_revolve, eval_colormap, Colormap,
+};
+pub use markers::{eval_polyline_point_tangent, CurveMarker, Marker3D, MarkerKind};
+
+pub use mesh_io::{load_mesh_file, parse_obj_bytes, parse_stl_bytes, MeshImportOpts};

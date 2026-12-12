@@ -5,10 +5,12 @@ use parry3d_f64::shape::TriMesh as ParryTriMesh;
 
 use crate::camera::CameraSpec;
 use crate::mesh::TriMesh3D;
+use crate::types::ColorRgba;
 
 #[derive(Clone, Debug)]
 pub struct CurveSegment2D {
     pub points: Vec<DVec2>,
+    pub colors: Option<Vec<ColorRgba>>,
     pub visible: bool,
 }
 
@@ -272,11 +274,27 @@ fn split_curve_segment(
     }
 }
 
-fn try_append_piece(polylines: &mut [CurveSegment2D], a: DVec2, b: DVec2, visible: bool) -> bool {
+fn lerp_rgba(a: ColorRgba, b: ColorRgba, t: f64) -> ColorRgba {
+    let f = t.clamp(0.0, 1.0) as f32;
+    ColorRgba::new(
+        a.r + (b.r - a.r) * f,
+        a.g + (b.g - a.g) * f,
+        a.b + (b.b - a.b) * f,
+        a.a + (b.a - a.a) * f,
+    )
+}
+
+fn try_append_piece(
+    polylines: &mut Vec<CurveSegment2D>,
+    a: DVec2,
+    b: DVec2,
+    visible: bool,
+    col_pair: Option<(ColorRgba, ColorRgba)>,
+) -> bool {
     let Some(last) = polylines.last_mut() else {
         return false;
     };
-    if last.visible != visible {
+    if last.visible != visible || last.colors.is_some() != col_pair.is_some() {
         return false;
     }
     let Some(&tail) = last.points.last() else {
@@ -286,16 +304,23 @@ fn try_append_piece(polylines: &mut [CurveSegment2D], a: DVec2, b: DVec2, visibl
         return false;
     }
     last.points.push(b);
+    if let (Some(cols), Some((_, cb))) = (&mut last.colors, col_pair) {
+        cols.push(cb);
+    }
     true
 }
 
 /// Chains consecutive sub-segments with identical visibility to preserve PDF dash phase.
-fn chain_curve_pieces(pieces: Vec<(DVec2, DVec2, bool)>) -> Vec<CurveSegment2D> {
+fn chain_curve_pieces(
+    pieces: Vec<(DVec2, DVec2, bool, Option<(ColorRgba, ColorRgba)>)>,
+) -> Vec<CurveSegment2D> {
     let mut polylines: Vec<CurveSegment2D> = Vec::new();
-    for (a, b, visible) in pieces {
-        if !try_append_piece(&mut polylines, a, b, visible) {
+    for (a, b, visible, col_pair) in pieces {
+        if !try_append_piece(&mut polylines, a, b, visible, col_pair) {
+            let colors = col_pair.map(|(ca, cb)| vec![ca, cb]);
             polylines.push(CurveSegment2D {
                 points: vec![a, b],
+                colors,
                 visible,
             });
         }
@@ -303,12 +328,10 @@ fn chain_curve_pieces(pieces: Vec<(DVec2, DVec2, bool)>) -> Vec<CurveSegment2D> 
     polylines
 }
 
-/// Exact 1D space-curve HLR per ARCHITECTURE.md section 4.3.1:
-/// 1) Break-point set = 2D projected edge intersections U 3D BVH penetration points.
-/// 2) Midpoint raycast with camera-ward epsilon offset for surface-lying stability.
-/// 3) Visibility-coherent polyline chaining.
-pub fn clip_curve_hlr(
+/// Exact 1D space-curve HLR with optional per-vertex color interpolation along split segments.
+pub fn clip_curve_hlr_colored(
     curve_pts: &[DVec3],
+    vertex_colors: Option<&[ColorRgba]>,
     occluders: &[&TriMesh3D],
     camera: &CameraSpec,
     viewport_pt: (f64, f64),
@@ -319,23 +342,66 @@ pub fn clip_curve_hlr(
         };
     }
 
+    let use_cols = vertex_colors.filter(|c| c.len() == curve_pts.len());
     let bvh_opt = build_occluder_bvh(occluders);
     let grid = build_edge_tile_grid(occluders, camera, viewport_pt);
-    let mut raw_pieces = Vec::new();
+    let mut colored_pieces = Vec::new();
+    let mut seg_pieces = Vec::new();
 
-    for seg in curve_pts.windows(2) {
+    for i in 0..(curve_pts.len() - 1) {
+        let p0 = curve_pts[i];
+        let p1 = curve_pts[i + 1];
+        seg_pieces.clear();
         split_curve_segment(
-            seg[0],
-            seg[1],
+            p0,
+            p1,
             &grid,
             bvh_opt.as_ref(),
             camera,
             viewport_pt,
-            &mut raw_pieces,
+            &mut seg_pieces,
         );
+        if let Some(cols) = use_cols {
+            let (c0, c1) = (cols[i], cols[i + 1]);
+            let s0 = camera.project_point(p0, viewport_pt).map(|v| v.0);
+            let s1 = camera.project_point(p1, viewport_pt).map(|v| v.0);
+            for (a, b, vis) in seg_pieces.drain(..) {
+                let (ta, tb) = match (s0, s1) {
+                    (Some(u0), Some(u1)) if u1.distance_squared(u0) > 1e-10 => {
+                        let d = u1 - u0;
+                        let l2 = d.length_squared();
+                        (
+                            ((a - u0).dot(d) / l2).clamp(0.0, 1.0),
+                            ((b - u0).dot(d) / l2).clamp(0.0, 1.0),
+                        )
+                    }
+                    _ => (0.0, 1.0),
+                };
+                colored_pieces.push((
+                    a,
+                    b,
+                    vis,
+                    Some((lerp_rgba(c0, c1, ta), lerp_rgba(c0, c1, tb))),
+                ));
+            }
+        } else {
+            for (a, b, vis) in seg_pieces.drain(..) {
+                colored_pieces.push((a, b, vis, None));
+            }
+        }
     }
 
     HlrCurveResult {
-        polylines: chain_curve_pieces(raw_pieces),
+        polylines: chain_curve_pieces(colored_pieces),
     }
+}
+
+/// Exact 1D space-curve HLR per ARCHITECTURE.md section 4.3.1.
+pub fn clip_curve_hlr(
+    curve_pts: &[DVec3],
+    occluders: &[&TriMesh3D],
+    camera: &CameraSpec,
+    viewport_pt: (f64, f64),
+) -> HlrCurveResult {
+    clip_curve_hlr_colored(curve_pts, None, occluders, camera, viewport_pt)
 }

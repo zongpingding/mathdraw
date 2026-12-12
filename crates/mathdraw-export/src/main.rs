@@ -8,7 +8,7 @@ use mathdraw_core::{
     LightingSpec, MaterialSpec, Polygon2D, Scene3D, SceneMesh, SceneWrappedPoly, ShadingMode,
     StrokeStyle, TransparencyMode, TriMesh3D, UVRect, WrapOptions,
 };
-use mathdraw_pdf::{write_vector_pdf, ViewportPanel};
+use mathdraw_export::{write_vector_pdf, ViewportPanel};
 
 /// Samples Viviani's curve: r(t) = (1 + cos t, sin t, 2 sin(t/2)), t in [-2pi, 2pi],
 /// lying on the intersection of x^2 + y^2 + z^2 = 4 and (x - 1)^2 + y^2 = 1.
@@ -79,7 +79,9 @@ fn build_benchmark_scene(material: MaterialSpec) -> Scene3D {
     let viviani = Curve3D {
         points: sample_viviani_curve(240),
         visible_stroke: StrokeStyle::solid(ColorRgba::new(0.80, 0.12, 0.18, 1.0), 1.55),
-        hidden_stroke: Some(StrokeStyle::dashed(
+        vertex_colors: None,
+        markers: Vec::new(),
+            hidden_stroke: Some(StrokeStyle::dashed(
             ColorRgba::new(0.80, 0.12, 0.18, 0.42),
             1.10,
             3.0,
@@ -110,6 +112,8 @@ fn build_benchmark_scene(material: MaterialSpec) -> Scene3D {
         curves: vec![viviani],
         wrapped_rasters: Vec::new(),
         labels: Vec::new(),
+        markers_3d: Vec::new(),
+        overlays_2d: Vec::new(),
         wrapped_polys: vec![SceneWrappedPoly { poly: wrapped }],
         lighting: LightingSpec {
             dir: DVec3::new(1.2, 1.0, 2.0).normalize(),

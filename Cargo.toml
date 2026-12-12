@@ -2,7 +2,7 @@
 resolver = "2"
 members = [
     "crates/mathdraw-core",
-    "crates/mathdraw-pdf",
+    "crates/mathdraw-export",
     "crates/mathdraw-daemon",
     "crates/mathdraw-cas-worker",
 ]

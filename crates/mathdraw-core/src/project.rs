@@ -157,6 +157,7 @@ pub fn project_mesh_onto_plane(
     Ok(TriMesh3D {
         vertices,
         indices,
+        vertex_colors: None,
         host: None,
     })
 }
@@ -251,6 +252,7 @@ pub fn unwrap_uv_scene(
             if piece.len() >= 2 {
                 out_curves.push(ProjectedCurve2D {
                     segments: vec![CurveSegment2D {
+                        colors: None,
                         points: piece.into_iter().map(to_screen).collect(),
                         visible: true,
                     }],
@@ -292,6 +294,8 @@ pub fn unwrap_uv_scene(
         wrapped_polys: out_polys,
         wrapped_rasters: Vec::new(),
         labels: Vec::new(),
+        hidden_markers: Vec::new(),
+        overlays_2d: Vec::new(),
         curves: out_curves,
     }
 }

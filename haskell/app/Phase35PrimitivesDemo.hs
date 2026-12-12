@@ -79,7 +79,7 @@ buildDemo = do
       groundMat = defaultMat
         { matBaseColor = rgb 0.93 0.95 0.97 |> withAlpha 0.88
         , matSpecular = 0.0
-        , matTransparency = PerFacet
+        , matTransparency = PerSheetGroup
         , matShading = Faceted
         }
       groundBorder = strokeSolid (rgb 0.56 0.62 0.70 |> withAlpha 0.80) 0.65
@@ -132,7 +132,7 @@ buildDemo = do
   lblPlanar <- textLabel3d (0.0, 0.0, 1.25) "Planar 1x1 Fast-Path" 9.0 (rgb 0.14 0.20 0.28)
   let planeMat = defaultMat
         { matBaseColor = rgb 0.94 0.95 0.97 |> withAlpha 0.92
-        , matTransparency = PerFacet
+        , matTransparency = PerSheetGroup
         , matShading = Faceted
         }
       rightScene = (

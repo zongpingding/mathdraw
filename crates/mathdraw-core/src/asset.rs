@@ -22,7 +22,7 @@ pub struct PdfDocData {
 
 #[derive(Clone, Debug)]
 struct RawShape2D {
-    rings: Vec<Vec<DVec2>>,
+    rings: Vec<(Vec<DVec2>, bool)>,
     fill: Option<ColorRgba>,
     stroke: Option<StrokeStyle>,
 }
@@ -156,9 +156,9 @@ fn apply_usvg_xf(xf: usvg::Transform, x: f32, y: f32) -> DVec2 {
     DVec2::new(tx, ty)
 }
 
-fn extract_usvg_rings(path: &usvg::Path) -> Vec<Vec<DVec2>> {
+fn extract_usvg_rings(path: &usvg::Path) -> Vec<(Vec<DVec2>, bool)> {
     let xf = path.abs_transform();
-    let mut rings: Vec<Vec<DVec2>> = Vec::new();
+    let mut rings: Vec<(Vec<DVec2>, bool)> = Vec::new();
     let mut cur: Vec<DVec2> = Vec::new();
     let mut last = DVec2::ZERO;
 
@@ -166,7 +166,7 @@ fn extract_usvg_rings(path: &usvg::Path) -> Vec<Vec<DVec2>> {
         match seg {
             PathSegment::MoveTo(p) => {
                 if cur.len() >= 2 {
-                    rings.push(std::mem::take(&mut cur));
+                    rings.push((std::mem::take(&mut cur), false));
                 } else {
                     cur.clear();
                 }
@@ -192,7 +192,10 @@ fn extract_usvg_rings(path: &usvg::Path) -> Vec<Vec<DVec2>> {
             }
             PathSegment::Close => {
                 if cur.len() >= 2 {
-                    rings.push(std::mem::take(&mut cur));
+                    if cur.len() > 2 && cur.first().unwrap().distance(*cur.last().unwrap()) < 1e-6 {
+                        cur.pop();
+                    }
+                    rings.push((std::mem::take(&mut cur), true));
                 } else {
                     cur.clear();
                 }
@@ -200,7 +203,7 @@ fn extract_usvg_rings(path: &usvg::Path) -> Vec<Vec<DVec2>> {
         }
     }
     if cur.len() >= 2 {
-        rings.push(cur);
+        rings.push((cur, false));
     }
     rings
 }
@@ -264,28 +267,62 @@ fn collect_usvg_group(group: &usvg::Group, group_opacity: f32, out: &mut Vec<Raw
     }
 }
 
-fn expand_stroke_ribbon(pts: &[DVec2], half_w: f64) -> Option<Vec<DVec2>> {
-    if pts.len() < 2 {
+fn miter_offset(prev_dir: DVec2, next_dir: DVec2, half_w: f64) -> DVec2 {
+    let n_prev = DVec2::new(-prev_dir.y, prev_dir.x);
+    let n_next = DVec2::new(-next_dir.y, next_dir.x);
+    let bis = n_prev + n_next;
+    if bis.length_squared() < 1e-10 {
+        return n_prev * half_w;
+    }
+    let m = bis.normalize();
+    let denom = m.dot(n_prev).abs().max(0.35);
+    m * (half_w / denom)
+}
+
+fn expand_stroke_shape(pts: &[DVec2], closed: bool, half_w: f64) -> Option<(Vec<DVec2>, Vec<Vec<DVec2>>)> {
+    let n = pts.len();
+    if n < 2 {
         return None;
     }
-    let mut left = Vec::with_capacity(pts.len());
-    let mut right = Vec::with_capacity(pts.len());
-    for i in 0..pts.len() {
-        let dir = if i == 0 {
-            pts[1] - pts[0]
-        } else if i + 1 == pts.len() {
-            pts[i] - pts[i - 1]
+    if closed && n >= 3 {
+        let mut left = Vec::with_capacity(n);
+        let mut right = Vec::with_capacity(n);
+        for i in 0..n {
+            let p_prev = pts[(i + n - 1) % n];
+            let p_cur = pts[i];
+            let p_next = pts[(i + 1) % n];
+            let d_prev = (p_cur - p_prev).normalize_or_zero();
+            let d_next = (p_next - p_cur).normalize_or_zero();
+            let off = miter_offset(d_prev, d_next, half_w);
+            left.push(p_cur + off);
+            right.push(p_cur - off);
+        }
+        return if signed_area(&left).abs() >= signed_area(&right).abs() {
+            Some((left, vec![right]))
         } else {
-            (pts[i + 1] - pts[i]).normalize_or_zero() + (pts[i] - pts[i - 1]).normalize_or_zero()
+            Some((right, vec![left]))
         };
-        let t = dir.normalize_or_zero();
-        let n = DVec2::new(-t.y, t.x) * half_w;
-        left.push(pts[i] + n);
-        right.push(pts[i] - n);
+    }
+    let mut left = Vec::with_capacity(n);
+    let mut right = Vec::with_capacity(n);
+    for i in 0..n {
+        let off = if i == 0 {
+            let d = (pts[1] - pts[0]).normalize_or_zero();
+            DVec2::new(-d.y, d.x) * half_w
+        } else if i + 1 == n {
+            let d = (pts[i] - pts[i - 1]).normalize_or_zero();
+            DVec2::new(-d.y, d.x) * half_w
+        } else {
+            let d_prev = (pts[i] - pts[i - 1]).normalize_or_zero();
+            let d_next = (pts[i + 1] - pts[i]).normalize_or_zero();
+            miter_offset(d_prev, d_next, half_w)
+        };
+        left.push(pts[i] + off);
+        right.push(pts[i] - off);
     }
     right.reverse();
     left.extend(right);
-    Some(left)
+    Some((left, Vec::new()))
 }
 
 fn normalize_raw_shapes(
@@ -298,8 +335,12 @@ fn normalize_raw_shapes(
     let mut min_y = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
     let mut max_y = f64::NEG_INFINITY;
+    let mut max_stroke_pad = 0.0_f64;
     for s in &raw_shapes {
-        for r in &s.rings {
+        if let Some(st) = &s.stroke {
+            max_stroke_pad = max_stroke_pad.max(st.width_pt as f64 * 1.45);
+        }
+        for (r, _) in &s.rings {
             for p in r {
                 min_x = min_x.min(p.x);
                 min_y = min_y.min(p.y);
@@ -316,6 +357,10 @@ fn normalize_raw_shapes(
         };
     }
 
+    min_x -= max_stroke_pad;
+    min_y -= max_stroke_pad;
+    max_x += max_stroke_pad;
+    max_y += max_stroke_pad;
     let w = (max_x - min_x).max(1e-6);
     let h = (max_y - min_y).max(1e-6);
     let norm_pt = |p: DVec2| -> [f64; 2] {
@@ -328,7 +373,8 @@ fn normalize_raw_shapes(
     let mut shapes = Vec::new();
     for s in raw_shapes {
         if let Some(fill_col) = s.fill {
-            let grouped = group_rings_with_holes(s.rings.clone());
+            let plain_rings: Vec<Vec<DVec2>> = s.rings.iter().map(|(r, _)| r.clone()).collect();
+            let grouped = group_rings_with_holes(plain_rings);
             for (ext, holes) in grouped {
                 shapes.push(VectorShape2D {
                     exterior: ext.into_iter().map(norm_pt).collect(),
@@ -343,11 +389,14 @@ fn normalize_raw_shapes(
         }
         if let Some(st) = s.stroke {
             let half_w = (st.width_pt as f64 * 0.5).max(0.004 * w.max(h));
-            for ring in &s.rings {
-                if let Some(ribbon) = expand_stroke_ribbon(ring, half_w) {
+            for (ring, closed) in &s.rings {
+                if let Some((ext, holes)) = expand_stroke_shape(ring, *closed, half_w) {
                     shapes.push(VectorShape2D {
-                        exterior: ribbon.into_iter().map(norm_pt).collect(),
-                        holes: Vec::new(),
+                        exterior: ext.into_iter().map(norm_pt).collect(),
+                        holes: holes
+                            .into_iter()
+                            .map(|hr| hr.into_iter().map(norm_pt).collect())
+                            .collect(),
                         fill: Some(st.color),
                         stroke: None,
                     });
@@ -551,7 +600,7 @@ pub fn layout_plain_text(
             face.outline_glyph(gid, &mut collector);
             if !collector.rings.is_empty() {
                 raw_shapes.push(RawShape2D {
-                    rings: collector.rings,
+                    rings: collector.rings.into_iter().map(|r| (r, true)).collect(),
                     fill: Some(color),
                     stroke: None,
                 });
