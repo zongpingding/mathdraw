@@ -3,13 +3,16 @@
 本文档基于 v7 架构方案与可行性评审结论全面重构，面向「**纯核心 Haskell2010 EDSL 前端 + 即时严格求值缓存会话 + 常驻 Rust 几何/矢量消隐守护进程 + 进程隔离 Giac 符号计算 + 可插拔公式排版接口 + 复杂纯矢量 3D PDF 输出**」绘图系统，锁定了三进程隔离边界、纯核心 EDSL 语法规范、完备的矢量降维桥接层算法及从 Milestone 0a/0b 起步的落地路线。
 
 > **v8 相对 v7 的关键架构演进摘要**：
+>
 > 1. **彻底取消延迟 AST 求值**：放弃「Haskell 侧攒完整 Scene IR 树最后一次性发给 Rust」以及纯函数 `Either DrawError` 模型；改为 **全程严格求值 + 轻量纯值变换 + 重算子在 `Draw` Monad 中经本地 Unix Socket 即时调用常驻 Rust 引擎严格求值（带字节级 LRU + Session Pinning 缓存）**。
+>
 > 2. **三进程隔离边界**：明确 `Haskell 前端 ↔ 常驻 Rust 守护进程 ↔ 独立 Giac 子进程` 三层隔离，规避 `libgmp` 全局分配器冲突，同时实现超时熔断与 GPLv3 隔离。
+>
 > 3. **锁定高优先级 `infixl 8 |>`（不使用 `#`）**：消除 `Data.Function.(&)`（优先级 `1`）低于 `<>`（优先级 `6`）导致的括号冗余与静默误绑定陷阱。
+>
 > 4. **纯核心 Haskell2010 工程化**：API 全面单态化为 `Double` 三元组/二元组；引入纯 Haskell2010 `Dual` 对偶数（含 `constD`、`Eq`/`Ord` 一致实部比较、极点零保护与二维曲面法向求导）；消除偏函数 `head`；统一 `Diagram2D` 为物理排版单位 `pt` 并显式声明视口尺寸。
+>
 > 5. **补齐降维深水区细节**：完善曲线 HLR 的「2D 轮廓/投影边 $\cup$ 3D 穿透点」完备打断与 $\epsilon$ 偏置、限定 `0.12 pt` 防白缝描边仅在「不透明」或「`PerSheetGroup` 组内」启用、落实 `ParametricHost` 周期切缝、Gauss-Newton 多分支空间交线（SSI）、`GeomInput` 纯值/句柄统一协议与 Newell 偏序 + Tarjan SCC 局部切分；并将启动阶段拆分为 M0a / M0b。
-
----
 
 ## 1. 项目目标与核心工程铁律（v8 架构基线）
 
@@ -17,21 +20,27 @@
 
 填补现有 TeX 数学绘图工具链（如 TikZ/PGF、[luadraw](https://github.com/pfradin/luadraw)、[Asymptote](https://asymptote.sourceforge.io/asymptote_tutorial.pdf)）在**复杂 3D 纯矢量输出**、**严格可编程性**与**准实时反馈**上的空白：
 
-- **全程纯矢量**：不依赖 POV-Ray 等位图光栅回退，无论是理工科经典的「网格片轮廓 + 半透明」风格，还是平滑光照渐变、穿透遮挡、隐藏虚线与复杂 2D 渲染内容向 3D 曲面的映射，均优先输出无限放大清晰的纯矢量 PDF。
-- **即时缓存热重载体验**：Haskell 侧保持零 C 库依赖，通过 `ghcid` / 常驻 GHCi 会话在 `< 0.3 s` 内热重载；本地 Unix Socket 单次调用仅约 `0.02 ms`，常驻 Rust 守护进程通过字节有界的内容哈希 LRU 缓存持久化保存先前计算好的几何句柄，实现准实时增量刷新。
-- **开源可控与后端透明**：采用开源 Haskell/Rust/C++ 技术栈；底层符号引擎、几何求解器与公式排版后端全部接口化，默认自动路由且**向用户完全透明开放显式覆盖（如 `withSolver`）**。
-- **纯核心 Haskell2010 EDSL**：坚持零 `{-# LANGUAGE ... #-}` 扩展，仅使用标准 ADT、模式匹配、记录前缀、`Semigroup`/`Monoid`、高优先级 `|>` 与 `Draw` Monad，保持编译速度与可读报错。
+* **全程纯矢量**：不依赖 POV-Ray 等位图光栅回退，无论是理工科经典的「网格片轮廓 + 半透明」风格，还是平滑光照渐变、穿透遮挡、隐藏虚线与复杂 2D 渲染内容向 3D 曲面的映射，均优先输出无限放大清晰的纯矢量 PDF。
+
+* **即时缓存热重载体验**：Haskell 侧保持零 C 库依赖，通过 `ghcid` / 常驻 GHCi 会话在 `< 0.3 s` 内热重载；本地 Unix Socket 单次调用仅约 `0.02 ms`，常驻 Rust 守护进程通过字节有界的内容哈希 LRU 缓存持久化保存先前计算好的几何句柄，实现准实时增量刷新。
+
+* **开源可控与后端透明**：采用开源 Haskell/Rust/C++ 技术栈；底层符号引擎、几何求解器与公式排版后端全部接口化，默认自动路由且**向用户完全透明开放显式覆盖（如 `withSolver`）**。
+
+* **纯核心 Haskell2010 EDSL**：坚持零 `{-# LANGUAGE ... #-}` 扩展，仅使用标准 ADT、模式匹配、记录前缀、`Semigroup`/`Monoid`、高优先级 `|>` 与 `Draw` Monad，保持编译速度与可读报错。
 
 ### 1.2 六大核心工程铁律
 
-1. **优先复用成熟库（Buy/Reuse Over Build）**：编译器前端、符号计算、水密 3D 网格布尔、BVH 碰撞/射线检测、2D 精确布尔裁剪、字体轮廓解析与 PDF 底层编码全部复用成熟开源库；自研代码严格聚焦于「$\mathbb{R}^3 \to \mathbb{R}^2$ 纯矢量降维桥接层」（总规模控制在约 1,500 ~ 2,000 行 Rust）。
-2. **微核 + 独立上层库分层（Minimal Core + External Stdlib）**：Rust 内核只暴露极简、正交的底层几何/渲染原语与句柄管理；面向数学/物理/几何用户的上层高频接口全部拆分为独立的纯 Haskell 模块（`MathDraw.Std.*`），按需导入。
-3. **接口抽象优先于具体引擎绑定**：公式排版引擎（`FormulaProvider`，预留 `realtime-tex`、`dvisvgm`、Typst 等）、符号后端（`SymbolicBackend`，默认 Giac）与几何求解器（`LightCut` / `Manifold` / `CGAL`）均通过抽象 Trait 接入，不把渲染管线写死在任何单一外部实现上。
-4. **克制 Haskell 语言特性（Keep Haskell Simple）**：零 GHC 扩展（不使用 `FlexibleContexts`、`TypeFamilies`、`QuasiQuotes`、`OverloadedRecordDot`、`OverloadedStrings`、`DuplicateRecordFields`），公开 API 固定为单态 `Double` 坐标，杜绝高阶类型类报错污染与偏函数崩溃。
-5. **高优先级 `infixl 8 |>` Object-Last 柯里化约定**：所有样式、变换与几何操作函数统一将**被操作对象放在最后一个参数位置**（如 `translate3d :: Vec3 -> Geometry3D -> Geometry3D`、`strokeWidth :: Double -> StrokeStyle -> StrokeStyle`），并显式定义 `infixl 8 |>`（不使用 `#`），确保 `|>` 优先级高于 `<>`（`6`）、`|||`（`6`）和 `===`（`5`），同时支持 `>>>` 组合任意 `a -> a` 变换函数。
-6. **全程严格求值与即时缓存会话（No Lazy Thunks, No Delayed AST）**：参数闭包在 Haskell 侧立即严格求值采样（配合对偶数自动求导）为纯数值数组；重几何/符号/渲染算子在 `Draw` Monad 中立即通过本地 Socket 调用常驻 Rust 引擎完成求值并返回轻量句柄或实际坐标结果，彻底消除惰性空间泄漏、延迟报错错位与跨进程闭包序列化冲突。
+1. **优先复用成熟库（Buy/Reuse Over Build）**：编译器前端、符号计算、水密 3D 网格布尔、BVH 碰撞/射线检测、2D 精确布尔裁剪、字体轮廓解析与 PDF 底层编码全部复用成熟开源库；自研代码严格聚焦于「$\mathbb{R}^3 \to \mathbb{R}^2$ 纯矢量降维桥接层」（总规模控制在约 1,500 \~ 2,000 行 Rust）。
 
----
+2. **微核 + 独立上层库分层（Minimal Core + External Stdlib）**：Rust 内核只暴露极简、正交的底层几何/渲染原语与句柄管理；面向数学/物理/几何用户的上层高频接口全部拆分为独立的纯 Haskell 模块（`MathDraw.Std.*`），按需导入。
+
+3. **接口抽象优先于具体引擎绑定**：公式排版引擎（`FormulaProvider`，预留 `realtime-tex`、`dvisvgm`、Typst 等）、符号后端（`SymbolicBackend`，默认 Giac）与几何求解器（`LightCut` / `Manifold` / `CGAL`）均通过抽象 Trait 接入，不把渲染管线写死在任何单一外部实现上。
+
+4. **克制 Haskell 语言特性（Keep Haskell Simple）**：零 GHC 扩展（不使用 `FlexibleContexts`、`TypeFamilies`、`QuasiQuotes`、`OverloadedRecordDot`、`OverloadedStrings`、`DuplicateRecordFields`），公开 API 固定为单态 `Double` 坐标，杜绝高阶类型类报错污染与偏函数崩溃。
+
+5. **高优先级 `infixl 8 |>` Object-Last 柯里化约定**：所有样式、变换与几何操作函数统一将**被操作对象放在最后一个参数位置**（如 `translate3d :: Vec3 -> Geometry3D -> Geometry3D`、`strokeWidth :: Double -> StrokeStyle -> StrokeStyle`），并显式定义 `infixl 8 |>`（不使用 `#`），确保 `|>` 优先级高于 `<>`（`6`）、`|||`（`6`）和 `===`（`5`），同时支持 `>>>` 组合任意 `a -> a` 变换函数。
+
+6. **全程严格求值与即时缓存会话（No Lazy Thunks, No Delayed AST）**：参数闭包在 Haskell 侧立即严格求值采样（配合对偶数自动求导）为纯数值数组；重几何/符号/渲染算子在 `Draw` Monad 中立即通过本地 Socket 调用常驻 Rust 引擎完成求值并返回轻量句柄或实际坐标结果，彻底消除惰性空间泄漏、延迟报错错位与跨进程闭包序列化冲突。
 
 ## 2. 总体系统架构、三进程隔离边界与成熟库选型
 
@@ -39,7 +48,7 @@
 
 系统采用 **Haskell EDSL 前端进程 + 常驻 Rust 核心引擎进程（`mathdraw-daemon`） + 独立符号计算子进程（`mathdraw-cas-worker`）** 三层隔离架构：
 
-```mermaid
+```
 flowchart LR
     IN["外部数据源 CSV / JSON / SVG / PNG / OBJ"] --> B
     STD["Haskell 上层库 MathDraw.Std.*"] --> A
@@ -52,30 +61,35 @@ flowchart LR
     F --> G["独立渲染层 (Lighting + Material) & 纯 Rust PDF 写入 (pdf-writer / krilla)"]
     E -.->|"Track 1: 2D 原生悬浮标注 / .pdf_tex"| G
     G --> OUT["多格式导出 PDF / PDF+pdf_tex / SVG / OBJ / glTF / CSV"]
+
 ```
 
 **为什么必须坚持三进程隔离（而非 GHCi 进程内 C FFI）**：
+
 1. **规避 `libgmp` 全局分配器冲突（高危 Segfault 源头）**：GHC 运行时（RTS）内部深度链接了 `libgmp`，而 Giac / NTL / PARI / CGAL 同样依赖 `libgmp` 并会在初始化时调用 `mp_set_memory_functions` 改写全局内存钩子。一旦通过 C FFI 将 Rust+Giac/CGAL 直接链入 GHCi 进程，在 `ghcid` 热重载期间极易触发内存破坏与底层段错误。
+
 2. **保持 Haskell 包纯净零 C 依赖**：Haskell 侧仅依赖纯 Haskell 字节串/Socket/MessagePack 包，无需配置 C++ 工具链或链接路径，`cabal repl` / `ghcid` 冷启动保持在 `< 0.3 s`。
+
 3. **跨 `ghcid` 重载的字节级 LRU 缓存与 Session Pinning**：
-   - `ghcid` 每次保存文件重载都会清空 Haskell 进程堆，而常驻 `mathdraw-daemon` 内存中的 `(算子名, 输入内容哈希, 参数) -> GeomHandle` 缓存跨越重载持久有效。单次渲染包含 20 ~ 30 步 `Draw` 调用时，Unix Domain Socket 百字节往返仅 **~0.02 ms**，未修改步骤全部毫秒级缓存命中。
-   - **有界内存管理（默认 `512 MB` LRU + 会话钉住）**：为防止一天保存数百次微调参数导致内存无界膨胀，守护进程按三角网格顶点/索引与 BVH 的估算字节数统计缓存占用；同时每个 Socket 连接维护活跃集 `session_pins: HashSet<GeomHandle>`，**当前 `runMathDraw` 会话未结束前产出的句柄一律 Pin 住不参与淘汰**（杜绝长脚本中途报 `InvalidHandle`）。在收到 `EndSession` 或连接断开后统一 Unpin 转入温缓存池，超预算时优先淘汰旧会话冷网格。
+
+   * `ghcid` 每次保存文件重载都会清空 Haskell 进程堆，而常驻 `mathdraw-daemon` 内存中的 `(算子名, 输入内容哈希, 参数) -> GeomHandle` 缓存跨越重载持久有效。单次渲染包含 20 \~ 30 步 `Draw` 调用时，Unix Domain Socket 百字节往返仅 **\~0.02 ms**，未修改步骤全部毫秒级缓存命中。
+
+   * **有界内存管理（默认 `512 MB` LRU + 会话钉住）**：为防止一天保存数百次微调参数导致内存无界膨胀，守护进程按三角网格顶点/索引与 BVH 的估算字节数统计缓存占用；同时每个 Socket 连接维护活跃集 `session_pins: HashSet<GeomHandle>`，**当前 `runMathDraw` 会话未结束前产出的句柄一律 Pin 住不参与淘汰**（杜绝长脚本中途报 `InvalidHandle`）。在收到 `EndSession` 或连接断开后统一 Unpin 转入温缓存池，超预算时优先淘汰旧会话冷网格。
+
 4. **CAS 进程级超时熔断与 GPLv3 隔离**：用户在 `ghcid` 编辑到一半的高次隐式方程极易引发 Gröbner 基计算卡死或 OOM。将 `libgiac` 隔离在 `mathdraw-cas-worker` 子进程后，主守护进程默认设定 `1.5 s` 超时硬杀并自动拉起新 Worker，预览不死锁；同时支持全局配置（`mathdraw-daemon --cas-timeout-ms`）与 EDSL 单次算子超时覆盖（面向高次复杂符号计算任务）；同时 Giac 成为真正可选的外部组件，GPLv3 传染边界清晰可控。
 
 ### 2.2 各层成熟库与抽象接口选型矩阵
 
-| 架构层级 | 首选实现 / 抽象接口 | 备选 / 扩展实现 | 核心职责与选型依据 |
-| :--- | :--- | :--- | :--- |
-| **前端 EDSL** | **纯核心 Haskell2010 EDSL**（零扩展，配合 `ghcid`） | 未来可基于同一 Socket 协议另挂轻量前端 | 零编译器维护成本，自带模式匹配、HM 类型推导、`Draw` Monad 与清晰报错 |
-| **进程通信协议** | **本地 Unix Domain Socket + MessagePack**（配 CLI 自动拉起守护进程） | 仅纯单次渲染模式复用同一守护进程二进制 | 20 μs 级低延迟即时 RPC，重数据（三角网格、BVH）留驻 Rust 内存不跨进程拷贝 |
-| **符号计算层** | `trait SymbolicBackend`：子进程隔离 **[Giac / Xcas](https://www-fourier.univ-grenoble-alpes.fr/~parisse/english.html)**（GPLv3） | `SymEngine` / [Woxi](https://github.com/ad-si/Woxi) / 外部 Wolfram 插件 | GeoGebra 底层内核；强于多元多项式、Gröbner 基、孤立奇点求解与微积分 |
-| **公式排版层** | **`trait FormulaProvider`**（Phase 3 主力按需 `latex`+`dvisvgm --no-fonts`，0 常驻内存） | 后续可插拔挂载 [realtime-tex](https://github.com/HenryXiaoYang/realtime-tex)（`rtex serve`）/ Typst | 输出纯矢量 2D 字形贝塞尔轮廓与规则线（`VectorLayout2D`），进 `DaemonCache` 缓存并无缝对接 `wrapOnto` |
-| **3D 切分与布尔** | **默认自动路由 + 用户可显式 `withSolver`**：`LightCut` / [Manifold](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Felalish%2Fmanifold) | **CGAL**（GPLv3，保留候选）/ [OCCT HLRBRep](https://www.google.com/search?q=https%3A%2F%2Focct3d.com%2Fdev%2Fdoc%2Frefman%2Fhtml%2Fannotated.html) | 兼顾毫秒级开放曲面切分、复杂闭合实体水密布尔与后端完全透明可控 |
-| **可见性与 2D 裁剪** | Rust `parry3d`（BVH/射线）+ `i_overlay`（2D 精确布尔） | 参考 Blender Grease Pencil `Line Art` 屏幕空间 Tile 与 Occlusion 架构 | 工业级 BVH 加速遮挡判定与整数精度 2D 矢量裁剪，精确分离 `visible`/`hidden` 路径 |
-| **矢量 PDF 输出** | **纯 Rust [pdf-writer](https://www.google.com/search?q=https%3A%2F%2Fdocs.rs%2Fpdf-writer%2Flatest%2Fpdf_writer%2Ftypes%2Findex.html)（+ [krilla](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FLaurenzV%2Fkrilla)）** | [Cairo](https://www.google.com/search?q=https%3A%2F%2Fwww.cairographics.org%2Fmanual%2Fcairo-cairo-pattern-t.html)（`cairo-rs`） | Typst 生产验证；同一管线支持「网格片轮廓 + 半透明」、Type 4/6 渐变与 `.pdf_tex` 分离覆盖 |
-| **通用数据 I/O** | `csv`、`serde_json`、`image`、`tobj`/`stl_io`/`gltf` + `usvg` | 按需扩展 | 直接复用 Rust 生态最成熟的格式解析与序列化库 |
-
----
+| 架构层级 | 首选实现 / 抽象接口 | 备选 / 扩展实现 | 核心职责与选型依据 | 
+| ----- | ----- | ----- | ----- | 
+| **前端 EDSL** | **纯核心 Haskell2010 EDSL**（零扩展，配合 `ghcid`） | 未来可基于同一 Socket 协议另挂轻量前端 | 零编译器维护成本，自带模式匹配、HM 类型推导、`Draw` Monad 与清晰报错 | 
+| **进程通信协议** | **本地 Unix Domain Socket + MessagePack**（配 CLI 自动拉起守护进程） | 仅纯单次渲染模式复用同一守护进程二进制 | 20 μs 级低延迟即时 RPC，重数据（三角网格、BVH）留驻 Rust 内存不跨进程拷贝 | 
+| **符号计算层** | `trait SymbolicBackend`：子进程隔离 [**Giac / Xcas**](https://www-fourier.univ-grenoble-alpes.fr/~parisse/english.html)（GPLv3） | `SymEngine` / [Woxi](https://github.com/ad-si/Woxi) / 外部 Wolfram 插件 | GeoGebra 底层内核；强于多元多项式、Gröbner 基、孤立奇点求解与微积分 | 
+| **公式排版层** | **`trait FormulaProvider`**（Phase 3 主力按需 `latex`+`dvisvgm --no-fonts`，0 常驻内存） | 后续可插拔挂载 [realtime-tex](https://github.com/HenryXiaoYang/realtime-tex)（`rtex serve`）/ Typst | 输出纯矢量 2D 字形贝塞尔轮廓与规则线（`VectorLayout2D`），进 `DaemonCache` 缓存并无缝对接 `wrapOnto` | 
+| **3D 切分与布尔** | **默认自动路由 + 用户可显式 `withSolver`**：`LightCut` / [Manifold](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Felalish%2Fmanifold) | **CGAL**（GPLv3，保留候选）/ [OCCT HLRBRep](https://www.google.com/search?q=https%3A%2F%2Focct3d.com%2Fdev%2Fdoc%2Frefman%2Fhtml%2Fannotated.html) | 兼顾毫秒级开放曲面切分、复杂闭合实体水密布尔与后端完全透明可控 | 
+| **可见性与 2D 裁剪** | Rust `parry3d`（BVH/射线）+ `i_overlay`（2D 精确布尔） | 参考 Blender Grease Pencil `Line Art` 屏幕空间 Tile 与 Occlusion 架构 | 工业级 BVH 加速遮挡判定与整数精度 2D 矢量裁剪，精确分离 `visible`/`hidden` 路径 | 
+| **矢量 PDF 输出** | **纯 Rust [pdf-writer](https://www.google.com/search?q=https%3A%2F%2Fdocs.rs%2Fpdf-writer%2Flatest%2Fpdf_writer%2Ftypes%2Findex.html)（+ [krilla](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FLaurenzV%2Fkrilla)）** | [Cairo](https://www.google.com/search?q=https%3A%2F%2Fwww.cairographics.org%2Fmanual%2Fcairo-cairo-pattern-t.html)（`cairo-rs`） | Typst 生产验证；同一管线支持「网格片轮廓 + 半透明」、Type 4/6 渐变与 `.pdf_tex` 分离覆盖 | 
+| **通用数据 I/O** | `csv`、`serde_json`、`image`、`tobj`/`stl_io`/`gltf` + `usvg` | 按需扩展 | 直接复用 Rust 生态最成熟的格式解析与序列化库 | 
 
 ## 3. 纯核心 Haskell EDSL 设计、即时严格求值模型与完整样例
 
@@ -83,31 +97,42 @@ flowchart LR
 
 #### A. 核心层纯函数 vs. `Draw` Monad 即时算子划分
 
-- **纯值构造与轻量变换（不走 Socket，纯函数 `a -> a`）**：
-  - 基础管道与组合：`(|>)`（`infixl 8`）、`Semigroup`（`<>`）、`Monoid`（`mempty`, `mconcat`）、`Control.Arrow.(>>>)`；
-  - 几何描述构造：`sphere`、`cylinder`、一般平面 `Plane3D`（$ax+by+cz+d=0$，含 `planeFromPointNormal` / `planeFromPoints` 及快捷 `planeXY`/`planeXZ`/`planeYZ`）、`curve3d`（立即严格求值 + `Dual` 自动求导采样）、`paramSurface`、`defaultCyl` / `defaultSweep` / `defaultCut` / `defaultWrap`（Haskell 侧 `Geometry3D` ADT 同时承载「未上传纯值原语」与「已驻留 `GeomHandle`」，发送 RPC 时自动序列化为协议层的 `GeomInput`，前端无需手动注册句柄）；
-  - 坐标与样式装饰：`translate3d`、`rotate3d`、`scale3d`、`translate2d`、`material`、`transparency`、`silhouette`、`lighting`、`camera`（透视）/ `orthoCamera`（正交三视图/轴测图）、`stroke3d`、`fill3d`、`withSolver`（仅在节点上标注求解器偏好）、`projectCurveOntoPlane`（纯数值正交曲线投影）。
-- **重计算与查询算子（在 `Draw` Monad 中即时通过 Unix Socket 严格求值并返回句柄或真实数值）**：
-  - `newtype Draw a = Draw (EngineConn -> IO (Either DrawError a))`；
-  - 布尔与切分：`cutByPlane :: Plane3D -> CutOptions -> Geometry3D -> Draw CutResult`、`boolUnion` / `boolIntersect` / `boolDiff`；
-  - 扫掠与求解：`sweep :: Profile -> SweepOptions -> Curve3D -> Draw Geometry3D`、`intersectSurfaces :: ImplicitEq -> ImplicitEq -> Draw [Curve3D]`（多分支归一化弧长曲线）、`intersectCurveSurface :: Curve3D -> Geometry3D -> Draw [Pt3]`（**即时直接返回真实的 `[(Double, Double, Double)]` 供 Haskell 原生逻辑反查使用**）；
-  - 安全分支提取：`firstBranch :: [Curve3D] -> Draw Curve3D` 与 `requireSingleBranch :: [Curve3D] -> Draw Curve3D`（在两曲面不相交返回 `[]` 或分支数不符时返回结构化 `DrawError`，**严禁调用偏函数 `head`**）；
-  - 单对象空间平面投影（正交 / 斜投影至任意 `Plane3D`）：`projectCurveAlong :: Vec3 -> Plane3D -> Curve3D -> Draw Curve3D`、`projectMeshOntoPlane :: Plane3D -> Geometry3D -> Draw Geometry3D`、`projectMeshAlong :: Vec3 -> Plane3D -> Geometry3D -> Draw Geometry3D`（Rust 侧经 `i_overlay` 2D 精确布尔并集消除重叠 + `earcutr` 三角化放回平面；投影方向与平面平行 $|\hat{\mathbf{n}}\cdot\hat{\mathbf{d}}|<10^{-9}$ 返回结构化 `DrawError` `DEGENERATE_PROJECTION`，合法投影方向下零面积结果返回合法空 `Geometry3D` 静默跳过）；
-  - 曲面 UV 参数域互转：`wrapOnto :: Geometry3D -> UVRect -> WrapOptions -> VectorPath2D -> Draw Mapped2D`、`unwrapUV :: Geometry3D -> SceneElement -> Draw Diagram2D`；
-  - 公式与渲染：`texLayout :: String -> Draw VectorLayout2D`、`render2d :: Viewport -> Scene3D -> Draw Diagram2D`、`outputPdf :: FilePath -> Diagram2D -> Draw ()`。
+* **纯值构造与轻量变换（不走 Socket，纯函数 `a -> a`）**：
+
+  * 基础管道与组合：`(|>)`（`infixl 8`）、`Semigroup`（`<>`）、`Monoid`（`mempty`, `mconcat`）、`Control.Arrow.(>>>)`；
+
+  * 几何描述构造：`sphere`、`cylinder`、一般平面 `Plane3D`（$ax+by+cz+d=0$，含 `planeFromPointNormal` / `planeFromPoints` 及快捷 `planeXY`/`planeXZ`/`planeYZ`）、`curve3d`（立即严格求值 + `Dual` 自动求导采样）、`paramSurface`、`defaultCyl` / `defaultSweep` / `defaultCut` / `defaultWrap`（Haskell 侧 `Geometry3D` ADT 同时承载「未上传纯值原语」与「已驻留 `GeomHandle`」，发送 RPC 时自动序列化为协议层的 `GeomInput`，前端无需手动注册句柄）；
+
+  * 坐标与样式装饰：`translate3d`、`rotate3d`、`scale3d`、`translate2d`、`material`、`transparency`、`silhouette`、`lighting`、`camera`（透视）/ `orthoCamera`（正交三视图/轴测图）、`stroke3d`、`fill3d`、`withSolver`（仅在节点上标注求解器偏好）、`projectCurveOntoPlane`（纯数值正交曲线投影）。
+
+* **重计算与查询算子（在 `Draw` Monad 中即时通过 Unix Socket 严格求值并返回句柄或真实数值）**：
+
+  * `newtype Draw a = Draw (EngineConn -> IO (Either DrawError a))`；
+
+  * 布尔与切分：`cutByPlane :: Plane3D -> CutOptions -> Geometry3D -> Draw CutResult`、`boolUnion` / `boolIntersect` / `boolDiff`；
+
+  * 扫掠与求解：`sweep :: Profile -> SweepOptions -> Curve3D -> Draw Geometry3D`、`intersectSurfaces :: ImplicitEq -> ImplicitEq -> Draw [Curve3D]`（多分支归一化弧长曲线）、`intersectCurveSurface :: Curve3D -> Geometry3D -> Draw [Pt3]`（**即时直接返回真实的 `[(Double, Double, Double)]` 供 Haskell 原生逻辑反查使用**）；
+
+  * 安全分支提取：`firstBranch :: [Curve3D] -> Draw Curve3D` 与 `requireSingleBranch :: [Curve3D] -> Draw Curve3D`（在两曲面不相交返回 `[]` 或分支数不符时返回结构化 `DrawError`，**严禁调用偏函数 `head`**）；
+
+  * 单对象空间平面投影（正交 / 斜投影至任意 `Plane3D`）：`projectCurveAlong :: Vec3 -> Plane3D -> Curve3D -> Draw Curve3D`、`projectMeshOntoPlane :: Plane3D -> Geometry3D -> Draw Geometry3D`、`projectMeshAlong :: Vec3 -> Plane3D -> Geometry3D -> Draw Geometry3D`（Rust 侧经 `i_overlay` 2D 精确布尔并集消除重叠 + `earcutr` 三角化放回平面；投影方向与平面平行 $|\hat{\mathbf{n}}\cdot\hat{\mathbf{d}}|<10^{-9}$ 返回结构化 `DrawError` `DEGENERATE_PROJECTION`，合法投影方向下零面积结果返回合法空 `Geometry3D` 静默跳过）；
+
+  * 曲面 UV 参数域互转：`wrapOnto :: Geometry3D -> UVRect -> WrapOptions -> VectorPath2D -> Draw Mapped2D`、`unwrapUV :: Geometry3D -> SceneElement -> Draw Diagram2D`；
+
+  * 公式与渲染：`texLayout :: String -> Draw VectorLayout2D`、`render2d :: Viewport -> Scene3D -> Draw Diagram2D`、`outputPdf :: FilePath -> Diagram2D -> Draw ()`。
 
 #### B. 独立上层用户库（`MathDraw.Std.*`）
 
 全部以纯核心 Haskell 模块编写，全面覆盖并超越 [luadraw（v3.8）](https://github.com/pfradin/luadraw) 生态：
 
-| 上层 Haskell 模块 | 覆盖的 `luadraw` 对应能力 | 核心高层接口规划 |
-| :--- | :--- | :--- |
-| **`MathDraw.Std.Surfaces`** | `line2tube`, `section2tube`, `curve2cylinder`, `curve2cone`, `rotcurve` | `sweep`（**同时支持封闭截面与开放截面曲线**，RMF 无扭结标架）、`revolve`（支持非整圈剖开）、`extrude`、`cone`、`loft` |
-| **`MathDraw.Std.Plot`** | `Daxes`, `Dcartesian`, `Dimplicit`, `Dinequalities`, `luadraw_linprog` | `axes2d`/`axes3d`（显式绑定物理宽高）、`plot2d`、`implicit2d`、`region2d`（多不等式/线性规划可行域填充） |
-| **`MathDraw.Std.Fields`** | `luadraw_fields`（向量场、梯度场、磁感线） | `vectorField2d`、`vectorField3d`、`streamlines`（结合 Giac 梯度与 RK45 数值积分） |
-| **`MathDraw.Std.Decorations`** | `luadraw_decorations`（`Dangle3d`, `Dmarkseg3d`, `Darc3d`） | `rightAngle`/`rightAngle3d`、`angleArc`/`angleArc3d`、`tickMark`、`parallelMark` |
-| **`MathDraw.Std.Layout`** | 多 3D 对象并排与网格排版 | 基于统一 `pt` 包络（Envelope）的水平并排 `|||`、垂直堆叠 `===`、隐形占位 `strutX`/`strutY` 与 `grid` |
-| **领域扩展包** | `luadraw_spherical`, `luadraw_hyperbolicg`, `luadraw_mol` | `MathDraw.Std.Spherical`、`MathDraw.Std.Hyperbolic`、`MathDraw.Std.Mol` |
+| 上层 Haskell 模块 | 覆盖的 `luadraw` 对应能力 | 核心高层接口规划 | 
+| ----- | ----- | ----- | 
+| **`MathDraw.Std.Surfaces`** | `line2tube`, `section2tube`, `curve2cylinder`, `curve2cone`, `rotcurve` | `sweep`（**同时支持封闭截面与开放截面曲线**，RMF 无扭结标架）、`revolve`（支持非整圈剖开）、`extrude`、`cone`、`loft` | 
+| **`MathDraw.Std.Plot`** | `Daxes`, `Dcartesian`, `Dimplicit`, `Dinequalities`, `luadraw_linprog` | `axes2d`/`axes3d`（显式绑定物理宽高）、`plot2d`、`implicit2d`、`region2d`（多不等式/线性规划可行域填充） | 
+| **`MathDraw.Std.Fields`** | `luadraw_fields`（向量场、梯度场、磁感线） | `vectorField2d`、`vectorField3d`、`streamlines`（结合 Giac 梯度与 RK45 数值积分） | 
+| **`MathDraw.Std.Decorations`** | `luadraw_decorations`（`Dangle3d`, `Dmarkseg3d`, `Darc3d`） | `rightAngle`/`rightAngle3d`、`angleArc`/`angleArc3d`、`tickMark`、`parallelMark` | 
+| **`MathDraw.Std.Layout`** | 多 3D 对象并排与网格排版 | 基于统一 `pt` 包络（Envelope）的水平并排 \` | 
+| **领域扩展包** | `luadraw_spherical`, `luadraw_hyperbolicg`, `luadraw_mol` | `MathDraw.Std.Spherical`、`MathDraw.Std.Hyperbolic`、`MathDraw.Std.Mol` | 
 
 ### 3.2 纯 Haskell2010 零扩展三大工程支点
 
@@ -115,23 +140,25 @@ flowchart LR
 
 如果直接复用 `Data.Function.(&)`（`infixl 1`），它的优先级低于 `<>`（`infixr 6`），一旦用户在 `a |> mat1 <> b |> mat2` 中漏写括号，会被静默解析为 `((a |> mat1) <> b) |> mat2`，导致 `mat2` 错误覆盖整个合并体。v8 锁定如下自定义优先级体系（**绝对不使用 `#`**）：
 
-| 运算符 | 结合性与优先级 | 用途 | 语法效果 |
-| :--- | :--- | :--- | :--- |
-| `(>>>)` | `infixr 1` | `Control.Arrow` 组合纯变换函数 | 定义可复用材质链 `mat1 >>> trans >>> sil` |
-| `(===)` | `infixl 5` | 2D 图表垂直堆叠 | 上下子图布局 |
-| `(<> )` | `infixr 6` | `Semigroup` 场景/图元合并 | 合并多几何体与标注 |
-| `(|||)` | `infixl 6` | 2D 图表水平并排 | 左右子图布局 |
-| `(|>)` | **`infixl 8`** | Object-Last 管道施加属性或变换 | `a |> mat1 <> b |> mat2` **无需括号**；仅对合并体整体施加相机/光照时加一层括号 `(a <> b) |> light |> cam` |
+| 运算符 | 结合性与优先级 | 用途 | 语法效果 | 
+| ----- | ----- | ----- | ----- | 
+| `(>>>)` | `infixr 1` | `Control.Arrow` 组合纯变换函数 | 定义可复用材质链 `mat1 >>> trans >>> sil` | 
+| `(===)` | `infixl 5` | 2D 图表垂直堆叠 | 上下子图布局 | 
+| `(<> )` | `infixr 6` | `Semigroup` 场景/图元合并 | 合并多几何体与标注 | 
+| \`( |  |  | )\` | 
+| \`( | \>)\` | **`infixl 8`** | Object-Last 管道施加属性或变换 | 
 
 #### 支点 2：纯 Haskell2010 `Dual` 对偶数自动求导（含 `constD`、一致实部 `Eq`/`Ord` 与极点保护）
 
 为了在纯 Haskell 严格采样用户闭包 `\t -> (cos t, sin t, constD pitch * t)` 时同时拿到**机器精度级别的解析切向量与曲面解析法向**（消除有限差分步长误差，直接驱动 RMF 无扭结标架和光滑轮廓插值），在 `MathDraw.Core.Dual` 中用标准 Haskell2010 实现对偶数：
 
-- **导出 `constD :: Double -> Dual`**：在 Haskell2010 单态限制（Monomorphism Restriction）下，用户定义 `let pitch = 0.35 :: Double` 或接收 `Double` 参数的构造函数时，通过 `constD pitch * t` 将普通 `Double` 常量显式提升为导数为 `0` 的 `Dual`。
-- **仅比较实部的一致 `Eq`/`Ord Dual`**：为分段函数（如 `if t == pi`、`if t < pi`）提供严格一致的 `Eq` 与 `Ord` 实例，均只比较实部（**禁止 `deriving Eq` 与 `deriving Ord`**，否则采样点 `Dual pi 1 == Dual pi 0` 会因导数不同静默返回 `False`）。
-- **`sqrt` / `asin` / `acos` 极点零保护**：在导数分母归零处（如 `x == 0` 或 $|x| = 1$）避免产生 `NaN` / `Infinity` 污染切向与法向量。
+* **导出 `constD :: Double -> Dual`**：在 Haskell2010 单态限制（Monomorphism Restriction）下，用户定义 `let pitch = 0.35 :: Double` 或接收 `Double` 参数的构造函数时，通过 `constD pitch * t` 将普通 `Double` 常量显式提升为导数为 `0` 的 `Dual`。
 
-```haskell
+* **仅比较实部的一致 `Eq`/`Ord Dual`**：为分段函数（如 `if t == pi`、`if t < pi`）提供严格一致的 `Eq` 与 `Ord` 实例，均只比较实部（**禁止 `deriving Eq` 与 `deriving Ord`**，否则采样点 `Dual pi 1 == Dual pi 0` 会因导数不同静默返回 `False`）。
+
+* **`sqrt` / `asin` / `acos` 极点零保护**：在导数分母归零处（如 `x == 0` 或 $|x| = 1$）避免产生 `NaN` / `Infinity` 污染切向与法向量。
+
+```
 module MathDraw.Core.Dual
   ( Dual (..)
   , constD
@@ -197,6 +224,7 @@ evalSurfaceWithNormal f u v =
       ny = uz * vx - ux * vz
       nz = ux * vy - uy * vx
   in ((x, y, z), (nx, ny, nz))
+
 ```
 
 *(对于调用外部非初等黑盒函数如 Bessel 函数的场景，同时提供 `curve3dNum :: (Double -> Pt3) -> (Double, Double) -> Curve3D` 与 `paramSurfaceNum` 回退。)*
@@ -204,25 +232,36 @@ evalSurfaceWithNormal f u v =
 #### 支点 3：统一 `Diagram2D` 物理排版单位（`pt`）与显式视口
 
 为解决 `diagrams` 风格中先设字号再对整图 `scale` 导致字体被连带缩小、以及 3D 透视 NDC 范围与数学坐标系范围尺度断层的痛点：
-- **强制约定**：`Diagram2D` 内部的全部坐标、线宽与间隔（包括 `strutX 12`、`strutY 14`、`strokeWidth 0.8`）统一以印刷物理排版单位 **`pt`**（PostScript Point，提供 `mm x = x * 2.83464567`、`cm x = x * 28.3464567` 转换函数）度量。
-- **显式视口映射**：`render2d` 与 `axes2d` 必须接收物理目标宽高（如 `viewport 190 145`、`axesSize = (392, 130)`）。由此，`texLayout "\\Gamma = S^2 \\cap C"` 生成的 `10pt` 公式在任意子图中均保持精确的 `1:1` 印刷字号，彻底杜绝字号缩放连坐。
+
+* **强制约定**：`Diagram2D` 内部的全部坐标、线宽与间隔（包括 `strutX 12`、`strutY 14`、`strokeWidth 0.8`）统一以印刷物理排版单位 **`pt`**（PostScript Point，提供 `mm x = x * 2.83464567`、`cm x = x * 28.3464567` 转换函数）度量。
+
+* **显式视口映射**：`render2d` 与 `axes2d` 必须接收物理目标宽高（如 `viewport 190 145`、`axesSize = (392, 130)`）。由此，`texLayout "\\Gamma = S^2 \\cap C"` 生成的 `10pt` 公式在任意子图中均保持精确的 `1:1` 印刷字号，彻底杜绝字号缩放连坐。
 
 ### 3.3 特性边界与纯矢量取舍
 
 1. **严格求值边界**：公共类型全单态化为 `Pt2 = (Double, Double)`、`Pt3 = (Double, Double, Double)` 等具体类型；Haskell 侧使用严格构造的采样数组；重算子（切分、布尔、SSI、渲染）在 `Draw` Monad 中即时完成，错误第一时间阻断。
+
 2. **`sweep` 封闭与开放截面支持**：
-   - 传入 `ClosedProfile`（如 `circle 0.35`）时，扫掠生成管状壳体，可选 `sweepCap = True` 封口为水密实体（`WatertightSolid`）；
-   - 传入 `OpenProfile`（如圆弧、抛物线、折线）时，扫掠生成开放带状曲面（`OpenSheet`），附带解析/RMF 平滑法向量与规则 $(u, v)$ 参数坐标，可直接 `wrapOnto`。
+
+   * 传入 `ClosedProfile`（如 `circle 0.35`）时，扫掠生成管状壳体，可选 `sweepCap = True` 封口为水密实体（`WatertightSolid`）；
+
+   * 传入 `OpenProfile`（如圆弧、抛物线、折线）时，扫掠生成开放带状曲面（`OpenSheet`），附带解析/RMF 平滑法向量与规则 $(u, v)$ 参数坐标，可直接 `wrapOnto`。
+
 3. **`ParametricHost` 宿主元数据保留与 `unwrapUV` 边界**：
-   - 参数曲面经 `cutByPlane` 或 `Manifold` 布尔后，Rust 端保留原解析宿主正逆映射 `ParametricHost`、有效裁剪域及周期边界（如柱面 `uPeriodic = Just (-pi, pi)`）；
-   - `unwrapUV` 仅展开落在宿主参数域上的几何片段，在跨周期边界时自动插值切断折线，不产生横贯全图的伪影连线；**放弃**对无 UV 外部 OBJ 复杂网格做自动低畸变 UV 展开。
+
+   * 参数曲面经 `cutByPlane` 或 `Manifold` 布尔后，Rust 端保留原解析宿主正逆映射 `ParametricHost`、有效裁剪域及周期边界（如柱面 `uPeriodic = Just (-pi, pi)`）；
+
+   * `unwrapUV` 仅展开落在宿主参数域上的几何片段，在跨周期边界时自动插值切断折线，不产生横贯全图的伪影连线；**放弃**对无 UV 外部 OBJ 复杂网格做自动低畸变 UV 展开。
+
 4. **独立渲染层（`lighting` & `material`）的纯矢量取舍**：
-   - **保留并独立成层**：`lighting`（平行光、环境光、漫反射、多光源）与纯矢量友好 `material`（`baseColor`、`opacity`、`specular`、`celBands` 分层色带、`meshEdge`、`transparency`、`shading`）。
-   - **纯矢量 PDF 下放弃物理 PBR 金属度（如 `metallic = 0.8`）**：真实金属反射与尖锐菲涅尔高光超出 PDF Type 4 顶点级 Gouraud 插值物理极限；若需 PBR，应通过 `outputGltf` 交由外部光栅/光追引擎。
+
+   * **保留并独立成层**：`lighting`（平行光、环境光、漫反射、多光源）与纯矢量友好 `material`（`baseColor`、`opacity`、`specular`、`celBands` 分层色带、`meshEdge`、`transparency`、`shading`）。
+
+   * **纯矢量 PDF 下放弃物理 PBR 金属度（如 `metallic = 0.8`）**：真实金属反射与尖锐菲涅尔高光超出 PDF Type 4 顶点级 Gouraud 插值物理极限；若需 PBR，应通过 `outputGltf` 交由外部光栅/光追引擎。
 
 ### 3.4 零 `LANGUAGE` 扩展完整样例 `VivianiDemo`（纯 Haskell2010）
 
-```haskell
+```
 module VivianiDemo (main) where
 
 import Control.Arrow         ((>>>))
@@ -361,87 +400,115 @@ main :: IO ()
 main = runMathDrawWithDefaultDaemon $ do
   fig <- buildScene
   outputPdf "viviani_layout.pdf" fig
-```
 
----
+```
 
 ## 4. 核心子系统技术方案与自研几何桥接层降维设计
 
 ### 4.1 解耦公式接口（`FormulaProvider`）、曲面映射与 `.pdf_tex` 双轨文字
 
-- **抽象公式排版接口（不强绑 `realtime-tex`）**：
+* **抽象公式排版接口（不强绑 `realtime-tex`）**：
   Rust 内核定义 `trait FormulaProvider { fn layout_tex(&self, source: &str) -> Result<VectorLayout2D, EngineError>; }`。为避免常驻完整 LuaTeX 进程带来约 400 MB 内存开销，Phase 3 默认落地轻量按需实现的 `DvisvgmProvider`（按需调用 `latex`/`lualatex` + `dvisvgm --no-fonts` 提取纯矢量贝塞尔轮廓并写入 `DaemonCache`，常驻内存 0 MB、热重载 0 ms 命中）；同时保持 `FormulaProvider` 完全开放，后续可自由挂载 `realtime-tex`（`rtex serve` JSON-lines）或 Typst 等后端。导出 SVG 时统一输出纯矢量 `<path>` 轮廓、不嵌入字体文件，确保跨平台零缺字。
-- **几何映射与 2D 复杂效果延迟采样分流**：
+
+* **几何映射与 2D 复杂效果延迟采样分流**：
+
   1. **映射阶段**：公式轮廓、2D 曲线、SVG 与位图仅做 2D $\to$ 3D 曲面坐标变换，并在顶点上保留原 2D 参数 $(u, v)$ 与样式句柄。
+
   2. **导出阶段自动分流**：纯色、虚线、沿路径渐变、2D 线性/径向/网格渐变按 $(u, v)$ 采样输出纯矢量或 **PDF Shading Type 4**；高斯模糊、滤镜、位图贴图自动走「曲面可见投影区逆向 UV 采样 + 纯矢量外轮廓 PDF Clipping」兜底。
-- **`ParametricHost` 保留与跨周期 `unwrapUV`**：
+
+* **`ParametricHost` 保留与跨周期 `unwrapUV`**：
   经过平面切分或布尔后的参数曲面保留原解析映射句柄 `ParametricHost` 及周期性边界标记（如圆柱 `uPeriodic = Just (-pi, pi)`）。`unwrapUV` 仅映射落入宿主裁剪域内的片段，在检测到相邻采样点 $|\Delta u| > \pi$ 时自动计算边界交点并切断折线，根除维维安尼曲线等跨越接缝处产生的横贯全图水平伪影。
-- **2D 悬浮标注双轨输出（Phase 4）**：
-  - 独立 PDF 模式（`krilla` 字体子集嵌入，开箱即用）；
-  - `.pdf`（纯矢量图形）+ `.pdf_tex`（LaTeX `picture`/`\put` 原生文本覆盖层）双文件导出模式，使普通 2D 悬浮标签（`texLabel3d`、坐标轴刻度）零成本复用主论文自定义宏与数学字体。
+
+* **2D 悬浮标注双轨输出（Phase 4）**：
+
+  * 独立 PDF 模式（`krilla` 字体子集嵌入，开箱即用）；
+
+  * `.pdf`（纯矢量图形）+ `.pdf_tex`（LaTeX `picture`/`\put` 原生文本覆盖层）双文件导出模式，使普通 2D 悬浮标签（`texLabel3d`、坐标轴刻度）零成本复用主论文自定义宏与数学字体。
 
 ### 4.2 3D 实体切分与透明求解器路由
 
 引擎默认按「输入拓扑类型 + 操作语义」自动选择最优后端，并允许用户显式传入 `withSolver`：
 
-| 求解器选项 | 默认触发条件（`Auto` 模式） | 典型耗时与特性 |
-| :--- | :--- | :--- |
-| **`LightCut`**（轻量边求交切分 + `earcutr` 封盖） | 开放曲面 / 无厚度网格的 `cutByPlane`、`cutByImplicit` | `< 1 ms`；原生支持开放曲面与单层薄壳，避免 Manifold 拒绝非流形开放网格 |
-| **`Manifold`**（[elalish/manifold](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Felalish%2Fmanifold)） | 闭合水密实体的 `union`/`intersect`/`difference` 与复杂穿透封盖 | `1 ~ 5 ms`（万级面片）；DAG 缓存，借 `OriginalID` 完整还原材质与 `ParametricHost` |
-| **`CGAL`**（仅预留接口，GPLv3） | 用户通过 `withSolver Cgal` 显式指定（Phase 3 仅留 Trait 与 `SOLVER_UNAVAILABLE` 回退，不硬链 C++ CGAL） | 未来按需以独立可选插件/子进程挂载，避免污染主进程构建与许可证 |
+| 求解器选项 | 默认触发条件（`Auto` 模式） | 典型耗时与特性 | 
+| ----- | ----- | ----- | 
+| **`LightCut`**（轻量边求交切分 + `earcutr` 封盖） | 开放曲面 / 无厚度网格的 `cutByPlane`、`cutByImplicit` | `< 1 ms`；原生支持开放曲面与单层薄壳，避免 Manifold 拒绝非流形开放网格 | 
+| **`Manifold`**（[elalish/manifold](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Felalish%2Fmanifold)） | 闭合水密实体的 `union`/`intersect`/`difference` 与复杂穿透封盖 | `1 ~ 5 ms`（万级面片）；DAG 缓存，借 `OriginalID` 完整还原材质与 `ParametricHost` | 
+| **`CGAL`**（仅预留接口，GPLv3） | 用户通过 `withSolver Cgal` 显式指定（Phase 3 仅留 Trait 与 `SOLVER_UNAVAILABLE` 回退，不硬链 C++ CGAL） | 未来按需以独立可选插件/子进程挂载，避免污染主进程构建与许可证 | 
 
 ### 4.3 3D 纯矢量消隐、光滑轮廓与 Gauss-Newton 空间交线（SSI）
 
 1. **1D 空间曲线精确消隐（HLR）——完备打断集合 + 中点射线法（严禁纯 2D `i_overlay` 直接裁剪曲线）**：
-   - 绕到圆柱**前方**的曲线在 2D 屏幕上的投影同样位于圆柱投影多边形内部，若直接用纯 2D `i_overlay` 做布尔求差会把前景实线一并误裁！
-   - **Appel 定量不可见性完备打断集合**：空间曲线可见性发生切换，当且仅当发生以下两类事件之一：
+
+   * 绕到圆柱**前方**的曲线在 2D 屏幕上的投影同样位于圆柱投影多边形内部，若直接用纯 2D `i_overlay` 做布尔求差会把前景实线一并误裁！
+
+   * **Appel 定量不可见性完备打断集合**：空间曲线可见性发生切换，当且仅当发生以下两类事件之一：
+
      1. **2D 投影交点**：曲线在 2D 屏幕投影下跨过曲面的轮廓折痕边（$(\mathbf{n}_1\cdot\mathbf{v})(\mathbf{n}_2\cdot\mathbf{v}) \le 0$）或开放边界边（M0a 可先用 2D Tile 网格测试全部三角边求稳，后续一行过滤至轮廓+边界边即可提速一个数量级）；
+
      2. **3D 穿透交点**：曲线在 3D 空间直接穿透某三角面片内部（此时穿透点在 2D 屏幕上不落在任何三角形边上），通过 `parry3d` BVH 线段-网格求交精准补齐。
-   - **贴面曲线 Z-fighting 防抖细节**：对于本身贴合在曲面上的交线（如 `cylLower` 上的维维安尼曲线），① 3D 穿透求交要求子段两端到三角形平面的有符号距离真正跨越容差带 $[-\epsilon, +\epsilon]$（过滤共面抖动）；② 对打断后可见性恒定的每个子段，取其 3D 中点并沿视线向相机微移 $\epsilon_{\text{ray}}$（例如 $10^{-4} \times \text{包围盒尺度}$）再向相机射出 1 条 `parry3d` 射线。命中次数 `== 0` 归入 `visible` 实线，命中 `> 0` 归入 `hidden` 虚线（正面贴面线不被自身微抖动误挡，背面曲线仍被前壁稳稳挡住）。
+
+   * **贴面曲线 Z-fighting 防抖细节**：对于本身贴合在曲面上的交线（如 `cylLower` 上的维维安尼曲线），① 3D 穿透求交要求子段两端到三角形平面的有符号距离真正跨越容差带 $[-\epsilon, +\epsilon]$（过滤共面抖动）；② 对打断后可见性恒定的每个子段，取其 3D 中点并沿视线向相机微移 $\epsilon_{\text{ray}}$（例如 $10^{-4} \times \text{包围盒尺度}$）再向相机射出 1 条 `parry3d` 射线。命中次数 `== 0` 归入 `visible` 实线，命中 `> 0` 归入 `hidden` 虚线（正面贴面线不被自身微抖动误挡，背面曲线仍被前壁稳稳挡住）。
+
 2. **曲面映射 2D 填充字形可见性（`wrapOnto`）**：
-   - 先沿宿主曲面的视线轮廓折痕（$\mathbf{n}\cdot\mathbf{v}=0$）裁除转入背面的自折叠部分；
-   - 仅收集深度严格居前的遮挡三角形投影，调用 `i_overlay` 做 2D 精确布尔差，配合宿主正面豁免（Host Front-Face Bias）消除掠射角自遮挡闪烁。
+
+   * 先沿宿主曲面的视线轮廓折痕（$\mathbf{n}\cdot\mathbf{v}=0$）裁除转入背面的自折叠部分；
+
+   * 仅收集深度严格居前的遮挡三角形投影，调用 `i_overlay` 做 2D 精确布尔差，配合宿主正面豁免（Host Front-Face Bias）消除掠射角自遮挡闪烁。
+
 3. **2.5D 面片消隐与非接触循环遮挡（Newell 偏序 + Tarjan SCC）**：
-   - 仅靠 3D BVH 无法检测出空间中**互不接触**却构成循环遮挡（$A \prec B \prec C \prec A$）的三个交错三角形。
-   - **两阶段流水线**：先对真实 3D 相交面片做交线切分；随后在相机投影空间构建 2D 屏幕包围盒重叠 + Newell 五项分离平面有向深度依赖图，利用 **Tarjan 强连通分量（SCC）** 找出所有节点数 $> 1$ 的循环遮挡簇，仅对簇内面片做局部平面切分（M0a/Phase 1 先落地 3D 相交切分 + 深度排序，Phase 3 补齐 Newell SCC 局部切分）。
+
+   * 仅靠 3D BVH 无法检测出空间中**互不接触**却构成循环遮挡（$A \prec B \prec C \prec A$）的三个交错三角形。
+
+   * **两阶段流水线**：先对真实 3D 相交面片做交线切分；随后在相机投影空间构建 2D 屏幕包围盒重叠 + Newell 五项分离平面有向深度依赖图，利用 **Tarjan 强连通分量（SCC）** 找出所有节点数 $> 1$ 的循环遮挡簇，仅对簇内面片做局部平面切分（M0a/Phase 1 先落地 3D 相交切分 + 深度排序，Phase 3 补齐 Newell SCC 局部切分）。
+
 4. **光滑曲面轮廓线（Silhouette）零等值贝塞尔提取**：
-   - 对已知顶点解析法向 $\mathbf{n}_i$ 的曲面，计算视角点积标量 $g_i = \mathbf{n}_i \cdot \mathbf{v}_i$；在 $g$ 异号的三角形内部线性插值提取 $g = 0$ 等值线段并拟合成三次贝塞尔曲线，低面数即可输出印刷级平滑外轮廓（仅在折角超阈值的几何硬边提取网格折线）。
+
+   * 对已知顶点解析法向 $\mathbf{n}_i$ 的曲面，计算视角点积标量 $g_i = \mathbf{n}_i \cdot \mathbf{v}_i$；在 $g$ 异号的三角形内部线性插值提取 $g = 0$ 等值线段并拟合成三次贝塞尔曲线，低面数即可输出印刷级平滑外轮廓（仅在折角超阈值的几何硬边提取网格折线）。
+
 5. **代数曲面空间交线（SSI）——网格种子 + Gauss-Newton 投影 + 奇点锚定**：
-   - **放弃纯符号消元 + 梯度叉积 $\nabla F_1 \times \nabla F_2$ 追踪器**（一般二次曲面交线为亏格 1 椭圆曲线无初等参数解；且即便维维安尼曲线在自交点 $(2, 0, 0)$ 处也存在 $\nabla F_1 \times \nabla F_2 \equiv \mathbf{0}$ 导致追踪卡死）。
-   - **混合鲁棒管线**：双曲面三角网格经 `parry3d` BVH 求交天然获得所有连通分支的拓扑种子折线 $\to$ 对交点执行 4~5 步 **Gauss-Newton 雅可比伪逆法向投影**（$\mathbf{x}_{k+1} = \mathbf{x}_k - J^\dagger [F_1(\mathbf{x}_k), F_2(\mathbf{x}_k)]^T$）瞬间收敛至 $10^{-12}$ 精度 $\to$ 可选调用 `cas-worker`（Giac Gröbner 基）单独求出 $\nabla F_1 \times \nabla F_2 = \mathbf{0}$ 的孤立奇点并将各分支精确锚定缝合。
+
+   * **放弃纯符号消元 + 梯度叉积** $\nabla F_1 \times \nabla F_2$ **追踪器**（一般二次曲面交线为亏格 1 椭圆曲线无初等参数解；且即便维维安尼曲线在自交点 $(2, 0, 0)$ 处也存在 $\nabla F_1 \times \nabla F_2 \equiv \mathbf{0}$ 导致追踪卡死）。
+
+   * **混合鲁棒管线**：双曲面三角网格经 `parry3d` BVH 求交天然获得所有连通分支的拓扑种子折线 $\to$ 对交点执行 4\~5 步 **Gauss-Newton 雅可比伪逆法向投影**（$\mathbf{x}_{k+1} = \mathbf{x}_k - J^\dagger [F_1(\mathbf{x}_k), F_2(\mathbf{x}_k)]^T$）瞬间收敛至 $10^{-12}$ 精度 $\to$ 可选调用 `cas-worker`（Giac Gröbner 基）单独求出 $\nabla F_1 \times \nabla F_2 = \mathbf{0}$ 的孤立奇点并将各分支精确锚定缝合。
 
 ### 4.4 独立渲染层、PDF 抗锯齿白缝根治与三种透明度模式
 
 「理工科网格片轮廓风格」与「平滑渐变风格」完全共享上游几何与 `Lighting` + `Material` 着色计算，仅在 PDF 写入末端按 `ShadingMode` 分发：
 
-- **抗锯齿白缝（Conflation Artifact）防御与半透明叠色规则**：
-  - **`Gouraud` 模式**：同一连通可见曲面片必须合并写入**单个 PDF Shading Type 4 自由网格顶点流**（同一 Shading 流内部光栅化无边界抗锯齿接缝），绝不可拆成逐三角形 Shading。
-  - **`Faceted` 有显式 `meshEdge`**：基于无向边哈希表执行**共享边去重**，防止半透明公共边双重叠加发黑；去重后的网格线本身已覆盖公共边，**不附加** `0.12 pt` 防缝描边。
-  - **`Faceted` 无显式 `meshEdge` 且不透明（`alpha == 1.0`）**：对纯色填充三角片自动补 `0.12 pt` 同色 `Bevel` 描边，遮蔽 PDFium / MuPDF / Preview 边缘抗锯齿白缝。
-  - **`Faceted` 无显式 `meshEdge` 且半透明（`alpha < 1.0`）**：**严禁在 `PerFacet` 半透明下附加 `0.12 pt` 同色描边**（否则相邻公共边及三角形自身描边内半宽会与填充二次混合，白缝会变成深色蛛网细纹）。此时应走 **`PerSheetGroup`**——组内以 `alpha = 1.0` 不透明填充并启用 `0.12 pt` 同色 `Bevel` 描边彻底消缝，组外再统一施加 `alpha` 透明度。
-- **三种精细化透明度模式（`TransparencyMode`）**：
-  - **`PerFacet`（有网格线时默认推荐）**：切分排序后的逐片透明叠色，配合去重网格线能清晰透过前壁看到闭合柱面/球体的后壁与内部空间交线。
-  - **`PerSheetGroup`（无网格线光滑半透明玻璃质感推荐）**：按法向朝向与深度单调性将前表面片集、后表面片集分别建入各自独立的 PDF Isolated Transparency Group（组内不透明 + `0.12 pt` 防白缝，组外统一半透明），兼顾无白缝、零叠黑线与前后壁透视层次。
-  - **`WholeObjectGroup`**：将整物体放入单一 PDF Transparency Group（内部不透明绘制、组外统一 `alpha`）。**注意**：闭合体使用此模式会使前壁 100% 遮死后壁，成图类似扁平剪影贴纸，文档与 API 注释中需明确提示适用场景（如不需透视后壁的实心装配体）。
+* **抗锯齿白缝（Conflation Artifact）防御与半透明叠色规则**：
+
+  * **`Gouraud` 模式**：同一连通可见曲面片必须合并写入**单个 PDF Shading Type 4 自由网格顶点流**（同一 Shading 流内部光栅化无边界抗锯齿接缝），绝不可拆成逐三角形 Shading。
+
+  * **`Faceted` 有显式 `meshEdge`**：基于无向边哈希表执行**共享边去重**，防止半透明公共边双重叠加发黑；去重后的网格线本身已覆盖公共边，**不附加** `0.12 pt` 防缝描边。
+
+  * **`Faceted` 无显式 `meshEdge` 且不透明（`alpha == 1.0`）**：对纯色填充三角片自动补 `0.12 pt` 同色 `Bevel` 描边，遮蔽 PDFium / MuPDF / Preview 边缘抗锯齿白缝。
+
+  * **`Faceted` 无显式 `meshEdge` 且半透明（`alpha < 1.0`）**：**严禁在 `PerFacet` 半透明下附加 `0.12 pt` 同色描边**（否则相邻公共边及三角形自身描边内半宽会与填充二次混合，白缝会变成深色蛛网细纹）。此时应走 **`PerSheetGroup`**——组内以 `alpha = 1.0` 不透明填充并启用 `0.12 pt` 同色 `Bevel` 描边彻底消缝，组外再统一施加 `alpha` 透明度。
+
+* **三种精细化透明度模式（`TransparencyMode`）**：
+
+  * **`PerFacet`（有网格线时默认推荐）**：切分排序后的逐片透明叠色，配合去重网格线能清晰透过前壁看到闭合柱面/球体的后壁与内部空间交线。
+
+  * **`PerSheetGroup`（无网格线光滑半透明玻璃质感推荐）**：按法向朝向与深度单调性将前表面片集、后表面片集分别建入各自独立的 PDF Isolated Transparency Group（组内不透明 + `0.12 pt` 防白缝，组外统一半透明），兼顾无白缝、零叠黑线与前后壁透视层次。
+
+  * **`WholeObjectGroup`**：将整物体放入单一 PDF Transparency Group（内部不透明绘制、组外统一 `alpha`）。**注意**：闭合体使用此模式会使前壁 100% 遮死后壁，成图类似扁平剪影贴纸，文档与 API 注释中需明确提示适用场景（如不需透视后壁的实心装配体）。
 
 ### 4.5 核心自研几何桥接层工程规模量化评估
 
-底层最重型的布尔、BVH、2D 布尔、符号引擎与 PDF 编解码已由成熟库吸收 85% ~ 90%，自研 Rust 矢量降维桥接层体量高度可控（合计约 1,500 ~ 2,000 行干净 Rust）：
+底层最重型的布尔、BVH、2D 布尔、符号引擎与 PDF 编解码已由成熟库吸收 85% \~ 90%，自研 Rust 矢量降维桥接层体量高度可控（合计约 1,500 \~ 2,000 行干净 Rust）：
 
-| 自研桥接子模块 | 预估 Rust 代码量 | 实现策略要点 |
-| :--- | :--- | :--- |
-| **PDF 防白缝与共享边去重写入** | ~90 行 | 合并 Type 4 流 + 分档控制 `0.12pt` bevel（仅不透明或 `PerSheetGroup` 组内）+ 无向边去重 |
-| **`unwrapUV` 跨周期切断 & 近平面裁剪** | ~120 行 | 检测 $|\Delta u| > \pi$ 插值切缝 + 齐次 Clip-Space 近平面裁剪 |
-| **Gauss-Newton SSI 投影收敛器** | ~150 行 | `parry3d` 网格种子 + $2\times 3$ 伪逆迭代 + 奇点锚定 |
-| **光滑轮廓零等值贝塞尔提取** | ~180 行 | 三角形内部 $\mathbf{n}\cdot\mathbf{v}=0$ 等值线段连结与拟合 |
-| **1D 曲线完备 HLR 切分** | ~320 行 | 2D 轮廓/投影边交点 $\cup$ 3D 穿透点联合打断 + 贴面 $\epsilon$ 防抖中点射线判定 |
-| **Newell 偏序 + Tarjan SCC 局部切分** | ~700 ~ 1,000 行 | M0a/Phase 1 仅做 3D 相交切分+深度排序，Phase 3 补齐 SCC 环切分 |
-
----
+| 自研桥接子模块 | 预估 Rust 代码量 | 实现策略要点 | 
+| ----- | ----- | ----- | 
+| **PDF 防白缝与共享边去重写入** | \~90 行 | 合并 Type 4 流 + 分档控制 `0.12pt` bevel（仅不透明或 `PerSheetGroup` 组内）+ 无向边去重 | 
+| **`unwrapUV` 跨周期切断 & 近平面裁剪** | \~120 行 | 检测 $\vert{}\Delta u\vert{} > \pi$ 插值切缝 + 齐次 Clip-Space 近平面裁剪 | 
+| **Gauss-Newton SSI 投影收敛器** | \~150 行 | `parry3d` 网格种子 + $2\times 3$ 伪逆迭代 + 奇点锚定 | 
+| **光滑轮廓零等值贝塞尔提取** | \~180 行 | 三角形内部 $\mathbf{n}\cdot\mathbf{v}=0$ 等值线段连结与拟合 | 
+| **1D 曲线完备 HLR 切分** | \~320 行 | 2D 轮廓/投影边交点 $\cup$ 3D 穿透点联合打断 + 贴面 $\epsilon$ 防抖中点射线判定 | 
+| **Newell 偏序 + Tarjan SCC 局部切分** | \~700 \~ 1,000 行 | M0a/Phase 1 仅做 3D 相交切分+深度排序，Phase 3 补齐 SCC 环切分 | 
 
 ## 5. 即时缓存 RPC 协议与 Rust 核心数据结构草案
 
-```rust
+```
 /// 跨 ghcid 热重载持久命中的算子缓存键
 #[derive(Hash, Eq, PartialEq, Clone)]
 pub struct OpCacheKey {
@@ -546,64 +613,80 @@ pub enum RpcResponse {
     Ok,
     Err(EngineError),
 }
-```
 
----
+```
 
 ## 6. 竞品定位对照、十大隐藏深坑防御矩阵与 Blender 开源参考
 
 ### 6.1 市面竞品空白对照
 
-| 现有工具 | 符号计算 (CAS) | 纯矢量 3D 导出 | 隐藏线 / 曲面消隐 | 语法与实时体验 |
-| :--- | :--- | :--- | :--- | :--- |
-| **[Asymptote](https://asymptote.sourceforge.io/asymptote_tutorial.pdf)** | 无 | 弱（默认 PRC 或光栅化；`render=0` 复杂交面易穿帮） | 基础面片排序 | 类 C++ 命令式语法；无实时预览 |
-| **[luadraw](https://github.com/pfradin/luadraw)** | 无（纯 Lua 数值） | 中（复杂 3D 退回位图 POV-Ray） | 画家算法，穿透需手工切割 | Lua + TikZ 混写；受限 LuaLaTeX 编译速度 |
-| **[Typst + CeTZ / scenery](https://github.com/GiggleLiu/scenery/blob/main/scenery/README.md)** | 无 | 中（无 Mesh Shading） | 画家算法，不支持穿透与循环遮挡 | 极快实时预览，但生态绑定 Typst 非 LaTeX |
-| **[GeoGebra 3D](https://geogebra.github.io/docs/manual/en/commands/ExportImage/)** | 强（内置 Giac） | **无**（3D 视图仅支持 PNG/GIF 位图导出） | 实时 OpenGL 渲染 | GUI 拖拽为主，不适合代码化出版定制 |
-| **Mathematica / Wolfram** | 最强（闭源） | **无**（3D 导出 PDF 默认强制栅格化） | 仅光栅化渲染 | 闭源付费；绘图选项繁杂；LaTeX 集成割裂 |
+| 现有工具 | 符号计算 (CAS) | 纯矢量 3D 导出 | 隐藏线 / 曲面消隐 | 语法与实时体验 | 
+| ----- | ----- | ----- | ----- | ----- | 
+| [**Asymptote**](https://asymptote.sourceforge.io/asymptote_tutorial.pdf) | 无 | 弱（默认 PRC 或光栅化；`render=0` 复杂交面易穿帮） | 基础面片排序 | 类 C++ 命令式语法；无实时预览 | 
+| [**luadraw**](https://github.com/pfradin/luadraw) | 无（纯 Lua 数值） | 中（复杂 3D 退回位图 POV-Ray） | 画家算法，穿透需手工切割 | Lua + TikZ 混写；受限 LuaLaTeX 编译速度 | 
+| [**Typst + CeTZ / scenery**](https://github.com/GiggleLiu/scenery/blob/main/scenery/README.md) | 无 | 中（无 Mesh Shading） | 画家算法，不支持穿透与循环遮挡 | 极快实时预览，但生态绑定 Typst 非 LaTeX | 
+| [**GeoGebra 3D**](https://geogebra.github.io/docs/manual/en/commands/ExportImage/) | 强（内置 Giac） | **无**（3D 视图仅支持 PNG/GIF 位图导出） | 实时 OpenGL 渲染 | GUI 拖拽为主，不适合代码化出版定制 | 
+| **Mathematica / Wolfram** | 最强（闭源） | **无**（3D 导出 PDF 默认强制栅格化） | 仅光栅化渲染 | 闭源付费；绘图选项繁杂；LaTeX 集成割裂 | 
 
 ### 6.2 十大隐藏深坑与防御策略速查表
 
-| 编号 | 隐藏深坑 | 根因说明 | v8 强制防御策略 |
-| :--- | :--- | :--- | :--- |
-| **1** | **开放曲面 vs. 水密流形冲突** | 数学薄壳与开放 `sweep` 曲面无厚度，Manifold 直接拒收 | `Auto` 默认路由 `LightCut`；显式 `withSolver Manifold` 传入开放曲面时当场返回清晰 `DrawError` |
-| **2** | **`libgmp` 全局分配器崩溃 & 缓存内存泄漏** | GHC RTS 与 Giac/CGAL 共处同进程会篡改内存钩子；长驻缓存只存不删会涨内存 | Unix Socket 跨进程隔离 + `512 MB` 字节级 LRU 淘汰 + 会话级 `Session Pinning` |
-| **3** | **Giac 病态方程卡死预览** | 半成品方程触发 Gröbner 基指数爆炸或 OOM | `mathdraw-cas-worker` 独立常驻子进程 + 默认 `1.5s`（可全局/单次配置）超时熔断强杀重启 |
-| **4** | **SSI 奇点梯度叉积归零** | 如维维安尼曲线在 $(2,0,0)$ 处 $\nabla F_1 \times \nabla F_2 = \mathbf{0}$ | 网格 `parry3d` BVH 种子 + Gauss-Newton 投影 + Giac 奇点锚定 |
-| **5** | **切分后 UV 丢失与跨 $\pm\pi$ 横穿** | Manifold 切完丢失参数域；`unwrapUV` 跨越 $\pm\pi$ 画横穿伪影线 | 保留 `ParametricHost` 句柄与 `uPeriodic` 标记，跨周期跳变自动切分折线 |
-| **6** | **前景误裁、3D 穿透漏判与贴面抖动** | 纯 2D `i_overlay` 误裁前景曲线；只按 2D 边打断漏掉 3D 面内穿透；贴面线浮点碎切 | 「2D 轮廓/投影边 $\cup$ 3D 面片穿透点」联合打断 + 跨越 $[-\epsilon,+\epsilon]$ 过滤 + 射线起点向相机微移 $\epsilon_{\text{ray}}$ |
-| **7** | **互不接触面片的深度环** | 空间三个不接触三角面亦可构成 Newell 循环遮挡，3D BVH 扫不出 | 相机空间构建 2D 重叠 + Newell 五项检测有向图，Tarjan SCC 局部切分 |
-| **8** | **PDF 白缝与半透明描边叠黑** | 不透明相邻片抗锯齿漏白缝；`PerFacet` 半透明加 `0.12pt` 描边反变深色细纹 | `Gouraud` 合并 Type 4 流；`0.12pt` 同色描边仅限 `alpha == 1.0` 或 `PerSheetGroup` 组内 |
-| **9** | **`WholeObjectGroup` 抹除后壁** | 整个闭合体进同一 Transparency Group 会导致前壁完全遮死后壁 | 有网格用 `PerFacet`，无网格半透明用 `PerSheetGroup`，闭合体禁用整组剪影透明 |
-| **10** | **掠射自遮挡 / 极点 / 近裁剪面** | 贴图自遮挡闪烁、球极点法向退化、透视相机跨近平面坐标系翻转 | 宿主正面豁免 Bias + `Dual` 极点零保护回退 + 标准相机空间 Near-Plane Clipping |
+| 编号 | 隐藏深坑 | 根因说明 | v8 强制防御策略 | 
+| ----- | ----- | ----- | ----- | 
+| **1** | **开放曲面 vs. 水密流形冲突** | 数学薄壳与开放 `sweep` 曲面无厚度，Manifold 直接拒收 | `Auto` 默认路由 `LightCut`；显式 `withSolver Manifold` 传入开放曲面时当场返回清晰 `DrawError` | 
+| **2** | **`libgmp` 全局分配器崩溃 & 缓存内存泄漏** | GHC RTS 与 Giac/CGAL 共处同进程会篡改内存钩子；长驻缓存只存不删会涨内存 | Unix Socket 跨进程隔离 + `512 MB` 字节级 LRU 淘汰 + 会话级 `Session Pinning` | 
+| **3** | **Giac 病态方程卡死预览** | 半成品方程触发 Gröbner 基指数爆炸或 OOM | `mathdraw-cas-worker` 独立常驻子进程 + 默认 `1.5s`（可全局/单次配置）超时熔断强杀重启 | 
+| **4** | **SSI 奇点梯度叉积归零** | 如维维安尼曲线在 $(2,0,0)$ 处 $\nabla F_1 \times \nabla F_2 = \mathbf{0}$ | 网格 `parry3d` BVH 种子 + Gauss-Newton 投影 + Giac 奇点锚定 | 
+| **5** | **切分后 UV 丢失与跨** $\pm\pi$ **横穿** | Manifold 切完丢失参数域；`unwrapUV` 跨越 $\pm\pi$ 画横穿伪影线 | 保留 `ParametricHost` 句柄与 `uPeriodic` 标记，跨周期跳变自动切分折线 | 
+| **6** | **前景误裁、3D 穿透漏判与贴面抖动** | 纯 2D `i_overlay` 误裁前景曲线；只按 2D 边打断漏掉 3D 面内穿透；贴面线浮点碎切 | 「2D 轮廓/投影边 $\cup$ 3D 面片穿透点」联合打断 + 跨越 $[-\epsilon,+\epsilon]$ 过滤 + 射线起点向相机微移 $\epsilon_{\text{ray}}$ | 
+| **7** | **互不接触面片的深度环** | 空间三个不接触三角面亦可构成 Newell 循环遮挡，3D BVH 扫不出 | 相机空间构建 2D 重叠 + Newell 五项检测有向图，Tarjan SCC 局部切分 | 
+| **8** | **PDF 白缝与半透明描边叠黑** | 不透明相邻片抗锯齿漏白缝；`PerFacet` 半透明加 `0.12pt` 描边反变深色细纹 | `Gouraud` 合并 Type 4 流；`0.12pt` 同色描边仅限 `alpha == 1.0` 或 `PerSheetGroup` 组内 | 
+| **9** | **`WholeObjectGroup` 抹除后壁** | 整个闭合体进同一 Transparency Group 会导致前壁完全遮死后壁 | 有网格用 `PerFacet`，无网格半透明用 `PerSheetGroup`，闭合体禁用整组剪影透明 | 
+| **10** | **掠射自遮挡 / 极点 / 近裁剪面** | 贴图自遮挡闪烁、球极点法向退化、透视相机跨近平面坐标系翻转 | 宿主正面豁免 Bias + `Dual` 极点零保护回退 + 标准相机空间 Near-Plane Clipping | 
 
 ### 6.3 Blender 开源模块直接参考点
 
-- **Grease Pencil `Line Art`**：直接参考其屏幕空间 Tile 网格加速、多级遮挡计数（Occlusion Level）与线段链式缝合（Chaining）数据流设计。
-- **Blender 4.5 `Manifold` 集成层**：直接参考其 `Mesh <-> Manifold::MeshGL` 零损转换与基于 `OriginalID` / 属性插值还原 `ParametricHost` 与材质信息的写法。
+* **Grease Pencil `Line Art`**：直接参考其屏幕空间 Tile 网格加速、多级遮挡计数（Occlusion Level）与线段链式缝合（Chaining）数据流设计。
 
----
+* **Blender 4.5 `Manifold` 集成层**：直接参考其 `Mesh <-> Manifold::MeshGL` 零损转换与基于 `OriginalID` / 属性插值还原 `ParametricHost` 与材质信息的写法。
 
 ## 7. 分阶段推进路线（从 M0a/M0b 到 Phase 4）
 
 为降低早期跨模块联调风险，将启动阶段拆分为 **Milestone 0a（纯 Rust 渲染验真）** 与 **Milestone 0b（协议与 Haskell 闭环）**，随后按四阶段递进：
 
 1. **Milestone 0a：纯 Rust 最小渲染闭环与四大阅读器视觉验真（预计第 1 周）**
-   - **范围收缩**：暂不写 Unix Socket 守护进程、暂不接 Giac、暂不接 `realtime-tex`、暂不实现 Newell SCC。
-   - **核心交付**：纯 Rust 二进制直接运行硬编码基准场景（参数圆柱 + 参数化维维安尼曲线 + `LightCut` 平面切分移开 + 简单 2D 多边形路径 `wrapOnto` + 「2D 投影边 $\cup$ 3D 穿透点」联合打断与 $\epsilon$ 偏置中点射线 HLR + `Faceted` 共享边去重 / `PerSheetGroup` 纯矢量 PDF），并将底层渲染数据结构彻底定型。
-   - **强制验收基准**：输出的基准 PDF 必须在 **Adobe Acrobat、Chrome（PDFium）、Apple Preview、MuPDF** 四大主流阅读器上通过渲染检查，确认无抗锯齿白缝、无半透明叠加黑边、无限放大矢量清晰。
-2. **Milestone 0b：常驻守护进程协议与最小 Haskell `Draw` 客户端闭环（预计第 2 ~ 3 周）**
-   - **核心交付**：将 M0a 已验证定型的 Rust 渲染管线封装进 `mathdraw-daemon`，打通 Unix Domain Socket + MessagePack + `512 MB` LRU / `Session Pinning` 缓存，接入最小纯 Haskell2010 `Draw` 客户端复现同一基准图。
+
+   * **范围收缩**：暂不写 Unix Socket 守护进程、暂不接 Giac、暂不接 `realtime-tex`、暂不实现 Newell SCC。
+
+   * **核心交付**：纯 Rust 二进制直接运行硬编码基准场景（参数圆柱 + 参数化维维安尼曲线 + `LightCut` 平面切分移开 + 简单 2D 多边形路径 `wrapOnto` + 「2D 投影边 $\cup$ 3D 穿透点」联合打断与 $\epsilon$ 偏置中点射线 HLR + `Faceted` 共享边去重 / `PerSheetGroup` 纯矢量 PDF），并将底层渲染数据结构彻底定型。
+
+   * **强制验收基准**：输出的基准 PDF 必须在 **Adobe Acrobat、Chrome（PDFium）、Apple Preview、MuPDF** 四大主流阅读器上通过渲染检查，确认无抗锯齿白缝、无半透明叠加黑边、无限放大矢量清晰。
+
+2. **Milestone 0b：常驻守护进程协议与最小 Haskell `Draw` 客户端闭环（预计第 2 \~ 3 周）**
+
+   * **核心交付**：将 M0a 已验证定型的 Rust 渲染管线封装进 `mathdraw-daemon`，打通 Unix Domain Socket + MessagePack + `512 MB` LRU / `Session Pinning` 缓存，接入最小纯 Haskell2010 `Draw` 客户端复现同一基准图。
+
 3. **Phase 1：Rust 核心完善与 `cas-worker` 接入（预计 2 周）**
-   - 补齐 `ClosedProfile` / `OpenProfile` RMF `sweep`、光滑轮廓零等值贝塞尔插值、`Lighting` + `Material` 独立渲染层与 `Gouraud` 单一 Type 4 流写入。
-   - 接入 `mathdraw-cas-worker` 子进程隔离的 Giac，落地 Gauss-Newton 多分支空间交线（SSI）。
-4. **Phase 2：纯核心 Haskell2010 EDSL 与 `ghcid` 热重载（预计 2 ~ 3 周）**
-   - 完善零扩展 `MathDraw.Core`（`infixl 8 |>`、`Draw` Monad、`Dual` 自动求导、`withSolver`、`pt` 物理视口）与 `MathDraw.Std.Layout`（`|||`、`===`、`strutX`、`strutY`）。
-   - 跑通 `ghcid` 保存代码 $\to$ `mathdraw-daemon` 缓存命中增量重绘的秒级预览闭环。
-5. **Phase 3：工业级布尔、完整 HLR、正交/斜投影与公式引擎接入（预计 4 ~ 6 周）**
-   - 接入 **Manifold** 实现自动路由与 `ParametricHost` 无损透传（`GeometrySolver::Cgal` 仅预留接口与 `SOLVER_UNAVAILABLE` 回退）；补齐非接触面片的 Newell 偏序 + Tarjan SCC 局部切分、跨物体虚线轮廓消隐与 `wrapOnto` 折痕 + `i_overlay` 裁剪。
-   - 落地三层正交投影与 UV 体系：Camera 层新增正交投影 `orthoCamera`（配合 `render2d` 出三视图/轴测图）；单对象平面投影层新增任意 `Plane3D` 构造及正交/斜投影（`projectCurveOntoPlane`/`projectCurveAlong`、`projectMeshOntoPlane`/`projectMeshAlong`，网格经 `i_overlay` 布尔并集去重叠，平行退化报 `DEGENERATE_PROJECTION`、零面积返空网格）；UV 层完善 `unwrapUV` 跨周期自动切缝。
-   - 落地可插拔 `FormulaProvider`（Phase 3 首选轻量按需 `latex`+`dvisvgm --no-fonts` 进 `DaemonCache`，零常驻 400 MB 内存；预留 `rtex serve` / Typst 扩展槽）；补齐 `outputPdf` 无损 `FlateDecode` 流压缩、`outputSvg`（纯 `<path>` 轮廓不嵌字体）、`outputGltf`（单文件二进制 `.glb`），以及 CAS 超时双层配置（`mathdraw-daemon --cas-timeout-ms` 与 EDSL 单次算子覆盖）。
+
+   * 补齐 `ClosedProfile` / `OpenProfile` RMF `sweep`、光滑轮廓零等值贝塞尔插值、`Lighting` + `Material` 独立渲染层与 `Gouraud` 单一 Type 4 流写入。
+
+   * 接入 `mathdraw-cas-worker` 子进程隔离的 Giac，落地 Gauss-Newton 多分支空间交线（SSI）。
+
+4. **Phase 2：纯核心 Haskell2010 EDSL 与 `ghcid` 热重载（预计 2 \~ 3 周）**
+
+   * 完善零扩展 `MathDraw.Core`（`infixl 8 |>`、`Draw` Monad、`Dual` 自动求导、`withSolver`、`pt` 物理视口）与 `MathDraw.Std.Layout`（`|||`、`===`、`strutX`、`strutY`）。
+
+   * 跑通 `ghcid` 保存代码 $\to$ `mathdraw-daemon` 缓存命中增量重绘的秒级预览闭环。
+
+5. **Phase 3：工业级布尔、完整 HLR、正交/斜投影与公式引擎接入（预计 4 \~ 6 周）**
+
+   * 接入 **Manifold** 实现自动路由与 `ParametricHost` 无损透传（`GeometrySolver::Cgal` 仅预留接口与 `SOLVER_UNAVAILABLE` 回退）；补齐非接触面片的 Newell 偏序 + Tarjan SCC 局部切分、跨物体虚线轮廓消隐与 `wrapOnto` 折痕 + `i_overlay` 裁剪。
+
+   * 落地三层正交投影与 UV 体系：Camera 层新增正交投影 `orthoCamera`（配合 `render2d` 出三视图/轴测图）；单对象平面投影层新增任意 `Plane3D` 构造及正交/斜投影（`projectCurveOntoPlane`/`projectCurveAlong`、`projectMeshOntoPlane`/`projectMeshAlong`，网格经 `i_overlay` 布尔并集去重叠，平行退化报 `DEGENERATE_PROJECTION`、零面积返空网格）；UV 层完善 `unwrapUV` 跨周期自动切缝。
+
+   * 落地可插拔 `FormulaProvider`（Phase 3 首选轻量按需 `latex`+`dvisvgm --no-fonts` 进 `DaemonCache`，零常驻 400 MB 内存；预留 `rtex serve` / Typst 扩展槽）；补齐 `outputPdf` 无损 `FlateDecode` 流压缩、`outputSvg`（纯 `<path>` 轮廓不嵌字体）、`outputGltf`（单文件二进制 `.glb`），以及 CAS 超时双层配置（`mathdraw-daemon --cas-timeout-ms` 与 EDSL 单次算子覆盖）。
+
 6. **Phase 4：上层生态库与 LaTeX `.pdf_tex` 出版工作流**
-   - 完善 `MathDraw.Std.{Surfaces, Plot, Fields, Decorations, Spherical, Hyperbolic, Mol}`。
-   - 补齐 `.pdf` + `.pdf_tex` 双文件导出模式与 LaTeX 宏包胶水层（Freeze/外部化缓存模式），完成完整出版级回归测试。
+
+   * 完善 `MathDraw.Std.{Surfaces, Plot, Fields, Decorations, Spherical, Hyperbolic, Mol}`。
+
+   * 补齐 `.pdf` + `.pdf_tex` 双文件导出模式与 LaTeX 宏包胶水层（Freeze/外部化缓存模式），完成完整出版级回归测试。

@@ -1,0 +1,297 @@
+use std::fmt::Write as FmtWrite;
+
+use mathdraw_core::scene::{ProjectedMesh2D, ProjectedPoly2D, ProjectedTri2D};
+use mathdraw_core::{ColorRgba, CubicBezier2D, StrokeStyle, TransparencyMode};
+
+use crate::ViewportPanel;
+
+fn fmt_rgb(c: ColorRgba) -> String {
+    let r = (c.r.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let g = (c.g.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let b = (c.b.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", r, g, b)
+}
+
+fn avg_tri_color(tri: &ProjectedTri2D) -> ColorRgba {
+    let c0 = tri.vertex_colors[0];
+    let c1 = tri.vertex_colors[1];
+    let c2 = tri.vertex_colors[2];
+    ColorRgba {
+        r: (c0.r + c1.r + c2.r) / 3.0,
+        g: (c0.g + c1.g + c2.g) / 3.0,
+        b: (c0.b + c1.b + c2.b) / 3.0,
+        a: tri.color.a,
+    }
+}
+
+fn stroke_attrs(style: &StrokeStyle) -> String {
+    let mut s = format!(
+        "fill=\"none\" stroke=\"{}\" stroke-opacity=\"{:.3}\" stroke-width=\"{:.2}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"",
+        fmt_rgb(style.color),
+        style.color.a,
+        style.width_pt
+    );
+    if !style.dash_pt.is_empty() {
+        let dash_list: Vec<String> = style.dash_pt.iter().map(|d| format!("{:.2}", d)).collect();
+        let _ = write!(s, " stroke-dasharray=\"{}\"", dash_list.join(" "));
+    }
+    s
+}
+
+fn emit_svg_tris(
+    out: &mut String,
+    tris: &[ProjectedTri2D],
+    alpha: f32,
+    per_sheet: bool,
+    ox: f32,
+    oy: f32,
+    page_h: f32,
+) {
+    if tris.is_empty() {
+        return;
+    }
+    let grouped = per_sheet && alpha < 0.999;
+    if grouped {
+        let _ = writeln!(out, "<g opacity=\"{:.3}\">", alpha);
+    }
+    let tri_alpha = if grouped { 1.0 } else { alpha };
+    for tri in tris {
+        let c = avg_tri_color(tri);
+        let fill = fmt_rgb(c);
+        let x0 = ox + tri.p[0].x as f32;
+        let y0 = page_h - (oy + tri.p[0].y as f32);
+        let x1 = ox + tri.p[1].x as f32;
+        let y1 = page_h - (oy + tri.p[1].y as f32);
+        let x2 = ox + tri.p[2].x as f32;
+        let y2 = page_h - (oy + tri.p[2].y as f32);
+        if tri_alpha >= 0.999 {
+            let _ = writeln!(
+                out,
+                "<path d=\"M{:.2} {:.2}L{:.2} {:.2}L{:.2} {:.2}Z\" fill=\"{}\" stroke=\"{}\" stroke-width=\"0.18\" stroke-linejoin=\"bevel\"/>",
+                x0, y0, x1, y1, x2, y2, fill, fill
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "<path d=\"M{:.2} {:.2}L{:.2} {:.2}L{:.2} {:.2}Z\" fill=\"{}\" fill-opacity=\"{:.3}\"/>",
+                x0, y0, x1, y1, x2, y2, fill, tri_alpha
+            );
+        }
+    }
+    if grouped {
+        let _ = writeln!(out, "</g>");
+    }
+}
+
+fn emit_svg_wrapped_polys(
+    out: &mut String,
+    polys: &[ProjectedPoly2D],
+    front_only: bool,
+    ox: f32,
+    oy: f32,
+    page_h: f32,
+) {
+    for poly in polys.iter().filter(|p| p.front_facing == front_only && !p.tris.is_empty()) {
+        let fill = fmt_rgb(poly.color);
+        let grouped = poly.color.a < 0.999;
+        if grouped {
+            let _ = writeln!(out, "<g opacity=\"{:.3}\">", poly.color.a);
+        }
+        let mut d = String::new();
+        for tri in &poly.tris {
+            let x0 = ox + tri[0].x as f32;
+            let y0 = page_h - (oy + tri[0].y as f32);
+            let x1 = ox + tri[1].x as f32;
+            let y1 = page_h - (oy + tri[1].y as f32);
+            let x2 = ox + tri[2].x as f32;
+            let y2 = page_h - (oy + tri[2].y as f32);
+            let _ = write!(d, "M{:.2} {:.2}L{:.2} {:.2}L{:.2} {:.2}Z", x0, y0, x1, y1, x2, y2);
+        }
+        let _ = writeln!(
+            out,
+            "<path d=\"{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"0.18\" stroke-linejoin=\"bevel\"/>",
+            d, fill, fill
+        );
+        if grouped {
+            let _ = writeln!(out, "</g>");
+        }
+    }
+}
+
+fn emit_svg_chained_beziers(
+    out: &mut String,
+    beziers: &[CubicBezier2D],
+    style: &StrokeStyle,
+    ox: f32,
+    oy: f32,
+    page_h: f32,
+) {
+    if beziers.is_empty() {
+        return;
+    }
+    let attrs = stroke_attrs(style);
+    let mut d = String::new();
+    let mut prev_end: Option<glam::DVec2> = None;
+    for b in beziers {
+        let contiguous = prev_end.map_or(false, |e| e.distance(b.p0) < 0.25);
+        if !contiguous {
+            let _ = write!(d, "M{:.2} {:.2}", ox + b.p0.x as f32, page_h - (oy + b.p0.y as f32));
+        }
+        let _ = write!(
+            d,
+            "C{:.2} {:.2} {:.2} {:.2} {:.2} {:.2}",
+            ox + b.p1.x as f32,
+            page_h - (oy + b.p1.y as f32),
+            ox + b.p2.x as f32,
+            page_h - (oy + b.p2.y as f32),
+            ox + b.p3.x as f32,
+            page_h - (oy + b.p3.y as f32),
+        );
+        prev_end = Some(b.p3);
+    }
+    let _ = writeln!(out, "<path d=\"{}\" {}/>", d, attrs);
+}
+
+fn emit_svg_mesh_visible_silhouettes(
+    out: &mut String,
+    mesh: &ProjectedMesh2D,
+    ox: f32,
+    oy: f32,
+    page_h: f32,
+) {
+    let Some(ref sil) = mesh.silhouette_stroke else {
+        return;
+    };
+    let attrs = stroke_attrs(sil);
+    for e in &mesh.silhouette_edges {
+        let _ = writeln!(
+            out,
+            "<path d=\"M{:.2} {:.2}L{:.2} {:.2}\" {}/>",
+            ox + e.a.x as f32,
+            page_h - (oy + e.a.y as f32),
+            ox + e.b.x as f32,
+            page_h - (oy + e.b.y as f32),
+            attrs
+        );
+    }
+    emit_svg_chained_beziers(out, &mesh.smooth_silhouettes, sil, ox, oy, page_h);
+}
+
+fn emit_svg_mesh_hidden_silhouettes(
+    out: &mut String,
+    mesh: &ProjectedMesh2D,
+    ox: f32,
+    oy: f32,
+    page_h: f32,
+) {
+    if let Some(ref hid_style) = mesh.hidden_silhouette_stroke {
+        emit_svg_chained_beziers(out, &mesh.hidden_smooth_silhouettes, hid_style, ox, oy, page_h);
+    }
+}
+
+fn emit_svg_polyline(
+    out: &mut String,
+    points: &[glam::DVec2],
+    attrs: &str,
+    ox: f32,
+    oy: f32,
+    page_h: f32,
+) {
+    if points.len() < 2 {
+        return;
+    }
+    let mut d = String::new();
+    for (i, p) in points.iter().enumerate() {
+        let cmd = if i == 0 { "M" } else { "L" };
+        let _ = write!(d, "{}{:.2} {:.2}", cmd, ox + p.x as f32, page_h - (oy + p.y as f32));
+    }
+    let _ = writeln!(out, "<path d=\"{}\" {}/>", d, attrs);
+}
+
+fn emit_svg_curves(
+    out: &mut String,
+    panel: &ViewportPanel<'_>,
+    ox: f32,
+    oy: f32,
+    page_h: f32,
+    visible_only: bool,
+) {
+    for curve in &panel.scene.curves {
+        let style = if visible_only {
+            &curve.visible_stroke
+        } else if let Some(ref h) = curve.hidden_stroke {
+            h
+        } else {
+            continue;
+        };
+        let attrs = stroke_attrs(style);
+        for seg in curve.segments.iter().filter(|s| s.visible == visible_only) {
+            emit_svg_polyline(out, &seg.points, &attrs, ox, oy, page_h);
+        }
+    }
+}
+
+fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_h_pt: f32) {
+    let ox = panel.offset_x_pt;
+    let oy = panel.offset_y_pt;
+    let vp_w = panel.scene.viewport_pt.0 as f32;
+    let vp_h = panel.scene.viewport_pt.1 as f32;
+    let y_top = page_h_pt - (oy + vp_h);
+    let _ = writeln!(
+        out,
+        "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"none\" stroke=\"#d6dbe3\" stroke-width=\"0.5\"/>",
+        ox, y_top, vp_w, vp_h
+    );
+    let _ = writeln!(out, "<g clip-path=\"url(#vp_{})\">", idx);
+    for mesh in &panel.scene.meshes {
+        let per_sheet = mesh.material.transparency == TransparencyMode::PerSheetGroup;
+        emit_svg_tris(out, &mesh.back_tris, mesh.material.base_color.a, per_sheet, ox, oy, page_h_pt);
+    }
+    emit_svg_wrapped_polys(out, &panel.scene.wrapped_polys, false, ox, oy, page_h_pt);
+    emit_svg_curves(out, panel, ox, oy, page_h_pt, false);
+    for mesh in &panel.scene.meshes {
+        let per_sheet = mesh.material.transparency == TransparencyMode::PerSheetGroup;
+        emit_svg_tris(out, &mesh.front_tris, mesh.material.base_color.a, per_sheet, ox, oy, page_h_pt);
+    }
+    emit_svg_wrapped_polys(out, &panel.scene.wrapped_polys, true, ox, oy, page_h_pt);
+    for mesh in &panel.scene.meshes {
+        emit_svg_mesh_hidden_silhouettes(out, mesh, ox, oy, page_h_pt);
+    }
+    for mesh in &panel.scene.meshes {
+        emit_svg_mesh_visible_silhouettes(out, mesh, ox, oy, page_h_pt);
+    }
+    emit_svg_curves(out, panel, ox, oy, page_h_pt, true);
+    let _ = writeln!(out, "</g>");
+}
+
+/// Exports physical-pt viewport panels as pure-vector SVG using only <path> geometry (zero fonts).
+pub fn write_vector_svg(page_w_pt: f32, page_h_pt: f32, panels: &[ViewportPanel<'_>]) -> String {
+    let mut out = String::with_capacity(16384);
+    let _ = writeln!(
+        out,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{:.2}pt\" height=\"{:.2}pt\" viewBox=\"0 0 {:.2} {:.2}\">",
+        page_w_pt, page_h_pt, page_w_pt, page_h_pt
+    );
+    let _ = writeln!(
+        out,
+        "<rect x=\"0\" y=\"0\" width=\"{:.2}\" height=\"{:.2}\" fill=\"#ffffff\"/>",
+        page_w_pt, page_h_pt
+    );
+    let _ = writeln!(out, "<defs>");
+    for (idx, panel) in panels.iter().enumerate() {
+        let vp_w = panel.scene.viewport_pt.0 as f32;
+        let vp_h = panel.scene.viewport_pt.1 as f32;
+        let y_top = page_h_pt - (panel.offset_y_pt + vp_h);
+        let _ = writeln!(
+            out,
+            "<clipPath id=\"vp_{}\"><rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\"/></clipPath>",
+            idx, panel.offset_x_pt, y_top, vp_w, vp_h
+        );
+    }
+    let _ = writeln!(out, "</defs>");
+    for (idx, panel) in panels.iter().enumerate() {
+        emit_svg_panel(&mut out, idx, panel, page_h_pt);
+    }
+    let _ = writeln!(out, "</svg>");
+    out
+}

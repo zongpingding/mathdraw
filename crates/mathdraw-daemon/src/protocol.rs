@@ -1,6 +1,6 @@
 use mathdraw_core::{
-    ColorRgba, GeometrySolver, MaterialSpec, PrimitiveSpec, Profile2D, StrokeStyle, SweepOptions,
-    UVRect,
+    BoolOp, ColorRgba, GeometrySolver, MaterialSpec, PrimitiveSpec, Profile2D, StrokeStyle,
+    SweepOptions, UVRect,
 };
 use mathdraw_core::{GeomHandle, GeomInput};
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,8 @@ pub struct SceneMeshRef {
     pub translate: [f64; 3],
     pub material: MaterialSpec,
     pub silhouette_stroke: Option<StrokeStyle>,
+    #[serde(default)]
+    pub hidden_silhouette_stroke: Option<StrokeStyle>,
 }
 
 /// Wire specification for a 3D polyline curve.
@@ -59,15 +61,17 @@ pub struct LightingRef {
     pub diffuse: f32,
 }
 
-/// Wire camera specification.
+/// Wire camera specification (supports both perspective and orthographic modes).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct CameraRef {
     pub eye: [f64; 3],
     pub target: [f64; 3],
     pub fov_y_deg: f64,
+    #[serde(default)]
+    pub ortho_half_height: Option<f64>,
 }
 
-/// Wire 3D scene description sent to Render2D.
+/// Wire 3D scene description sent to Render2D or ExportGltf.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Scene3DRef {
     pub meshes: Vec<SceneMeshRef>,
@@ -113,6 +117,26 @@ pub enum RpcRequest {
         solver: GeometrySolver,
         opts: RpcCutOptions,
     },
+    BoolOp {
+        bool_op: BoolOp,
+        a: GeomInput,
+        b: GeomInput,
+        solver: GeometrySolver,
+    },
+    ProjectMesh {
+        target: GeomInput,
+        plane: [f64; 4],
+        #[serde(default)]
+        dir: Option<[f64; 3]>,
+    },
+    UnwrapUv {
+        host: GeomInput,
+        curves: Vec<Curve3DRef>,
+        viewport_pt: [f64; 2],
+    },
+    TexLayout {
+        source: String,
+    },
     WrapOnto {
         host: GeomInput,
         rect: UVRect,
@@ -132,6 +156,8 @@ pub enum RpcRequest {
         bbox_min: [f64; 3],
         bbox_max: [f64; 3],
         grid_res: usize,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
     },
     Render2D {
         viewport_pt: [f64; 2],
@@ -141,6 +167,14 @@ pub enum RpcRequest {
         path: String,
         diagram: Diagram2DRef,
         emit_pdf_tex: bool,
+    },
+    ExportSvg {
+        path: String,
+        diagram: Diagram2DRef,
+    },
+    ExportGltf {
+        path: String,
+        scene: Scene3DRef,
     },
     EndSession,
 }
@@ -159,6 +193,11 @@ pub enum RpcResponse {
     CurveBranches {
         branches: Vec<Vec<[f64; 3]>>,
         singularities: Vec<[f64; 3]>,
+    },
+    FormulaLayout {
+        width_pt: f64,
+        height_pt: f64,
+        paths: Vec<Vec<[f64; 2]>>,
     },
     Diagram {
         diagram: Diagram2DRef,

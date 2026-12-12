@@ -19,3 +19,6 @@ earcutr = "0.4"
 pdf-writer = "0.12"
 serde = { version = "1", features = ["derive"] }
 rmp-serde = "1.3"
+i_overlay = "9.3"
+flate2 = "1.1"
+manifold-rust = "0.19"

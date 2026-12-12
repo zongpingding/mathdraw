@@ -9,3 +9,5 @@ glam.workspace = true
 parry3d-f64.workspace = true
 earcutr.workspace = true
 serde.workspace = true
+i_overlay.workspace = true
+manifold-rust.workspace = true

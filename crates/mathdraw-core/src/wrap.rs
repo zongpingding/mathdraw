@@ -37,16 +37,29 @@ pub struct WrappedPolygon3D {
 }
 
 fn subdivide_polygon_2d(poly: &Polygon2D, max_step: f64) -> Vec<DVec2> {
-    let n = poly.exterior.len();
+    let mut ring: Vec<DVec2> = Vec::with_capacity(poly.exterior.len());
+    for &p in &poly.exterior {
+        if ring.last().map_or(true, |&q| p.distance_squared(q) > 1e-14) {
+            ring.push(p);
+        }
+    }
+    while ring.len() > 2 && ring[0].distance_squared(*ring.last().unwrap()) <= 1e-14 {
+        ring.pop();
+    }
+    let n = ring.len();
     if n < 3 {
-        return poly.exterior.clone();
+        return ring;
     }
 
     let mut out = Vec::new();
     for i in 0..n {
-        let a = poly.exterior[i];
-        let b = poly.exterior[(i + 1) % n];
-        let steps = (a.distance(b) / max_step).ceil().max(1.0) as usize;
+        let a = ring[i];
+        let b = ring[(i + 1) % n];
+        let dist = a.distance(b);
+        if dist < 1e-9 {
+            continue;
+        }
+        let steps = (dist / max_step).ceil().max(1.0) as usize;
         for s in 0..steps {
             out.push(a.lerp(b, s as f64 / steps as f64));
         }

@@ -1,4 +1,9 @@
+pub mod gltf_export;
 mod gouraud;
+pub mod svg;
+
+pub use gltf_export::write_scene_glb;
+pub use svg::write_vector_svg;
 
 use std::collections::HashMap;
 
@@ -6,9 +11,9 @@ use glam::DVec2;
 use mathdraw_core::scene::{ProjectedEdge2D, ProjectedMesh2D, ProjectedTri2D, RenderedScene2D};
 use mathdraw_core::{ColorRgba, CubicBezier2D, ShadingMode, StrokeStyle, TransparencyMode};
 use pdf_writer::types::{LineCapStyle, LineJoinStyle};
-use pdf_writer::{Content, Name, Pdf, Rect, Ref};
+use pdf_writer::{Content, Filter, Name, Pdf, Rect, Ref};
 
-use crate::gouraud::{encode_gouraud_stream, write_gouraud_object, GouraudShadingStream};
+use crate::gouraud::{compress_zlib, encode_gouraud_stream, write_gouraud_object, GouraudShadingStream};
 
 /// Physical placement (in pt) of a rendered 2D viewport panel on a PDF page.
 pub struct ViewportPanel<'a> {
@@ -178,8 +183,12 @@ fn draw_beziers_stream(
     let gs = ctx.gs_name_for(style.color.a);
     content.save_state();
     apply_stroke_style(content, style, &gs);
+    let mut prev_end: Option<DVec2> = None;
     for b in beziers {
-        content.move_to(ox + b.p0.x as f32, oy + b.p0.y as f32);
+        let contiguous = prev_end.map_or(false, |e| e.distance_squared(b.p0) < 1e-3);
+        if !contiguous {
+            content.move_to(ox + b.p0.x as f32, oy + b.p0.y as f32);
+        }
         content.cubic_to(
             ox + b.p1.x as f32,
             oy + b.p1.y as f32,
@@ -188,6 +197,7 @@ fn draw_beziers_stream(
             ox + b.p3.x as f32,
             oy + b.p3.y as f32,
         );
+        prev_end = Some(b.p3);
     }
     content.stroke();
     content.restore_state();
@@ -220,38 +230,49 @@ fn draw_polylines_stream(
     content.restore_state();
 }
 
+fn emit_solid_poly_tris(content: &mut Content, tris: &[[DVec2; 3]], color: ColorRgba, ox: f32, oy: f32) {
+    content.set_fill_rgb(color.r, color.g, color.b);
+    content.set_stroke_rgb(color.r, color.g, color.b);
+    content.set_line_width(0.18);
+    content.set_line_join(LineJoinStyle::BevelJoin);
+    for tri in tris {
+        content.move_to(ox + tri[0].x as f32, oy + tri[0].y as f32);
+        content.line_to(ox + tri[1].x as f32, oy + tri[1].y as f32);
+        content.line_to(ox + tri[2].x as f32, oy + tri[2].y as f32);
+        content.close_path();
+        content.fill_nonzero_and_stroke();
+    }
+}
+
 fn draw_filled_poly_stream(
     content: &mut Content,
     tris: &[[DVec2; 3]],
     color: ColorRgba,
     ox: f32,
     oy: f32,
+    vp: (f32, f32),
     ctx: &mut PdfRenderCtx,
 ) {
     if tris.is_empty() {
         return;
     }
     let gs = ctx.gs_name_for(color.a);
-    let is_opaque = color.a >= 0.999;
+    if color.a >= 0.999 {
+        content.save_state();
+        content.set_parameters(Name(gs.as_bytes()));
+        emit_solid_poly_tris(content, tris, color, ox, oy);
+        content.restore_state();
+        return;
+    }
+    let mut x_content = Content::new();
+    emit_solid_poly_tris(&mut x_content, tris, color, 0.0, 0.0);
+    let bbox = Rect::new(0.0, 0.0, vp.0, vp.1);
+    let x_name = ctx.register_xobject(bbox, x_content.finish(), Vec::new());
+
     content.save_state();
     content.set_parameters(Name(gs.as_bytes()));
-    content.set_fill_rgb(color.r, color.g, color.b);
-    if is_opaque {
-        content.set_stroke_rgb(color.r, color.g, color.b);
-        content.set_line_width(0.18);
-        content.set_line_join(LineJoinStyle::BevelJoin);
-    }
-    for tri in tris {
-        content.move_to(ox + tri[0].x as f32, oy + tri[0].y as f32);
-        content.line_to(ox + tri[1].x as f32, oy + tri[1].y as f32);
-        content.line_to(ox + tri[2].x as f32, oy + tri[2].y as f32);
-        content.close_path();
-        if is_opaque {
-            content.fill_nonzero_and_stroke();
-        } else {
-            content.fill_nonzero();
-        }
-    }
+    content.transform([1.0, 0.0, 0.0, 1.0, ox, oy]);
+    content.x_object(Name(x_name.as_bytes()));
     content.restore_state();
 }
 
@@ -358,11 +379,12 @@ fn draw_panel_hidden_pass(
     scene: &RenderedScene2D,
     ox: f32,
     oy: f32,
+    vp: (f32, f32),
     ctx: &mut PdfRenderCtx,
 ) {
     for wp in &scene.wrapped_polys {
         if !wp.front_facing {
-            draw_filled_poly_stream(content, &wp.tris, wp.color, ox, oy, ctx);
+            draw_filled_poly_stream(content, &wp.tris, wp.color, ox, oy, vp, ctx);
         }
     }
     for curve in &scene.curves {
@@ -404,11 +426,17 @@ fn draw_panel_visible_pass(
     scene: &RenderedScene2D,
     ox: f32,
     oy: f32,
+    vp: (f32, f32),
     ctx: &mut PdfRenderCtx,
 ) {
+    for mesh in &scene.meshes {
+        if let Some(ref hid_sil) = mesh.hidden_silhouette_stroke {
+            draw_beziers_stream(content, &mesh.hidden_smooth_silhouettes, hid_sil, ox, oy, ctx);
+        }
+    }
     for wp in &scene.wrapped_polys {
         if wp.front_facing {
-            draw_filled_poly_stream(content, &wp.tris, wp.color, ox, oy, ctx);
+            draw_filled_poly_stream(content, &wp.tris, wp.color, ox, oy, vp, ctx);
         }
     }
     for curve in &scene.curves {
@@ -449,9 +477,9 @@ fn draw_viewport_panel(
     content.end_path();
 
     draw_panel_back_pass(content, panel.scene, ox, oy, vp, ctx);
-    draw_panel_hidden_pass(content, panel.scene, ox, oy, ctx);
+    draw_panel_hidden_pass(content, panel.scene, ox, oy, vp, ctx);
     draw_panel_front_pass(content, panel.scene, ox, oy, vp, ctx);
-    draw_panel_visible_pass(content, panel.scene, ox, oy, ctx);
+    draw_panel_visible_pass(content, panel.scene, ox, oy, vp, ctx);
 
     content.restore_state();
 }
@@ -500,7 +528,9 @@ fn write_pdf_indirect_objects(pdf: &mut Pdf, ctx: &PdfRenderCtx) {
         write_gouraud_object(pdf, sh.obj_ref, &sh.data);
     }
     for xo in &ctx.xobjects {
-        let mut form = pdf.form_xobject(xo.obj_ref, &xo.stream);
+        let xo_z = compress_zlib(&xo.stream);
+        let mut form = pdf.form_xobject(xo.obj_ref, &xo_z);
+        form.filter(Filter::FlateDecode);
         form.bbox(xo.bbox);
         form.group().transparency().isolated(true);
         if !xo.shading_refs.is_empty() {
@@ -544,7 +574,7 @@ pub fn write_vector_pdf(page_w_pt: f32, page_h_pt: f32, panels: &[ViewportPanel<
     );
     write_pdf_indirect_objects(&mut pdf, &ctx);
 
-    let page_bytes = page_content.finish();
-    pdf.stream(content_id, &page_bytes);
+    let page_bytes = compress_zlib(&page_content.finish());
+    pdf.stream(content_id, &page_bytes).filter(Filter::FlateDecode);
     pdf.finish()
 }

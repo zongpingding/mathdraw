@@ -1,7 +1,10 @@
 module MathDraw.Core.Wire
   ( expectArr
+  , decodePoint2
   , decodePoint3
+  , decodePointList2
   , decodePointList
+  , decodePaths2D
   , decodeBranches
   , decodeRpcError
   , mapWireErr
@@ -20,6 +23,16 @@ expectArr :: MpVal -> Either String [MpVal]
 expectArr (MpArr xs) = Right xs
 expectArr _          = Left "expected msgpack array"
 
+decodePoint2 :: MpVal -> Either String (Double, Double)
+decodePoint2 val = do
+  xs <- expectArr val
+  case xs of
+    [a, b] -> do
+      x <- expectDouble a
+      y <- expectDouble b
+      Right (x, y)
+    _ -> Left "expected 2-element point array"
+
 decodePoint3 :: MpVal -> Either String (Double, Double, Double)
 decodePoint3 val = do
   xs <- expectArr val
@@ -31,10 +44,21 @@ decodePoint3 val = do
       Right (x, y, z)
     _ -> Left "expected 3-element point array"
 
+decodePointList2 :: MpVal -> Either String [(Double, Double)]
+decodePointList2 val = do
+  xs <- expectArr val
+  mapM decodePoint2 xs
+
 decodePointList :: MpVal -> Either String [(Double, Double, Double)]
 decodePointList val = do
   xs <- expectArr val
   mapM decodePoint3 xs
+
+decodePaths2D :: [(String, MpVal)] -> Either String [[(Double, Double)]]
+decodePaths2D kvs = do
+  raw <- lookupKey "paths" kvs
+  arr <- expectArr raw
+  mapM decodePointList2 arr
 
 decodeBranches :: [(String, MpVal)] -> Either String [[(Double, Double, Double)]]
 decodeBranches kvs = do

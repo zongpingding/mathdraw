@@ -85,7 +85,9 @@ fn build_ssi_viviani_scene(branches: &[Vec<DVec3>]) -> Scene3D {
     };
 
     let sil_sphere = StrokeStyle::solid(ColorRgba::new(0.14, 0.28, 0.52, 0.85), 0.75);
+    let hid_sphere = StrokeStyle::dashed(ColorRgba::new(0.96, 0.86, 0.35, 0.92), 0.75, 3.2, 2.2);
     let sil_cyl = StrokeStyle::solid(ColorRgba::new(0.55, 0.28, 0.10, 0.80), 0.65);
+    let hid_cyl = StrokeStyle::dashed(ColorRgba::new(0.96, 0.86, 0.35, 0.88), 0.65, 3.2, 2.2);
 
     let curves: Vec<Curve3D> = branches
         .iter()
@@ -106,11 +108,13 @@ fn build_ssi_viviani_scene(branches: &[Vec<DVec3>]) -> Scene3D {
             SceneMesh {
                 mesh: sphere,
                 material: sphere_mat,
+                hidden_silhouette_stroke: Some(hid_sphere),
                 silhouette_stroke: Some(sil_sphere),
             },
             SceneMesh {
                 mesh: cyl,
                 material: cyl_mat,
+                hidden_silhouette_stroke: Some(hid_cyl),
                 silhouette_stroke: Some(sil_cyl),
             },
         ],
@@ -175,11 +179,23 @@ fn build_rmf_sweep_scene() -> Scene3D {
             SceneMesh {
                 mesh: pipe_mesh,
                 material: pipe_mat,
+                hidden_silhouette_stroke: Some(StrokeStyle::dashed(
+                    ColorRgba::new(0.98, 0.90, 0.40, 0.92),
+                    0.70,
+                    3.2,
+                    2.2,
+                )),
                 silhouette_stroke: Some(StrokeStyle::solid(ColorRgba::rgb(0.10, 0.22, 0.34), 0.75)),
             },
             SceneMesh {
                 mesh: ribbon_mesh,
                 material: ribbon_mat,
+                hidden_silhouette_stroke: Some(StrokeStyle::dashed(
+                    ColorRgba::new(0.98, 0.90, 0.40, 0.88),
+                    0.65,
+                    3.2,
+                    2.2,
+                )),
                 silhouette_stroke: Some(StrokeStyle::solid(ColorRgba::rgb(0.45, 0.16, 0.14), 0.65)),
             },
         ],

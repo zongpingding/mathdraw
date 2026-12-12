@@ -97,11 +97,13 @@ fn build_benchmark_scene(material: MaterialSpec) -> Scene3D {
                 mesh: cyl_lower,
                 material: material.clone(),
                 silhouette_stroke: sil_stroke.clone(),
+                hidden_silhouette_stroke: None,
             },
             SceneMesh {
                 mesh: cyl_upper,
                 material,
                 silhouette_stroke: sil_stroke,
+                hidden_silhouette_stroke: None,
             },
         ],
         curves: vec![viviani],

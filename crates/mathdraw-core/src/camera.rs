@@ -15,15 +15,37 @@ pub struct CameraSpec {
     pub projection: Projection,
 }
 
+fn safe_up_vector(eye: DVec3, target: DVec3) -> DVec3 {
+    let dir = (eye - target).normalize_or_zero();
+    if dir.dot(DVec3::Z).abs() > 0.995 {
+        DVec3::Y
+    } else {
+        DVec3::Z
+    }
+}
+
 impl CameraSpec {
     pub fn perspective(eye: DVec3, target: DVec3, fov_y_deg: f64) -> Self {
         Self {
             eye,
             target,
-            up: DVec3::Z,
+            up: safe_up_vector(eye, target),
             projection: Projection::Perspective {
                 fov_y_deg,
                 near: 0.1,
+                far: 200.0,
+            },
+        }
+    }
+
+    pub fn orthographic(eye: DVec3, target: DVec3, half_height: f64) -> Self {
+        Self {
+            eye,
+            target,
+            up: safe_up_vector(eye, target),
+            projection: Projection::Orthographic {
+                half_height: half_height.max(1e-3),
+                near: -200.0,
                 far: 200.0,
             },
         }
@@ -58,7 +80,7 @@ impl CameraSpec {
     }
 
     /// Projects a 3D world point into PDF physical pt coordinates (bottom-left origin)
-    /// and returns positive camera-space depth z_cam (larger is farther).
+    /// and returns camera-space depth z_cam (larger is farther).
     /// Returns None if the point lies behind the near clipping plane.
     pub fn project_point(&self, world_p: DVec3, viewport_pt: (f64, f64)) -> Option<(DVec2, f64)> {
         let (w, h) = viewport_pt;

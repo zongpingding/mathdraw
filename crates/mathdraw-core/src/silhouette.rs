@@ -150,45 +150,50 @@ fn build_mesh_bvh(mesh: &TriMesh3D) -> Option<(ParryTriMesh, f64)> {
     Some((ParryTriMesh::new(pts, tris), scale))
 }
 
-fn is_sample_self_visible(
+fn is_sample_visible_against(
     sample: IsoSample3D,
-    bvh_opt: Option<&(ParryTriMesh, f64)>,
+    bvhs: &[(ParryTriMesh, f64)],
     camera: &CameraSpec,
 ) -> bool {
-    let Some((bvh, scale)) = bvh_opt else {
-        return true;
-    };
-    let to_eye = camera.eye - sample.pos;
-    let dist = to_eye.length();
-    if dist < 1e-9 {
+    if bvhs.is_empty() {
         return true;
     }
-    let dir = to_eye / dist;
-    // Shift slightly outward along the silhouette normal and toward the camera
-    // to avoid grazing hits on adjacent facets while catching foreground loops.
-    let eps_n = 0.0005 * scale;
-    let eps_d = 0.0005 * scale;
-    let origin = sample.pos + sample.normal * eps_n + dir * eps_d;
-    let max_toi = (dist - 2.0 * eps_d).max(0.0);
-    let ray = Ray::new(
-        Point3::new(origin.x, origin.y, origin.z),
-        Vector3::new(dir.x, dir.y, dir.z),
-    );
-    bvh.cast_local_ray(&ray, max_toi, false).is_none()
+    let dir = camera.view_dir_from(sample.pos);
+    if dir.length_squared() < 1e-12 {
+        return true;
+    }
+    let dist = match camera.projection {
+        crate::camera::Projection::Perspective { .. } => (camera.eye - sample.pos).length(),
+        crate::camera::Projection::Orthographic { .. } => 1000.0,
+    };
+    for (bvh, scale) in bvhs {
+        let eps_n = 0.0015 * scale;
+        let eps_d = 0.0004 * scale;
+        let origin = sample.pos + sample.normal * eps_n + dir * eps_d;
+        let max_toi = (dist - 2.0 * eps_d).max(0.0);
+        let ray = Ray::new(
+            Point3::new(origin.x, origin.y, origin.z),
+            Vector3::new(dir.x, dir.y, dir.z),
+        );
+        if bvh.cast_local_ray(&ray, max_toi, false).is_some() {
+            return false;
+        }
+    }
+    true
 }
 
 fn find_visibility_split_t(
     a: IsoSample3D,
     b: IsoSample3D,
     a_vis: bool,
-    bvh_opt: Option<&(ParryTriMesh, f64)>,
+    bvhs: &[(ParryTriMesh, f64)],
     camera: &CameraSpec,
 ) -> f64 {
     let mut lo = 0.0_f64;
     let mut hi = 1.0_f64;
     for _ in 0..7 {
         let mid = 0.5 * (lo + hi);
-        if is_sample_self_visible(a.lerp(b, mid), bvh_opt, camera) == a_vis {
+        if is_sample_visible_against(a.lerp(b, mid), bvhs, camera) == a_vis {
             lo = mid;
         } else {
             hi = mid;
@@ -223,40 +228,51 @@ fn flush_run(runs: &mut Vec<Vec<DVec2>>, current: &mut Vec<DVec2>) {
     }
 }
 
-fn split_visible_subchains(
+fn split_vis_hid_subchains(
     chain: &[IsoSample3D],
-    bvh_opt: Option<&(ParryTriMesh, f64)>,
+    bvhs: &[(ParryTriMesh, f64)],
     camera: &CameraSpec,
     viewport_pt: (f64, f64),
-) -> Vec<Vec<DVec2>> {
+) -> (Vec<Vec<DVec2>>, Vec<Vec<DVec2>>) {
     let vis: Vec<bool> = chain
         .iter()
-        .map(|&s| is_sample_self_visible(s, bvh_opt, camera))
+        .map(|&s| is_sample_visible_against(s, bvhs, camera))
         .collect();
-    let mut runs = Vec::new();
-    let mut current = Vec::new();
+    let mut vis_runs = Vec::new();
+    let mut hid_runs = Vec::new();
+    let mut cur_vis = Vec::new();
+    let mut cur_hid = Vec::new();
 
     for i in 0..(chain.len().saturating_sub(1)) {
         let (a, b) = (chain[i], chain[i + 1]);
         match (vis[i], vis[i + 1]) {
-            (true, true) => push_projected_segment(&mut current, a.pos, b.pos, camera, viewport_pt),
-            (false, false) => flush_run(&mut runs, &mut current),
+            (true, true) => {
+                flush_run(&mut hid_runs, &mut cur_hid);
+                push_projected_segment(&mut cur_vis, a.pos, b.pos, camera, viewport_pt);
+            }
+            (false, false) => {
+                flush_run(&mut vis_runs, &mut cur_vis);
+                push_projected_segment(&mut cur_hid, a.pos, b.pos, camera, viewport_pt);
+            }
             (true, false) => {
-                let t = find_visibility_split_t(a, b, true, bvh_opt, camera);
+                let t = find_visibility_split_t(a, b, true, bvhs, camera);
                 let cut = a.lerp(b, t).pos;
-                push_projected_segment(&mut current, a.pos, cut, camera, viewport_pt);
-                flush_run(&mut runs, &mut current);
+                push_projected_segment(&mut cur_vis, a.pos, cut, camera, viewport_pt);
+                flush_run(&mut vis_runs, &mut cur_vis);
+                push_projected_segment(&mut cur_hid, cut, b.pos, camera, viewport_pt);
             }
             (false, true) => {
-                flush_run(&mut runs, &mut current);
-                let t = find_visibility_split_t(a, b, false, bvh_opt, camera);
+                let t = find_visibility_split_t(a, b, false, bvhs, camera);
                 let cut = a.lerp(b, t).pos;
-                push_projected_segment(&mut current, cut, b.pos, camera, viewport_pt);
+                push_projected_segment(&mut cur_hid, a.pos, cut, camera, viewport_pt);
+                flush_run(&mut hid_runs, &mut cur_hid);
+                push_projected_segment(&mut cur_vis, cut, b.pos, camera, viewport_pt);
             }
         }
     }
-    flush_run(&mut runs, &mut current);
-    runs
+    flush_run(&mut vis_runs, &mut cur_vis);
+    flush_run(&mut hid_runs, &mut cur_hid);
+    (vis_runs, hid_runs)
 }
 
 fn simplify_micro_steps(pts: &[DVec2], min_step_pt: f64) -> Vec<DVec2> {
@@ -346,34 +362,162 @@ fn fit_catmull_rom_beziers(pts: &[DVec2], out: &mut Vec<CubicBezier2D>) {
 
 /// Extracts smooth zero-isocontour (n . v = 0) silhouette curves as cubic Beziers,
 /// chained in 3D space and self-occlusion clipped against the host mesh.
-pub fn extract_smooth_silhouettes(
+/// Extracts smooth zero-isocontour (n . v = 0) silhouette curves split into
+/// visible and occluded cubic Beziers against all scene occluder meshes.
+pub fn extract_smooth_silhouettes_hlr(
     mesh: &TriMesh3D,
+    occluders: &[&TriMesh3D],
     camera: &CameraSpec,
     viewport_pt: (f64, f64),
-) -> Vec<CubicBezier2D> {
+) -> (Vec<CubicBezier2D>, Vec<CubicBezier2D>) {
     let mut segs_3d = Vec::new();
     for &[i0, i1, i2] in &mesh.indices {
         let v = [mesh.vertices[i0], mesh.vertices[i1], mesh.vertices[i2]];
         let p = [v[0].pos, v[1].pos, v[2].pos];
         let n = [v[0].normal, v[1].normal, v[2].normal];
-        let g = [
-            n[0].dot(camera.view_dir_from(p[0])),
-            n[1].dot(camera.view_dir_from(p[1])),
-            n[2].dot(camera.view_dir_from(p[2])),
-        ];
+        let eval_g = |ni: DVec3, pi: DVec3| {
+            // Simulation of Simplicity: tiny positive bias avoids exact g == 0 degeneracies
+            // when a mesh ring (e.g. sphere equator) is orthogonal to an orthographic view ray.
+            let val = ni.dot(camera.view_dir_from(pi)) - 1e-7;
+            if val.abs() < 1e-11 { 1e-11 } else { val }
+        };
+        let g = [eval_g(n[0], p[0]), eval_g(n[1], p[1]), eval_g(n[2], p[2])];
         if let Some(seg) = extract_tri_isocontour(p, n, g) {
             segs_3d.push(seg);
         }
     }
 
-    let bvh_opt = build_mesh_bvh(mesh);
+    let bvhs: Vec<(ParryTriMesh, f64)> = occluders
+        .iter()
+        .filter_map(|m| build_mesh_bvh(m))
+        .collect();
     let chains_3d = chain_3d_segments(&segs_3d, 1e-3);
-    let mut beziers = Vec::new();
+    let mut vis_beziers = Vec::new();
+    let mut hid_beziers = Vec::new();
     for chain in &chains_3d {
-        for run_2d in split_visible_subchains(chain, bvh_opt.as_ref(), camera, viewport_pt) {
+        let (vis_runs, hid_runs) = split_vis_hid_subchains(chain, &bvhs, camera, viewport_pt);
+        for run_2d in vis_runs {
             let cleaned = trim_cusp_hairpins(&run_2d);
-            fit_catmull_rom_beziers(&cleaned, &mut beziers);
+            fit_catmull_rom_beziers(&cleaned, &mut vis_beziers);
+        }
+        for run_2d in hid_runs {
+            let cleaned = simplify_micro_steps(&run_2d, 0.35);
+            fit_catmull_rom_beziers(&cleaned, &mut hid_beziers);
         }
     }
-    beziers
+    (vis_beziers, hid_beziers)
+}
+
+/// Extracts smooth zero-isocontour (n . v = 0) silhouette curves as cubic Beziers,
+/// chained in 3D space and self-occlusion clipped against the host mesh.
+pub fn extract_smooth_silhouettes(
+    mesh: &TriMesh3D,
+    camera: &CameraSpec,
+    viewport_pt: (f64, f64),
+) -> Vec<CubicBezier2D> {
+    extract_smooth_silhouettes_hlr(mesh, &[mesh], camera, viewport_pt).0
+}
+
+fn quantize_crease_pt(p: DVec3) -> (i64, i64, i64) {
+    const S: f64 = 1e4;
+    ((p.x * S).round() as i64, (p.y * S).round() as i64, (p.z * S).round() as i64)
+}
+
+fn polyline_to_linear_beziers(pts: &[DVec2]) -> Vec<CubicBezier2D> {
+    let mut out = Vec::with_capacity(pts.len().saturating_sub(1));
+    for w in pts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        out.push(CubicBezier2D {
+            p0: a,
+            p1: a.lerp(b, 1.0 / 3.0),
+            p2: a.lerp(b, 2.0 / 3.0),
+            p3: b,
+        });
+    }
+    out
+}
+
+fn collect_crease_segments_3d(mesh: &TriMesh3D) -> Vec<(IsoSample3D, IsoSample3D)> {
+    use std::collections::HashMap;
+    type Key = ((i64, i64, i64), (i64, i64, i64));
+    type EdgeFace = (DVec3, DVec3, DVec3);
+    let mut edge_faces: HashMap<Key, (DVec3, DVec3, Vec<EdgeFace>)> = HashMap::new();
+
+    for &[i0, i1, i2] in &mesh.indices {
+        let v = [mesh.vertices[i0], mesh.vertices[i1], mesh.vertices[i2]];
+        let p = [v[0].pos, v[1].pos, v[2].pos];
+        let fnrm = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+        if fnrm.length_squared() < 0.25 {
+            continue;
+        }
+        for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+            let (qa, qb) = (quantize_crease_pt(p[a]), quantize_crease_pt(p[b]));
+            let (key, pa, pb, na, nb) = if qa <= qb {
+                ((qa, qb), p[a], p[b], v[a].normal, v[b].normal)
+            } else {
+                ((qb, qa), p[b], p[a], v[b].normal, v[a].normal)
+            };
+            edge_faces
+                .entry(key)
+                .or_insert_with(|| (pa, pb, Vec::new()))
+                .2
+                .push((fnrm, na, nb));
+        }
+    }
+
+    let mut segs = Vec::new();
+    for (pa, pb, faces) in edge_faces.into_values() {
+        let is_boundary = faces.len() == 1;
+        let is_crease = faces.len() >= 2
+            && (faces[0].0.dot(faces[1].0) < 0.85
+                || faces[0].1.dot(faces[1].1) < 0.995
+                || faces[0].2.dot(faces[1].2) < 0.995);
+        if !is_boundary && !is_crease {
+            continue;
+        }
+        let avg_n = faces
+            .iter()
+            .map(|f| f.0)
+            .sum::<DVec3>()
+            .normalize_or_zero();
+        segs.push((
+            IsoSample3D { pos: pa, normal: avg_n },
+            IsoSample3D { pos: pb, normal: avg_n },
+        ));
+    }
+    segs
+}
+
+/// Extracts sharp crease and open-boundary edges with full BVH visibility splitting
+/// into (visible, hidden) 2D linear Bezier segments, eliminating corner gaps.
+pub fn extract_crease_edges_hlr(
+    mesh: &TriMesh3D,
+    occluders: &[&TriMesh3D],
+    camera: &CameraSpec,
+    viewport_pt: (f64, f64),
+) -> (Vec<CubicBezier2D>, Vec<CubicBezier2D>) {
+    let segs = collect_crease_segments_3d(mesh);
+    if segs.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let chains = chain_3d_segments(&segs, 1e-3);
+    let mut bvhs: Vec<(ParryTriMesh, f64)> = occluders.iter().filter_map(|m| build_mesh_bvh(m)).collect();
+    if bvhs.is_empty() {
+        if let Some(self_bvh) = build_mesh_bvh(mesh) {
+            bvhs.push(self_bvh);
+        }
+    }
+
+    let mut vis_out = Vec::new();
+    let mut hid_out = Vec::new();
+    for chain in &chains {
+        let (vis_runs, hid_runs) = split_vis_hid_subchains(chain, &bvhs, camera, viewport_pt);
+        for run in &vis_runs {
+            vis_out.extend(polyline_to_linear_beziers(run));
+        }
+        for run in &hid_runs {
+            hid_out.extend(polyline_to_linear_beziers(run));
+        }
+    }
+    (vis_out, hid_out)
 }

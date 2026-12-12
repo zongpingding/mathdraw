@@ -1,5 +1,9 @@
+use std::io::Write;
+
+use flate2::write::ZlibEncoder;
+use flate2::Compression;
 use mathdraw_core::scene::ProjectedTri2D;
-use pdf_writer::{Name, Pdf, Ref};
+use pdf_writer::{Filter, Name, Pdf, Ref};
 
 /// Encoded PDF Type 4 Free-Form Gouraud-Shaded Triangle Mesh payload.
 pub struct GouraudShadingStream {
@@ -67,8 +71,16 @@ pub fn encode_gouraud_stream(tris: &[ProjectedTri2D], ox: f32, oy: f32) -> Goura
 }
 
 /// Writes a PDF Shading Type 4 stream object into `pdf`.
+pub fn compress_zlib(raw: &[u8]) -> Vec<u8> {
+    let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+    let _ = enc.write_all(raw);
+    enc.finish().unwrap_or_else(|_| raw.to_vec())
+}
+
 pub fn write_gouraud_object(pdf: &mut Pdf, shading_ref: Ref, data: &GouraudShadingStream) {
-    let mut stream = pdf.stream(shading_ref, &data.bytes);
+    let compressed = compress_zlib(&data.bytes);
+    let mut stream = pdf.stream(shading_ref, &compressed);
+    stream.filter(Filter::FlateDecode);
     stream.pair(Name(b"ShadingType"), 4i32);
     stream.pair(Name(b"ColorSpace"), Name(b"DeviceRGB"));
     stream.pair(Name(b"BitsPerCoordinate"), 16i32);

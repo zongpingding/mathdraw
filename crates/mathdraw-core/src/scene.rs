@@ -5,7 +5,11 @@ use glam::{DVec2, DVec3};
 use crate::camera::CameraSpec;
 use crate::hlr::{clip_curve_hlr, CurveSegment2D};
 use crate::mesh::{MeshVertex, TriMesh3D};
-use crate::silhouette::{extract_smooth_silhouettes, CubicBezier2D};
+use i_overlay::core::fill_rule::FillRule;
+use i_overlay::core::overlay_rule::OverlayRule;
+use i_overlay::float::single::SingleFloatOverlay;
+use crate::newell::{sort_newell_scc, NewellTri};
+use crate::silhouette::{extract_crease_edges_hlr, extract_smooth_silhouettes_hlr, CubicBezier2D};
 use crate::types::{ColorRgba, MaterialSpec, ShadingMode, StrokeStyle};
 use crate::wrap::WrappedPolygon3D;
 
@@ -38,6 +42,7 @@ pub struct SceneMesh {
     pub mesh: TriMesh3D,
     pub material: MaterialSpec,
     pub silhouette_stroke: Option<StrokeStyle>,
+    pub hidden_silhouette_stroke: Option<StrokeStyle>,
 }
 
 #[derive(Clone, Debug)]
@@ -79,7 +84,9 @@ pub struct ProjectedMesh2D {
     pub front_mesh_edges: Vec<ProjectedEdge2D>,
     pub silhouette_edges: Vec<ProjectedEdge2D>,
     pub smooth_silhouettes: Vec<CubicBezier2D>,
+    pub hidden_smooth_silhouettes: Vec<CubicBezier2D>,
     pub silhouette_stroke: Option<StrokeStyle>,
+    pub hidden_silhouette_stroke: Option<StrokeStyle>,
     pub avg_depth: f64,
 }
 
@@ -348,6 +355,7 @@ fn process_mesh_triangle(
 
 fn project_mesh_2d(
     sm: &SceneMesh,
+    occluders: &[&TriMesh3D],
     camera: &CameraSpec,
     lighting: LightingSpec,
     viewport_pt: (f64, f64),
@@ -362,15 +370,23 @@ fn project_mesh_2d(
     acc.front_tris.sort_by(|a, b| b.depth.total_cmp(&a.depth));
 
     let use_smooth = sm.material.shading == ShadingMode::Gouraud;
-    let silhouette_edges = if sm.silhouette_stroke.is_some() {
-        extract_silhouette_edges(&acc.edge_adj, use_smooth)
+    let silhouette_edges = if sm.silhouette_stroke.is_some() && !use_smooth {
+        extract_silhouette_edges(&acc.edge_adj, false)
     } else {
         Vec::new()
     };
-    let smooth_silhouettes = if sm.silhouette_stroke.is_some() && use_smooth {
-        extract_smooth_silhouettes(&sm.mesh, camera, viewport_pt)
+    let want_sil = sm.silhouette_stroke.is_some() || sm.hidden_silhouette_stroke.is_some();
+    let (smooth_silhouettes, hidden_smooth_silhouettes) = if want_sil && use_smooth {
+        let (mut vis, mut hid) =
+            extract_smooth_silhouettes_hlr(&sm.mesh, occluders, camera, viewport_pt);
+        let (c_vis, c_hid) = extract_crease_edges_hlr(&sm.mesh, occluders, camera, viewport_pt);
+        vis.extend(c_vis);
+        hid.extend(c_hid);
+        let vis_out = if sm.silhouette_stroke.is_some() { vis } else { Vec::new() };
+        let hid_out = if sm.hidden_silhouette_stroke.is_some() { hid } else { Vec::new() };
+        (vis_out, hid_out)
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     let avg_depth = if acc.depth_cnt > 0 {
         acc.depth_sum / acc.depth_cnt as f64
@@ -386,7 +402,9 @@ fn project_mesh_2d(
         front_mesh_edges: acc.front_mesh_edges,
         silhouette_edges,
         smooth_silhouettes,
+        hidden_smooth_silhouettes,
         silhouette_stroke: sm.silhouette_stroke.clone(),
+        hidden_silhouette_stroke: sm.hidden_silhouette_stroke.clone(),
         avg_depth,
     }
 }
@@ -442,16 +460,192 @@ fn project_wrapped_poly_2d(
     }
 }
 
+fn ccw_tri_2d(p0: DVec2, p1: DVec2, p2: DVec2) -> Option<Vec<[f64; 2]>> {
+    let area2 = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x);
+    if area2.abs() < 1e-10 {
+        return None;
+    }
+    if area2 > 0.0 {
+        Some(vec![[p0.x, p0.y], [p1.x, p1.y], [p2.x, p2.y]])
+    } else {
+        Some(vec![[p0.x, p0.y], [p2.x, p2.y], [p1.x, p1.y]])
+    }
+}
+
+fn tri_bbox_2d(p: &[DVec2; 3]) -> (DVec2, DVec2) {
+    let mn = p[0].min(p[1]).min(p[2]);
+    let mx = p[0].max(p[1]).max(p[2]);
+    (mn, mx)
+}
+
+fn eval_tri_depth_at(tri: &[DVec2; 3], z: [f64; 3], q: DVec2) -> Option<f64> {
+    let v0 = tri[1] - tri[0];
+    let v1 = tri[2] - tri[0];
+    let v2 = q - tri[0];
+    let det = v0.x * v1.y - v1.x * v0.y;
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let u = (v2.x * v1.y - v1.x * v2.y) / det;
+    let v = (v0.x * v2.y - v2.x * v0.y) / det;
+    let w = 1.0 - u - v;
+    if u >= -0.05 && v >= -0.05 && w >= -0.05 {
+        Some(w * z[0] + u * z[1] + v * z[2])
+    } else {
+        None
+    }
+}
+
+fn occluder_tri_2d(
+    p: [DVec3; 3],
+    wp_pts: &[(DVec2, f64)],
+    wp_min: DVec2,
+    wp_max: DVec2,
+    camera: &CameraSpec,
+    viewport_pt: (f64, f64),
+) -> Option<Vec<[f64; 2]>> {
+    let geo_n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+    if geo_n.dot(camera.view_dir_from((p[0] + p[1] + p[2]) / 3.0)) < 0.0 {
+        return None;
+    }
+    let (s0, z0) = camera.project_point(p[0], viewport_pt)?;
+    let (s1, z1) = camera.project_point(p[1], viewport_pt)?;
+    let (s2, z2) = camera.project_point(p[2], viewport_pt)?;
+    let tri_s = [s0, s1, s2];
+    let (tmin, tmax) = tri_bbox_2d(&tri_s);
+    if tmax.x < wp_min.x || tmin.x > wp_max.x || tmax.y < wp_min.y || tmin.y > wp_max.y {
+        return None;
+    }
+    let tri_z = [z0, z1, z2];
+    let occludes = wp_pts
+        .iter()
+        .any(|&(q, zw)| eval_tri_depth_at(&tri_s, tri_z, q).map_or(false, |zt| zt < zw - 1e-3));
+    if !occludes {
+        return None;
+    }
+    ccw_tri_2d(s0, s1, s2)
+}
+
+fn collect_true_occluder_tris(
+    wp_pts: &[(DVec2, f64)],
+    wp_min: DVec2,
+    wp_max: DVec2,
+    scene_meshes: &[SceneMesh],
+    camera: &CameraSpec,
+    viewport_pt: (f64, f64),
+) -> Vec<Vec<[f64; 2]>> {
+    let mut clips = Vec::new();
+    for sm in scene_meshes {
+        for &[i0, i1, i2] in &sm.mesh.indices {
+            let p = [
+                sm.mesh.vertices[i0].pos,
+                sm.mesh.vertices[i1].pos,
+                sm.mesh.vertices[i2].pos,
+            ];
+            if let Some(c) = occluder_tri_2d(p, wp_pts, wp_min, wp_max, camera, viewport_pt) {
+                clips.push(c);
+            }
+        }
+    }
+    clips
+}
+
+fn clip_wrapped_against_occluders(
+    front_tris: Vec<[DVec2; 3]>,
+    wp_pts: &[(DVec2, f64)],
+    scene_meshes: &[SceneMesh],
+    camera: &CameraSpec,
+    viewport_pt: (f64, f64),
+) -> Vec<[DVec2; 3]> {
+    if front_tris.is_empty() || wp_pts.is_empty() {
+        return front_tris;
+    }
+    let mut wp_min = DVec2::splat(f64::INFINITY);
+    let mut wp_max = DVec2::splat(f64::NEG_INFINITY);
+    for &(q, _) in wp_pts {
+        wp_min = wp_min.min(q);
+        wp_max = wp_max.max(q);
+    }
+    let clips = collect_true_occluder_tris(wp_pts, wp_min, wp_max, scene_meshes, camera, viewport_pt);
+    if clips.is_empty() || front_tris.is_empty() {
+        return front_tris;
+    }
+    let subj: Vec<Vec<[f64; 2]>> = front_tris
+        .iter()
+        .filter_map(|t| ccw_tri_2d(t[0], t[1], t[2]))
+        .collect();
+    let diff = subj.overlay(&clips, OverlayRule::Difference, FillRule::NonZero);
+    let mut out = Vec::new();
+    for shape in &diff {
+        if shape.is_empty() || shape[0].len() < 3 {
+            continue;
+        }
+        let mut flat = Vec::new();
+        let mut holes = Vec::new();
+        for (ri, ring) in shape.iter().enumerate() {
+            if ri > 0 {
+                holes.push(flat.len() / 2);
+            }
+            for &[x, y] in ring {
+                flat.push(x);
+                flat.push(y);
+            }
+        }
+        if let Ok(idxs) = earcutr::earcut(&flat, &holes, 2) {
+            for t in idxs.chunks_exact(3) {
+                let p0 = DVec2::new(flat[t[0] * 2], flat[t[0] * 2 + 1]);
+                let p1 = DVec2::new(flat[t[1] * 2], flat[t[1] * 2 + 1]);
+                let p2 = DVec2::new(flat[t[2] * 2], flat[t[2] * 2 + 1]);
+                out.push([p0, p1, p2]);
+            }
+        }
+    }
+    out
+}
+
+fn order_meshes_newell(meshes: Vec<ProjectedMesh2D>) -> Vec<ProjectedMesh2D> {
+    if meshes.len() <= 1 {
+        return meshes;
+    }
+    let reps: Vec<NewellTri> = meshes
+        .iter()
+        .enumerate()
+        .map(|(idx, m)| {
+            let mut min_p = DVec2::splat(f64::INFINITY);
+            let mut max_p = DVec2::splat(f64::NEG_INFINITY);
+            for t in m.front_tris.iter().chain(m.back_tris.iter()) {
+                for &p in &t.p {
+                    min_p = min_p.min(p);
+                    max_p = max_p.max(p);
+                }
+            }
+            let z = -m.avg_depth;
+            NewellTri::new(
+                [
+                    DVec3::new(min_p.x, min_p.y, z),
+                    DVec3::new(max_p.x, min_p.y, z),
+                    DVec3::new(max_p.x, max_p.y, z),
+                ],
+                [min_p, DVec2::new(max_p.x, min_p.y), max_p],
+                idx,
+            )
+        })
+        .collect();
+    let order = sort_newell_scc(&reps);
+    let mut slots: Vec<Option<ProjectedMesh2D>> = meshes.into_iter().map(Some).collect();
+    order.into_iter().filter_map(|i| slots[i].take()).collect()
+}
+
 impl Scene3D {
     pub fn render_2d(&self, viewport_pt: (f64, f64)) -> RenderedScene2D {
-        let mut meshes: Vec<ProjectedMesh2D> = self
+        let occluders: Vec<&TriMesh3D> = self.meshes.iter().map(|m| &m.mesh).collect();
+        let meshes: Vec<ProjectedMesh2D> = self
             .meshes
             .iter()
-            .map(|sm| project_mesh_2d(sm, &self.camera, self.lighting, viewport_pt))
+            .map(|sm| project_mesh_2d(sm, &occluders, &self.camera, self.lighting, viewport_pt))
             .collect();
-        meshes.sort_by(|a, b| b.avg_depth.total_cmp(&a.avg_depth));
+        let meshes = order_meshes_newell(meshes);
 
-        let occluders: Vec<&TriMesh3D> = self.meshes.iter().map(|m| &m.mesh).collect();
         let curves = self
             .curves
             .iter()
@@ -465,7 +659,26 @@ impl Scene3D {
 
         let mut wrapped_polys = Vec::new();
         for wp in &self.wrapped_polys {
+            let start = wrapped_polys.len();
             project_wrapped_poly_2d(&wp.poly, &self.camera, viewport_pt, &mut wrapped_polys);
+            let wp_pts: Vec<(DVec2, f64)> = wp
+                .poly
+                .vertices_3d
+                .iter()
+                .filter_map(|&p| self.camera.project_point(p, viewport_pt))
+                .collect();
+            for poly in &mut wrapped_polys[start..] {
+                if poly.front_facing && !wp_pts.is_empty() {
+                    let tris = std::mem::take(&mut poly.tris);
+                    poly.tris = clip_wrapped_against_occluders(
+                        tris,
+                        &wp_pts,
+                        &self.meshes,
+                        &self.camera,
+                        viewport_pt,
+                    );
+                }
+            }
         }
 
         RenderedScene2D {

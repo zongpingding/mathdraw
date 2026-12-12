@@ -29,8 +29,8 @@ buildPanel cylLower cylUpper badge mat =
         }
       scene = Scene3D
         { sceneMeshes   =
-            [ SceneMeshItem cylLower mat silStroke
-            , SceneMeshItem cylUpper mat silStroke
+            [ SceneMeshItem cylLower mat silStroke Nothing
+            , SceneMeshItem cylUpper mat silStroke Nothing
             ]
         , sceneCurves   = [viviani]
         , sceneWrapped  = [badge]

@@ -3,6 +3,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::time::Duration;
 
 use mathdraw_cas_worker::CasWorkerClient;
 use mathdraw_core::GeomHandle;
@@ -60,14 +61,18 @@ fn handle_client(
 }
 
 /// Binds a local Unix Domain Socket and serves sequential MessagePack RPC sessions.
-pub fn serve_unix_socket(socket_path: &Path, cache: &mut DaemonCache) -> io::Result<()> {
+pub fn serve_unix_socket(
+    socket_path: &Path,
+    cache: &mut DaemonCache,
+    cas_timeout: Duration,
+) -> io::Result<()> {
     if socket_path.exists() {
         let _ = fs::remove_file(socket_path);
     }
     let listener = UnixListener::bind(socket_path)?;
     eprintln!("mathdraw-daemon listening on {}", socket_path.display());
 
-    let mut cas_client = CasWorkerClient::new(locate_cas_worker_binary());
+    let mut cas_client = CasWorkerClient::with_timeout(locate_cas_worker_binary(), cas_timeout);
     for incoming in listener.incoming() {
         match incoming {
             Ok(stream) => handle_client(stream, cache, &mut cas_client),

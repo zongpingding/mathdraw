@@ -45,6 +45,28 @@
     - `cabal run phase2-demo`：首次运行 **72 ms**，后续缓存命中稳定 **55–58 ms**（含 `cabal run` 启动开销，与 `viviani-m0b` 持平；对比不经守护进程全链路冷启动的独立 Rust 二进制 `phase1_demo` 约 **271–283 ms**）；
     - `ghcid` 热重载保存 `.hs` 文件可实现**毫秒级 PDF 自动刷新**（`Rendered ../review/phase2_demo.pdf via mathdraw-daemon`）。
 
+### Phase 3（工业级 3D 布尔、完备 2.5D HLR、三层投影/UV、可插拔公式引擎与多格式压缩导出）
+- **纯 Rust 工业级 3D 布尔（`manifold-rust`）**：
+  - `crates/mathdraw-core/src/boolean.rs`：接入纯 Rust 版 Manifold 引擎（`BoolOp::{Union, Intersect, Difference}` 与 `split_by_plane_manifold`），零 C++/CMake 依赖；支持 `SolverAuto` / `SolverManifold` 路由与 `ParametricHost` 元数据保护，`SolverCgal` 保留接口并返回结构化 `SOLVER_UNAVAILABLE`。
+- **2.5D HLR 完备化与遮挡裁剪**：
+  - `newell.rs`：Newell 五步偏序测试 + Tarjan 强连通分量（SCC）排序。
+  - `silhouette.rs` & `scene.rs`：跨对象 BVH 遮挡检测支持虚线隐藏轮廓（`hiddenSilhouette` / `silhouetteBoth`）；`wrapOnto` 贴面多边形接入 `i_overlay` 精确 2D 布尔差集裁剪。
+- **三层投影 / UV 体系**：
+  - 相机层：`orthoCamera` 正交相机模式（含共线 Z 轴 `safe_up_vector` 防万向锁），支持三视图与轴测图。
+  - 单对象任意平面投影层：`planeXY` / `planeXZ` / `planeYZ` / `planeFromPointNormal` / `planeFromPoints`；曲线与网格均支持法向正交投影（`projectCurveOntoPlane` / `projectMeshOntoPlane`）与指定方向斜投影（`projectCurveAlong` / `projectMeshAlong`，内部用 `i_overlay` 2D 布尔并集 + `earcutr` 消除重影；方向平行平面返回 `DEGENERATE_PROJECTION`，合法零面积投影返回有效空几何）。
+  - UV 展开层：`unwrapUV` / `unwrapUVCurves` 支持自动跨周期接缝（$|\Delta u| > \pi$）断链。
+- **可插拔公式引擎（`FormulaProvider`）与可配置 CAS 超时**：
+  - `formula.rs`：抽象 `trait FormulaProvider`，默认内置零常驻内存的按需 `DvisvgmProvider`（`latex` + `dvisvgm --no-fonts --exact-bbox`，完整解析 `<defs>` + `<use x y xlink:href>` 字形定位，结果持久化于 `DaemonCache`），保留未来接入 `realtime-tex`（`rtex serve`）或 `Typst` 的接口。
+  - `mathdraw-daemon` 新增 `--cas-timeout-ms <毫秒>`（默认 `1500`）CLI 参数，Haskell EDSL 新增 `intersectSurfacesWithTimeout` 算子级超时覆盖。
+- **无损压缩 PDF / 纯矢量 SVG / 单文件 glTF 2.0（`.glb`）导出**：
+  - `mathdraw-pdf` 全链路内容流、XObject 与 Shading Type 4 启用 `flate2` 无损 `/Filter /FlateDecode` 压缩（`phase1_demo.pdf` 由 **318 KB** 压缩至 **108 KB**，体积缩减 **66.1%**）；
+  - `svg.rs` 导出零内嵌字体、纯 `<path>` 几何的矢量 SVG（`outputSvg`）；
+  - `gltf_export.rs` 导出含顶点、法向与 PBR 透明材质的单文件二进制 glTF 2.0（`outputGltf`）。
+- **新增 3 个 Phase 3 Haskell2010 演示程序**（均支持 `ghcid` 热重载）：
+  - `phase3-demo`：2x2 四面板综合演示（Manifold 球减柱 + 正交/斜投影阴影、正交轴测管带虚线隐藏轮廓、正顶视 Z 轴正交视图、`unwrapUV` 跨周期缝展开），导出 `review/phase3_demo.{pdf,svg,glb}`（冷启动 81 ms / 热缓存 19 ms，PDF 108 KB）。
+  - `phase3-csg-demo`：Manifold 三大布尔运算（并/交/差）与倾斜平面水密剖切演示，导出 `review/phase3_csg_demo.{pdf,svg,glb}`（冷启动 36 ms / 热缓存 12 ms，PDF 75 KB）。
+  - `phase3-tex-wrap-demo`：`DvisvgmProvider` 按需矢量化 LaTeX 公式 `$\mathcal{M} = S^2 \setminus C$` 贴合圆柱并被前景圆管经 `i_overlay` 遮挡裁剪 + 三叶结任意倾斜三点平面正交/斜投影演示，导出 `review/phase3_tex_wrap_demo.{pdf,svg}`（冷启动 245 ms 含 `latex+dvisvgm` / 热缓存 16 ms，PDF 80 KB）。
+
 ## 构建与运行
 
 ### 1. 运行 Milestone 0a（纯 Rust）
@@ -67,12 +89,52 @@ cd haskell && cabal run phase2-demo -- /tmp/mathdraw-daemon.sock ../review/phase
 cd haskell && cabal run viviani-m0b -- /tmp/mathdraw-daemon.sock ../review/vivianim0b.pdf
 ```
 
-### 3. 启动 `ghcid` 热重载工作流
-在终端 1 保持 `mathdraw-daemon` 常驻运行，在终端 2 进入 `haskell/` 目录启动 `ghcid`（自动读取 `haskell/.ghcid`）：
+### 2b. 运行 Phase 3 多格式演示（PDF + SVG + glTF `.glb`）
+启动守护进程时可通过 `--cas-timeout-ms` 自定义 CAS 超时（默认 1500 ms）：
 ```bash
-cd haskell && ghcid
+./target/release/mathdraw-daemon --socket /tmp/mathdraw-daemon.sock --max-cache-mb 512 --cas-timeout-ms 3000
 ```
-配合 `zathura` / `sioyek` / `okular` 打开 `review/phase2_demo.pdf`，在编辑器中保存 `.hs` 文件即可触发毫秒级增量重绘与 PDF 自动刷新。
+在终端 2 运行任意 Phase 3 演示：
+```bash
+cd haskell && cabal run phase3-demo -- /tmp/mathdraw-daemon.sock ../review/phase3_demo.pdf ../review/phase3_demo.svg ../review/phase3_demo.glb
+cd haskell && cabal run phase3-csg-demo -- /tmp/mathdraw-daemon.sock ../review/phase3_csg_demo.pdf ../review/phase3_csg_demo.svg ../review/phase3_csg_demo.glb
+cd haskell && cabal run phase3-tex-wrap-demo -- /tmp/mathdraw-daemon.sock ../review/phase3_tex_wrap_demo.pdf ../review/phase3_tex_wrap_demo.svg
+```
+
+### 3. 启动 `ghcid` 毫秒级热重载工作流
+在终端 1 保持 `mathdraw-daemon` 常驻运行（监听默认 `/tmp/mathdraw-daemon.sock`），在终端 2 进入 `haskell/` 目录。
+
+> 注意：如果目录下没有自定义 `.ghcid` 配置，直接运行无参数的 `ghcid` 会默认只加载 `lib` 组件并附加 `-fno-code`（仅做类型检查，不监视 `app/*.hs` 也不会执行渲染）。需要通过 `--command` 指定目标可执行文件并用 `--test=renderPreview` 指定零参渲染入口：
+
+```bash
+cd haskell
+
+# 实时预览 phase3-demo（刷新 ../review/phase3_demo.{pdf,svg,glb}）
+ghcid --command="cabal repl exe:phase3-demo" --test=renderPreview
+
+# 实时预览 phase3-csg-demo（刷新 ../review/phase3_csg_demo.{pdf,svg,glb}）
+ghcid --command="cabal repl exe:phase3-csg-demo" --test=renderPreview
+
+# 实时预览 phase3-tex-wrap-demo（刷新 ../review/phase3_tex_wrap_demo.{pdf,svg}）
+ghcid --command="cabal repl exe:phase3-tex-wrap-demo" --test=renderPreview
+
+# 实时预览 phase2-demo（刷新 ../review/phase2_demo.pdf）
+ghcid --command="cabal repl exe:phase2-demo" --test=renderPreview
+```
+
+- **同时编辑 `src/` 库源码与 `app/*.hs`**：`cabal repl exe:<name>` 默认只热重载该可执行文件自身模块；如需改动 `src/` 下库模块时自动重启重载，可附加 `--restart=src`，或直接使用轻量 `ghci -isrc` 模式：
+  ```bash
+  ghcid --command="cabal repl exe:phase3-demo" --restart=src --test=renderPreview
+  # 或直接用 ghci 一次性加载 src + 目标 demo：
+  ghcid --command="ghci -isrc app/Phase3Demo.hs" --test=renderPreview
+  ```
+- **通过 `haskell/.ghcid` 固化默认目标**：如果希望进入 `haskell/` 后直接运行无参 `ghcid`，可在 `haskell/.ghcid` 中写入当前正在编辑的 demo：
+  ```text
+  --command=cabal repl exe:phase3-demo
+  --test=renderPreview
+  ```
+
+配合 `zathura` / `sioyek` / `okular` 打开对应的 `review/*.pdf`，在编辑器中保存 `.hs` 文件即可触发毫秒级增量重绘与 PDF 自动刷新。
 
 ### 4. 运行 Phase 1 纯 Rust 验证 Demo（需系统已安装 `giac`，否则自动降级纯数值 SSI）
 ```bash

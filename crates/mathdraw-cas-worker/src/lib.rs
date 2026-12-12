@@ -244,9 +244,13 @@ pub struct CasWorkerClient {
 
 impl CasWorkerClient {
     pub fn new(worker_bin: PathBuf) -> Self {
+        Self::with_timeout(worker_bin, Duration::from_millis(1500))
+    }
+
+    pub fn with_timeout(worker_bin: PathBuf, timeout: Duration) -> Self {
         Self {
             worker_bin,
-            timeout: Duration::from_millis(1500),
+            timeout,
             worker: None,
         }
     }
@@ -266,10 +270,19 @@ impl CasWorkerClient {
         }
     }
 
-    /// Executes one CAS request on the resident worker with hard 1.5s timeout kill and respawn.
+    /// Executes one CAS request on the resident worker using the configured default timeout.
     pub fn query_with_timeout(&mut self, req: &CasRequest) -> Result<CasResponse, String> {
+        self.query_with_custom_timeout(req, None)
+    }
+
+    /// Executes one CAS request with an optional per-operator timeout override.
+    pub fn query_with_custom_timeout(
+        &mut self,
+        req: &CasRequest,
+        override_timeout: Option<Duration>,
+    ) -> Result<CasResponse, String> {
         let line = serde_json::to_string(req).map_err(|e| e.to_string())?;
-        let timeout = self.timeout;
+        let timeout = override_timeout.unwrap_or(self.timeout);
         let write_res = {
             let worker = self.ensure_worker()?;
             match worker.stdin.as_mut() {
@@ -297,7 +310,7 @@ impl CasWorkerClient {
             Err(_) => {
                 // Hard kill on 1.5s timeout so pathological Groebner bases never freeze preview.
                 self.reset_worker(true);
-                Err("cas-worker timed out after 1.5s and was killed".to_string())
+                Err(format!("cas-worker timed out after {}ms and was killed", timeout.as_millis()))
             }
         }
     }

@@ -87,7 +87,32 @@ module MathDraw.Core
   , intersectSurfacesIn
   , render2d
   , renderViewport
+  , Plane3D
+  , BoolOp (..)
+  , FormulaLayout2D (..)
+  , orthoCamera
+  , hiddenSilhouette
+  , silhouetteBoth
+  , planeXY
+  , planeXZ
+  , planeYZ
+  , planeFromPointNormal
+  , planeFromPoints
+  , projectCurveOntoPlane
+  , projectCurveAlong
+  , projectMeshOntoPlane
+  , projectMeshAlong
+  , boolOp
+  , boolUnion
+  , boolIntersect
+  , boolDiff
+  , unwrapUV
+  , unwrapUVCurves
+  , texLayout
+  , intersectSurfacesWithTimeout
   , outputPdf
+  , outputSvg
+  , outputGltf
   , viewport
   , mm
   , cm
@@ -99,7 +124,7 @@ import Data.Word (Word64)
 import System.Directory (makeAbsolute)
 import System.Environment (lookupEnv)
 import MathDraw.Core.Dual (Dual, evalWithDeriv)
-import MathDraw.Core.Wire (decodeBranches, parseResponse)
+import MathDraw.Core.Wire (decodeBranches, decodePaths2D, parseResponse)
 import MathDraw.Std.Layout
   ( Diagram2D (..)
   , Viewport (..)
@@ -129,6 +154,7 @@ x |> f = f x
 type Pt2 = (Double, Double)
 type Pt3 = (Double, Double, Double)
 type Vec3 = (Double, Double, Double)
+type Plane3D = (Double, Double, Double, Double)
 
 data DrawError = DrawError String String deriving (Show, Eq)
 
@@ -196,6 +222,13 @@ strokeDashed c w onPt offPt = StrokeStyle c w [onPt, offPt]
 data TransparencyMode = PerFacet | PerSheetGroup | WholeObjectGroup deriving (Show, Eq)
 data ShadingMode = Faceted | Gouraud deriving (Show, Eq)
 data GeometrySolver = SolverAuto | SolverLightCut | SolverManifold | SolverCgal deriving (Show, Eq)
+data BoolOp = BoolUnion | BoolIntersect | BoolDifference deriving (Show, Eq)
+
+data FormulaLayout2D = FormulaLayout2D
+  { formulaWidthPt  :: Double
+  , formulaHeightPt :: Double
+  , formulaPaths    :: [[Pt2]]
+  } deriving (Show, Eq)
 
 data MaterialSpec = MaterialSpec
   { matBaseColor    :: Color
@@ -224,13 +257,17 @@ defaultLight :: LightingSpec
 defaultLight = LightingSpec (1.2, 1.0, 2.0) 0.34 0.66
 
 data CameraSpec = CameraSpec
-  { camEye    :: Pt3
-  , camTarget :: Pt3
-  , camFovDeg :: Double
+  { camEye             :: Pt3
+  , camTarget          :: Pt3
+  , camFovDeg          :: Double
+  , camOrthoHalfHeight :: Maybe Double
   } deriving (Show, Eq)
 
 defaultCamera :: CameraSpec
-defaultCamera = CameraSpec (7.4, 5.4, 3.6) (0.95, 0.0, 0.32) 35.0
+defaultCamera = CameraSpec (7.4, 5.4, 3.6) (0.95, 0.0, 0.32) 35.0 Nothing
+
+orthoCamera :: Pt3 -> Pt3 -> Double -> CameraSpec
+orthoCamera eye target halfH = CameraSpec eye target 35.0 (Just halfH)
 
 data CylinderSpec = CylinderSpec
   { cylCenter :: Pt3
@@ -355,7 +392,7 @@ data Curve3D = Curve3D
   , curveHidden  :: Maybe StrokeStyle
   } deriving (Show, Eq)
 
-data SceneItem = SceneMeshItem Geometry3D MaterialSpec (Maybe StrokeStyle) deriving (Show, Eq)
+data SceneItem = SceneMeshItem Geometry3D MaterialSpec (Maybe StrokeStyle) (Maybe StrokeStyle) deriving (Show, Eq)
 
 data Scene3D = Scene3D
   { sceneMeshes   :: [SceneItem]
@@ -385,7 +422,7 @@ sphere :: SphereSpec -> Geometry3D
 sphere spec = Geometry3D (GeomInlineSphere spec) (0.0, 0.0, 0.0) SolverAuto
 
 meshNode :: Geometry3D -> Scene3D
-meshNode g = mempty { sceneMeshes = [SceneMeshItem g defaultMat Nothing] }
+meshNode g = mempty { sceneMeshes = [SceneMeshItem g defaultMat Nothing Nothing] }
 
 wrappedNode :: WrappedPoly3D -> Scene3D
 wrappedNode wp = mempty { sceneWrapped = [wp] }
@@ -394,18 +431,24 @@ updateMeshItems :: (SceneItem -> SceneItem) -> Scene3D -> Scene3D
 updateMeshItems f s = s { sceneMeshes = map f (sceneMeshes s) }
 
 material :: MaterialSpec -> Scene3D -> Scene3D
-material mat = updateMeshItems (\(SceneMeshItem g _ sil) -> SceneMeshItem g mat sil)
+material mat = updateMeshItems (\(SceneMeshItem g _ sil hsil) -> SceneMeshItem g mat sil hsil)
 
 transparency :: TransparencyMode -> Scene3D -> Scene3D
-transparency mode = updateMeshItems $ \(SceneMeshItem g mat sil) ->
-  SceneMeshItem g (mat { matTransparency = mode }) sil
+transparency mode = updateMeshItems $ \(SceneMeshItem g mat sil hsil) ->
+  SceneMeshItem g (mat { matTransparency = mode }) sil hsil
 
 shading :: ShadingMode -> Scene3D -> Scene3D
-shading mode = updateMeshItems $ \(SceneMeshItem g mat sil) ->
-  SceneMeshItem g (mat { matShading = mode }) sil
+shading mode = updateMeshItems $ \(SceneMeshItem g mat sil hsil) ->
+  SceneMeshItem g (mat { matShading = mode }) sil hsil
 
 silhouette :: StrokeStyle -> Scene3D -> Scene3D
-silhouette sil = updateMeshItems (\(SceneMeshItem g mat _) -> SceneMeshItem g mat (Just sil))
+silhouette sil = updateMeshItems (\(SceneMeshItem g mat _ hsil) -> SceneMeshItem g mat (Just sil) hsil)
+
+hiddenSilhouette :: StrokeStyle -> Scene3D -> Scene3D
+hiddenSilhouette hsil = updateMeshItems (\(SceneMeshItem g mat sil _) -> SceneMeshItem g mat sil (Just hsil))
+
+silhouetteBoth :: StrokeStyle -> StrokeStyle -> Scene3D -> Scene3D
+silhouetteBoth vis hid = updateMeshItems (\(SceneMeshItem g mat _ _) -> SceneMeshItem g mat (Just vis) (Just hid))
 
 lighting :: LightingSpec -> Scene3D -> Scene3D
 lighting l s = s { sceneLighting = l }
@@ -424,8 +467,59 @@ translate3d (dx, dy, dz) g =
 withSolver :: GeometrySolver -> Geometry3D -> Geometry3D
 withSolver s g = g { geomSolver = s }
 
-planeZ :: Double -> (Double, Double, Double, Double)
+planeZ :: Double -> Plane3D
 planeZ z = (0.0, 0.0, 1.0, -z)
+
+planeXY :: Double -> Plane3D
+planeXY z = (0.0, 0.0, 1.0, -z)
+
+planeXZ :: Double -> Plane3D
+planeXZ y = (0.0, 1.0, 0.0, -y)
+
+planeYZ :: Double -> Plane3D
+planeYZ x = (1.0, 0.0, 0.0, -x)
+
+planeFromPointNormal :: Pt3 -> Vec3 -> Plane3D
+planeFromPointNormal (px, py, pz) (nx, ny, nz) =
+  (nx, ny, nz, -(nx * px + ny * py + nz * pz))
+
+planeFromPoints :: Pt3 -> Pt3 -> Pt3 -> Plane3D
+planeFromPoints (x0, y0, z0) (x1, y1, z1) (x2, y2, z2) =
+  let ux = x1 - x0; uy = y1 - y0; uz = z1 - z0
+      vx = x2 - x0; vy = y2 - y0; vz = z2 - z0
+      nx = uy * vz - uz * vy
+      ny = uz * vx - ux * vz
+      nz = ux * vy - uy * vx
+  in planeFromPointNormal (x0, y0, z0) (nx, ny, nz)
+
+projectPointAlong :: Plane3D -> Vec3 -> Pt3 -> Either String Pt3
+projectPointAlong (a, b, c, d) (dx, dy, dz) (px, py, pz) =
+  let nLen = sqrt (a * a + b * b + c * c)
+      dLen = sqrt (dx * dx + dy * dy + dz * dz)
+  in if nLen < 1e-12 || dLen < 1e-12
+       then Left "plane normal or projection direction is zero"
+       else
+         let nx = a / nLen; ny = b / nLen; nz = c / nLen; dn = d / nLen
+             ux = dx / dLen; uy = dy / dLen; uz = dz / dLen
+             denom = nx * ux + ny * uy + nz * uz
+         in if abs denom < 1e-9
+              then Left "projection direction is parallel to target plane"
+              else
+                let t = -(nx * px + ny * py + nz * pz + dn) / denom
+                in Right (px + t * ux, py + t * uy, pz + t * uz)
+
+-- Pure orthogonal projection of a 3D curve onto an arbitrary plane.
+projectCurveOntoPlane :: Plane3D -> Curve3DData -> Curve3DData
+projectCurveOntoPlane pl@(a, b, c, _) curve =
+  let projectOne p = either (const p) id (projectPointAlong pl (a, b, c) p)
+  in Curve3DData (map projectOne (curveDataPts curve)) []
+
+-- Oblique projection of a 3D curve along a direction vector onto an arbitrary plane.
+projectCurveAlong :: Plane3D -> Vec3 -> Curve3DData -> Draw Curve3DData
+projectCurveAlong pl dir curve =
+  case mapM (projectPointAlong pl dir) (curveDataPts curve) of
+    Left msg  -> Draw (\_ -> pure (Left (DrawError "DEGENERATE_PROJECTION" msg)))
+    Right pts -> pure (Curve3DData pts [])
 
 -- Safe branch extraction without partial head.
 firstBranch :: [Curve3DData] -> Draw Curve3DData
@@ -577,6 +671,20 @@ sweep prof opts spine =
         Right (Geometry3D (GeomHandleRef h) (0.0, 0.0, 0.0) SolverAuto)
   in rpcDraw req parse
 
+intersectSurfacesWithTimeout :: Int -> (Pt3, Pt3) -> Int -> ImplicitEq -> ImplicitEq -> Draw [Curve3DData]
+intersectSurfacesWithTimeout timeoutMs (bmin, bmax) gridRes (ImplicitEq eq1) (ImplicitEq eq2) =
+  let req = MpMap
+        [ ("op", MpStr "IntersectSurfaces")
+        , ("eq1", MpStr eq1)
+        , ("eq2", MpStr eq2)
+        , ("bbox_min", encVec3 bmin)
+        , ("bbox_max", encVec3 bmax)
+        , ("grid_res", MpInt gridRes)
+        , ("timeout_ms", MpUInt (fromIntegral (max 100 timeoutMs)))
+        ]
+      parse kvs = fmap (map curve3dFromPts) (decodeBranches kvs)
+  in rpcDraw req parse
+
 intersectSurfacesIn :: (Pt3, Pt3) -> Int -> ImplicitEq -> ImplicitEq -> Draw [Curve3DData]
 intersectSurfacesIn (bmin, bmax) gridRes (ImplicitEq eq1) (ImplicitEq eq2) =
   let req = MpMap
@@ -590,15 +698,118 @@ intersectSurfacesIn (bmin, bmax) gridRes (ImplicitEq eq1) (ImplicitEq eq2) =
       parse kvs = fmap (map curve3dFromPts) (decodeBranches kvs)
   in rpcDraw req parse
 
+boolOp :: BoolOp -> Geometry3D -> Geometry3D -> Draw Geometry3D
+boolOp op a b =
+  let req = MpMap
+        [ ("op", MpStr "BoolOp")
+        , ("bool_op", encBoolOp op)
+        , ("a", encGeomInput a)
+        , ("b", encGeomInput b)
+        , ("solver", encSolver (geomSolver a))
+        ]
+      parse kvs = do
+        h <- lookupKey "handle" kvs >>= expectUInt
+        Right (Geometry3D (GeomHandleRef h) (0.0, 0.0, 0.0) SolverAuto)
+  in rpcDraw req parse
+
+boolUnion, boolIntersect, boolDiff :: Geometry3D -> Geometry3D -> Draw Geometry3D
+boolUnion     = boolOp BoolUnion
+boolIntersect = boolOp BoolIntersect
+boolDiff      = boolOp BoolDifference
+
+projectMeshOntoPlane :: Plane3D -> Geometry3D -> Draw Geometry3D
+projectMeshOntoPlane (a, b, c, d) target =
+  let req = MpMap
+        [ ("op", MpStr "ProjectMesh")
+        , ("target", encGeomInput target)
+        , ("plane", MpArr [MpFloat a, MpFloat b, MpFloat c, MpFloat d])
+        , ("dir", MpNil)
+        ]
+      parse kvs = do
+        h <- lookupKey "handle" kvs >>= expectUInt
+        Right (Geometry3D (GeomHandleRef h) (0.0, 0.0, 0.0) SolverAuto)
+  in rpcDraw req parse
+
+projectMeshAlong :: Plane3D -> Vec3 -> Geometry3D -> Draw Geometry3D
+projectMeshAlong (a, b, c, d) dir target =
+  let req = MpMap
+        [ ("op", MpStr "ProjectMesh")
+        , ("target", encGeomInput target)
+        , ("plane", MpArr [MpFloat a, MpFloat b, MpFloat c, MpFloat d])
+        , ("dir", encVec3 dir)
+        ]
+      parse kvs = do
+        h <- lookupKey "handle" kvs >>= expectUInt
+        Right (Geometry3D (GeomHandleRef h) (0.0, 0.0, 0.0) SolverAuto)
+  in rpcDraw req parse
+
+unwrapUV :: Geometry3D -> Viewport -> [Curve3D] -> Draw Diagram2D
+unwrapUV host (Viewport vw vh) curves =
+  let req = MpMap
+        [ ("op", MpStr "UnwrapUv")
+        , ("host", encGeomInput host)
+        , ("curves", MpArr (map encCurve curves))
+        , ("viewport_pt", MpArr [MpFloat vw, MpFloat vh])
+        ]
+      parse kvs = do
+        dMap <- lookupKey "diagram" kvs >>= expectMap
+        pid  <- lookupKey "id" dMap >>= expectUInt
+        w    <- lookupKey "width_pt" dMap >>= expectDouble
+        h    <- lookupKey "height_pt" dMap >>= expectDouble
+        Right (Panel2D pid w h)
+  in rpcDraw req parse
+
+unwrapUVCurves :: Geometry3D -> Viewport -> StrokeStyle -> [Curve3DData] -> Draw Diagram2D
+unwrapUVCurves host vp sty curves =
+  unwrapUV host vp [ Curve3D (curveDataPts c) sty Nothing | c <- curves ]
+
+texLayout :: String -> Draw FormulaLayout2D
+texLayout src =
+  let req = MpMap
+        [ ("op", MpStr "TexLayout")
+        , ("source", MpStr src)
+        ]
+      parse kvs = do
+        w  <- lookupKey "width_pt" kvs >>= expectDouble
+        h  <- lookupKey "height_pt" kvs >>= expectDouble
+        ps <- decodePaths2D kvs
+        Right (FormulaLayout2D w h ps)
+  in rpcDraw req parse
+
 intersectSurfaces :: ImplicitEq -> ImplicitEq -> Draw [Curve3DData]
 intersectSurfaces = intersectSurfacesIn ((-2.5, -2.5, -2.5), (2.5, 2.5, 2.5)) 30
 
+encBoolOp :: BoolOp -> MpVal
+encBoolOp op = MpStr $ case op of
+  BoolUnion      -> "Union"
+  BoolIntersect  -> "Intersect"
+  BoolDifference -> "Difference"
+
 encSceneItem :: SceneItem -> MpVal
-encSceneItem (SceneMeshItem g mat sil) = MpMap
+encSceneItem (SceneMeshItem g mat sil hsil) = MpMap
   [ ("target", encGeomInput g)
   , ("translate", encVec3 (geomTranslate g))
   , ("material", encMaterial mat)
   , ("silhouette_stroke", encMaybe encStroke sil)
+  , ("hidden_silhouette_stroke", encMaybe encStroke hsil)
+  ]
+
+encScene3D :: Scene3D -> MpVal
+encScene3D scene = MpMap
+  [ ("meshes", MpArr (map encSceneItem (sceneMeshes scene)))
+  , ("curves", MpArr (map encCurve (sceneCurves scene)))
+  , ("wrapped_polys", MpArr [MpUInt h | WrappedPoly3D h <- sceneWrapped scene])
+  , ("lighting", MpMap
+      [ ("dir", encVec3 (lightDir (sceneLighting scene)))
+      , ("ambient", MpFloat (lightAmbient (sceneLighting scene)))
+      , ("diffuse", MpFloat (lightDiffuse (sceneLighting scene)))
+      ])
+  , ("camera", MpMap
+      [ ("eye", encVec3 (camEye (sceneCamera scene)))
+      , ("target", encVec3 (camTarget (sceneCamera scene)))
+      , ("fov_y_deg", MpFloat (camFovDeg (sceneCamera scene)))
+      , ("ortho_half_height", encMaybe MpFloat (camOrthoHalfHeight (sceneCamera scene)))
+      ])
   ]
 
 encCurve :: Curve3D -> MpVal
@@ -613,25 +824,10 @@ renderViewport (Viewport vw vh) = render2d (vw, vh)
 
 render2d :: (Double, Double) -> Scene3D -> Draw Diagram2D
 render2d (vw, vh) scene =
-  let sceneMap = MpMap
-        [ ("meshes", MpArr (map encSceneItem (sceneMeshes scene)))
-        , ("curves", MpArr (map encCurve (sceneCurves scene)))
-        , ("wrapped_polys", MpArr [MpUInt h | WrappedPoly3D h <- sceneWrapped scene])
-        , ("lighting", MpMap
-            [ ("dir", encVec3 (lightDir (sceneLighting scene)))
-            , ("ambient", MpFloat (lightAmbient (sceneLighting scene)))
-            , ("diffuse", MpFloat (lightDiffuse (sceneLighting scene)))
-            ])
-        , ("camera", MpMap
-            [ ("eye", encVec3 (camEye (sceneCamera scene)))
-            , ("target", encVec3 (camTarget (sceneCamera scene)))
-            , ("fov_y_deg", MpFloat (camFovDeg (sceneCamera scene)))
-            ])
-        ]
-      req = MpMap
+  let req = MpMap
         [ ("op", MpStr "Render2D")
         , ("viewport_pt", MpArr [MpFloat vw, MpFloat vh])
-        , ("scene", sceneMap)
+        , ("scene", encScene3D scene)
         ]
       parse kvs = do
         dMap <- lookupKey "diagram" kvs >>= expectMap
@@ -650,6 +846,26 @@ outputPdf path diag = Draw $ \conn -> do
         , ("path", MpStr absPath)
         , ("diagram", encDiagram diag)
         , ("emit_pdf_tex", MpBool False)
+        ]
+  unDraw (rpcDraw req (\_ -> Right ())) conn
+
+outputSvg :: FilePath -> Diagram2D -> Draw ()
+outputSvg path diag = Draw $ \conn -> do
+  absPath <- makeAbsolute path
+  let req = MpMap
+        [ ("op", MpStr "ExportSvg")
+        , ("path", MpStr absPath)
+        , ("diagram", encDiagram diag)
+        ]
+  unDraw (rpcDraw req (\_ -> Right ())) conn
+
+outputGltf :: FilePath -> Scene3D -> Draw ()
+outputGltf path scene = Draw $ \conn -> do
+  absPath <- makeAbsolute path
+  let req = MpMap
+        [ ("op", MpStr "ExportGltf")
+        , ("path", MpStr absPath)
+        , ("scene", encScene3D scene)
         ]
   unDraw (rpcDraw req (\_ -> Right ())) conn
 

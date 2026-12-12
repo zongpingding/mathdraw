@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use mathdraw_core::scene::RenderedScene2D;
-use mathdraw_core::{GeomHandle, TriMesh3D, WrappedPolygon3D};
+use mathdraw_core::{GeomHandle, TriMesh3D, VectorLayout2D, WrappedPolygon3D};
 
 /// Content-addressed operator cache key persisting across ghcid reloads.
 #[derive(Hash, Eq, PartialEq, Clone, Debug)]
@@ -47,6 +47,7 @@ pub enum CachedPayload {
     WrappedPoly(WrappedPolygon3D),
     RenderedPanel(RenderedScene2D),
     CurveBranches(CachedCurveBranches),
+    FormulaLayout(VectorLayout2D),
 }
 
 pub struct DaemonCache {
@@ -82,6 +83,11 @@ fn estimate_wrapped_bytes(poly: &WrappedPolygon3D) -> usize {
 fn estimate_branches_bytes(res: &CachedCurveBranches) -> usize {
     let pts: usize = res.branches.iter().map(|b| b.len()).sum();
     ((pts + res.singularities.len()) * 24).max(128)
+}
+
+fn estimate_formula_bytes(layout: &VectorLayout2D) -> usize {
+    let pts: usize = layout.paths.iter().map(|p| p.len()).sum();
+    (pts * 16).max(128)
 }
 
 fn estimate_panel_bytes(panel: &RenderedScene2D) -> usize {
@@ -136,6 +142,14 @@ impl DaemonCache {
         self.touch(handle);
         match self.entries.get(&handle) {
             Some(CachedPayload::RenderedPanel(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    pub fn get_formula(&mut self, handle: GeomHandle) -> Option<&VectorLayout2D> {
+        self.touch(handle);
+        match self.entries.get(&handle) {
+            Some(CachedPayload::FormulaLayout(f)) => Some(f),
             _ => None,
         }
     }
@@ -210,6 +224,21 @@ impl DaemonCache {
         let bytes = estimate_panel_bytes(&panel);
         self.insert_payload(
             CachedPayload::RenderedPanel(panel),
+            bytes,
+            content_hash,
+            session_pins,
+        )
+    }
+
+    pub fn insert_formula(
+        &mut self,
+        layout: VectorLayout2D,
+        content_hash: u64,
+        session_pins: &mut HashSet<GeomHandle>,
+    ) -> GeomHandle {
+        let bytes = estimate_formula_bytes(&layout);
+        self.insert_payload(
+            CachedPayload::FormulaLayout(layout),
             bytes,
             content_hash,
             session_pins,

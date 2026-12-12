@@ -171,17 +171,43 @@ fn append_sweep_cap(
     }
 }
 
+fn distribute_closure_twist(frames: &mut [RmfFrame]) {
+    let n = frames.len();
+    if n < 3 {
+        return;
+    }
+    let n0 = frames[0].normal;
+    let b0 = frames[0].binormal;
+    let n_end = frames[n - 1].normal;
+    let twist = n_end.dot(b0).atan2(n_end.dot(n0));
+    if twist.abs() < 1e-6 {
+        return;
+    }
+    for (i, f) in frames.iter_mut().enumerate() {
+        let frac = i as f64 / (n - 1) as f64;
+        let ang = -twist * frac;
+        let (ca, sa) = (ang.cos(), ang.sin());
+        let new_n = (f.normal * ca + f.binormal * sa).normalize_or_zero();
+        let new_b = f.tangent.cross(new_n).normalize_or_zero();
+        f.normal = new_n;
+        f.binormal = new_b;
+    }
+}
+
 fn build_sweep_surface(
     frames: &[RmfFrame],
     prof_pts: &[DVec2],
-    closed: bool,
+    closed_profile: bool,
+    closed_spine: bool,
     cap: bool,
 ) -> TriMesh3D {
     let m = prof_pts.len();
-    let prof_norms = profile_2d_normals(prof_pts, closed);
+    let prof_norms = profile_2d_normals(prof_pts, closed_profile);
     let mut mesh = TriMesh3D::new();
 
-    for (i, frame) in frames.iter().enumerate() {
+    let ring_count = if closed_spine { frames.len() - 1 } else { frames.len() };
+    for i in 0..ring_count {
+        let frame = frames[i];
         let v_coord = i as f64 / (frames.len() - 1).max(1) as f64;
         for (j, p) in prof_pts.iter().enumerate() {
             let u_coord = j as f64 / m.max(1) as f64;
@@ -196,10 +222,11 @@ fn build_sweep_surface(
         }
     }
 
-    let seg_count = if closed { m } else { m - 1 };
-    for i in 0..(frames.len() - 1) {
+    let seg_count = if closed_profile { m } else { m - 1 };
+    let span_count = if closed_spine { ring_count } else { ring_count - 1 };
+    for i in 0..span_count {
         let row0 = i * m;
-        let row1 = (i + 1) * m;
+        let row1 = ((i + 1) % ring_count) * m;
         for j in 0..seg_count {
             let j_next = (j + 1) % m;
             let (a, b, c, d) = (row0 + j, row0 + j_next, row1 + j, row1 + j_next);
@@ -208,7 +235,7 @@ fn build_sweep_surface(
         }
     }
 
-    if closed && cap {
+    if closed_profile && cap && !closed_spine {
         append_sweep_cap(&mut mesh, frames[0], prof_pts, false);
         append_sweep_cap(&mut mesh, frames[frames.len() - 1], prof_pts, true);
     }
@@ -220,7 +247,7 @@ pub fn sweep_profile(spine: &[DVec3], profile: &Profile2D, opts: SweepOptions) -
     if spine.len() < 2 {
         return TriMesh3D::new();
     }
-    let (raw_pts, closed) = match profile {
+    let (raw_pts, closed_profile) = match profile {
         Profile2D::Closed { points } => (points.as_slice(), true),
         Profile2D::Open { points } => (points.as_slice(), false),
     };
@@ -229,8 +256,13 @@ pub fn sweep_profile(spine: &[DVec3], profile: &Profile2D, opts: SweepOptions) -
     }
 
     let prof_pts: Vec<DVec2> = raw_pts.iter().map(|p| DVec2::from_array(*p)).collect();
-    let frames = compute_rmf_frames(spine);
-    build_sweep_surface(&frames, &prof_pts, closed, opts.sweep_cap)
+    let closed_spine =
+        spine.len() >= 4 && spine[0].distance(*spine.last().unwrap()) < 1e-4 && !opts.sweep_cap;
+    let mut frames = compute_rmf_frames(spine);
+    if closed_spine {
+        distribute_closure_twist(&mut frames);
+    }
+    build_sweep_surface(&frames, &prof_pts, closed_profile, closed_spine, opts.sweep_cap)
 }
 
 #[cfg(test)]

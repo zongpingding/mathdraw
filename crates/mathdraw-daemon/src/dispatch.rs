@@ -2,21 +2,25 @@ use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use glam::{DVec2, DVec3};
 use mathdraw_cas_worker::{CasRequest, CasResponse, CasWorkerClient};
 use mathdraw_core::{
-    cut_by_plane, intersect_implicit_surfaces, sweep_profile, wrap_onto_cylinder, CameraSpec,
-    ColorRgba, Curve3D, CutOptions, CylinderSpec, GeomHandle, GeomInput, GeometrySolver,
-    LightingSpec, Polygon2D, PrimitiveSpec, Profile2D, Scene3D, SceneMesh, SceneWrappedPoly,
-    SphereSpec, SsiConfig, SweepOptions, TriMesh3D, UVRect, WrapOptions,
+    boolean_meshes, cut_by_plane, intersect_implicit_surfaces, project_mesh_onto_plane,
+    split_by_plane_manifold, sweep_profile, unwrap_uv_scene, wrap_onto_cylinder, BoolOp,
+    CameraSpec, ColorRgba, Curve3D, CutOptions, CylinderSpec, DvisvgmProvider, FormulaProvider,
+    GeomHandle, GeomInput, GeometrySolver, LightingSpec, Polygon2D, PrimitiveSpec, Profile2D,
+    Scene3D, SceneMesh, SceneWrappedPoly, SphereSpec, SsiConfig, SweepOptions, TriMesh3D, UVRect,
+    WrapOptions,
 };
-use mathdraw_pdf::{write_vector_pdf, ViewportPanel};
+use mathdraw_pdf::{write_scene_glb, write_vector_pdf, write_vector_svg, ViewportPanel};
 
 use crate::cache::{hash_bytes, CachedCurveBranches, DaemonCache, OpCacheKey};
 use crate::layout::{layout_diagram, measure_diagram};
 use crate::protocol::{
-    Diagram2DRef, EngineError, RpcCutOptions, RpcRequest, RpcResponse, RpcWrapOptions, Scene3DRef,
+    Curve3DRef, Diagram2DRef, EngineError, RpcCutOptions, RpcRequest, RpcResponse, RpcWrapOptions,
+    Scene3DRef,
 };
 
 fn hash_serde<T: serde::Serialize>(val: &T) -> u64 {
@@ -91,6 +95,23 @@ fn resolve_geom_input(
     }
 }
 
+fn write_output_bytes(path: &str, bytes: &[u8]) -> RpcResponse {
+    let out_path = Path::new(path);
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() && fs::create_dir_all(parent).is_err() {
+            return RpcResponse::Err {
+                error: EngineError::new("IO_ERROR", "failed to create output directory"),
+            };
+        }
+    }
+    match fs::write(out_path, bytes) {
+        Ok(()) => RpcResponse::Ok,
+        Err(e) => RpcResponse::Err {
+            error: EngineError::new("IO_ERROR", e.to_string()),
+        },
+    }
+}
+
 fn handle_cut_by_plane(
     target: &GeomInput,
     plane: [f64; 4],
@@ -99,11 +120,11 @@ fn handle_cut_by_plane(
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
-    if matches!(solver, GeometrySolver::Manifold | GeometrySolver::Cgal) {
+    if solver == GeometrySolver::Cgal {
         return RpcResponse::Err {
             error: EngineError::new(
                 "SOLVER_UNAVAILABLE",
-                "only Auto and LightCut solvers are active in Phase 1",
+                "CGAL backend is reserved and not compiled into this binary",
             ),
         };
     }
@@ -132,13 +153,216 @@ fn handle_cut_by_plane(
         };
     };
 
-    let cut = cut_by_plane(&mesh, plane, CutOptions { cut_cap: opts.cut_cap });
+    let (lower_mesh, upper_mesh) = if solver == GeometrySolver::Manifold {
+        match split_by_plane_manifold(&mesh, plane) {
+            Ok(cut) => (cut.lower, cut.upper),
+            Err(msg) => {
+                return RpcResponse::Err {
+                    error: EngineError::new("MANIFOLD_CUT_ERROR", msg),
+                };
+            }
+        }
+    } else {
+        let cut = cut_by_plane(&mesh, plane, CutOptions { cut_cap: opts.cut_cap });
+        (cut.lower, cut.upper)
+    };
+
     let lower_hash = hash_serde(&(target_hash, params_hash, "lower"));
     let upper_hash = hash_serde(&(target_hash, params_hash, "upper"));
-    let lower = cache.insert_mesh(cut.lower, lower_hash, pins);
-    let upper = cache.insert_mesh(cut.upper, upper_hash, pins);
+    let lower = cache.insert_mesh(lower_mesh, lower_hash, pins);
+    let upper = cache.insert_mesh(upper_mesh, upper_hash, pins);
     cache.insert_op_result(key, vec![lower, upper]);
     RpcResponse::CutHandles { lower, upper }
+}
+
+fn handle_bool_op(
+    op: BoolOp,
+    a: &GeomInput,
+    b: &GeomInput,
+    solver: GeometrySolver,
+    cache: &mut DaemonCache,
+    pins: &mut HashSet<GeomHandle>,
+) -> RpcResponse {
+    let (ha, hash_a) = match resolve_geom_input(a, cache, pins) {
+        Ok(v) => v,
+        Err(error) => return RpcResponse::Err { error },
+    };
+    let (hb, hash_b) = match resolve_geom_input(b, cache, pins) {
+        Ok(v) => v,
+        Err(error) => return RpcResponse::Err { error },
+    };
+
+    let params_hash = hash_serde(&(op, solver));
+    let key = OpCacheKey {
+        op_name: "bool_op",
+        input_hashes: vec![hash_a, hash_b],
+        params_hash,
+    };
+    if let Some(cached) = cache.lookup_op(&key, pins) {
+        return RpcResponse::Handle { handle: cached[0] };
+    }
+
+    let (Some(mesh_a), Some(mesh_b)) = (cache.get_mesh(ha).cloned(), cache.get_mesh(hb).cloned())
+    else {
+        return RpcResponse::Err {
+            error: EngineError::new("INVALID_HANDLE", "boolean operand is not a mesh"),
+        };
+    };
+
+    match boolean_meshes(op, &mesh_a, &mesh_b, solver) {
+        Ok(out_mesh) => {
+            let out_hash = hash_serde(&(hash_a, hash_b, params_hash));
+            let handle = cache.insert_mesh(out_mesh, out_hash, pins);
+            cache.insert_op_result(key, vec![handle]);
+            RpcResponse::Handle { handle }
+        }
+        Err(msg) => {
+            let code = if msg.contains("SOLVER_UNAVAILABLE") {
+                "SOLVER_UNAVAILABLE"
+            } else {
+                "BOOLEAN_ERROR"
+            };
+            RpcResponse::Err {
+                error: EngineError::new(code, msg),
+            }
+        }
+    }
+}
+
+fn handle_project_mesh(
+    target: &GeomInput,
+    plane: [f64; 4],
+    dir: Option<[f64; 3]>,
+    cache: &mut DaemonCache,
+    pins: &mut HashSet<GeomHandle>,
+) -> RpcResponse {
+    let (target_h, target_hash) = match resolve_geom_input(target, cache, pins) {
+        Ok(v) => v,
+        Err(error) => return RpcResponse::Err { error },
+    };
+
+    let params_hash = hash_serde(&(plane, dir));
+    let key = OpCacheKey {
+        op_name: "project_mesh",
+        input_hashes: vec![target_hash],
+        params_hash,
+    };
+    if let Some(cached) = cache.lookup_op(&key, pins) {
+        return RpcResponse::Handle { handle: cached[0] };
+    }
+
+    let Some(mesh) = cache.get_mesh(target_h).cloned() else {
+        return RpcResponse::Err {
+            error: EngineError::new("INVALID_HANDLE", "projection target is not a mesh"),
+        };
+    };
+
+    let dir_vec = dir.map(DVec3::from_array);
+    match project_mesh_onto_plane(&mesh, plane, dir_vec) {
+        Ok(projected) => {
+            let out_hash = hash_serde(&(target_hash, params_hash));
+            let handle = cache.insert_mesh(projected, out_hash, pins);
+            cache.insert_op_result(key, vec![handle]);
+            RpcResponse::Handle { handle }
+        }
+        Err(msg) => RpcResponse::Err {
+            error: EngineError::new("DEGENERATE_PROJECTION", msg),
+        },
+    }
+}
+
+fn handle_unwrap_uv(
+    host_input: &GeomInput,
+    curves: &[Curve3DRef],
+    viewport_pt: [f64; 2],
+    cache: &mut DaemonCache,
+    pins: &mut HashSet<GeomHandle>,
+) -> RpcResponse {
+    let (host_h, host_hash) = match resolve_geom_input(host_input, cache, pins) {
+        Ok(v) => v,
+        Err(error) => return RpcResponse::Err { error },
+    };
+
+    let params_hash = hash_serde(&(curves, viewport_pt));
+    let key = OpCacheKey {
+        op_name: "unwrap_uv",
+        input_hashes: vec![host_hash],
+        params_hash,
+    };
+    if let Some(cached) = cache.lookup_op(&key, pins) {
+        return RpcResponse::Diagram {
+            diagram: Diagram2DRef::Panel {
+                id: cached[0].0,
+                width_pt: viewport_pt[0],
+                height_pt: viewport_pt[1],
+            },
+        };
+    }
+
+    let host_meta = cache.get_mesh(host_h).and_then(|m| m.host.clone());
+    let Some(host) = host_meta else {
+        return RpcResponse::Err {
+            error: EngineError::new("MISSING_HOST", "target mesh lacks ParametricHost metadata"),
+        };
+    };
+
+    let core_curves: Vec<Curve3D> = curves
+        .iter()
+        .map(|c| Curve3D {
+            points: c.points.iter().map(|p| DVec3::from_array(*p)).collect(),
+            visible_stroke: c.visible_stroke.clone(),
+            hidden_stroke: c.hidden_stroke.clone(),
+        })
+        .collect();
+    let rendered = unwrap_uv_scene(&host, &core_curves, (viewport_pt[0], viewport_pt[1]));
+    let handle = cache.insert_panel(rendered, params_hash, pins);
+    cache.insert_op_result(key, vec![handle]);
+    RpcResponse::Diagram {
+        diagram: Diagram2DRef::Panel {
+            id: handle.0,
+            width_pt: viewport_pt[0],
+            height_pt: viewport_pt[1],
+        },
+    }
+}
+
+fn handle_tex_layout(
+    source: &str,
+    cache: &mut DaemonCache,
+    pins: &mut HashSet<GeomHandle>,
+) -> RpcResponse {
+    let params_hash = hash_serde(&source);
+    let key = OpCacheKey {
+        op_name: "tex_layout",
+        input_hashes: Vec::new(),
+        params_hash,
+    };
+    if let Some(cached) = cache.lookup_op(&key, pins) {
+        if let Some(hit) = cache.get_formula(cached[0]).cloned() {
+            return RpcResponse::FormulaLayout {
+                width_pt: hit.width_pt,
+                height_pt: hit.height_pt,
+                paths: hit.paths,
+            };
+        }
+    }
+
+    let provider = DvisvgmProvider;
+    match provider.layout_tex(source) {
+        Ok(layout) => {
+            let resp = RpcResponse::FormulaLayout {
+                width_pt: layout.width_pt,
+                height_pt: layout.height_pt,
+                paths: layout.paths.clone(),
+            };
+            let handle = cache.insert_formula(layout, params_hash, pins);
+            cache.insert_op_result(key, vec![handle]);
+            resp
+        }
+        Err(msg) => RpcResponse::Err {
+            error: EngineError::new("TEX_LAYOUT_ERROR", msg),
+        },
+    }
 }
 
 fn handle_wrap_onto(
@@ -233,6 +457,7 @@ fn handle_intersect_surfaces(
     bbox_min: [f64; 3],
     bbox_max: [f64; 3],
     grid_res: usize,
+    timeout_ms: Option<u64>,
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
     cas_client: &mut CasWorkerClient,
@@ -256,7 +481,8 @@ fn handle_intersect_surfaces(
         eq1: eq1.to_string(),
         eq2: eq2.to_string(),
     };
-    let singularities = match cas_client.query_with_timeout(&cas_req) {
+    let custom_timeout = timeout_ms.map(|ms| Duration::from_millis(ms.max(100)));
+    let singularities = match cas_client.query_with_custom_timeout(&cas_req, custom_timeout) {
         Ok(CasResponse::Points { points }) => points,
         _ => Vec::new(),
     };
@@ -319,6 +545,7 @@ fn build_scene_from_ref(
             mesh,
             material: sm.material.clone(),
             silhouette_stroke: sm.silhouette_stroke.clone(),
+            hidden_silhouette_stroke: sm.hidden_silhouette_stroke.clone(),
         });
     }
 
@@ -346,6 +573,13 @@ fn build_scene_from_ref(
         })
         .collect();
 
+    let eye = DVec3::from_array(scene_ref.camera.eye);
+    let target = DVec3::from_array(scene_ref.camera.target);
+    let camera = match scene_ref.camera.ortho_half_height {
+        Some(hh) => CameraSpec::orthographic(eye, target, hh),
+        None => CameraSpec::perspective(eye, target, scene_ref.camera.fov_y_deg),
+    };
+
     let scene = Scene3D {
         meshes,
         curves,
@@ -355,11 +589,7 @@ fn build_scene_from_ref(
             ambient: scene_ref.lighting.ambient,
             diffuse: scene_ref.lighting.diffuse,
         },
-        camera: CameraSpec::perspective(
-            DVec3::from_array(scene_ref.camera.eye),
-            DVec3::from_array(scene_ref.camera.target),
-            scene_ref.camera.fov_y_deg,
-        ),
+        camera,
     };
     Ok((scene, input_hashes))
 }
@@ -403,11 +633,10 @@ fn handle_render_2d(
     }
 }
 
-fn handle_export_pdf(
-    path: &str,
+fn collect_layout_panels(
     diagram: &Diagram2DRef,
     cache: &mut DaemonCache,
-) -> RpcResponse {
+) -> Result<(f32, f32, Vec<(f32, f32, mathdraw_core::RenderedScene2D)>), EngineError> {
     let margin = 14.0_f64;
     let (content_w, content_h) = measure_diagram(diagram);
     let page_w = (content_w + 2.0 * margin) as f32;
@@ -419,13 +648,25 @@ fn handle_export_pdf(
     let mut owned_scenes = Vec::with_capacity(placed.len());
     for p in &placed {
         let Some(scene) = cache.get_panel(GeomHandle(p.id)).cloned() else {
-            return RpcResponse::Err {
-                error: EngineError::new("INVALID_PANEL", format!("missing panel handle {}", p.id)),
-            };
+            return Err(EngineError::new(
+                "INVALID_PANEL",
+                format!("missing panel handle {}", p.id),
+            ));
         };
         owned_scenes.push((p.x_pt, p.y_pt, scene));
     }
+    Ok((page_w, page_h, owned_scenes))
+}
 
+fn handle_export_pdf(
+    path: &str,
+    diagram: &Diagram2DRef,
+    cache: &mut DaemonCache,
+) -> RpcResponse {
+    let (page_w, page_h, owned_scenes) = match collect_layout_panels(diagram, cache) {
+        Ok(v) => v,
+        Err(error) => return RpcResponse::Err { error },
+    };
     let panels: Vec<ViewportPanel<'_>> = owned_scenes
         .iter()
         .map(|(x, y, s)| ViewportPanel {
@@ -434,22 +675,43 @@ fn handle_export_pdf(
             scene: s,
         })
         .collect();
-
     let bytes = write_vector_pdf(page_w, page_h, &panels);
-    let out_path = Path::new(path);
-    if let Some(parent) = out_path.parent() {
-        if !parent.as_os_str().is_empty() && fs::create_dir_all(parent).is_err() {
-            return RpcResponse::Err {
-                error: EngineError::new("IO_ERROR", "failed to create output directory"),
-            };
-        }
-    }
-    match fs::write(out_path, bytes) {
-        Ok(()) => RpcResponse::Ok,
-        Err(e) => RpcResponse::Err {
-            error: EngineError::new("IO_ERROR", e.to_string()),
-        },
-    }
+    write_output_bytes(path, &bytes)
+}
+
+fn handle_export_svg(
+    path: &str,
+    diagram: &Diagram2DRef,
+    cache: &mut DaemonCache,
+) -> RpcResponse {
+    let (page_w, page_h, owned_scenes) = match collect_layout_panels(diagram, cache) {
+        Ok(v) => v,
+        Err(error) => return RpcResponse::Err { error },
+    };
+    let panels: Vec<ViewportPanel<'_>> = owned_scenes
+        .iter()
+        .map(|(x, y, s)| ViewportPanel {
+            offset_x_pt: *x,
+            offset_y_pt: *y,
+            scene: s,
+        })
+        .collect();
+    let svg_text = write_vector_svg(page_w, page_h, &panels);
+    write_output_bytes(path, svg_text.as_bytes())
+}
+
+fn handle_export_gltf(
+    path: &str,
+    scene_ref: &Scene3DRef,
+    cache: &mut DaemonCache,
+    pins: &mut HashSet<GeomHandle>,
+) -> RpcResponse {
+    let (scene, _) = match build_scene_from_ref(scene_ref, cache, pins) {
+        Ok(v) => v,
+        Err(error) => return RpcResponse::Err { error },
+    };
+    let bytes = write_scene_glb(&scene);
+    write_output_bytes(path, &bytes)
 }
 
 fn handle_register_primitive(
@@ -478,6 +740,16 @@ pub fn dispatch_request(
             solver,
             opts,
         } => handle_cut_by_plane(&target, plane, solver, opts, cache, pins),
+        RpcRequest::BoolOp { bool_op, a, b, solver } => handle_bool_op(bool_op, &a, &b, solver, cache, pins),
+        RpcRequest::ProjectMesh { target, plane, dir } => {
+            handle_project_mesh(&target, plane, dir, cache, pins)
+        }
+        RpcRequest::UnwrapUv {
+            host,
+            curves,
+            viewport_pt,
+        } => handle_unwrap_uv(&host, &curves, viewport_pt, cache, pins),
+        RpcRequest::TexLayout { source } => handle_tex_layout(&source, cache, pins),
         RpcRequest::WrapOnto {
             host,
             rect,
@@ -506,11 +778,24 @@ pub fn dispatch_request(
             bbox_min,
             bbox_max,
             grid_res,
-        } => handle_intersect_surfaces(&eq1, &eq2, bbox_min, bbox_max, grid_res, cache, pins, cas_client),
+            timeout_ms,
+        } => handle_intersect_surfaces(
+            &eq1,
+            &eq2,
+            bbox_min,
+            bbox_max,
+            grid_res,
+            timeout_ms,
+            cache,
+            pins,
+            cas_client,
+        ),
         RpcRequest::Render2D { viewport_pt, scene } => {
             handle_render_2d(viewport_pt, &scene, cache, pins)
         }
         RpcRequest::ExportPdf { path, diagram, .. } => handle_export_pdf(&path, &diagram, cache),
+        RpcRequest::ExportSvg { path, diagram } => handle_export_svg(&path, &diagram, cache),
+        RpcRequest::ExportGltf { path, scene } => handle_export_gltf(&path, &scene, cache, pins),
         RpcRequest::EndSession => {
             cache.unpin_session(pins);
             RpcResponse::Ok
