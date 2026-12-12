@@ -89,7 +89,7 @@ flowchart LR
 | **3D 切分与布尔** | **默认自动路由 + 用户可显式 `withSolver`**：`LightCut` / [Manifold](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Felalish%2Fmanifold) | **CGAL**（GPLv3，保留候选）/ [OCCT HLRBRep](https://www.google.com/search?q=https%3A%2F%2Focct3d.com%2Fdev%2Fdoc%2Frefman%2Fhtml%2Fannotated.html) | 兼顾毫秒级开放曲面切分、复杂闭合实体水密布尔与后端完全透明可控 | 
 | **可见性与 2D 裁剪** | Rust `parry3d`（BVH/射线）+ `i_overlay`（2D 精确布尔） | 参考 Blender Grease Pencil `Line Art` 屏幕空间 Tile 与 Occlusion 架构 | 工业级 BVH 加速遮挡判定与整数精度 2D 矢量裁剪，精确分离 `visible`/`hidden` 路径 | 
 | **矢量 PDF 输出** | **纯 Rust [pdf-writer](https://www.google.com/search?q=https%3A%2F%2Fdocs.rs%2Fpdf-writer%2Flatest%2Fpdf_writer%2Ftypes%2Findex.html)（+ [krilla](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FLaurenzV%2Fkrilla)）** | [Cairo](https://www.google.com/search?q=https%3A%2F%2Fwww.cairographics.org%2Fmanual%2Fcairo-cairo-pattern-t.html)（`cairo-rs`） | Typst 生产验证；同一管线支持「网格片轮廓 + 半透明」、Type 4/6 渐变与 `.pdf_tex` 分离覆盖 | 
-| **通用数据 I/O** | `csv`、`serde_json`、`image`、`tobj`/`stl_io`/`gltf` + `usvg` | 按需扩展 | 直接复用 Rust 生态最成熟的格式解析与序列化库 | 
+| **通用数据 I/O 与字体** | `usvg`（SVG）、`hayro-svg`/`hayro-interpret`（纯 Rust PDF）、`image`（PNG/JPG）、`ttf-parser`（普通文本轮廓）、`csv`/`serde_json`/`tobj` | 按需扩展 | 全程 100% 纯 Rust 零外部 CLI 依赖，统一输出 `Asset2D` 进 `DaemonCache` | 
 
 ## 3. 纯核心 Haskell EDSL 设计、即时严格求值模型与完整样例
 
@@ -103,7 +103,7 @@ flowchart LR
 
   * 几何描述构造：`sphere`、`cylinder`、一般平面 `Plane3D`（$ax+by+cz+d=0$，含 `planeFromPointNormal` / `planeFromPoints` 及快捷 `planeXY`/`planeXZ`/`planeYZ`）、`curve3d`（立即严格求值 + `Dual` 自动求导采样）、`paramSurface`、`defaultCyl` / `defaultSweep` / `defaultCut` / `defaultWrap`（Haskell 侧 `Geometry3D` ADT 同时承载「未上传纯值原语」与「已驻留 `GeomHandle`」，发送 RPC 时自动序列化为协议层的 `GeomInput`，前端无需手动注册句柄）；
 
-  * 坐标与样式装饰：`translate3d`、`rotate3d`、`scale3d`、`translate2d`、`material`、`transparency`、`silhouette`、`lighting`、`camera`（透视）/ `orthoCamera`（正交三视图/轴测图）、`stroke3d`、`fill3d`、`withSolver`（仅在节点上标注求解器偏好）、`projectCurveOntoPlane`（纯数值正交曲线投影）。
+  * 坐标与样式装饰：`translate3d`、无万向节死锁旋转族（`rotateAxis` / `rotateX` / `rotateY` / `rotateZ` / `rotateFromTo` / `rotateQuat`，底层统一单位四元数与 4×4 矩阵，拒绝欧拉角主接口）、`scale3d`、`translate2d`、`material`、`transparency`、`silhouette`、`lighting`、`camera`（透视）/ `orthoCamera`（正交三视图/轴测图）、`stroke3d`、`fill3d`、`withSolver`（仅在节点上标注求解器偏好）、`projectCurveOntoPlane`（纯数值正交曲线投影）。
 
 * **重计算与查询算子（在 `Draw` Monad 中即时通过 Unix Socket 严格求值并返回句柄或真实数值）**：
 
@@ -117,9 +117,15 @@ flowchart LR
 
   * 单对象空间平面投影（正交 / 斜投影至任意 `Plane3D`）：`projectCurveAlong :: Vec3 -> Plane3D -> Curve3D -> Draw Curve3D`、`projectMeshOntoPlane :: Plane3D -> Geometry3D -> Draw Geometry3D`、`projectMeshAlong :: Vec3 -> Plane3D -> Geometry3D -> Draw Geometry3D`（Rust 侧经 `i_overlay` 2D 精确布尔并集消除重叠 + `earcutr` 三角化放回平面；投影方向与平面平行 $|\hat{\mathbf{n}}\cdot\hat{\mathbf{d}}|<10^{-9}$ 返回结构化 `DrawError` `DEGENERATE_PROJECTION`，合法投影方向下零面积结果返回合法空 `Geometry3D` 静默跳过）；
 
-  * 曲面 UV 参数域互转：`wrapOnto :: Geometry3D -> UVRect -> WrapOptions -> VectorPath2D -> Draw Mapped2D`、`unwrapUV :: Geometry3D -> SceneElement -> Draw Diagram2D`；
+  * 外部资产导入（纯 Rust 零外部 CLI 依赖 `input` 语法）：
+    * `input :: FilePath -> Draw Asset2D`（按扩展名 `.svg` / `.pdf` / `.png` / `.jpg` / `.jpeg` 自动分发，`.pdf` 默认取第 1 页；不支持的格式返回结构化 `DrawError` `UNSUPPORTED_ASSET_FORMAT`）；
+    * 显式格式入口：`inputSvg :: FilePath -> Draw Asset2D`（纯 Rust `usvg` 展开全部 `transform`、保留多色与外环+内孔洞拓扑）、`inputPdfPage :: FilePath -> Int -> Draw Asset2D`（1-based，纯 Rust `hayro-svg`/`hayro-interpret` 提取单页纯矢量，不依赖 `dvisvgm`/`pdf2svg`）、多页复用 `inputPdfDoc :: FilePath -> Draw PdfDoc` + `pdfPage :: Int -> PdfDoc -> Draw Asset2D`（选页在导入阶段完成，不侵入 `wrapOnto` 签名）、`inputImage :: FilePath -> Draw Asset2D`（纯 Rust `image` crate 读取 PNG/JPG）；以及可选 3D 网格导入 `inputMesh :: FilePath -> Draw Geometry3D`（OBJ/STL）；
 
-  * 公式与渲染：`texLayout :: String -> Draw VectorLayout2D`、`render2d :: Viewport -> Scene3D -> Draw Diagram2D`、`outputPdf :: FilePath -> Diagram2D -> Draw ()`。
+  * 曲面 UV 参数域互转：`wrapOnto` 统一接收 `Asset2D`（单环/带孔洞多边形、LaTeX `texLayout`、普通文本 `textLayout`、SVG/PDF/位图），宿主覆盖 `cylinder` / `sphere` / `paramSurface` / `sweep` 开放带状曲面；空间任意平面贴字/贴图直接复用 `1×1` `paramSurface`（内核不单设 `planePatch` 原语，Rust 端对共面宿主自动启用零细分仿射快路径）；`unwrapUV` 同步支持展开宿主上的 3D 曲线与贴面多边形，跨周期边界自动断链；
+
+  * 曲线查询、普通文本与悬浮标注：`segment3d :: Pt3 -> Pt3 -> Curve3D`、`evalCurveAtArc :: Curve3D -> Double -> Pt3`、`textLayout :: String -> Draw Asset2D`（纯 Rust `ttf-parser` 将普通文本转为纯矢量轮廓，离线零 TeX 依赖）、`texLabel3d :: Pt3 -> String -> Draw SceneElement` 与 `textLabel3d :: Pt3 -> String -> Draw SceneElement`（均为 3D 锚点屏幕对齐 Billboard 标注，始终正对相机保持 1:1 物理 `pt` 字号）；
+
+  * 公式与渲染：`texLayout :: String -> Draw VectorLayout2D`、`render2d :: Viewport -> Scene3D -> Draw Diagram2D`、`outputPdf` / `outputSvg` / `outputGltf`。
 
 #### B. 独立上层用户库（`MathDraw.Std.*`）
 
@@ -595,10 +601,20 @@ pub enum RpcRequest {
     IntersectSurfaces { eq1: String, eq2: String },
     IntersectCurveSurface { curve: Curve3DData, surface: GeomInput },
     TexLayout { source: String },
-    WrapOnto { host: GeomInput, rect: UVRect, opts: WrapOptions, path: VectorPath2D },
+    RegisterParamSurface { u_range: (f64, f64), v_range: (f64, f64), samples: Vec<[f64; 6]>, u_periodic: Option<PeriodicRange>, v_periodic: Option<PeriodicRange> },
+    TransformMesh { target: GeomInput, matrix_4x4: [f64; 16] },
+    ImportAsset2D { path: String, page: Option<u32> },
+    ImportPdfDoc { path: String },
+    ExtractPdfPage { doc_handle: u64, page: u32 },
+    TextLayout { text: String, font_path: Option<String>, size_pt: f64 },
+    WrapOnto { host: GeomInput, rect: UVRect, opts: WrapOptions, asset: Asset2DInput },
     UnwrapUV { host: GeomInput, content: SceneContent },
+    TexLabel3D { anchor: [f64; 3], source: String },
+    TextLabel3D { anchor: [f64; 3], text: String, font_path: Option<String>, size_pt: f64 },
     Render2D { viewport_pt: (f64, f64), scene: Scene3DRef },
     ExportPdf { path: String, diagram: Diagram2DRef, emit_pdf_tex: bool },
+    ExportSvg { path: String, diagram: Diagram2DRef },
+    ExportGltf { path: String, scene: Scene3DRef },
     EndSession, // 解除本次会话句柄 Pin 标记并触发字节预算 LRU 回收
 }
 
@@ -685,7 +701,21 @@ pub enum RpcResponse {
 
    * 落地可插拔 `FormulaProvider`（Phase 3 首选轻量按需 `latex`+`dvisvgm --no-fonts` 进 `DaemonCache`，零常驻 400 MB 内存；预留 `rtex serve` / Typst 扩展槽）；补齐 `outputPdf` 无损 `FlateDecode` 流压缩、`outputSvg`（纯 `<path>` 轮廓不嵌字体）、`outputGltf`（单文件二进制 `.glb`），以及 CAS 超时双层配置（`mathdraw-daemon --cas-timeout-ms` 与 EDSL 单次算子覆盖）。
 
-6. **Phase 4：上层生态库与 LaTeX `.pdf_tex` 出版工作流**
+6. **Phase 3.5：核心原语收口、纯 Rust `input` 资产导入与接口冻结（Phase 4 前置基线）**
+
+   在进入 Phase 4 编写 `MathDraw.Std.*` 上层生态库之前，集中补齐并冻结 `MathDraw.Core` 全部底层几何/渲染原语与 RPC 协议，避免上层开发阶段反复改动内核协议：
+
+   * **100% 纯 Rust 外部资产导入（`input` 语法，零外部 CLI 依赖）与完备 `wrapOnto`**：
+     * 落地 `input`（按后缀自动分发，`.pdf` 默认第 1 页）、`inputSvg`（纯 Rust `usvg` 展开 `transform` 与多色填充/描边）、`inputPdfPage` / `inputPdfDoc` + `pdfPage`（纯 Rust `hayro-svg`/`hayro-interpret` 解析多页 PDF 并按页提取，选页在导入阶段完成不侵入 `wrapOnto`，零 `dvisvgm`/`pdf2svg` 依赖）与 `inputImage`（纯 Rust `image` crate 读取 PNG/JPG），结果统一缓存于 `DaemonCache`；
+     * 升级 `wrapOnto` 支持**带孔洞复合多边形**（外环 + 内环 `holes` 传入 `earcutr`，完整支持 `O`/`A`/`0` 及任意 SVG 复合路径）、**多色矢量资产**以及**位图曲面映射**（曲面可见投影区逆向 UV 采样 + 纯矢量外轮廓 PDF Clipping）；
+     * 将 `wrapOnto` 宿主从圆柱泛化至所有带 `ParametricHost` 的参数曲面（`sphere`、`cylinder`、`paramSurface`、`sweep` 开放带状曲面），并在 Rust 内部对共面宿主（如 `1×1` 平面 `paramSurface`）自动启用零曲率细分仿射快路径，内核不单设 `planePatch` 原语。
+   * **通用参数曲面原语 `paramSurface` / `paramSurfaceNum`**：打通 `MathDraw.Core.Dual.evalSurfaceWithNormal` 到 Rust RPC 的完整链路，直接支持环面、马鞍面、莫比乌斯带、空间任意平面等 $(u,v)\mapsto(x,y,z)$ 参数曲面（自动携带解析法向与 `ParametricHost` 周期边界）。
+   * **无万向节死锁 3D 旋转与缩放**：底层统一使用单位四元数（`glam::DQuat`）与 4×4 仿射矩阵（法向量同步用逆转置矩阵变换），拒绝欧拉角主接口；EDSL 补齐 `rotateAxis`、`rotateX`/`rotateY`/`rotateZ`、`rotateFromTo`、`rotateQuat` 与 `scale3d`。
+   * **曲线-曲面求交与弧长工具**：落地 `intersectCurveSurface :: Curve3D -> Geometry3D -> Draw [Pt3]`（经 `parry3d` BVH 精确求交并即时返回真实三维坐标供 Haskell 原生逻辑反查），补齐 `segment3d` 与 `evalCurveAtArc`。
+   * **普通文本矢量化、3D 悬浮标注与渲染收口**：新增纯 Rust `ttf-parser` 驱动的 `textLayout` / `textLabel3d`（离线零 TeX 依赖，既可悬浮也可贴面）与 `texLabel3d`（均为 3D 锚点屏幕对齐 Billboard 标注，1:1 物理 `pt` 字号；空间平面透视/轴测字直接通过 `paramSurface` + `wrapOnto` 实现）；顺带收口 `celBands` 分层色带着色与 `unwrapUV` 对贴面多边形的展开。
+   * **冻结验收基准**：新增 Phase 3.5 综合演示（含纯 Rust `input` 导入 SVG / 多页 PDF 指定页 / PNG 贴合通用参数曲面与平面 + 孔洞字母 + 无死锁旋转 + `intersectCurveSurface` 交点垂线 + `texLabel3d`/`textLabel3d`），`cargo test` / `cabal test` / `ghcid` 热重载与 PDF/SVG 审阅全部通过后冻结 `MathDraw.Core` 协议进入 Phase 4。
+
+7. **Phase 4：上层生态库与 LaTeX `.pdf_tex` 出版工作流**
 
    * 完善 `MathDraw.Std.{Surfaces, Plot, Fields, Decorations, Spherical, Hyperbolic, Mol}`。
 
