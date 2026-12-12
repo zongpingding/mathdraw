@@ -192,3 +192,120 @@ pub fn project_screen_marker(
         });
     }
 }
+
+/// Trims a 3D polyline (and optional per-vertex colors) back from endpoints that carry
+/// `Cone3D` markers so the shaft terminates cleanly at the cone base and never pokes
+/// through the cone body or apex.
+pub fn trim_polyline_for_cone_markers(
+    points: &[DVec3],
+    colors: Option<&[ColorRgba]>,
+    markers: &[CurveMarker],
+) -> (Vec<DVec3>, Option<Vec<ColorRgba>>) {
+    if points.len() < 2 {
+        return (points.to_vec(), colors.map(|c| c.to_vec()));
+    }
+    let mut trim_start = 0.0_f64;
+    let mut trim_end = 0.0_f64;
+    for mk in markers {
+        if let MarkerKind::Cone3D { length, .. } = mk.kind {
+            if length > 0.0 {
+                if mk.position >= 0.999 {
+                    trim_end = trim_end.max(length);
+                } else if mk.position <= 0.001 {
+                    trim_start = trim_start.max(length);
+                }
+            }
+        }
+    }
+    if trim_start <= 0.0 && trim_end <= 0.0 {
+        return (points.to_vec(), colors.map(|c| c.to_vec()));
+    }
+
+    let mut cum = Vec::with_capacity(points.len());
+    cum.push(0.0_f64);
+    for i in 1..points.len() {
+        cum.push(cum[i - 1] + (points[i] - points[i - 1]).length());
+    }
+    let total = *cum.last().unwrap_or(&0.0);
+    if total <= trim_start + trim_end + 1e-6 {
+        return (Vec::new(), colors.map(|_| Vec::new()));
+    }
+    let s0 = trim_start;
+    let s1 = total - trim_end;
+
+    let sample_at = |s: f64| -> (DVec3, Option<ColorRgba>) {
+        let mut idx = 0;
+        while idx + 1 < cum.len() && cum[idx + 1] < s {
+            idx += 1;
+        }
+        let seg_len = (cum[idx + 1] - cum[idx]).max(1e-12);
+        let t = ((s - cum[idx]) / seg_len).clamp(0.0, 1.0);
+        let p = points[idx].lerp(points[idx + 1], t);
+        let col = colors.and_then(|cs| {
+            if cs.len() == points.len() {
+                let a = cs[idx];
+                let b = cs[idx + 1];
+                let tf = t as f32;
+                Some(ColorRgba::new(
+                    a.r + (b.r - a.r) * tf,
+                    a.g + (b.g - a.g) * tf,
+                    a.b + (b.b - a.b) * tf,
+                    a.a + (b.a - a.a) * tf,
+                ))
+            } else {
+                None
+            }
+        });
+        (p, col)
+    };
+
+    let mut out_pts = Vec::new();
+    let mut out_cols = colors.map(|_| Vec::new());
+
+    let (p_start, c_start) = sample_at(s0);
+    out_pts.push(p_start);
+    if let (Some(ref mut oc), Some(c)) = (&mut out_cols, c_start) {
+        oc.push(c);
+    }
+
+    for i in 1..(points.len() - 1) {
+        if cum[i] > s0 + 1e-9 && cum[i] < s1 - 1e-9 {
+            out_pts.push(points[i]);
+            if let (Some(ref mut oc), Some(cs)) = (&mut out_cols, colors) {
+                if i < cs.len() {
+                    oc.push(cs[i]);
+                }
+            }
+        }
+    }
+
+    let (p_end, c_end) = sample_at(s1);
+    out_pts.push(p_end);
+    if let (Some(ref mut oc), Some(c)) = (&mut out_cols, c_end) {
+        oc.push(c);
+    }
+
+    (out_pts, out_cols)
+}
+
+#[cfg(test)]
+mod cone_trim_tests {
+    use super::*;
+
+    #[test]
+    fn end_cone_marker_trims_shaft_to_cone_base() {
+        let pts = vec![DVec3::new(0.0, 0.0, 0.0), DVec3::new(0.0, 0.0, 5.0)];
+        let mks = vec![CurveMarker {
+            position: 1.0,
+            kind: MarkerKind::Cone3D {
+                radius: 0.13,
+                length: 0.42,
+                color: ColorRgba::new(1.0, 0.8, 0.1, 1.0),
+            },
+        }];
+        let (trimmed, _) = trim_polyline_for_cone_markers(&pts, None, &mks);
+        assert_eq!(trimmed.len(), 2);
+        assert!((trimmed[0].z - 0.0).abs() < 1e-9);
+        assert!((trimmed[1].z - 4.58).abs() < 1e-9);
+    }
+}

@@ -363,12 +363,10 @@ fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_
     for mesh in &panel.scene.meshes {
         let per_sheet = mesh.material.transparency == TransparencyMode::PerSheetGroup;
         emit_svg_tris(out, &mesh.front_tris, mesh.material.base_color.a, per_sheet, ox, oy, page_h_pt, bevel_pt);
+        emit_svg_mesh_visible_silhouettes(out, mesh, ox, oy, page_h_pt);
     }
     emit_svg_wrapped_rasters(out, idx, &panel.scene.wrapped_rasters, ox, oy, page_h_pt);
     emit_svg_wrapped_polys(out, &panel.scene.wrapped_polys, true, ox, oy, page_h_pt, bevel_pt);
-    for mesh in &panel.scene.meshes {
-        emit_svg_mesh_visible_silhouettes(out, mesh, ox, oy, page_h_pt);
-    }
     emit_svg_curves(out, panel, ox, oy, page_h_pt, true);
     emit_svg_wrapped_polys(out, &panel.scene.labels, true, ox, oy, page_h_pt, bevel_pt);
     for (li, layer) in panel.scene.overlays_2d.iter().enumerate() {

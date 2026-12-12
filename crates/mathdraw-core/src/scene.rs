@@ -4,13 +4,13 @@ use glam::{DVec2, DVec3};
 
 use crate::camera::CameraSpec;
 use crate::hlr::{clip_curve_hlr_colored_with_tuning, CurveSegment2D};
-use crate::markers::{build_curve_cone_mesh, eval_polyline_point_tangent, project_screen_marker, CurveMarker, Marker3D, MarkerKind};
+use crate::markers::{build_curve_cone_mesh, eval_polyline_point_tangent, project_screen_marker, trim_polyline_for_cone_markers, CurveMarker, Marker3D, MarkerKind};
 use crate::mesh::{MeshVertex, TriMesh3D};
 use crate::path2d::Overlay2DLayer;
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::float::single::SingleFloatOverlay;
-use crate::newell::{sort_newell_scc, NewellTri};
+use crate::newell::{tarjan_scc};
 use crate::silhouette::{extract_crease_edges_hlr_with_tuning, extract_smooth_silhouettes_hlr_with_tuning, CubicBezier2D};
 use crate::types::{ColorRgba, MaterialSpec, ShadingMode, StrokeStyle, TuningSpec};
 use crate::raster_proj::{project_label_3d, project_wrapped_raster_2d_with_max_px, Label3D, ProjectedRaster2D};
@@ -680,35 +680,188 @@ fn clip_wrapped_to_contours(
     contours
 }
 
-fn order_meshes_newell(meshes: Vec<ProjectedMesh2D>) -> Vec<ProjectedMesh2D> {
-    if meshes.len() <= 1 {
+/// Detects if a 3D mesh is planar within `1e-4` and returns `(point_on_plane, normal_toward_camera)`.
+fn detect_mesh_plane(mesh: &TriMesh3D, camera: &CameraSpec) -> Option<(DVec3, DVec3)> {
+    if mesh.indices.is_empty() || mesh.vertices.len() < 3 {
+        return None;
+    }
+    let mut best_n = DVec3::ZERO;
+    let mut best_area2 = 0.0;
+    let mut p0 = DVec3::ZERO;
+    for &[i0, i1, i2] in &mesh.indices {
+        let a = mesh.vertices[i0].pos;
+        let b = mesh.vertices[i1].pos;
+        let c = mesh.vertices[i2].pos;
+        let cross = (b - a).cross(c - a);
+        let a2 = cross.length_squared();
+        if a2 > best_area2 {
+            best_area2 = a2;
+            best_n = cross;
+            p0 = a;
+        }
+    }
+    if best_area2 < 1e-16 {
+        return None;
+    }
+    let mut n = best_n.normalize();
+    let mut max_dev = 0.0_f64;
+    for v in &mesh.vertices {
+        let d = (v.pos - p0).dot(n).abs();
+        if d > max_dev {
+            max_dev = d;
+            if max_dev > 1e-4 {
+                return None;
+            }
+        }
+    }
+    // Orient normal toward the camera.
+    let to_cam = if matches!(camera.projection, crate::camera::Projection::Orthographic { .. }) {
+        camera.eye - camera.target
+    } else {
+        camera.eye - p0
+    };
+    let dot_cam = n.dot(to_cam);
+    if dot_cam.abs() < 1e-6 {
+        return None;
+    }
+    if dot_cam < 0.0 {
+        n = -n;
+    }
+    Some((p0, n))
+}
+
+/// Tests whether all vertices of `other` lie strictly on one side of the camera-facing plane `(p0, n)`.
+/// Returns `Some(true)` if `other` is behind the plane, `Some(false)` if in front, `None` if straddling.
+fn classify_mesh_vs_plane(other: &TriMesh3D, p0: DVec3, n: DVec3) -> Option<bool> {
+    let eps = 1e-4;
+    let mut min_s = f64::INFINITY;
+    let mut max_s = f64::NEG_INFINITY;
+    for v in &other.vertices {
+        let s = (v.pos - p0).dot(n);
+        if s < min_s {
+            min_s = s;
+        }
+        if s > max_s {
+            max_s = s;
+        }
+    }
+    if !min_s.is_finite() || !max_s.is_finite() {
+        return None;
+    }
+    if max_s <= eps && min_s < -eps {
+        Some(true)
+    } else if min_s >= -eps && max_s > eps {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn order_meshes_newell(
+    meshes: Vec<ProjectedMesh2D>,
+    raw_meshes: &[&SceneMesh],
+    camera: &CameraSpec,
+) -> Vec<ProjectedMesh2D> {
+    let n = meshes.len();
+    if n <= 1 {
         return meshes;
     }
-    let reps: Vec<NewellTri> = meshes
+    let planes: Vec<Option<(DVec3, DVec3)>> = raw_meshes
         .iter()
-        .enumerate()
-        .map(|(idx, m)| {
+        .map(|sm| detect_mesh_plane(&sm.mesh, camera))
+        .collect();
+    let bboxes: Vec<(DVec2, DVec2, f64, f64)> = meshes
+        .iter()
+        .map(|m| {
             let mut min_p = DVec2::splat(f64::INFINITY);
             let mut max_p = DVec2::splat(f64::NEG_INFINITY);
+            let mut z_min = f64::INFINITY;
+            let mut z_max = f64::NEG_INFINITY;
             for t in m.front_tris.iter().chain(m.back_tris.iter()) {
                 for &p in &t.p {
                     min_p = min_p.min(p);
                     max_p = max_p.max(p);
                 }
+                z_min = z_min.min(t.depth);
+                z_max = z_max.max(t.depth);
             }
-            let z = -m.avg_depth;
-            NewellTri::new(
-                [
-                    DVec3::new(min_p.x, min_p.y, z),
-                    DVec3::new(max_p.x, min_p.y, z),
-                    DVec3::new(max_p.x, max_p.y, z),
-                ],
-                [min_p, DVec2::new(max_p.x, min_p.y), max_p],
-                idx,
-            )
+            (min_p, max_p, z_min, z_max)
         })
         .collect();
-    let order = sort_newell_scc(&reps);
+
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let eps2d = 1e-4;
+    for i in 0..n {
+        let (ai_min, ai_max, zi_min, zi_max) = bboxes[i];
+        if !ai_min.x.is_finite() {
+            continue;
+        }
+        for j in (i + 1)..n {
+            let (aj_min, aj_max, zj_min, zj_max) = bboxes[j];
+            if !aj_min.x.is_finite() {
+                continue;
+            }
+            // Skip pairs whose 2D screen projections do not overlap.
+            if ai_max.x <= aj_min.x + eps2d
+                || aj_max.x <= ai_min.x + eps2d
+                || ai_max.y <= aj_min.y + eps2d
+                || aj_max.y <= ai_min.y + eps2d
+            {
+                continue;
+            }
+            // 1. Exact 3D plane separation when either mesh is planar (e.g. box walls, floor, cutting planes).
+            let mut decided = false;
+            if let Some((pj, nj)) = planes[j] {
+                if let Some(i_behind_j) = classify_mesh_vs_plane(&raw_meshes[i].mesh, pj, nj) {
+                    if i_behind_j {
+                        adj[i].push(j);
+                    } else {
+                        adj[j].push(i);
+                    }
+                    decided = true;
+                }
+            }
+            if !decided {
+                if let Some((pi, ni)) = planes[i] {
+                    if let Some(j_behind_i) = classify_mesh_vs_plane(&raw_meshes[j].mesh, pi, ni) {
+                        if j_behind_i {
+                            adj[j].push(i);
+                        } else {
+                            adj[i].push(j);
+                        }
+                        decided = true;
+                    }
+                }
+            }
+            // 2. Non-overlapping camera depth intervals.
+            if !decided {
+                if zi_min >= zj_max - 1e-5 {
+                    adj[i].push(j);
+                    decided = true;
+                } else if zj_min >= zi_max - 1e-5 {
+                    adj[j].push(i);
+                    decided = true;
+                }
+            }
+            // 3. Centroid depth fallback for overlapping non-planar meshes.
+            if !decided {
+                if meshes[i].avg_depth > meshes[j].avg_depth + 1e-6 {
+                    adj[i].push(j);
+                } else if meshes[j].avg_depth > meshes[i].avg_depth + 1e-6 {
+                    adj[j].push(i);
+                }
+            }
+        }
+    }
+
+    let sccs = tarjan_scc(n, &adj);
+    let mut order = Vec::with_capacity(n);
+    for mut comp in sccs.into_iter().rev() {
+        if comp.len() > 1 {
+            comp.sort_by(|&a, &b| meshes[b].avg_depth.total_cmp(&meshes[a].avg_depth));
+        }
+        order.extend(comp);
+    }
     let mut slots: Vec<Option<ProjectedMesh2D>> = meshes.into_iter().map(Some).collect();
     order.into_iter().filter_map(|i| slots[i].take()).collect()
 }
@@ -727,20 +880,40 @@ impl Scene3D {
         }
         let all_meshes: Vec<&SceneMesh> = self.meshes.iter().chain(cone_meshes.iter()).collect();
         let occluders: Vec<&TriMesh3D> = all_meshes.iter().map(|m| &m.mesh).collect();
+        let opaque_occluders: Vec<&TriMesh3D> = all_meshes
+            .iter()
+            .filter(|m| m.material.base_color.a >= 0.999)
+            .map(|m| &m.mesh)
+            .collect();
         let meshes: Vec<ProjectedMesh2D> = all_meshes
             .iter()
-            .map(|sm| project_mesh_2d(sm, &occluders, &self.camera, self.lighting, viewport_pt, &self.tuning))
+            .map(|sm| {
+                if sm.material.base_color.a >= 0.999 {
+                    project_mesh_2d(sm, &opaque_occluders, &self.camera, self.lighting, viewport_pt, &self.tuning)
+                } else {
+                    let mut self_occ = opaque_occluders.clone();
+                    self_occ.push(&sm.mesh);
+                    project_mesh_2d(sm, &self_occ, &self.camera, self.lighting, viewport_pt, &self.tuning)
+                }
+            })
             .collect();
-        let meshes = order_meshes_newell(meshes);
+        let meshes = order_meshes_newell(meshes, &all_meshes, &self.camera);
 
         let curves = self
             .curves
             .iter()
-            .map(|c| ProjectedCurve2D {
-                segments: clip_curve_hlr_colored_with_tuning(&c.points, c.vertex_colors.as_deref(), &occluders, &self.camera, viewport_pt, &self.tuning)
-                    .polylines,
-                visible_stroke: c.visible_stroke.clone(),
-                hidden_stroke: c.hidden_stroke.clone(),
+            .map(|c| {
+                let (pts, cols) = trim_polyline_for_cone_markers(
+                    &c.points,
+                    c.vertex_colors.as_deref(),
+                    &c.markers,
+                );
+                ProjectedCurve2D {
+                    segments: clip_curve_hlr_colored_with_tuning(&pts, cols.as_deref(), &occluders, &self.camera, viewport_pt, &self.tuning)
+                        .polylines,
+                    visible_stroke: c.visible_stroke.clone(),
+                    hidden_stroke: c.hidden_stroke.clone(),
+                }
             })
             .collect();
 
@@ -807,5 +980,85 @@ impl Scene3D {
             overlays_2d: self.overlays_2d.clone(),
             tuning: self.tuning.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod scene_ordering_tests {
+    use super::*;
+    use crate::solids::build_polyhedron;
+    use crate::TransparencyMode;
+
+    #[test]
+    fn planar_translucent_wall_sorts_in_front_of_opaque_cube() {
+        let cam = CameraSpec::orthographic(
+            DVec3::new(10.0, -10.0, 10.0),
+            DVec3::new(2.0, 3.5, 0.8),
+            4.0,
+        );
+        let mut scene = Scene3D {
+            meshes: Vec::new(),
+            curves: Vec::new(),
+            wrapped_polys: Vec::new(),
+            wrapped_rasters: Vec::new(),
+            labels: Vec::new(),
+            markers_3d: Vec::new(),
+            overlays_2d: Vec::new(),
+            lighting: LightingSpec::default(),
+            camera: cam,
+            tuning: TuningSpec::default(),
+        };
+        // Large translucent front wall at x = 4.1 spanning y in [0, 7.2] (centroid y = 3.6, deep!)
+        let wall = build_polyhedron(
+            &[
+                DVec3::new(4.1, 0.0, 0.0),
+                DVec3::new(4.1, 7.2, 0.0),
+                DVec3::new(4.1, 7.2, 2.0),
+                DVec3::new(4.1, 0.0, 2.0),
+            ],
+            &[vec![0, 1, 2, 3]],
+        )
+        .unwrap();
+        // Small opaque cube at x in [3.0, 4.0], y in [0.0, 1.4] (strictly behind x = 4.1, closer centroid!)
+        let cube = build_polyhedron(
+            &[
+                DVec3::new(3.0, 0.0, 0.0), DVec3::new(4.0, 0.0, 0.0),
+                DVec3::new(4.0, 1.4, 0.0), DVec3::new(3.0, 1.4, 0.0),
+                DVec3::new(3.0, 0.0, 1.0), DVec3::new(4.0, 0.0, 1.0),
+                DVec3::new(4.0, 1.4, 1.0), DVec3::new(3.0, 1.4, 1.0),
+            ],
+            &[
+                vec![0, 3, 2, 1], vec![4, 5, 6, 7],
+                vec![0, 1, 5, 4], vec![1, 2, 6, 5],
+                vec![2, 3, 7, 6], vec![3, 0, 4, 7],
+            ],
+        )
+        .unwrap();
+        let wall_mat = MaterialSpec { base_color: ColorRgba::new(0.6, 0.36, 0.12, 0.55), specular: 0.05, shininess: 16.0, crease_angle_deg: 30.0, cel_bands: None, mesh_edge: None, transparency: TransparencyMode::PerSheetGroup, shading: ShadingMode::Gouraud };
+        let cube_mat = MaterialSpec { base_color: ColorRgba::new(0.95, 0.95, 0.95, 1.0), specular: 0.05, shininess: 16.0, crease_angle_deg: 30.0, cel_bands: None, mesh_edge: None, transparency: TransparencyMode::PerSheetGroup, shading: ShadingMode::Gouraud };
+
+        scene.meshes.push(SceneMesh {
+            mesh: wall,
+            material: wall_mat,
+            silhouette_stroke: None,
+            hidden_silhouette_stroke: None,
+        });
+        scene.meshes.push(SceneMesh {
+            mesh: cube,
+            material: cube_mat,
+            silhouette_stroke: Some(StrokeStyle::solid(ColorRgba::new(0.1, 0.1, 0.1, 1.0), 0.7)),
+            hidden_silhouette_stroke: None,
+        });
+
+        let rendered = scene.render_2d((300.0, 240.0));
+        assert_eq!(rendered.meshes.len(), 2);
+        // Opaque cube (alpha == 1.0) MUST be drawn before the translucent front wall (alpha < 1.0).
+        assert!(rendered.meshes[0].material.base_color.a >= 0.999);
+        assert!(rendered.meshes[1].material.base_color.a < 0.999);
+        // Opaque cube's visible silhouettes MUST NOT be occluded by the translucent front wall.
+        assert!(
+            !rendered.meshes[0].smooth_silhouettes.is_empty(),
+            "opaque cube behind translucent wall must retain visible silhouettes"
+        );
     }
 }
