@@ -708,7 +708,7 @@
   - 悬浮标注始终绘制在 3D 几何最上层（不随曲面透视变形）；如需随平面/曲面透视变形的贴面文字，请使用 `textLayout`/`texAsset` + `wrapOntoAsset`。
 
 ### 9.3 颜色、描边、材质、轮廓、光照与相机修饰器
-- **声明位置**：`haskell/src/MathDraw/Core.hs`（`MaterialSpec`, `shininess`, `creaseAngle`, `celBands`, `camera`, `orthoCamera`, `cameraClip`）。
+- **声明位置**：`haskell/src/MathDraw/Core.hs`（`MaterialSpec`, `defaultMat`, `defaultLight`, `defaultCamera`, `shininess`, `creaseAngle`, `celBands`, `camera`, `orthoCamera`, `cameraClip`）；Rust：`crates/mathdraw-core/src/{scene,clip_contour}.rs`。
 - **作用简介**：纯函数式颜色/描边构造器与 Object-Last 场景渲染配置。`MaterialSpec` 开放镜面高光指数 `matShininess`（默认 `24.0`）与轮廓硬棱折痕角阈值 `matCreaseAngleDeg`（默认 `32.0°`）；`cameraClip` 支持显式覆写相机近/远裁剪面。
 - **参数格式**：
   ```haskell
@@ -727,6 +727,7 @@
   hiddenSilhouette :: StrokeStyle -> Scene3D -> Scene3D
   silhouetteBoth   :: StrokeStyle -> StrokeStyle -> Scene3D -> Scene3D
   lighting         :: LightingSpec -> Scene3D -> Scene3D
+  defaultCamera    :: CameraSpec -- 默认透视相机（eye=(7.4,5.4,3.6), target=(0.95,0,0.32), fov=35°）
   camera           :: CameraSpec   -> Scene3D -> Scene3D
   orthoCamera      :: Pt3 -> Pt3 -> Double -> CameraSpec -- eye, target, halfHeight
   cameraClip       :: (Double, Double) -> Scene3D -> Scene3D -- (near, far) 裁剪面覆写
@@ -744,6 +745,7 @@
   - **`WholeObjectGroup`**：会将闭合体前壁完全遮死后壁，仅适用于不需透视后壁的实心装配体。
   - **隐藏轮廓层级与半透明遮挡**：`hiddenSilhouette` 绘制于背面与正面之间——正面完全不透明时会自然遮挡，半透明时按真实 alpha 透出。网格可见轮廓的 HLR 射线仅由**不透明网格**遮挡（半透明网格仅额外叠加自身做自遮挡），因此位于半透明平面/箱壁后方的不透明物体轮廓线会完整保留并在 PDF/SVG 逐网格绘制阶段被前壁自然叠色；同时 `order_meshes_newell`（`crates/mathdraw-core/src/scene.rs`）对平面网格自动执行精确 3D 半空间分离判定，整块大平板无需手动切片即可正确排序。
   - **`Gouraud` vs `Faceted` 轮廓模式**：完整的 HLR 可见实线 + 隐藏虚线拆分（`silhouetteBoth` / `hiddenSilhouette`）在 `Gouraud` 模式下执行（按 `creaseAngle` 自动提取多面体/棱柱锐边与光滑轮廓）；`Faceted` 模式仅提取轻量可见折痕边，不生成隐藏虚线。如 `extrude` / `polyhedron` 需要自动隐藏虚线，请保持默认 `Gouraud` 模式并传入 `silhouetteBoth`。
+  - **`Gouraud` Type 4 抗锯齿外轮廓裁剪与细分建议**：`Gouraud` 模式下（`crates/mathdraw-core/src/clip_contour.rs`），内核会自动对每个网格的背面/正面三角流通过 `i_overlay` 精确溶解出闭合 2D 外轮廓与孔洞环，在底层垫入 `0.5 pt` 外扩同色 Type 4 微裙边后套用 PDF `W* n` / SVG `<clipPath clip-rule="evenodd">` 裁剪，彻底消除无描边 Type 4 网格的 1px 阶梯锯齿与半透明缝隙。由于裁剪严格贴合真实几何外轮廓而不做启发式弯曲，曲面轮廓本身的圆润度仍取决于网格细分，建议无描边 Gouraud 曲面保持足够分段（例如 `cone` 取 `uSegs >= 28`、`sphere` 取 `48×32`、环面取 `64×32`）。
 
 ### 9.4 场景级底层数值与导出调优：`TuningSpec` / `defaultTuning` / `tuning`
 - **声明位置**：`haskell/src/MathDraw/Core.hs`（`TuningSpec`, `defaultTuning`, `tuning`）；Rust：`crates/mathdraw-core/src/types.rs`（`TuningSpec`），经 `hlr.rs`、`silhouette.rs`、`raster_proj.rs`、`mathdraw-export/{lib,svg}.rs` 透传。

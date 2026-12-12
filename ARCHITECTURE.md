@@ -18,7 +18,7 @@
 
 ### 1.1 核心定位
 
-填补现有 TeX 数学绘图工具链（如 TikZ/PGF、[luadraw](https://github.com/pfradin/luadraw)、[Asymptote](https://asymptote.sourceforge.io/asymptote_tutorial.pdf)）在**复杂 3D 纯矢量输出**、**严格可编程性**与**准实时反馈**上的空白：
+填补现有 TeX 数学绘图工具链（如 TikZ/PGF、[luadraw](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Fpfradin%2Fluadraw)、[Asymptote](https://www.google.com/search?q=https%3A%2F%2Fasymptote.sourceforge.io%2Fasymptote_tutorial.pdf)）在**复杂 3D 纯矢量输出**、**严格可编程性**与**准实时反馈**上的空白：
 
 * **全程纯矢量**：不依赖 POV-Ray 等位图光栅回退，无论是理工科经典的「网格片轮廓 + 半透明」风格，还是平滑光照渐变、穿透遮挡、隐藏虚线与复杂 2D 渲染内容向 3D 曲面的映射，均优先输出无限放大清晰的纯矢量 PDF。
 
@@ -62,6 +62,7 @@ flowchart LR
     E -.->|"Track 1: 2D 原生悬浮标注 / .pdf_tex"| G
     G --> OUT["多格式导出 PDF / PDF+pdf_tex / SVG / OBJ / glTF / CSV"]
 
+
 ```
 
 **为什么必须坚持三进程隔离（而非 GHCi 进程内 C FFI）**：
@@ -84,7 +85,7 @@ flowchart LR
 | ----- | ----- | ----- | ----- | 
 | **前端 EDSL** | **纯核心 Haskell2010 EDSL**（零扩展，配合 `ghcid`） | 未来可基于同一 Socket 协议另挂轻量前端 | 零编译器维护成本，自带模式匹配、HM 类型推导、`Draw` Monad 与清晰报错 | 
 | **进程通信协议** | **本地 Unix Domain Socket + MessagePack**（配 CLI 自动拉起守护进程） | 仅纯单次渲染模式复用同一守护进程二进制 | 20 μs 级低延迟即时 RPC，重数据（三角网格、BVH）留驻 Rust 内存不跨进程拷贝 | 
-| **符号计算层** | `trait SymbolicBackend`：子进程隔离 [**Giac / Xcas**](https://www-fourier.univ-grenoble-alpes.fr/~parisse/english.html)（GPLv3） | `SymEngine` / [Woxi](https://github.com/ad-si/Woxi) / 外部 Wolfram 插件 | GeoGebra 底层内核；强于多元多项式、Gröbner 基、孤立奇点求解与微积分 | 
+| **符号计算层** | `trait SymbolicBackend`：子进程隔离 [Giac / Xcas](https://www.google.com/search?q=https%3A%2F%2Fwww-fourier.univ-grenoble-alpes.fr%2F%7Eparisse%2Fenglish.html)（GPLv3） | `SymEngine` / [Woxi](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Fad-si%2FWoxi) / 外部 Wolfram 插件 | GeoGebra 底层内核；强于多元多项式、Gröbner 基、孤立奇点求解与微积分 | 
 | **公式排版层** | **`trait FormulaProvider`**（Phase 3 主力按需 `latex`+`dvisvgm --no-fonts`，0 常驻内存） | 后续可插拔挂载 [realtime-tex](https://github.com/HenryXiaoYang/realtime-tex)（`rtex serve`）/ Typst | 输出纯矢量 2D 字形贝塞尔轮廓与规则线（`VectorLayout2D`），进 `DaemonCache` 缓存并无缝对接 `wrapOnto` | 
 | **3D 切分与布尔** | **默认自动路由 + 用户可显式 `withSolver`**：`LightCut` / [Manifold](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Felalish%2Fmanifold) | **CGAL**（GPLv3，保留候选）/ [OCCT HLRBRep](https://www.google.com/search?q=https%3A%2F%2Focct3d.com%2Fdev%2Fdoc%2Frefman%2Fhtml%2Fannotated.html) | 兼顾毫秒级开放曲面切分、复杂闭合实体水密布尔与后端完全透明可控 | 
 | **可见性与 2D 裁剪** | Rust `parry3d`（BVH/射线）+ `i_overlay`（2D 精确布尔） | 参考 Blender Grease Pencil `Line Art` 屏幕空间 Tile 与 Occlusion 架构 | 工业级 BVH 加速遮挡判定与整数精度 2D 矢量裁剪，精确分离 `visible`/`hidden` 路径 | 
@@ -118,7 +119,9 @@ flowchart LR
   * 单对象空间平面投影（正交 / 斜投影至任意 `Plane3D`）：`projectCurveAlong :: Vec3 -> Plane3D -> Curve3D -> Draw Curve3D`、`projectMeshOntoPlane :: Plane3D -> Geometry3D -> Draw Geometry3D`、`projectMeshAlong :: Vec3 -> Plane3D -> Geometry3D -> Draw Geometry3D`（Rust 侧经 `i_overlay` 2D 精确布尔并集消除重叠 + `earcutr` 三角化放回平面；投影方向与平面平行 $|\hat{\mathbf{n}}\cdot\hat{\mathbf{d}}|<10^{-9}$ 返回结构化 `DrawError` `DEGENERATE_PROJECTION`，合法投影方向下零面积结果返回合法空 `Geometry3D` 静默跳过）；
 
   * 外部资产导入（纯 Rust 零外部 CLI 依赖 `input` 语法）：
+
     * `input :: FilePath -> Draw Asset2D`（按扩展名 `.svg` / `.pdf` / `.png` / `.jpg` / `.jpeg` 自动分发，`.pdf` 默认取第 1 页；不支持的格式返回结构化 `DrawError` `UNSUPPORTED_ASSET_FORMAT`）；
+
     * 显式格式入口：`inputSvg :: FilePath -> Draw Asset2D`（纯 Rust `usvg` 展开全部 `transform`、保留多色与外环+内孔洞拓扑）、`inputPdfPage :: FilePath -> Int -> Draw Asset2D`（1-based，纯 Rust `hayro-svg`/`hayro-interpret` 提取单页纯矢量，不依赖 `dvisvgm`/`pdf2svg`）、多页复用 `inputPdfDoc :: FilePath -> Draw PdfDoc` + `pdfPage :: Int -> PdfDoc -> Draw Asset2D`（选页在导入阶段完成，不侵入 `wrapOnto` 签名）、`inputImage :: FilePath -> Draw Asset2D`（纯 Rust `image` crate 读取 PNG/JPG）；以及可选 3D 网格导入 `inputMesh :: FilePath -> Draw Geometry3D`（OBJ/STL）；
 
   * 曲面 UV 参数域互转：`wrapOnto` 统一接收 `Asset2D`（单环/带孔洞多边形、LaTeX `texLayout`、普通文本 `textLayout`、SVG/PDF/位图），宿主覆盖 `cylinder` / `sphere` / `paramSurface` / `sweep` 开放带状曲面；空间任意平面贴字/贴图直接复用 `1×1` `paramSurface`（内核不单设 `planePatch` 原语，Rust 端对共面宿主自动启用零细分仿射快路径）；`unwrapUV` 同步支持展开宿主上的 3D 曲线与贴面多边形，跨周期边界自动断链；
@@ -129,7 +132,7 @@ flowchart LR
 
 #### B. 独立上层用户库（`MathDraw.Std.*`）
 
-全部以纯核心 Haskell 模块编写，全面覆盖并超越 [luadraw（v3.8）](https://github.com/pfradin/luadraw) 生态：
+全部以纯核心 Haskell 模块编写，全面覆盖并超越 [luadraw（v3.8）](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Fpfradin%2Fluadraw) 生态：
 
 | 上层 Haskell 模块 | 覆盖的 `luadraw` 对应能力 | 核心高层接口规划 | 
 | ----- | ----- | ----- | 
@@ -231,6 +234,7 @@ evalSurfaceWithNormal f u v =
       ny = uz * vx - ux * vz
       nz = ux * vy - uy * vx
   in ((x, y, z), (nx, ny, nz))
+
 
 ```
 
@@ -407,6 +411,7 @@ main :: IO ()
 main = runMathDrawWithDefaultDaemon $ do
   fig <- buildScene
   outputPdf "viviani_layout.pdf" fig
+
 
 ```
 
@@ -649,6 +654,7 @@ pub enum RpcResponse {
     Err(EngineError),
 }
 
+
 ```
 
 ## 6. 竞品定位对照、十大隐藏深坑防御矩阵与 Blender 开源参考
@@ -657,10 +663,10 @@ pub enum RpcResponse {
 
 | 现有工具 | 符号计算 (CAS) | 纯矢量 3D 导出 | 隐藏线 / 曲面消隐 | 语法与实时体验 | 
 | ----- | ----- | ----- | ----- | ----- | 
-| [**Asymptote**](https://asymptote.sourceforge.io/asymptote_tutorial.pdf) | 无 | 弱（默认 PRC 或光栅化；`render=0` 复杂交面易穿帮） | 基础面片排序 | 类 C++ 命令式语法；无实时预览 | 
-| [**luadraw**](https://github.com/pfradin/luadraw) | 无（纯 Lua 数值） | 中（复杂 3D 退回位图 POV-Ray） | 画家算法，穿透需手工切割 | Lua + TikZ 混写；受限 LuaLaTeX 编译速度 | 
-| [**Typst + CeTZ / scenery**](https://github.com/GiggleLiu/scenery/blob/main/scenery/README.md) | 无 | 中（无 Mesh Shading） | 画家算法，不支持穿透与循环遮挡 | 极快实时预览，但生态绑定 Typst 非 LaTeX | 
-| [**GeoGebra 3D**](https://geogebra.github.io/docs/manual/en/commands/ExportImage/) | 强（内置 Giac） | **无**（3D 视图仅支持 PNG/GIF 位图导出） | 实时 OpenGL 渲染 | GUI 拖拽为主，不适合代码化出版定制 | 
+| [Asymptote](https://www.google.com/search?q=https%3A%2F%2Fasymptote.sourceforge.io%2Fasymptote_tutorial.pdf) | 无 | 弱（默认 PRC 或光栅化；`render=0` 复杂交面易穿帮） | 基础面片排序 | 类 C++ 命令式语法；无实时预览 | 
+| [luadraw](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Fpfradin%2Fluadraw) | 无（纯 Lua 数值） | 中（复杂 3D 退回位图 POV-Ray） | 画家算法，穿透需手工切割 | Lua + TikZ 混写；受限 LuaLaTeX 编译速度 | 
+| [Typst + CeTZ / scenery](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FGiggleLiu%2Fscenery%2Fblob%2Fmain%2Fscenery%2FREADME.md) | 无 | 中（无 Mesh Shading） | 画家算法，不支持穿透与循环遮挡 | 极快实时预览，但生态绑定 Typst 非 LaTeX | 
+| [GeoGebra 3D](https://www.google.com/search?q=https%3A%2F%2Fgeogebra.github.io%2Fdocs%2Fmanual%2Fen%2Fcommands%2FExportImage%2F) | 强（内置 Giac） | **无**（3D 视图仅支持 PNG/GIF 位图导出） | 实时 OpenGL 渲染 | GUI 拖拽为主，不适合代码化出版定制 | 
 | **Mathematica / Wolfram** | 最强（闭源） | **无**（3D 导出 PDF 默认强制栅格化） | 仅光栅化渲染 | 闭源付费；绘图选项繁杂；LaTeX 集成割裂 | 
 
 ### 6.2 十大隐藏深坑与防御策略速查表
@@ -683,6 +689,52 @@ pub enum RpcResponse {
 * **Grease Pencil `Line Art`**：直接参考其屏幕空间 Tile 网格加速、多级遮挡计数（Occlusion Level）与线段链式缝合（Chaining）数据流设计。
 
 * **Blender 4.5 `Manifold` 集成层**：直接参考其 `Mesh <-> Manifold::MeshGL` 零损转换与基于 `OriginalID` / 属性插值还原 `ParametricHost` 与材质信息的写法。
+
+### 6.4 工程实战排坑与根治记录（M0a -> Phase 3.9 全量复盘）
+
+本节汇总从 M0a 原型到 Phase 3.9 冻结期间，在纯矢量 3D 渲染胶水层（`mathdraw-core` / `mathdraw-export` / `mathdraw-daemon` / 构建工具链）实际踩过的全部典型 Bug、走过的弯路及最终根治方案，供 Phase 4 维护与后续优化直接对照：
+
+#### A. 几何构造与布尔切分
+
+| 问题现象 | 根因 | 最终根治方案 | 
+| ----- | ----- | ----- | 
+| Manifold 布尔切口在 Gouraud 下变糊、硬棱消失 | 布尔输出网格默认共用顶点法向，跨切口平滑插值抹平了硬折痕 | 引入 `run_original_id` 来源追踪，按 `crease_angle_deg`（默认 `CREASE_COS = 0.90`）执行硬折痕顶点分裂 | 
+| 极坐标参数曲面中心（$r=0$）与圆锥尖顶出现黑点/脏三角 | 极点处偏导叉积归零导致零面积三角形与零法向 | `TriMesh3D::from_param_grid` 自动过滤退化三角并修复极点法向；`cone` 采用可配置微半径尖顶闭合（`apex_eps_ratio`）与解析侧母线法向 | 
+| 闭合环 `sweep` 接缝拧麻花，且管内出现多余隔板 | 首尾 RMF 标架存在累计扭转角；闭合脊线未屏蔽 `sweepCap` | 对闭合脊线执行 RMF 扭转角均匀回摊缝合（twist stitching），并在 `SweepOptions` 判定闭合时自动忽略端盖 | 
+| 正交相机沿 $\pm Z$ 轴俯视时画面退化或翻转 | 视线与默认上向量 `(0, 0, 1)` 共线导致视图矩阵奇异 | `CameraSpec::orthographic` 内置 `safe_up_vector` 守卫，共线时自动切换正交参考上向量 | 
+
+#### B. 轮廓提取、HLR 消隐与深度排序
+
+| 问题现象 | 根因 | 最终根治方案 | 
+| ----- | ----- | ----- | 
+| 正交视角赤道光滑轮廓出现断点或重复段 | 零等值线 $\mathbf{n}\cdot\mathbf{v}=0$ 恰好穿过网格顶点产生退化交叉 | 在等值线提取中引入 Simulation-of-Simplicity 微小偏置消除零点退化 | 
+| 圆柱光滑侧轮廓与底面圆环交界处出现 `~1.19 pt` 白缝，或 `loft` 顶边出现自遮挡虚线 | 单一射线偏置无法兼顾双面硬折痕与单面开放边界：底盖背向法向会把折痕推入体内误判遮挡 | `silhouette.rs` 以 `SampleKind::{Smooth, Crease, OpenBoundary}` 分流：`Crease` 沿双面外角平分线叠加外法向偏置，`OpenBoundary` 背面保持纯相机向偏置（永久回归测试 `cylinder_bottom_rim_closes_with_smooth_silhouette`） | 
+| 轮廓拟合在圆锥顶或切口尖角处出现 S 形过冲 | 连续 Catmull-Rom 样条跨过大转角尖点强行保持 $C^1$ 连续 | 轮廓拟合引入尖角切向分裂（`TuningSpec` 可调角度阈值），超过阈值拆分为独立 `C0` 尖角段 | 
+| 透过半透明箱壁看到的内部不透明物体边线消失或发白（SugarBox 缺陷） | 不透明网格计算可见轮廓 HLR 时误将半透明网格纳入遮挡体；SVG 导出将所有轮廓推迟到所有网格之后绘制 | `scene.rs` 中不透明网格可见轮廓 HLR 跳过半透明遮挡体（仅保留半透明自遮挡），并统一 PDF/SVG 为逐网格「正面片集 + 可见轮廓」交替发射 | 
+| 半透明大平板（箱壁 / 双切平面）与内部小立方体深度排序翻转、箱壁撕裂 | 仅凭质心深度或深度区间无法正确排序跨越整个视口的大平板 | `order_meshes_newell` 升级为精确 **3D 平面半空间分离判定**（`detect_mesh_plane` + `classify_mesh_vs_plane`），无需手工切片大平板（回归测试 `planar_translucent_wall_sorts_in_front_of_opaque_cube`） | 
+| 贴面文字/多边形（`WrappedPolygon3D`）在邻近物体遮挡处穿帮 | 仅区分正面/背面无法处理跨物体局部遮挡 | 升级为 2D 重心深度核验的 `i_overlay` 精确差集裁剪（`clip_wrapped_to_contours`） | 
+
+#### C. 三维锥体箭头与 2D 矢量资产
+
+| 问题现象 | 根因 | 最终根治方案 | 
+| ----- | ----- | ----- | 
+| 三维坐标轴直线穿过 `ConeMarker3D` 锥身甚至从锥顶捅出（Villarceau 缺陷） | 曲线原始折线直接画到端点，未为锥体高度预留退让空间 | 在 `markers.rs` 新增 `trim_polyline_for_cone_markers`，HLR 消隐前自动按锥体 `length` 沿弧长裁切端点线段（回归测试 `end_cone_marker_trims_shaft_to_cone_base`） | 
+| 弯曲螺旋线末端三维锥体箭头底面偏心（可达半径 42%）且与虚线末端不垂直（偏角 `18.1°`） | 锥体按终点切线 $\gamma'(L)$ 放置，而线段按弧长截断在 $\gamma(L-\ell)$，曲率导致两者错位 | 新增 `ConeAlign` 双对齐策略（`Chord` 弦对齐保终点精度、`BaseTangent` 底面切线严格垂直），由 `eval_cone_marker_pose` 统一处理起点/中点/终点，Wire 协议 `#[serde(default)]` 兼容（回归测试 `curved_path_cone_align_chord_and_base_tangent`） | 
+| `svgPath` 五角星闭合缺角；3D 小字号标注与贴面文字边缘发虚起锯齿 | `usvg` 扁平化漏保留 `Close` 闭合段且未按半线宽/miter 外扩包围盒；小字号走三角化 + `0.18 pt` bevel 描边 | 保留 `usvg::PathSegment::Close` 并补齐包围盒外扩；`ProjectedPoly2D` 新增原生闭合轮廓通道 `contours`（`wrapped_polys`/`unwrap_uv` 经 `i_overlay` 溶解内部三角边），以 PDF `f*` / SVG `fill-rule="evenodd"` 无描边单路径填充 | 
+
+#### D. PDF / SVG 纯矢量着色与导出
+
+| 问题现象 | 根因 | 最终根治方案 | 
+| ----- | ----- | ----- | 
+| 半透明 `Faceted` 平面出现三角对角线抗锯齿白缝 | `defaultMat` 原默认 `PerFacet` 透明模式，相邻三角片边缘在抗锯齿时透出底色 | `defaultMat` 默认升级为 `PerSheetGroup`（PDF Isolated Form XObject / SVG `<g opacity>`），组内不透明 + 统一 `0.18 pt` `BevelJoin` 消缝，组外统一施加透明度 | 
+| Type 4 Gouraud 裸 `sh` 边界在无描边圆锥直母线与半透明环面边缘出现明显 1px 阶梯锯齿 | 主流 PDF 渲染器（Poppler/Cairo、MuPDF、PDFium）对裸 `/Sh sh` 外边界不做抗锯齿 | **路线演进与弯路复盘**：首版曾尝试对 `i_overlay` 溶解后的轮廓按 `48°` 拐角阈值拟合三次 Bézier，但极端测试暴露两大畸变——（1）3/4 视角立方体投影六边形外转角约 `42°`，直棱被误平滑鼓成圆枕头；（2）低面数环面/球体平面三角地平线呈锯齿折线，强行 $C^1$ 插值引发凹凸振荡。**最终根治（`clip_contour.rs`）**：直接用 `i_overlay` 溶解的**精确闭合多边形外环与内洞**执行 PDF `W* n`（半透明内置于 Form XObject）与 SVG `<clipPath clip-rule="evenodd">` 矢量抗锯齿裁剪，并在原三角形**底层**前置 `0.5 pt` 外扩微裙边（Bleed Skirt），同时给足曲面采样（如向量场圆锥 `12 -> 28` 段）；实现 100% 消除 1px 锯齿、零几何畸变、零内部着色污染 | 
+| 隐藏虚线在每段贝塞尔接缝处相位重置变乱，且未压缩 PDF 体积偏大 | 每条三次贝塞尔独立成路径导致虚线周期重算；流未启用压缩 | 出口层执行连续贝塞尔子路径自动链式缝合（`contiguous Bezier chaining`），并全量开启无损 `flate2` `/Filter /FlateDecode`（典型 PDF 体积直降 \~66%） | 
+
+#### E. 构建脚本、守护进程与跨环境工具链
+
+| 问题现象 | 根因 | 最终根治方案 | 
+| ----- | ----- | ----- | 
+| `scripts/build_all_demos.py` 在 `ghcup`/`cabal` 环境报 `Could not find module 'Network.Socket'`；在仓库根目录 `cabal run` 找不到 `.cabal`；`--test` 目标名错误 | `network` 装在 `~/.cabal/store` 而非全局 `ghc-pkg`；`mathdraw.cabal` 位于 `haskell/` 且部分旧示例输出路径为 `../review/`；test-suite 实际名为 `mathdraw-test` | 脚本检测 `PATH` 中有 `cabal` 时默认启用 `cabal` 模式：在 `haskell/` 下一次性并行 `cabal build exe:<...>`，用 `cabal -v0 list-bin` 取二进制路径后按源码路径自动切换 `cwd`（`haskell/` 或仓库根目录）直接执行；无 `cabal` 环境自动回退共享对象缓存的裸 `ghc`（支持 `--use-cabal`/`--use-ghc` 覆盖）；修正 `cabal test mathdraw-test`，并由脚本自动托管单一 `mathdraw-daemon` 启停与套接字清理 | 
 
 ## 7. 分阶段推进路线（从 M0a/M0b 到 Phase 4）
 
@@ -725,14 +777,23 @@ pub enum RpcResponse {
    在进入 Phase 4 编写 `MathDraw.Std.*` 上层生态库之前，集中补齐并冻结 `MathDraw.Core` 全部底层几何/渲染原语与 RPC 协议，避免上层开发阶段反复改动内核协议：
 
    * **100% 纯 Rust 外部资产导入（`input` 语法，零外部 CLI 依赖）与完备 `wrapOnto`**：
+
      * 落地 `input`（按后缀自动分发，`.pdf` 默认第 1 页）、`inputSvg`（纯 Rust `usvg` 展开 `transform` 与多色填充/描边）、`inputPdfPage` / `inputPdfDoc` + `pdfPage`（纯 Rust `hayro-svg`/`hayro-interpret` 解析多页 PDF 并按页提取，选页在导入阶段完成不侵入 `wrapOnto`，零 `dvisvgm`/`pdf2svg` 依赖）与 `inputImage`（纯 Rust `image` crate 读取 PNG/JPG），结果统一缓存于 `DaemonCache`；
+
      * 升级 `wrapOnto` 支持**带孔洞复合多边形**（外环 + 内环 `holes` 传入 `earcutr`，完整支持 `O`/`A`/`0` 及任意 SVG 复合路径）、**多色矢量资产**以及**位图曲面映射**（曲面可见投影区逆向 UV 采样 + 纯矢量外轮廓 PDF Clipping）；
+
      * 将 `wrapOnto` 宿主从圆柱泛化至所有带 `ParametricHost` 的参数曲面（`sphere`、`cylinder`、`paramSurface`、`sweep` 开放带状曲面），并在 Rust 内部对共面宿主（如 `1×1` 平面 `paramSurface`）自动启用零曲率细分仿射快路径，内核不单设 `planePatch` 原语。
+
    * **通用参数曲面原语 `paramSurface` / `paramSurfaceNum`**：打通 `MathDraw.Core.Dual.evalSurfaceWithNormal` 到 Rust RPC 的完整链路，直接支持环面、马鞍面、莫比乌斯带、空间任意平面等 $(u,v)\mapsto(x,y,z)$ 参数曲面（自动携带解析法向与 `ParametricHost` 周期边界）。
+
    * **无万向节死锁 3D 旋转与缩放**：底层统一使用单位四元数（`glam::DQuat`）与 4×4 仿射矩阵（法向量同步用逆转置矩阵变换），拒绝欧拉角主接口；EDSL 补齐 `rotateAxis`、`rotateX`/`rotateY`/`rotateZ`、`rotateFromTo`、`rotateQuat` 与 `scale3d`。
+
    * **曲线-曲面求交与弧长工具**：落地 `intersectCurveSurface :: Curve3D -> Geometry3D -> Draw [Pt3]`（经 `parry3d` BVH 精确求交并即时返回真实三维坐标供 Haskell 原生逻辑反查），补齐 `segment3d` 与 `evalCurveAtArc`。
+
    * **普通文本矢量化、3D 悬浮标注与渲染收口**：新增纯 Rust `ttf-parser` 驱动的 `textLayout` / `textLabel3d`（离线零 TeX 依赖，既可悬浮也可贴面）与 `texLabel3d`（均为 3D 锚点屏幕对齐 Billboard 标注，1:1 物理 `pt` 字号；空间平面透视/轴测字直接通过 `paramSurface` + `wrapOnto` 实现）；顺带收口 `celBands` 分层色带着色与 `unwrapUV` 对贴面多边形的展开。
+
    * **真实显隐遮挡层级**：PDF 与 SVG 渲染后端统一将隐藏轮廓虚线（`hidden_silhouette_stroke`）与隐藏曲线虚线（`hidden_stroke`）置于 `hidden_pass`（背面三角形之后、正面三角形之前），不再强制置顶绘制——正面不透明时完全遮挡，正面半透明时按真实 alpha 混合透出。
+
    * **阶段验收基准（已完成）**：新增 Phase 3.5 综合演示（含纯 Rust `input` 导入 SVG / 多页 PDF 指定页 / PNG 贴合通用参数曲面与平面 + 孔洞字母 + 无死锁旋转 + `intersectCurveSurface` 交点垂线 + `texLabel3d`/`textLabel3d`），`cargo test` / `cabal test` / `ghcid` 热重载与 PDF/SVG 审阅全部通过。
 
 7. **Phase 3.9：面向上层 `std` 生态的底层原语终版补全与 Core 协议最终冻结（Phase 4 前置终版基线）**
@@ -740,34 +801,63 @@ pub enum RpcResponse {
    在正式启动 Phase 4 编写 `MathDraw.Std.*` 生态库之前，补齐所有无法在 `std` 层低成本模拟的底层几何/绘图原语，完成 `MathDraw.Core` 协议的最终冻结：
 
    * **通用 2D 自由矢量绘图（`Path2D` / `svgPath`）、裁剪覆盖层与箭头装饰钩子（`MarkerSpec`）**：
+
      * Core 提供与 PDF 路径指令（`m`/`l`/`c`/`h`/`f`/`S`）1:1 对应的 `Path2D` 组合子（`moveTo`/`lineTo`/`cubicTo`/`quadTo`/`arcTo`/`closePath`，支持同时指定填充与描边）及薄包装 `svgPath :: String -> Asset2D`（复用 `usvg` 解析 SVG `d` 字符串），统一产出 `Asset2D`；
+
      * 在 `StrokeStyle` / `Curve3D` 上新增端点与中段装饰钩子（`startMarker`、`endMarker`、`midMarkers`），支持 **2D 屏幕空间物理 `pt` 箭头**（以任意 `Asset2D` 定义形状）与 **3D 切向锥体箭头**；具体预设样式（`stealthArrow`、`latexArrow`、`barbArrow`、`dotMarker`、`tickMarker` 等）全部放在 `std` 层；
+
      * 新增 `overlay2d` 与 `clipBy2d`，允许直接向 `Diagram2D` 叠加 2D 矢量层与裁剪区，服务于图例、色条（Colorbar）、标注引线（Callout）与 2D 平面/交换图。
+
    * **每顶点/每面标量场与颜色插值通道（Vertex Color / Scalar Field）**：
+
      * 在 `TriMesh3D` 上开放每顶点（或每面）RGB 颜色 / 标量属性通道，直接对接 PDF Type 4 Gouraud 阴影的原生每顶点颜色插值，为 `std` 提供曲面高斯曲率 $K$、平均曲率 $H$、高程热力图与势能面着色能力。
+
    * **轻量 3D 点标记与批量实例化（`marker3d` / `instancedMesh`）**：
+
      * 提供按真实深度参与遮挡的 2D 物理尺寸 3D 点/符号标记 `marker3d`，以及同构网格的批量变换实例化 `instancedMesh`，避免向量场数百箭头、采样点云与交点高亮逐个构造独立重型网格带来的 HLR 开销。
+
    * **显式几何与投影反查原语（`evalCurveTangent` / `projectPoint` / `boundingBox`）**：
+
      * 补齐曲线切向量与 Frenet 标架查询（`evalCurveTangent` / `evalCurveFrame`）、3D 世界点到 2D 视口物理 `pt` 坐标的投影反查（`projectPoint`，支撑 `std` 在 2D 覆盖层做精准防重叠引线标注）以及几何/场景包围盒查询（`boundingBox`，支撑 `std` 自动推导坐标轴范围与相机构图）。
+
    * **显式多面体、圆锥/圆台、放样与旋转/拉伸实体原语（`polyhedron` / `cone` / `loft` / `revolve` / `extrude`）**：
+
      * 新增支持锐边（Sharp Crease）显式标记的顶点+面片构造 `polyhedron`；
+
      * 新增解析侧母线法向且无尖顶退化的圆锥/圆台原语 `cone`（支持 `rBottom`/`rTop`/`height` 与锥面 `ParametricHost`，并直接服务于 3D 锥体箭头与圆锥曲线截面）；
+
      * 新增多截面平滑蒙皮放样原语 `loft`（支持不同形状 3D 截面曲线间过渡并自动附带 `ParametricHost`），以及 2D 截面绕轴旋转体 `revolve` 与沿轴拉伸体 `extrude`。
+
    * **曲线逐顶点渐变着色（Mathematica `ColorFunction` 对等原语）**：
+
      * `Curve3D` 新增可选 `vertex_colors: Option<Vec<ColorRgba>>`，HLR 消隐分割时沿切分参数 $t \in [0,1]$ 自动线性插值端点色，可见实线段与隐藏虚线段共享连续渐变色（PDF / SVG 双后端一致支持）；
+
      * EDSL 暴露 `stroke3dColored`、`colorFunctionCurve :: (Pt3 -> Double -> Color) -> ...` 与 `evalColormapHs`，与曲面侧 `setVertexColors` / `applyScalarColormap` / `paramSurfaceWithScalar` 共同构成完整的曲线+曲面 `ColorFunction` 底层能力。
+
    * **纯 Rust 外部三维网格导入原语（`.obj` / `.stl`）与导出层重构**：
+
      * 新增 `importMesh3d :: FilePath -> MeshImportOpts -> Draw Geometry3D`（便捷别名 `importObj`、`importStl`），由 `mathdraw-core::mesh_io` 直接解析 Wavefront `.obj`（支持 `v`/`vt`/`vn`、多边形扇形三角化与负索引）与 ASCII / Binary `.stl`，支持按折痕角（`crease_angle_deg`，默认 `35°`）自动计算平滑/硬棱混合法向及可选居中单位化（`normalize_unit`）；
+
      * 原 `crates/mathdraw-pdf` 正式重构更名为 **`crates/mathdraw-export`**，统一承接 PDF / SVG / glTF 2.0 多后端导出。
+
    * **两层参数可配置化架构（端到端零破坏收口）**：
+
      * 针对几何构造边界、数值求解容差、轮廓拟合与导出样式中的硬编码常量，采用「**两层收口**」统一暴露到 Rust Core、MessagePack RPC（全量新增字段标注 `#[serde(default)]` 严格向后兼容，缓存哈希同步纳入）与零扩展 Haskell2010 `MathDraw.Core`：
+
        1. **第 1 层（按原语语义选项）**：`SweepOptions`（新增 `sweepClosed :: Maybe Bool`、`sweepClosureEps`，闭合脊线自动忽略 `sweepCap` 避免内部隔板）、`RevolveOptions`（`revolveClampFull`、`revolveClosedV` 与 `revolveWith`）、`MaterialSpec`（`matShininess`、`matCreaseAngleDeg` 与 `shininess`/`creaseAngle`）、`boolOpWithCrease`、`applyScalarColormapRange`/`paramSurfaceWithScalarRange`（多图共享固定值域色阶）、`cameraClip`（自定义 `(near, far)` 裁剪面）、`SsiOptions`/`intersectSurfacesWith`、`CutOptions`（`cutPlaneEps`/`cutCapWeldEps`）、`coneWithApexEps` 与 `AssetFlattenOpts`（`svgPathWith`/`textLayoutWithOpts`）；
+
        2. **第 2 层（场景级 `TuningSpec` 专家调优包）**：通过 `tuning :: TuningSpec -> Scene3D -> Scene3D` 统一覆写 HLR 射线偏置与穿透防抖、轮廓拟合尖角分裂与简化容差、位图采样上限、`anti_seam_bevel_pt` 及 `panel_border_width_pt`（设为 `<= 0` 关闭面板外框）。
+
    * **渲染鲁棒性与视觉细节收口**：
-     * `silhouette.rs`：**法向感知的掠射边缘可见性判定**——在 `collect_crease_segments_3d` 中保留外法向并以 `SampleKind` 区分 `Smooth`、`Crease`（双面硬折痕）与 `OpenBoundary`（单面开放边界）；在 `is_sample_visible_against` 中对 `Crease` 始终沿双面外角平分线叠加外法向推离 `sil_smooth_normal_bias * scale`（不受底盖背向影响），仅对 `OpenBoundary` 背面（$\mathbf{n}\cdot\mathbf{d} < -0.05$）保持纯相机向偏置 `sil_open_ray_bias`，既消除 `loft` 顶边自遮挡虚线，又彻底根治圆柱光滑侧轮廓与底面圆环交界处的 ~1.19 pt 断裂白缝（已纳入永久回归测试 `cylinder_bottom_rim_closes_with_smooth_silhouette`）；同时引入圆锥微半径尖顶闭合与 Catmull-Rom 尖角切向分裂（消除锥顶黑块与轮廓 S 弯）；
+
+     * `silhouette.rs`：**法向感知的掠射边缘可见性判定**——在 `collect_crease_segments_3d` 中保留外法向并以 `SampleKind` 区分 `Smooth`、`Crease`（双面硬折痕）与 `OpenBoundary`（单面开放边界）；在 `is_sample_visible_against` 中对 `Crease` 始终沿双面外角平分线叠加外法向推离 `sil_smooth_normal_bias * scale`（不受底盖背向影响），仅对 `OpenBoundary` 背面（$\mathbf{n}\cdot\mathbf{d} < -0.05$）保持纯相机向偏置 `sil_open_ray_bias`，既消除 `loft` 顶边自遮挡虚线，又彻底根治圆柱光滑侧轮廓与底面圆环交界处的 \~1.19 pt 断裂白缝（已纳入永久回归测试 `cylinder_bottom_rim_closes_with_smooth_silhouette`）；同时引入圆锥微半径尖顶闭合与 Catmull-Rom 尖角切向分裂（消除锥顶黑块与轮廓 S 弯）；
+
      * `asset.rs`：保留 `usvg::PathSegment::Close` 闭合标记，补齐闭合描边 miter 钳位外扩与包围盒半线宽外扩（修复 `svgPath` 五角星闭合缺边）；
+
      * `mathdraw-export` & `MathDraw.Core`：将 `defaultMat` 默认透明模式升级为 `PerSheetGroup`，抗接缝 `BevelJoin` 描边默认统一为 `0.18 pt`（可通过 `TuningSpec` 覆写），根治半透明平面三角对角线抗锯齿白缝；`ProjectedPoly2D` 新增原生闭合轮廓通道 `contours`（`label3d`/`marker3d` 跳过三角化直出外环+孔洞，`wrapped_polys`/`unwrap_uv` 经 `i_overlay` 溶解内部三角边），PDF `f*` / SVG `fill-rule=\"evenodd\"` 无描边单路径填充彻底消除小字号与贴面文字锯齿；`TriMesh3D::from_param_grid` 自动过滤退化三角并修复极点（如 $r=0$）零法向。
+
      * `scene.rs` / `markers.rs` / `clip_contour.rs` / `mathdraw-export`：网格可见轮廓 HLR 跳过半透明遮挡体（仅保留半透明网格自遮挡）并统一 PDF/SVG 逐网格正面+轮廓绘制顺序，使半透明箱壁后方的不透明物体边线完整保留并自然叠色；`order_meshes_newell` 升级为精确 3D 平面半空间分离判定（无需手动切片大平板）；`trim_polyline_for_cone_markers` + `ConeAlign`（`Chord` 弦对齐 / `BaseTangent` 底面切线严格垂直对齐）同时解决直线穿模与弯曲路径末端偏斜问题；新增 `clip_contour.rs` 为全部 Gouraud 曲面片提供 `i_overlay` 精确闭合外轮廓 `W* n`（PDF）/ `<clipPath>`（SVG）抗锯齿裁剪与 `0.5 pt` 底层微裙边，根治无描边 Type 4 曲面（如向量场圆锥、半透明环面）的 1px 边界毛刺且保持零几何畸变。
+
    * **终版冻结验收基准（已完成）**：新增 6 个 Phase 3.9 专项演示、2 个 `luadraw` 经典复刻演示（`luadraw-sugar-box-demo`、`luadraw-villarceau-demo`）与 1 个 Type 4 边界抗锯齿压力测试演示（`type4-clip-stress-demo`），配套一键构建与运行脚本 `scripts/build_all_demos.py`（自动优先使用 `cabal` 并行编译），全量 18 个演示、31 项 Rust 单元测试与 Haskell `DualSpec` 全部通过；全量底层原语接口冻结并归档于 `docs/PRIMITIVES.md`，正式进入 Phase 4。
 
 8. **Phase 4：上层生态库与 LaTeX `.pdf_tex` 出版工作流**
