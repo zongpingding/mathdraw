@@ -7,6 +7,17 @@ use crate::scene::{ProjectedPoly2D, SceneMesh};
 use crate::solids::build_cone;
 use crate::types::{Asset2D, ColorRgba, MaterialSpec, ShadingMode, StrokeStyle, TransparencyMode};
 
+/// Alignment strategy for 3D cone arrowheads placed on curved paths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ConeAlign {
+    /// Chord/secant alignment: base center sits at the trimmed curve end, apex stays pinned at the endpoint.
+    #[default]
+    Chord,
+    /// Base-tangent alignment: base center sits at the trimmed curve end and the cone axis matches
+    /// the incoming curve tangent at the base (strictly perpendicular to the trimmed shaft).
+    BaseTangent,
+}
+
 /// Kind of marker attached to a 3D curve endpoint or midpoint.
 #[derive(Clone, Debug)]
 pub enum MarkerKind {
@@ -20,6 +31,7 @@ pub enum MarkerKind {
         radius: f64,
         length: f64,
         color: ColorRgba,
+        align: ConeAlign,
     },
 }
 
@@ -66,22 +78,98 @@ pub fn eval_polyline_point_tangent(pts: &[DVec3], frac: f64) -> Option<(DVec3, D
     Some((pos, if tan.length_squared() > 1e-12 { tan } else { DVec3::X }))
 }
 
-/// Builds an oriented 3D cone arrowhead mesh with apex at `pos` pointing along `tangent`.
-pub fn build_curve_cone_mesh(
-    pos: DVec3,
-    tangent: DVec3,
+/// Evaluates position and forward unit tangent at absolute arc length `s` along a 3D polyline.
+fn eval_polyline_at_arc_length(pts: &[DVec3], acc: &[f64], s: f64) -> Option<(DVec3, DVec3)> {
+    if pts.len() < 2 || acc.len() != pts.len() {
+        return None;
+    }
+    let total = *acc.last()?;
+    if total <= 1e-12 {
+        return None;
+    }
+    let target = s.clamp(0.0, total);
+    let idx = acc
+        .partition_point(|&d| d < target)
+        .saturating_sub(1)
+        .min(pts.len() - 2);
+    let seg_len = (acc[idx + 1] - acc[idx]).max(1e-12);
+    let t = ((target - acc[idx]) / seg_len).clamp(0.0, 1.0);
+    let pos = pts[idx].lerp(pts[idx + 1], t);
+    let tan = (pts[idx + 1] - pts[idx]).normalize_or_zero();
+    Some((pos, if tan.length_squared() > 1e-12 { tan } else { DVec3::X }))
+}
+
+/// Computes `(base_pos, unit_dir, effective_length)` for a `Cone3D` marker placed at
+/// arc-length fraction `position` along `pts`, using `align` (`Chord` or `BaseTangent`).
+pub fn eval_cone_marker_pose(
+    pts: &[DVec3],
+    position: f64,
+    length: f64,
+    align: ConeAlign,
+) -> Option<(DVec3, DVec3, f64)> {
+    if pts.len() < 2 || length <= 1e-9 {
+        return None;
+    }
+    let mut acc = vec![0.0; pts.len()];
+    for i in 1..pts.len() {
+        acc[i] = acc[i - 1] + pts[i].distance(pts[i - 1]);
+    }
+    let total = *acc.last()?;
+    if total <= 1e-12 {
+        return None;
+    }
+    let frac = position.clamp(0.0, 1.0);
+    if frac <= 0.001 {
+        // Start marker: shaft is trimmed at s = length; cone points backward toward pts[0].
+        let (p_tip, tan_tip) = eval_polyline_at_arc_length(pts, &acc, 0.0)?;
+        let (p_base, tan_base) = eval_polyline_at_arc_length(pts, &acc, length.min(total))?;
+        match align {
+            ConeAlign::Chord => {
+                let delta = p_tip - p_base;
+                let dlen = delta.length();
+                if dlen > 1e-9 {
+                    Some((p_base, delta / dlen, dlen))
+                } else {
+                    Some((p_tip + tan_tip * length, -tan_tip, length))
+                }
+            }
+            ConeAlign::BaseTangent => Some((p_base, -tan_base, length)),
+        }
+    } else {
+        // End or mid marker: base sits at s_tip - length, cone points forward along curve.
+        let s_tip = total * frac;
+        let (p_tip, tan_tip) = eval_polyline_at_arc_length(pts, &acc, s_tip)?;
+        let (p_base, tan_base) = eval_polyline_at_arc_length(pts, &acc, (s_tip - length).max(0.0))?;
+        match align {
+            ConeAlign::Chord => {
+                let delta = p_tip - p_base;
+                let dlen = delta.length();
+                if dlen > 1e-9 {
+                    Some((p_base, delta / dlen, dlen))
+                } else {
+                    Some((p_tip - tan_tip * length, tan_tip, length))
+                }
+            }
+            ConeAlign::BaseTangent => Some((p_base, tan_base, length)),
+        }
+    }
+}
+
+/// Builds an oriented 3D cone arrowhead mesh with base center at `base_pos` pointing along `dir`.
+pub fn build_curve_cone_mesh_from_base(
+    base_pos: DVec3,
+    dir: DVec3,
     radius: f64,
     length: f64,
     color: ColorRgba,
 ) -> SceneMesh {
-    let dir = tangent.normalize_or_zero();
+    let dir = dir.normalize_or_zero();
     let local_cone = build_cone(DVec3::ZERO, radius, 0.0, length, 24, 2, true);
     let rot = if dir.dot(DVec3::Z) < -0.9999 {
         DQuat::from_axis_angle(DVec3::X, std::f64::consts::PI)
     } else {
         DQuat::from_rotation_arc(DVec3::Z, dir)
     };
-    let base_pos = pos - dir * length;
     let mat = DMat4::from_translation(base_pos) * DMat4::from_quat(rot);
     let mesh = local_cone.transform_affine(mat);
     SceneMesh {
@@ -103,6 +191,18 @@ pub fn build_curve_cone_mesh(
         }),
         hidden_silhouette_stroke: None,
     }
+}
+
+/// Builds an oriented 3D cone arrowhead mesh with apex at `pos` pointing along `tangent`.
+pub fn build_curve_cone_mesh(
+    pos: DVec3,
+    tangent: DVec3,
+    radius: f64,
+    length: f64,
+    color: ColorRgba,
+) -> SceneMesh {
+    let dir = tangent.normalize_or_zero();
+    build_curve_cone_mesh_from_base(pos - dir * length, dir, radius, length, color)
 }
 
 fn is_point_visible(
@@ -301,11 +401,47 @@ mod cone_trim_tests {
                 radius: 0.13,
                 length: 0.42,
                 color: ColorRgba::new(1.0, 0.8, 0.1, 1.0),
+                align: ConeAlign::Chord,
             },
         }];
         let (trimmed, _) = trim_polyline_for_cone_markers(&pts, None, &mks);
         assert_eq!(trimmed.len(), 2);
         assert!((trimmed[0].z - 0.0).abs() < 1e-9);
         assert!((trimmed[1].z - 4.58).abs() < 1e-9);
+    }
+
+    #[test]
+    fn curved_path_cone_align_chord_and_base_tangent() {
+        let n = 120;
+        let pts: Vec<DVec3> = (0..=n)
+            .map(|i| {
+                let t = std::f64::consts::FRAC_PI_2 * (i as f64) / (n as f64);
+                DVec3::new(t.cos(), t.sin(), 0.0)
+            })
+            .collect();
+        let len = 0.28;
+        let mks = vec![CurveMarker {
+            position: 1.0,
+            kind: MarkerKind::Cone3D {
+                radius: 0.09,
+                length: len,
+                color: ColorRgba::new(0.8, 0.1, 0.2, 1.0),
+                align: ConeAlign::BaseTangent,
+            },
+        }];
+        let (trimmed, _) = trim_polyline_for_cone_markers(&pts, None, &mks);
+        let p_trim = *trimmed.last().unwrap();
+        let incoming_tan = (p_trim - trimmed[trimmed.len() - 2]).normalize();
+
+        let (base_c, dir_c, eff_c) =
+            eval_cone_marker_pose(&pts, 1.0, len, ConeAlign::Chord).unwrap();
+        assert!((base_c - p_trim).length() < 1e-9);
+        assert!(((base_c + dir_c * eff_c) - *pts.last().unwrap()).length() < 1e-9);
+
+        let (base_b, dir_b, eff_b) =
+            eval_cone_marker_pose(&pts, 1.0, len, ConeAlign::BaseTangent).unwrap();
+        assert!((base_b - p_trim).length() < 1e-9);
+        assert!((eff_b - len).abs() < 1e-9);
+        assert!(dir_b.dot(incoming_tan) > 0.9999);
     }
 }

@@ -4,7 +4,7 @@ use glam::{DVec2, DVec3};
 
 use crate::camera::CameraSpec;
 use crate::hlr::{clip_curve_hlr_colored_with_tuning, CurveSegment2D};
-use crate::markers::{build_curve_cone_mesh, eval_polyline_point_tangent, project_screen_marker, trim_polyline_for_cone_markers, CurveMarker, Marker3D, MarkerKind};
+use crate::markers::{build_curve_cone_mesh_from_base, eval_cone_marker_pose, eval_polyline_point_tangent, project_screen_marker, trim_polyline_for_cone_markers, CurveMarker, Marker3D, MarkerKind};
 use crate::mesh::{MeshVertex, TriMesh3D};
 use crate::path2d::Overlay2DLayer;
 use i_overlay::core::fill_rule::FillRule;
@@ -871,9 +871,13 @@ impl Scene3D {
         let mut cone_meshes = Vec::new();
         for c in &self.curves {
             for mk in &c.markers {
-                if let MarkerKind::Cone3D { radius, length, color } = mk.kind {
-                    if let Some((pos, tan)) = eval_polyline_point_tangent(&c.points, mk.position) {
-                        cone_meshes.push(build_curve_cone_mesh(pos, tan, radius, length, color));
+                if let MarkerKind::Cone3D { radius, length, color, align } = mk.kind {
+                    if let Some((base_pos, dir, eff_len)) =
+                        eval_cone_marker_pose(&c.points, mk.position, length, align)
+                    {
+                        cone_meshes.push(build_curve_cone_mesh_from_base(
+                            base_pos, dir, radius, eff_len, color,
+                        ));
                     }
                 }
             }

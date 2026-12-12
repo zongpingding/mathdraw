@@ -133,6 +133,7 @@ flowchart LR
 
 | 上层 Haskell 模块 | 覆盖的 `luadraw` 对应能力 | 核心高层接口规划 | 
 | ----- | ----- | ----- | 
+| **`MathDraw.Std.Color`** | `luadraw` 常用命名色（`SteelBlue`, `SeaGreen`, `Crimson`, `Gold`, `LightGray` 等） | 常用标准命名色表（基础色、X11/SVG 扩展色与学术出版低饱和色板）及颜色混合/明暗调节辅助函数（`MathDraw.Core` 仅保留 `Color` 类型与极简基础色） | 
 | **`MathDraw.Std.Surfaces`** | `line2tube`, `section2tube`, `curve2cylinder`, `curve2cone`, `rotcurve` | `sweep`（**同时支持封闭截面与开放截面曲线**，RMF 无扭结标架）、`revolve`（支持非整圈剖开）、`extrude`、`cone`、`loft` | 
 | **`MathDraw.Std.Plot`** | `Daxes`, `Dcartesian`, `Dimplicit`, `Dinequalities`, `luadraw_linprog` | `axes2d`/`axes3d`（显式绑定物理宽高）、`plot2d`、`implicit2d`、`region2d`（多不等式/线性规划可行域填充） | 
 | **`MathDraw.Std.Fields`** | `luadraw_fields`（向量场、梯度场、磁感线） | `vectorField2d`、`vectorField3d`、`streamlines`（结合 Giac 梯度与 RK45 数值积分） | 
@@ -766,10 +767,11 @@ pub enum RpcResponse {
      * `silhouette.rs`：**法向感知的掠射边缘可见性判定**——在 `collect_crease_segments_3d` 中保留外法向并以 `SampleKind` 区分 `Smooth`、`Crease`（双面硬折痕）与 `OpenBoundary`（单面开放边界）；在 `is_sample_visible_against` 中对 `Crease` 始终沿双面外角平分线叠加外法向推离 `sil_smooth_normal_bias * scale`（不受底盖背向影响），仅对 `OpenBoundary` 背面（$\mathbf{n}\cdot\mathbf{d} < -0.05$）保持纯相机向偏置 `sil_open_ray_bias`，既消除 `loft` 顶边自遮挡虚线，又彻底根治圆柱光滑侧轮廓与底面圆环交界处的 ~1.19 pt 断裂白缝（已纳入永久回归测试 `cylinder_bottom_rim_closes_with_smooth_silhouette`）；同时引入圆锥微半径尖顶闭合与 Catmull-Rom 尖角切向分裂（消除锥顶黑块与轮廓 S 弯）；
      * `asset.rs`：保留 `usvg::PathSegment::Close` 闭合标记，补齐闭合描边 miter 钳位外扩与包围盒半线宽外扩（修复 `svgPath` 五角星闭合缺边）；
      * `mathdraw-export` & `MathDraw.Core`：将 `defaultMat` 默认透明模式升级为 `PerSheetGroup`，抗接缝 `BevelJoin` 描边默认统一为 `0.18 pt`（可通过 `TuningSpec` 覆写），根治半透明平面三角对角线抗锯齿白缝；`ProjectedPoly2D` 新增原生闭合轮廓通道 `contours`（`label3d`/`marker3d` 跳过三角化直出外环+孔洞，`wrapped_polys`/`unwrap_uv` 经 `i_overlay` 溶解内部三角边），PDF `f*` / SVG `fill-rule=\"evenodd\"` 无描边单路径填充彻底消除小字号与贴面文字锯齿；`TriMesh3D::from_param_grid` 自动过滤退化三角并修复极点（如 $r=0$）零法向。
-   * **终版冻结验收基准（已完成）**：新增 6 个 Phase 3.9 专项演示（`phase39-path-arrow-demo`、`phase39-solids-field-demo`、`phase39-curvature-heatmap-demo`、`phase39-mesh-import-demo`、`phase39-colorfunction-demo` 与 4 面板参数覆写演示 `phase39-tuning-demo`），全量 15 个演示、26 项 Rust 单元测试与 Haskell `DualSpec` 全部通过；全量底层原语接口冻结并归档于 `docs/PRIMITIVES.md`，正式进入 Phase 4。
+     * `scene.rs` / `markers.rs` / `svg.rs`：网格可见轮廓 HLR 跳过半透明遮挡体（仅保留半透明网格自遮挡）并统一 PDF/SVG 逐网格正面+轮廓绘制顺序，使半透明箱壁后方的不透明物体边线完整保留并自然叠色；`order_meshes_newell` 升级为精确 3D 平面半空间分离判定（无需手动切片大平板）；`trim_polyline_for_cone_markers` 自动按 `ConeMarker3D` 锥长裁切端点轴线，根治直线穿出三维锥体箭头的问题。
+   * **终版冻结验收基准（已完成）**：新增 6 个 Phase 3.9 专项演示与 2 个 `luadraw` 经典复刻演示（`luadraw-sugar-box-demo`、`luadraw-villarceau-demo`），配套一键构建与运行脚本 `scripts/build_all_demos.py`，全量 17 个演示、29 项 Rust 单元测试与 Haskell `DualSpec` 全部通过；全量底层原语接口冻结并归档于 `docs/PRIMITIVES.md`，正式进入 Phase 4。
 
 8. **Phase 4：上层生态库与 LaTeX `.pdf_tex` 出版工作流**
 
-   * 完善 `MathDraw.Std.{Surfaces, Plot, Fields, Decorations, Spherical, Hyperbolic, Mol}`。
+   * 完善 `MathDraw.Std.{Color, Surfaces, Plot, Fields, Decorations, Spherical, Hyperbolic, Mol}`。
 
    * 补齐 `.pdf` + `.pdf_tex` 双文件导出模式与 LaTeX 宏包胶水层（Freeze/外部化缓存模式），完成完整出版级回归测试。

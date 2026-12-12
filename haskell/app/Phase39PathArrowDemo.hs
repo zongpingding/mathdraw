@@ -170,7 +170,7 @@ buildDemo = do
                arcC
              |> startMarker (ScreenMarker svgDiamond 7.0 7.0 Nothing)
              |> midMarkers [(0.28, ScreenMarker stealthArrow 9.5 7.5 Nothing)]
-             |> endMarker (ConeMarker3D 0.095 0.28 (rgb 0.78 0.14 0.18))
+             |> endMarker (ConeMarker3DAligned 0.095 0.28 (rgb 0.78 0.14 0.18) ConeAlignBaseTangent)
            )
         <> marker3d frontPt3D svgDot 7.0 7.0 (Just (rgb 0.06 0.54 0.40)) True
         <> marker3d backPt3D svgDot 7.0 7.0 (Just (rgb 0.06 0.54 0.40)) True

@@ -53,6 +53,14 @@ pub struct SceneMeshRef {
     pub hidden_silhouette_stroke: Option<StrokeStyle>,
 }
 
+/// Wire alignment option for 3D cone arrowheads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ConeAlignRef {
+    #[default]
+    Chord,
+    BaseTangent,
+}
+
 /// Wire specification for a 3D polyline curve.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
@@ -68,6 +76,8 @@ pub enum MarkerKindRef {
         radius: f64,
         length: f64,
         color: ColorRgba,
+        #[serde(default)]
+        align: ConeAlignRef,
     },
 }
 

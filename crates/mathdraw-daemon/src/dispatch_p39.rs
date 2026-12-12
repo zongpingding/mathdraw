@@ -435,13 +435,21 @@ pub fn resolve_curve_markers(
                 radius,
                 length,
                 color,
+                align,
             } => {
+                let core_align = match align {
+                    crate::protocol::ConeAlignRef::Chord => mathdraw_core::markers::ConeAlign::Chord,
+                    crate::protocol::ConeAlignRef::BaseTangent => {
+                        mathdraw_core::markers::ConeAlign::BaseTangent
+                    }
+                };
                 out.push(CurveMarker {
                     position: m.position,
                     kind: MarkerKind::Cone3D {
                         radius: *radius,
                         length: *length,
                         color: *color,
+                        align: core_align,
                     },
                 });
             }

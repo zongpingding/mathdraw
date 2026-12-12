@@ -160,6 +160,7 @@ module MathDraw.Core
   , Path2DItem (..)
   , StampedAsset2D (..)
   , Overlay2DLayer (..)
+  , ConeAlign (..)
   , MarkerKind (..)
   , CurveMarker (..)
   , Marker3D (..)
@@ -635,9 +636,15 @@ data Overlay2DLayer = Overlay2DLayer
   , overlayStamps :: [StampedAsset2D]
   } deriving (Show, Eq)
 
+data ConeAlign
+  = ConeAlignChord
+  | ConeAlignBaseTangent
+  deriving (Show, Eq)
+
 data MarkerKind
   = ScreenMarker Asset2D Double Double (Maybe Color)
   | ConeMarker3D Double Double Color
+  | ConeMarker3DAligned Double Double Color ConeAlign
   deriving (Show, Eq)
 
 data CurveMarker = CurveMarker
@@ -1694,6 +1701,10 @@ encOverlay2D ov = MpMap
   , ("stamps", MpArr (map encStampedAsset (overlayStamps ov)))
   ]
 
+encConeAlign :: ConeAlign -> MpVal
+encConeAlign ConeAlignChord       = MpStr "Chord"
+encConeAlign ConeAlignBaseTangent = MpStr "BaseTangent"
+
 encMarkerKind :: MarkerKind -> MpVal
 encMarkerKind (ScreenMarker a w h col) = MpMap
   [ ("kind", MpStr "ScreenAsset")
@@ -1702,11 +1713,14 @@ encMarkerKind (ScreenMarker a w h col) = MpMap
   , ("height_pt", MpFloat h)
   , ("color", maybe MpNil encColor col)
   ]
-encMarkerKind (ConeMarker3D r len col) = MpMap
+encMarkerKind (ConeMarker3D r len col) =
+  encMarkerKind (ConeMarker3DAligned r len col ConeAlignChord)
+encMarkerKind (ConeMarker3DAligned r len col aln) = MpMap
   [ ("kind", MpStr "Cone3D")
   , ("radius", MpFloat r)
   , ("length", MpFloat len)
   , ("color", encColor col)
+  , ("align", encConeAlign aln)
   ]
 
 encCurveMarker :: CurveMarker -> MpVal
