@@ -5,6 +5,7 @@ module MathDraw.Wire.Client
   , callRpc
   ) where
 
+import Control.Exception (bracketOnError)
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as BS
 import Data.Word (Word32)
@@ -24,10 +25,10 @@ import qualified Network.Socket.ByteString as NSB
 newtype EngineConn = EngineConn Socket
 
 connectDaemon :: FilePath -> IO EngineConn
-connectDaemon sockPath = do
-  sock <- socket AF_UNIX Stream defaultProtocol
-  connect sock (SockAddrUnix sockPath)
-  pure (EngineConn sock)
+connectDaemon sockPath =
+  bracketOnError (socket AF_UNIX Stream defaultProtocol) close $ \sock -> do
+    connect sock (SockAddrUnix sockPath)
+    pure (EngineConn sock)
 
 closeDaemon :: EngineConn -> IO ()
 closeDaemon (EngineConn sock) = close sock

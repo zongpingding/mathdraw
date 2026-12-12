@@ -30,9 +30,7 @@ pub struct DaemonCacheConfig {
 
 impl Default for DaemonCacheConfig {
     fn default() -> Self {
-        Self {
-            max_bytes: 512 * 1024 * 1024,
-        }
+        Self { max_bytes: 512 * 1024 * 1024 }
     }
 }
 
@@ -92,7 +90,7 @@ fn estimate_wrapped_asset_bytes(wa: &WrappedAsset3D) -> usize {
 
 fn estimate_asset_bytes(a: &Asset2D) -> usize {
     match a {
-        Asset2D::Vector { shapes, .. } => (shapes.len() * 256).max(256),
+        Asset2D::Vector { shapes, .. } => shapes_bytes(shapes).max(256),
         Asset2D::Raster { image, .. } => image.rgba.len().max(256),
     }
 }
@@ -107,13 +105,63 @@ fn estimate_formula_bytes(layout: &VectorLayout2D) -> usize {
     (pts * 16).max(128)
 }
 
-fn estimate_panel_bytes(panel: &RenderedScene2D) -> usize {
-    let tri_cnt: usize = panel
-        .meshes
-        .iter()
-        .map(|m| m.back_tris.len() + m.front_tris.len())
-        .sum();
-    (tri_cnt * 96).max(256)
+fn bytes<T>(items: &Vec<T>) -> usize {
+    items.capacity() * std::mem::size_of::<T>()
+}
+
+fn shapes_bytes(shapes: &Vec<mathdraw_core::VectorShape2D>) -> usize {
+    bytes(shapes)
+        + shapes
+            .iter()
+            .map(|s| bytes(&s.exterior) + bytes(&s.holes) + s.holes.iter().map(bytes).sum::<usize>())
+            .sum::<usize>()
+}
+
+fn estimate_panel_bytes(p: &RenderedScene2D) -> usize {
+    let mut size = std::mem::size_of_val(p)
+        + bytes(&p.meshes)
+        + bytes(&p.curves)
+        + bytes(&p.wrapped_rasters)
+        + bytes(&p.labels)
+        + bytes(&p.wrapped_polys)
+        + bytes(&p.hidden_markers)
+        + bytes(&p.overlays_2d);
+    for m in &p.meshes {
+        size += bytes(&m.front_tris)
+            + bytes(&m.back_tris)
+            + bytes(&m.front_mesh_edges)
+            + bytes(&m.back_mesh_edges)
+            + bytes(&m.silhouette_edges)
+            + bytes(&m.smooth_silhouettes)
+            + bytes(&m.hidden_smooth_silhouettes)
+            + bytes(&m.front_clip_contours)
+            + bytes(&m.back_clip_contours);
+        for c in m.front_clip_contours.iter().chain(&m.back_clip_contours) {
+            size += bytes(&c.points);
+        }
+    }
+    for c in &p.curves {
+        size += bytes(&c.segments);
+        for seg in &c.segments {
+            size += bytes(&seg.points) + seg.colors.as_ref().map_or(0, bytes);
+        }
+    }
+    for poly in p.labels.iter().chain(&p.wrapped_polys).chain(&p.hidden_markers) {
+        size += bytes(&poly.tris) + bytes(&poly.contours) + poly.contours.iter().map(bytes).sum::<usize>();
+    }
+    for r in &p.wrapped_rasters {
+        size += bytes(&r.rgb) + bytes(&r.alpha) + bytes(&r.clip_rings) + r.clip_rings.iter().map(bytes).sum::<usize>();
+    }
+    for layer in &p.overlays_2d {
+        size += bytes(&layer.items) + bytes(&layer.stamped_assets) + layer.clip_cmds.as_ref().map_or(0, bytes);
+        for item in &layer.items {
+            size += bytes(&item.cmds);
+        }
+        for stamp in &layer.stamped_assets {
+            size += shapes_bytes(&stamp.shapes);
+        }
+    }
+    size.max(256)
 }
 
 impl DaemonCache {
@@ -141,6 +189,10 @@ impl DaemonCache {
 
     pub fn get_mesh(&mut self, handle: GeomHandle) -> Option<&TriMesh3D> {
         self.touch(handle);
+        self.peek_mesh(handle)
+    }
+
+    pub fn peek_mesh(&self, handle: GeomHandle) -> Option<&TriMesh3D> {
         match self.entries.get(&handle) {
             Some(CachedPayload::Mesh(m)) => Some(m),
             _ => None,
@@ -179,8 +231,7 @@ impl DaemonCache {
         }
     }
 
-    pub fn get_panel(&mut self, handle: GeomHandle) -> Option<&RenderedScene2D> {
-        self.touch(handle);
+    pub fn get_panel(&self, handle: GeomHandle) -> Option<&RenderedScene2D> {
         match self.entries.get(&handle) {
             Some(CachedPayload::RenderedPanel(p)) => Some(p),
             _ => None,
@@ -203,7 +254,7 @@ impl DaemonCache {
         }
     }
 
-    fn touch(&mut self, handle: GeomHandle) {
+    pub(crate) fn touch(&mut self, handle: GeomHandle) {
         self.tick += 1;
         if let Some(m) = self.meta.get_mut(&handle) {
             m.last_used_tick = self.tick;
@@ -211,11 +262,7 @@ impl DaemonCache {
     }
 
     /// Looks up an operator cache key, ensuring all referenced handles still exist.
-    pub fn lookup_op(
-        &mut self,
-        key: &OpCacheKey,
-        session_pins: &mut HashSet<GeomHandle>,
-    ) -> Option<Vec<GeomHandle>> {
+    pub fn lookup_op(&mut self, key: &OpCacheKey, session_pins: &mut HashSet<GeomHandle>) -> Option<Vec<GeomHandle>> {
         let handles = self.op_index.get(key)?.clone();
         if !handles.iter().all(|h| self.entries.contains_key(h)) {
             self.op_index.remove(key);
@@ -248,12 +295,7 @@ impl DaemonCache {
         session_pins: &mut HashSet<GeomHandle>,
     ) -> GeomHandle {
         let bytes = estimate_wrapped_bytes(&poly);
-        self.insert_payload(
-            CachedPayload::WrappedPoly(poly),
-            bytes,
-            content_hash,
-            session_pins,
-        )
+        self.insert_payload(CachedPayload::WrappedPoly(poly), bytes, content_hash, session_pins)
     }
 
     pub fn insert_wrapped_asset(
@@ -263,12 +305,7 @@ impl DaemonCache {
         session_pins: &mut HashSet<GeomHandle>,
     ) -> GeomHandle {
         let bytes = estimate_wrapped_asset_bytes(&wa);
-        self.insert_payload(
-            CachedPayload::WrappedAsset(wa),
-            bytes,
-            content_hash,
-            session_pins,
-        )
+        self.insert_payload(CachedPayload::WrappedAsset(wa), bytes, content_hash, session_pins)
     }
 
     pub fn insert_asset(
@@ -278,12 +315,7 @@ impl DaemonCache {
         session_pins: &mut HashSet<GeomHandle>,
     ) -> GeomHandle {
         let bytes = estimate_asset_bytes(&asset);
-        self.insert_payload(
-            CachedPayload::Asset2D(asset),
-            bytes,
-            content_hash,
-            session_pins,
-        )
+        self.insert_payload(CachedPayload::Asset2D(asset), bytes, content_hash, session_pins)
     }
 
     pub fn insert_pdf_doc(
@@ -293,12 +325,7 @@ impl DaemonCache {
         session_pins: &mut HashSet<GeomHandle>,
     ) -> GeomHandle {
         let bytes = doc.bytes.len().max(256);
-        self.insert_payload(
-            CachedPayload::PdfDoc(doc),
-            bytes,
-            content_hash,
-            session_pins,
-        )
+        self.insert_payload(CachedPayload::PdfDoc(doc), bytes, content_hash, session_pins)
     }
 
     pub fn insert_panel(
@@ -308,12 +335,7 @@ impl DaemonCache {
         session_pins: &mut HashSet<GeomHandle>,
     ) -> GeomHandle {
         let bytes = estimate_panel_bytes(&panel);
-        self.insert_payload(
-            CachedPayload::RenderedPanel(panel),
-            bytes,
-            content_hash,
-            session_pins,
-        )
+        self.insert_payload(CachedPayload::RenderedPanel(panel), bytes, content_hash, session_pins)
     }
 
     pub fn insert_formula(
@@ -323,12 +345,7 @@ impl DaemonCache {
         session_pins: &mut HashSet<GeomHandle>,
     ) -> GeomHandle {
         let bytes = estimate_formula_bytes(&layout);
-        self.insert_payload(
-            CachedPayload::FormulaLayout(layout),
-            bytes,
-            content_hash,
-            session_pins,
-        )
+        self.insert_payload(CachedPayload::FormulaLayout(layout), bytes, content_hash, session_pins)
     }
 
     pub fn insert_curve_branches(
@@ -338,12 +355,7 @@ impl DaemonCache {
         session_pins: &mut HashSet<GeomHandle>,
     ) -> GeomHandle {
         let bytes = estimate_branches_bytes(&res);
-        self.insert_payload(
-            CachedPayload::CurveBranches(res),
-            bytes,
-            content_hash,
-            session_pins,
-        )
+        self.insert_payload(CachedPayload::CurveBranches(res), bytes, content_hash, session_pins)
     }
 
     fn insert_payload(
@@ -359,15 +371,7 @@ impl DaemonCache {
 
         self.entries.insert(handle, payload);
         self.handle_hashes.insert(handle, content_hash);
-        self.meta.insert(
-            handle,
-            CacheEntryMeta {
-                handle,
-                estimated_bytes,
-                pin_count: 0,
-                last_used_tick: self.tick,
-            },
-        );
+        self.meta.insert(handle, CacheEntryMeta { handle, estimated_bytes, pin_count: 0, last_used_tick: self.tick });
         self.total_bytes += estimated_bytes;
         self.pin_handle(handle, session_pins);
         self.evict_lru_if_needed();
@@ -397,12 +401,8 @@ impl DaemonCache {
         if self.total_bytes <= self.config.max_bytes {
             return;
         }
-        let mut candidates: Vec<(u64, GeomHandle)> = self
-            .meta
-            .values()
-            .filter(|m| m.pin_count == 0)
-            .map(|m| (m.last_used_tick, m.handle))
-            .collect();
+        let mut candidates: Vec<(u64, GeomHandle)> =
+            self.meta.values().filter(|m| m.pin_count == 0).map(|m| (m.last_used_tick, m.handle)).collect();
         candidates.sort_by_key(|&(tick, _)| tick);
 
         for (_, handle) in candidates {
@@ -411,6 +411,7 @@ impl DaemonCache {
             }
             self.remove_handle(handle);
         }
+        self.op_index.retain(|_, hs| hs.iter().all(|h| self.entries.contains_key(h)));
     }
 
     fn remove_handle(&mut self, handle: GeomHandle) {
@@ -419,13 +420,28 @@ impl DaemonCache {
         }
         self.entries.remove(&handle);
         self.handle_hashes.remove(&handle);
-        self.op_index.retain(|_, handles| !handles.contains(&handle));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eviction_invalidates_partial_results_but_keeps_live_hits() {
+        let mut cache = DaemonCache::new(DaemonCacheConfig { max_bytes: 400 });
+        let mut pins = HashSet::new();
+        let mut held = HashSet::new();
+        let key = |params_hash| OpCacheKey { op_name: "test", input_hashes: vec![], params_hash };
+        let handles: Vec<_> = (0..5).map(|i| cache.insert_mesh(TriMesh3D::new(), i, &mut pins)).collect();
+        cache.insert_op_result(key(1), handles.clone());
+        cache.insert_op_result(key(2), vec![handles[0]]);
+        assert_eq!(cache.lookup_op(&key(2), &mut held), Some(vec![handles[0]]));
+        cache.unpin_session(&mut pins);
+        assert!(!cache.op_index.contains_key(&key(1)));
+        assert_eq!(cache.lookup_op(&key(2), &mut held), Some(vec![handles[0]]));
+        assert!(cache.total_bytes() <= 400);
+    }
 
     #[test]
     fn session_pinning_blocks_eviction_until_end_session() {

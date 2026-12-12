@@ -1,5 +1,7 @@
 module Main (main) where
 
+import qualified MathDraw.Core as M
+import MathDraw.Wire.MsgPack (MpVal (..), encodeMp, decodeMp)
 import MathDraw.Core.Dual
   ( Dual (..)
   , constD
@@ -61,4 +63,15 @@ main = do
   assertNear "sphere ny" ny 0.0 1e-12
   assertNear "sphere nz" nz 0.0 1e-12
 
-  putStrLn "All MathDraw.Core.Dual Haskell2010 tests passed."
+  let num = M.curve3dNum (\t -> (t, t*t, -t)) (0,1) 10
+      ts = M.curveDataTangents num
+      (_, slope, _) = ts !! 5
+      dup = M.curve3dFromPts [(0,0,0),(0,0,0),(0,2,0)]
+      scene = M.meshNode (M.sphere M.defaultSphere)
+      label = MpStr "\20013\25991\945\128512.pdf"
+  assertTrue "numeric sample count" (length ts == 11)
+  assertNear "central difference" slope 1 1e-12
+  assertTrue "zero length segment" (M.evalCurveAtArc 1 dup == (0,2,0))
+  assertTrue "scene identity" (scene <> mempty == scene && mempty <> scene == scene)
+  assertTrue "UTF-8 round trip" (decodeMp (encodeMp label) == Right label)
+  putStrLn "All MathDraw Haskell2010 tests passed."

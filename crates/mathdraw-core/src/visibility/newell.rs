@@ -19,15 +19,7 @@ impl NewellTri {
         let z_max = zs[0].max(zs[1]).max(zs[2]);
         let bbox_min = screen[0].min(screen[1]).min(screen[2]);
         let bbox_max = screen[0].max(screen[1]).max(screen[2]);
-        Self {
-            cam,
-            screen,
-            z_min,
-            z_max,
-            bbox_min,
-            bbox_max,
-            payload_idx,
-        }
+        Self { cam, screen, z_min, z_max, bbox_min, bbox_max, payload_idx }
     }
 }
 
@@ -199,29 +191,13 @@ mod tests {
     #[test]
     fn newell_orders_back_before_front() {
         let back = NewellTri::new(
-            [
-                DVec3::new(-1.0, -1.0, -10.0),
-                DVec3::new(1.0, -1.0, -10.0),
-                DVec3::new(0.0, 1.0, -10.0),
-            ],
-            [
-                DVec2::new(0.0, 0.0),
-                DVec2::new(100.0, 0.0),
-                DVec2::new(50.0, 100.0),
-            ],
+            [DVec3::new(-1.0, -1.0, -10.0), DVec3::new(1.0, -1.0, -10.0), DVec3::new(0.0, 1.0, -10.0)],
+            [DVec2::new(0.0, 0.0), DVec2::new(100.0, 0.0), DVec2::new(50.0, 100.0)],
             0,
         );
         let front = NewellTri::new(
-            [
-                DVec3::new(-1.0, -1.0, -5.0),
-                DVec3::new(1.0, -1.0, -5.0),
-                DVec3::new(0.0, 1.0, -5.0),
-            ],
-            [
-                DVec2::new(10.0, 10.0),
-                DVec2::new(90.0, 10.0),
-                DVec2::new(50.0, 90.0),
-            ],
+            [DVec3::new(-1.0, -1.0, -5.0), DVec3::new(1.0, -1.0, -5.0), DVec3::new(0.0, 1.0, -5.0)],
+            [DVec2::new(10.0, 10.0), DVec2::new(90.0, 10.0), DVec2::new(50.0, 90.0)],
             1,
         );
         let order = sort_newell_scc(&[front, back]);

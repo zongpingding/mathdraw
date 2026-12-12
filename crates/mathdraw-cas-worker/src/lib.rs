@@ -42,19 +42,9 @@ impl GiacSession {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("failed to spawn giac: {}", e))?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "giac stdin unavailable".to_string())?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "giac stdout unavailable".to_string())?;
-        Ok(Self {
-            child,
-            stdin,
-            stdout: BufReader::new(stdout),
-        })
+        let stdin = child.stdin.take().ok_or_else(|| "giac stdin unavailable".to_string())?;
+        let stdout = child.stdout.take().ok_or_else(|| "giac stdout unavailable".to_string())?;
+        Ok(Self { child, stdin, stdout: BufReader::new(stdout) })
     }
 
     fn eval_script(&mut self, script: &str) -> Result<String, String> {
@@ -99,9 +89,7 @@ impl Default for GiacCliBackend {
 
 impl GiacCliBackend {
     pub fn new() -> Self {
-        Self {
-            session: Mutex::new(None),
-        }
+        Self { session: Mutex::new(None) }
     }
 }
 
@@ -116,29 +104,15 @@ fn normalize_equation_to_expr(eq: &str) -> String {
 
 fn parse_giac_point_list(output: &str) -> Vec<[f64; 3]> {
     let mut points = Vec::new();
-    let Some(list_line) = output
-        .lines()
-        .rev()
-        .find(|l| l.contains("list[") || l.trim_start().starts_with('['))
-    else {
+    let Some(list_line) = output.lines().rev().find(|l| l.contains("list[") || l.trim_start().starts_with('[')) else {
         return points;
     };
-    let tail = list_line
-        .find("list[")
-        .map(|idx| &list_line[idx..])
-        .unwrap_or(list_line);
-    let cleaned = tail
-        .trim()
-        .trim_start_matches("list")
-        .trim_start_matches('[')
-        .trim_end_matches(']');
+    let tail = list_line.find("list[").map(|idx| &list_line[idx..]).unwrap_or(list_line);
+    let cleaned = tail.trim().trim_start_matches("list").trim_start_matches('[').trim_end_matches(']');
 
     for chunk in cleaned.split("],[") {
         let trimmed = chunk.trim_matches(|c| c == '[' || c == ']' || c == ' ');
-        let nums: Vec<f64> = trimmed
-            .split(',')
-            .filter_map(|s| s.trim().parse::<f64>().ok())
-            .collect();
+        let nums: Vec<f64> = trimmed.split(',').filter_map(|s| s.trim().parse::<f64>().ok()).collect();
         if nums.len() == 3 && nums.iter().all(|v| v.is_finite()) {
             points.push([nums[0], nums[1], nums[2]]);
         }
@@ -154,10 +128,7 @@ impl SymbolicBackend for GiacCliBackend {
             "f1:={f1}; f2:={f2}; g1:=grad(f1,[x,y,z]); g2:=grad(f2,[x,y,z]); cr:=cross(g1,g2); evalf(solve([f1=0,f2=0,cr[0]=0,cr[1]=0,cr[2]=0],[x,y,z]))"
         );
 
-        let mut guard = self
-            .session
-            .lock()
-            .map_err(|_| "giac session mutex poisoned".to_string())?;
+        let mut guard = self.session.lock().map_err(|_| "giac session mutex poisoned".to_string())?;
         if guard.is_none() {
             *guard = Some(GiacSession::spawn()?);
         }
@@ -189,14 +160,8 @@ impl WorkerHandle {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("failed to spawn cas-worker: {}", e))?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "cas-worker stdin unavailable".to_string())?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "cas-worker stdout unavailable".to_string())?;
+        let stdin = child.stdin.take().ok_or_else(|| "cas-worker stdin unavailable".to_string())?;
+        let stdout = child.stdout.take().ok_or_else(|| "cas-worker stdout unavailable".to_string())?;
 
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
@@ -218,11 +183,7 @@ impl WorkerHandle {
             }
         });
 
-        Ok(Self {
-            child,
-            stdin: Some(stdin),
-            rx,
-        })
+        Ok(Self { child, stdin: Some(stdin), rx })
     }
 
     fn shutdown(mut self, hard_kill: bool) {
@@ -248,20 +209,14 @@ impl CasWorkerClient {
     }
 
     pub fn with_timeout(worker_bin: PathBuf, timeout: Duration) -> Self {
-        Self {
-            worker_bin,
-            timeout,
-            worker: None,
-        }
+        Self { worker_bin, timeout, worker: None }
     }
 
     fn ensure_worker(&mut self) -> Result<&mut WorkerHandle, String> {
         if self.worker.is_none() {
             self.worker = Some(WorkerHandle::spawn(&self.worker_bin)?);
         }
-        self.worker
-            .as_mut()
-            .ok_or_else(|| "cas-worker handle unavailable".to_string())
+        self.worker.as_mut().ok_or_else(|| "cas-worker handle unavailable".to_string())
     }
 
     fn reset_worker(&mut self, hard_kill: bool) {

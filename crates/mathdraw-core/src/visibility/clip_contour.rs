@@ -141,9 +141,9 @@ fn sample_color_from_tris(q: DVec2, tris: &[ProjectedTri2D]) -> ColorRgba {
             if d2 < best_dist2 {
                 best_dist2 = d2;
                 best_col = tri.vertex_colors[k];
-                if d2 < 1e-4 {
-                    return best_col;
-                }
+            }
+            if best_dist2 < 1e-4 {
+                return best_col;
             }
         }
         for k in 0..3 {
@@ -241,15 +241,13 @@ pub fn build_smooth_clip_and_skirt(tris: &mut Vec<ProjectedTri2D>) -> Vec<ClipCo
     if tris.is_empty() {
         return Vec::new();
     }
-    let subj_tris: Vec<[[f64; 2]; 3]> = tris
-        .iter()
-        .filter_map(|t| ccw_tri_2d(t.p[0], t.p[1], t.p[2]))
-        .collect();
+    let subj_tris: Vec<[[f64; 2]; 3]> = tris.iter().filter_map(|t| ccw_tri_2d(t.p[0], t.p[1], t.p[2])).collect();
     if subj_tris.is_empty() {
         return Vec::new();
     }
     let subj_refs: Vec<&[[f64; 2]]> = subj_tris.iter().map(|t| t.as_slice()).collect();
-    let shapes = i_overlay::float::overlay::FloatOverlay::with_subj(&subj_refs).overlay(OverlayRule::Union, FillRule::NonZero);
+    let shapes =
+        i_overlay::float::overlay::FloatOverlay::with_subj(&subj_refs).overlay(OverlayRule::Union, FillRule::NonZero);
 
     let mut clean_rings: Vec<Vec<DVec2>> = Vec::new();
     for shape in shapes {
@@ -293,11 +291,7 @@ mod tests {
             let a0 = 2.0 * std::f64::consts::PI * (i as f64) / (n as f64);
             let a1 = 2.0 * std::f64::consts::PI * ((i + 1) as f64) / (n as f64);
             tris.push(ProjectedTri2D {
-                p: [
-                    DVec2::ZERO,
-                    DVec2::new(r * a0.cos(), r * a0.sin()),
-                    DVec2::new(r * a1.cos(), r * a1.sin()),
-                ],
+                p: [DVec2::ZERO, DVec2::new(r * a0.cos(), r * a0.sin()), DVec2::new(r * a1.cos(), r * a1.sin())],
                 depth: 1.0,
                 color: c,
                 vertex_colors: [c, c, c],

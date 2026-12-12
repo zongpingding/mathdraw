@@ -3,7 +3,7 @@ module Main (main, renderPreview) where
 import Control.Arrow ((>>>))
 import MathDraw.Core
 import MathDraw.Core.Dual (constD)
-import System.Environment (getArgs)
+import System.Environment (getArgs, lookupEnv)
 import System.Exit (exitFailure)
 
 buildBooleanAndShadowScene :: Draw (Geometry3D, Scene3D)
@@ -166,10 +166,11 @@ renderPreview = do
 main :: IO ()
 main = do
   args <- getArgs
+  defaultSocket <- maybe "/tmp/mathdraw-daemon.sock" id <$> lookupEnv "MATHDRAW_SOCKET"
   let (sockPath, outPdf, outSvg, outGltf) = case args of
         [s, p, g, b] -> (s, p, g, b)
         [s, p]       -> (s, p, "../review/phase3_demo.svg", "../review/phase3_demo.glb")
-        _            -> ("/tmp/mathdraw-daemon.sock", "../review/phase3_demo.pdf", "../review/phase3_demo.svg", "../review/phase3_demo.glb")
+        _            -> (defaultSocket, "../review/phase3_demo.pdf", "../review/phase3_demo.svg", "../review/phase3_demo.glb")
   res <- runMathDraw sockPath (buildPhase3Demo outPdf outSvg outGltf)
   case res of
     Left err -> do

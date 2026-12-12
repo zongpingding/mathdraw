@@ -57,11 +57,7 @@ pub struct SweepOptions {
 
 impl Default for SweepOptions {
     fn default() -> Self {
-        Self {
-            sweep_cap: true,
-            closed_spine: None,
-            closure_eps: 1e-4,
-        }
+        Self { sweep_cap: true, closed_spine: None, closure_eps: 1e-4 }
     }
 }
 
@@ -91,20 +87,14 @@ fn compute_tangents(spine: &[DVec3]) -> Vec<DVec3> {
 }
 
 /// Propagates a twist-free frame along `spine` via Double Reflection (Wang et al., 2008).
-fn compute_rmf_frames(spine: &[DVec3]) -> Vec<RmfFrame> {
-    let tangents = compute_tangents(spine);
+fn compute_rmf_frames(spine: &[DVec3], tangents: &[DVec3]) -> Vec<RmfFrame> {
     let t0 = tangents[0];
     let helper = if t0.z.abs() < 0.9 { DVec3::Z } else { DVec3::X };
     let n0 = t0.cross(helper).normalize_or_zero();
     let b0 = t0.cross(n0).normalize_or_zero();
 
     let mut frames = Vec::with_capacity(spine.len());
-    frames.push(RmfFrame {
-        pos: spine[0],
-        tangent: t0,
-        normal: n0,
-        binormal: b0,
-    });
+    frames.push(RmfFrame { pos: spine[0], tangent: t0, normal: n0, binormal: b0 });
 
     for i in 0..(spine.len() - 1) {
         let prev = frames[i];
@@ -119,12 +109,7 @@ fn compute_rmf_frames(spine: &[DVec3]) -> Vec<RmfFrame> {
         let n_next = (r_l - (2.0 / c2) * v2.dot(r_l) * v2).normalize_or_zero();
         let b_next = t_next.cross(n_next).normalize_or_zero();
 
-        frames.push(RmfFrame {
-            pos: spine[i + 1],
-            tangent: t_next,
-            normal: n_next,
-            binormal: b_next,
-        });
+        frames.push(RmfFrame { pos: spine[i + 1], tangent: t_next, normal: n_next, binormal: b_next });
     }
     frames
 }
@@ -148,12 +133,7 @@ fn profile_2d_normals(pts: &[DVec2], closed: bool) -> Vec<DVec2> {
     normals
 }
 
-fn append_sweep_cap(
-    mesh: &mut TriMesh3D,
-    frame: RmfFrame,
-    prof_pts: &[DVec2],
-    is_end: bool,
-) {
+fn append_sweep_cap(mesh: &mut TriMesh3D, frame: RmfFrame, prof_pts: &[DVec2], is_end: bool) {
     if prof_pts.len() < 3 {
         return;
     }
@@ -170,17 +150,12 @@ fn append_sweep_cap(
     let base = mesh.vertices.len();
     for p in prof_pts {
         let pos = frame.pos + frame.normal * p.x + frame.binormal * p.y;
-        mesh.vertices.push(MeshVertex {
-            pos,
-            normal: cap_normal,
-            uv: *p,
-        });
+        mesh.vertices.push(MeshVertex { pos, normal: cap_normal, uv: *p });
     }
 
     for c in tri_idx.as_chunks::<3>().0 {
         let (i0, i1, i2) = (base + c[0], base + c[1], base + c[2]);
-        let n = (mesh.vertices[i1].pos - mesh.vertices[i0].pos)
-            .cross(mesh.vertices[i2].pos - mesh.vertices[i0].pos);
+        let n = (mesh.vertices[i1].pos - mesh.vertices[i0].pos).cross(mesh.vertices[i2].pos - mesh.vertices[i0].pos);
         if n.dot(cap_normal) >= 0.0 {
             mesh.indices.push([i0, i1, i2]);
         } else {
@@ -238,8 +213,9 @@ fn build_sweep_host(
 
     let is_planar = detect_planar_grid(&points, &normals);
     ParametricHost {
-        host_id: 0,
+        host_id: crate::types::fresh_host_id(),
         kind: HostKind::ParamGrid {
+            index: Default::default(),
             u_count,
             v_count,
             u_range: (0.0, 1.0),
@@ -275,11 +251,7 @@ fn build_sweep_surface(
             let pos = frame.pos + frame.normal * p.x + frame.binormal * p.y;
             let n2 = prof_norms[j];
             let normal = (frame.normal * n2.x + frame.binormal * n2.y).normalize_or_zero();
-            mesh.vertices.push(MeshVertex {
-                pos,
-                normal,
-                uv: DVec2::new(u_coord, v_coord),
-            });
+            mesh.vertices.push(MeshVertex { pos, normal, uv: DVec2::new(u_coord, v_coord) });
         }
     }
 
@@ -301,18 +273,41 @@ fn build_sweep_surface(
         append_sweep_cap(&mut mesh, frames[frames.len() - 1], prof_pts, true);
     }
 
-    mesh.host = Some(build_sweep_host(
-        frames,
-        prof_pts,
-        &prof_norms,
-        closed_profile,
-        closed_spine,
-    ));
+    mesh.host = Some(build_sweep_host(frames, prof_pts, &prof_norms, closed_profile, closed_spine));
     mesh
+}
+
+fn spine_tangents(spine: &[DVec3], supplied: &[DVec3], closed: bool) -> Vec<DVec3> {
+    let mut directions = compute_tangents(spine);
+    if closed {
+        directions[0] = (spine[1] - spine[spine.len() - 2]).try_normalize().unwrap_or(directions[0]);
+    }
+    for (d, t) in directions.iter_mut().zip(supplied) {
+        if let Some(unit) = t.try_normalize() {
+            // A decreasing parameter range reverses the direction of travel.
+            *d = if unit.dot(*d) < 0. { -unit } else { unit };
+        }
+    }
+    if closed {
+        let last = directions.len() - 1;
+        directions[last] = directions[0];
+    }
+    directions
 }
 
 /// Sweeps a closed or open 2D profile along a 3D spine using a twist-free RMF.
 pub fn sweep_profile(spine: &[DVec3], profile: &Profile2D, opts: SweepOptions) -> TriMesh3D {
+    sweep_profile_with_tangents(spine, &[], profile, opts)
+}
+
+/// Uses one derivative per input point, falling back to chords for missing or degenerate samples.
+pub fn sweep_profile_with_tangents(
+    spine: &[DVec3],
+    tangents: &[DVec3],
+    profile: &Profile2D,
+    opts: SweepOptions,
+) -> TriMesh3D {
+    let tangents = if tangents.len() == spine.len() { tangents } else { &[] };
     if spine.len() < 2 {
         return TriMesh3D::new();
     }
@@ -340,7 +335,8 @@ pub fn sweep_profile(spine: &[DVec3], profile: &Profile2D, opts: SweepOptions) -
     } else {
         spine
     };
-    let mut frames = compute_rmf_frames(effective_spine);
+    let directions = spine_tangents(effective_spine, tangents, closed_spine);
+    let mut frames = compute_rmf_frames(effective_spine, &directions);
     if closed_spine && frames.len() >= 2 {
         distribute_closure_twist(&mut frames);
         let first = frames[0];
@@ -357,6 +353,17 @@ pub fn sweep_profile(spine: &[DVec3], profile: &Profile2D, opts: SweepOptions) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn analytic_sweep_uses_endpoint_derivatives_and_handles_reverse_travel() {
+        let pts = [DVec3::ZERO, DVec3::new(1., 1., 0.), DVec3::new(2., 4., 0.)];
+        let ts = [-DVec3::X, DVec3::ZERO, DVec3::new(1., 4., 0.)];
+        let dirs = spine_tangents(&pts, &ts, false);
+        assert_eq!(dirs[0], DVec3::X);
+        assert!(dirs[1].is_normalized());
+        let tube = sweep_profile_with_tangents(&pts, &ts, &Profile2D::circle(0.1, 8), SweepOptions::default());
+        assert!(tube.vertices[..8].iter().all(|v| v.pos.x.abs() < 1e-12));
+    }
 
     #[test]
     fn sweep_closed_and_open_profiles_produce_valid_meshes() {

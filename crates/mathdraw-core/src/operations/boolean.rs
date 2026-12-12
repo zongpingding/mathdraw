@@ -17,25 +17,24 @@ pub enum BoolOp {
     Difference,
 }
 
-fn quantize_pos(p: DVec3) -> (i64, i64, i64) {
-    let s = 1e7;
-    (
-        (p.x * s).round() as i64,
-        (p.y * s).round() as i64,
-        (p.z * s).round() as i64,
-    )
+fn quantize_pos(p: DVec3, s: f64) -> (i64, i64, i64) {
+    ((p.x * s).round() as i64, (p.y * s).round() as i64, (p.z * s).round() as i64)
 }
 
-fn weld_vertices(mesh: &TriMesh3D) -> (Vec<DVec3>, Vec<[usize; 3]>) {
+fn weld_vertices(mesh: &TriMesh3D) -> (Vec<DVec3>, Vec<[usize; 3]>, Vec<usize>) {
+    let mut sources = Vec::new();
+    let scale = crate::WorldTolerance::for_mesh(mesh).weld_eps.recip();
+    let origin = mesh.vertices.first().map_or(DVec3::ZERO, |v| v.pos);
     let mut map: HashMap<(i64, i64, i64), usize> = HashMap::new();
     let mut positions: Vec<DVec3> = Vec::new();
     let mut remap = Vec::with_capacity(mesh.vertices.len());
 
-    for v in &mesh.vertices {
-        let key = quantize_pos(v.pos);
+    for (i, v) in mesh.vertices.iter().enumerate() {
+        let key = quantize_pos(v.pos - origin, scale);
         let idx = *map.entry(key).or_insert_with(|| {
             let id = positions.len();
             positions.push(v.pos);
+            sources.push(i);
             id
         });
         remap.push(idx);
@@ -48,12 +47,12 @@ fn weld_vertices(mesh: &TriMesh3D) -> (Vec<DVec3>, Vec<[usize; 3]>) {
             tris.push([a, b, c]);
         }
     }
-    (positions, tris)
+    (positions, tris, sources)
 }
 
-/// Checks whether a triangle mesh is closed (every welded undirected edge has even incidence >= 2).
+/// Checks whether a triangle mesh is closed (each welded edge has exactly two incident faces).
 pub fn is_watertight_mesh(mesh: &TriMesh3D) -> bool {
-    let (_, tris) = weld_vertices(mesh);
+    let (_, tris, _) = weld_vertices(mesh);
     if tris.len() < 4 {
         return false;
     }
@@ -64,16 +63,19 @@ pub fn is_watertight_mesh(mesh: &TriMesh3D) -> bool {
             *edge_counts.entry(key).or_insert(0) += 1;
         }
     }
-    !edge_counts.is_empty() && edge_counts.values().all(|&cnt| cnt >= 2 && cnt.is_multiple_of(2))
+    !edge_counts.is_empty() && edge_counts.values().all(|&cnt| cnt == 2)
 }
 
 fn to_manifold(mesh: &TriMesh3D) -> Result<Manifold, String> {
-    let (positions, tris) = weld_vertices(mesh);
-    let mut vert_properties = Vec::with_capacity(positions.len() * 3);
-    for p in &positions {
-        vert_properties.push(p.x);
-        vert_properties.push(p.y);
-        vert_properties.push(p.z);
+    let (positions, tris, sources) = weld_vertices(mesh);
+    let colors = mesh.vertex_colors.as_ref().filter(|c| c.len() == mesh.vertices.len());
+    let stride = if colors.is_some() { 6 } else { 3 };
+    let mut vert_properties = Vec::with_capacity(positions.len() * stride);
+    for (p, i) in positions.into_iter().zip(sources) {
+        vert_properties.extend(p.to_array());
+        if let Some(c) = colors {
+            vert_properties.extend(c[i].map(f64::from));
+        }
     }
     let mut tri_verts = Vec::with_capacity(tris.len() * 3);
     for &[a, b, c] in &tris {
@@ -82,12 +84,7 @@ fn to_manifold(mesh: &TriMesh3D) -> Result<Manifold, String> {
         tri_verts.push(c as u64);
     }
 
-    let gl = MeshGL64 {
-        num_prop: 3,
-        vert_properties,
-        tri_verts,
-        ..MeshGL64::default()
-    };
+    let gl = MeshGL64 { num_prop: stride as _, vert_properties, tri_verts, ..MeshGL64::default() };
     let m = Manifold::from_mesh_gl64_robust(&gl);
     if m.status() != MError::NoError {
         return Err(format!("Manifold rejected input mesh: {:?}", m.status()));
@@ -100,11 +97,7 @@ fn triangle_original_ids(gl: &MeshGL64) -> Vec<u32> {
     let mut out = vec![0u32; n_tri];
     for (run_idx, &orig_id) in gl.run_original_id.iter().enumerate() {
         let start = (gl.run_index.get(run_idx).copied().unwrap_or(0) / 3) as usize;
-        let end_raw = gl
-            .run_index
-            .get(run_idx + 1)
-            .copied()
-            .unwrap_or((n_tri * 3) as u64);
+        let end_raw = gl.run_index.get(run_idx + 1).copied().unwrap_or((n_tri * 3) as u64);
         let end = (end_raw / 3) as usize;
         for slot in out.iter_mut().take(end.min(n_tri)).skip(start.min(n_tri)) {
             *slot = orig_id;
@@ -173,15 +166,15 @@ fn from_manifold(m: &Manifold, host: Option<ParametricHost>, crease_angle_deg: f
     }
 
     let mut vertices = Vec::new();
+    let mut colors = (stride >= 6).then(Vec::new);
     let mut base_offsets = vec![0usize; n_verts];
     for i in 0..n_verts {
         base_offsets[i] = vertices.len();
         for &(_, _, sum_n) in &clusters[i] {
-            vertices.push(MeshVertex {
-                pos: positions[i],
-                normal: sum_n.normalize_or_zero(),
-                uv: DVec2::ZERO,
-            });
+            if let Some(c) = &mut colors {
+                c.push([3, 4, 5].map(|j| gl.vert_properties[i * stride + j] as f32));
+            }
+            vertices.push(MeshVertex { pos: positions[i], normal: sum_n.normalize_or_zero(), uv: DVec2::ZERO });
         }
     }
 
@@ -191,21 +184,11 @@ fn from_manifold(m: &Manifold, host: Option<ParametricHost>, crease_angle_deg: f
         .map(|([a, b, c], [ca, cb, cc])| [base_offsets[a] + ca, base_offsets[b] + cb, base_offsets[c] + cc])
         .collect();
 
-    TriMesh3D {
-        vertices,
-        indices,
-        vertex_colors: None,
-        host,
-    }
+    TriMesh3D { vertices, indices, vertex_colors: colors, host }
 }
 
 /// Performs a watertight 3D boolean operation using Manifold with transparent solver routing.
-pub fn boolean_meshes(
-    op: BoolOp,
-    a: &TriMesh3D,
-    b: &TriMesh3D,
-    solver: GeometrySolver,
-) -> Result<TriMesh3D, String> {
+pub fn boolean_meshes(op: BoolOp, a: &TriMesh3D, b: &TriMesh3D, solver: GeometrySolver) -> Result<TriMesh3D, String> {
     boolean_meshes_with_crease(op, a, b, solver, 32.0)
 }
 
@@ -218,21 +201,13 @@ pub fn boolean_meshes_with_crease(
     crease_angle_deg: f64,
 ) -> Result<TriMesh3D, String> {
     if solver == GeometrySolver::Cgal {
-        return Err(
-            "SOLVER_UNAVAILABLE: CGAL backend is reserved as an optional plugin in Phase 3"
-                .to_string(),
-        );
+        return Err("SOLVER_UNAVAILABLE: CGAL backend is reserved as an optional plugin in Phase 3".to_string());
     }
     if solver == GeometrySolver::LightCut {
-        return Err(
-            "SOLVER_INCOMPATIBLE: LightCut only supports plane cuts; use Auto or Manifold"
-                .to_string(),
-        );
+        return Err("SOLVER_INCOMPATIBLE: LightCut only supports plane cuts; use Auto or Manifold".to_string());
     }
     if !is_watertight_mesh(a) || !is_watertight_mesh(b) {
-        return Err(
-            "SOLVER_INCOMPATIBLE: Manifold boolean requires closed watertight meshes".to_string(),
-        );
+        return Err("SOLVER_INCOMPATIBLE: Manifold boolean requires closed watertight meshes".to_string());
     }
 
     let ma = to_manifold(a)?;
@@ -245,30 +220,28 @@ pub fn boolean_meshes_with_crease(
     if result.status() != MError::NoError {
         return Err(format!("Manifold boolean failed: {:?}", result.status()));
     }
-    Ok(from_manifold(&result, a.host.clone(), crease_angle_deg))
+    let host = match (&a.host, &b.host) {
+        (Some(x), Some(y)) if x.host_id == y.host_id && x.clip_planes == y.clip_planes => Some(x.clone()),
+        _ => None,
+    };
+    Ok(from_manifold(&result, host, crease_angle_deg))
 }
 
 /// Splits a watertight mesh by plane n.x + d = 0 using Manifold::split_by_plane.
 pub fn split_by_plane_manifold(mesh: &TriMesh3D, plane: [f64; 4]) -> Result<CutResult, String> {
     if !is_watertight_mesh(mesh) {
-        return Err(
-            "SOLVER_INCOMPATIBLE: Manifold split_by_plane requires a closed watertight mesh"
-                .to_string(),
-        );
+        return Err("SOLVER_INCOMPATIBLE: Manifold split_by_plane requires a closed watertight mesh".to_string());
     }
-    let n = DVec3::new(plane[0], plane[1], plane[2]);
-    let len = n.length();
-    if len < 1e-12 {
-        return Err("INVALID_PLANE: plane normal must be non-zero".to_string());
-    }
-    let unit_n = n / len;
-    let origin_offset = -plane[3] / len;
+    let p = crate::geometry::clip::normalized_plane(plane).ok_or("INVALID_PLANE")?;
     let m = to_manifold(mesh)?;
-    let (upper_m, lower_m) = m.split_by_plane(MVec3::new(unit_n.x, unit_n.y, unit_n.z), origin_offset);
-    Ok(CutResult {
-        lower: from_manifold(&lower_m, mesh.host.clone(), 32.0),
-        upper: from_manifold(&upper_m, mesh.host.clone(), 32.0),
-    })
+    let (upper_m, lower_m) = m.split_by_plane(MVec3::new(p[0], p[1], p[2]), -p[3]);
+    if upper_m.status() != MError::NoError || lower_m.status() != MError::NoError {
+        return Err("Manifold split failed".into());
+    }
+    let mut lower = from_manifold(&lower_m, None, 32.);
+    let mut upper = from_manifold(&upper_m, None, 32.);
+    crate::lightcut::set_cut_hosts(mesh, p, &mut lower, &mut upper);
+    Ok(CutResult { lower, upper })
 }
 
 #[cfg(test)]
@@ -278,12 +251,7 @@ mod tests {
 
     #[test]
     fn manifold_boolean_difference_produces_watertight_mesh() {
-        let sph = TriMesh3D::sphere(SphereSpec {
-            center: DVec3::ZERO,
-            radius: 1.5,
-            u_segs: 24,
-            v_segs: 16,
-        });
+        let sph = TriMesh3D::sphere(SphereSpec { center: DVec3::ZERO, radius: 1.5, u_segs: 24, v_segs: 16 });
         let cyl = TriMesh3D::cylinder(
             CylinderSpec {
                 center: DVec3::new(0.6, 0.0, 0.0),

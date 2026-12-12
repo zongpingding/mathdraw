@@ -67,16 +67,8 @@ fn append_cylinder_wall(
         for iu in 0..=u_segs {
             let u = -PI + (iu as f64 / u_segs as f64) * (2.0 * PI);
             let (su, cu) = u.sin_cos();
-            let pos = DVec3::new(
-                spec.center.x + spec.radius * cu,
-                spec.center.y + spec.radius * su,
-                spec.center.z + z,
-            );
-            vertices.push(MeshVertex {
-                pos,
-                normal: DVec3::new(cu, su, 0.0),
-                uv: DVec2::new(u, z),
-            });
+            let pos = DVec3::new(spec.center.x + spec.radius * cu, spec.center.y + spec.radius * su, spec.center.z + z);
+            vertices.push(MeshVertex { pos, normal: DVec3::new(cu, su, 0.0), uv: DVec2::new(u, z) });
         }
     }
 
@@ -149,11 +141,7 @@ fn append_sphere_grid(
             let theta = -PI + (iu as f64 / u_segs as f64) * (2.0 * PI);
             let (st, ct) = theta.sin_cos();
             let n = DVec3::new(sp * ct, sp * st, cp);
-            vertices.push(MeshVertex {
-                pos: spec.center + n * spec.radius,
-                normal: n,
-                uv: DVec2::new(theta, phi),
-            });
+            vertices.push(MeshVertex { pos: spec.center + n * spec.radius, normal: n, uv: DVec2::new(theta, phi) });
         }
     }
 
@@ -205,10 +193,8 @@ fn compute_grid_normals(u_count: usize, v_count: usize, points: &[[f64; 3]]) -> 
         for iu in 0..u_count {
             let iu0 = iu.saturating_sub(1);
             let iu1 = (iu + 1).min(u_count - 1);
-            let du = DVec3::from_array(points[iv * u_count + iu1])
-                - DVec3::from_array(points[iv * u_count + iu0]);
-            let dv = DVec3::from_array(points[iv1 * u_count + iu])
-                - DVec3::from_array(points[iv0 * u_count + iu]);
+            let du = DVec3::from_array(points[iv * u_count + iu1]) - DVec3::from_array(points[iv * u_count + iu0]);
+            let dv = DVec3::from_array(points[iv1 * u_count + iu]) - DVec3::from_array(points[iv0 * u_count + iu]);
             let n = du.cross(dv).normalize_or_zero();
             let fallback = if n.length_squared() < 1e-12 { DVec3::Z } else { n };
             normals.push(fallback.to_array());
@@ -240,12 +226,7 @@ fn triangulate_param_grid(u_count: usize, v_count: usize, vertices: &[MeshVertex
 
 impl TriMesh3D {
     pub fn new() -> Self {
-        Self {
-            vertices: Vec::new(),
-            indices: Vec::new(),
-            vertex_colors: None,
-            host: None,
-        }
+        Self { vertices: Vec::new(), indices: Vec::new(), vertex_colors: None, host: None }
     }
 
     /// Generates a parametric cylinder with analytic normals, UV coordinates,
@@ -269,17 +250,12 @@ impl TriMesh3D {
             (spec.z_min, spec.z_max),
         );
 
-        Self {
-            vertices,
-            indices,
-            vertex_colors: None,
-            host: Some(host),
-        }
+        Self { vertices, indices, vertex_colors: None, host: Some(host) }
     }
 
     /// Generates a parametric sphere with exact outward unit normals and ParametricHost.
     pub fn sphere(spec: SphereSpec) -> Self {
-        Self::sphere_with_host(spec, 0)
+        Self::sphere_with_host(spec, crate::types::fresh_host_id())
     }
 
     /// Generates a parametric sphere with an explicit host_id.
@@ -289,22 +265,17 @@ impl TriMesh3D {
         let mut vertices = Vec::new();
         let mut indices = Vec::new();
         append_sphere_grid(&mut vertices, &mut indices, spec, u_segs, v_segs);
-        let host = ParametricHost::sphere(
-            host_id,
-            [spec.center.x, spec.center.y, spec.center.z],
-            spec.radius,
-        );
-        Self {
-            vertices,
-            indices,
-            vertex_colors: None,
-            host: Some(host),
-        }
+        let host = ParametricHost::sphere(host_id, [spec.center.x, spec.center.y, spec.center.z], spec.radius);
+        Self { vertices, indices, vertex_colors: None, host: Some(host) }
     }
 
     /// Builds a parametric surface mesh from a (u_count x v_count) grid with ParametricHost.
     pub fn from_param_grid(grid: ParamSurfaceGrid, host_id: u64) -> Self {
-        if grid.u_count < 2 || grid.v_count < 2 || grid.points.len() != grid.u_count * grid.v_count {
+        if grid.u_count < 2
+            || grid.v_count < 2
+            || grid.u_count.checked_mul(grid.v_count) != Some(grid.points.len())
+            || !grid.points.iter().flatten().all(|x| x.is_finite())
+        {
             return Self::new();
         }
         let normals = if grid.normals.len() == grid.points.len() {
@@ -363,6 +334,7 @@ impl TriMesh3D {
         let host = ParametricHost {
             host_id,
             kind: HostKind::ParamGrid {
+                index: Default::default(),
                 u_count: grid.u_count,
                 v_count: grid.v_count,
                 u_range: grid.u_range,
@@ -371,24 +343,13 @@ impl TriMesh3D {
                 normals,
                 is_planar,
             },
-            u_periodic: grid.u_periodic.then_some(PeriodicRange {
-                min: grid.u_range.0,
-                max: grid.u_range.1,
-            }),
-            v_periodic: grid.v_periodic.then_some(PeriodicRange {
-                min: grid.v_range.0,
-                max: grid.v_range.1,
-            }),
+            u_periodic: grid.u_periodic.then_some(PeriodicRange { min: grid.u_range.0, max: grid.u_range.1 }),
+            v_periodic: grid.v_periodic.then_some(PeriodicRange { min: grid.v_range.0, max: grid.v_range.1 }),
             clip_planes: Vec::new(),
             transform: DMat4::IDENTITY.to_cols_array(),
         };
 
-        Self {
-            vertices,
-            indices,
-            vertex_colors: None,
-            host: Some(host),
-        }
+        Self { vertices, indices, vertex_colors: None, host: Some(host) }
     }
 
     /// Applies an arbitrary 4x4 affine transform, transforming normals by inverse-transpose
@@ -396,11 +357,7 @@ impl TriMesh3D {
     pub fn transform_affine(&self, mat: DMat4) -> Self {
         let lin = DMat3::from_mat4(mat);
         let det = lin.determinant();
-        let norm_mat = if det.abs() > 1e-12 {
-            lin.inverse().transpose()
-        } else {
-            DMat3::IDENTITY
-        };
+        let norm_mat = if lin.inverse().is_finite() { lin.inverse().transpose() } else { DMat3::IDENTITY };
 
         let vertices = self
             .vertices
@@ -412,17 +369,14 @@ impl TriMesh3D {
             })
             .collect();
 
-        let indices = if det < 0.0 {
-            self.indices.iter().map(|&[a, b, c]| [a, c, b]).collect()
-        } else {
-            self.indices.clone()
-        };
+        let indices =
+            if det < 0.0 { self.indices.iter().map(|&[a, b, c]| [a, c, b]).collect() } else { self.indices.clone() };
 
         Self {
             vertices,
             indices,
             vertex_colors: self.vertex_colors.clone(),
-            host: self.host.as_ref().map(|h| h.with_transform(mat)),
+            host: self.host.as_ref().filter(|_| mat.inverse().is_finite()).map(|h| h.with_transform(mat)),
         }
     }
 
@@ -499,10 +453,8 @@ impl TriMesh3D {
             (mn, mx)
         };
         let span = (s_max - s_min).max(1e-12);
-        let vcs: Vec<[f32; 3]> = scalars
-            .iter()
-            .map(|&s| crate::solids::eval_colormap(palette, (s - s_min) / span))
-            .collect();
+        let vcs: Vec<[f32; 3]> =
+            scalars.iter().map(|&s| crate::solids::eval_colormap(palette, (s - s_min) / span)).collect();
         out.vertex_colors = Some(vcs);
         out
     }
@@ -528,7 +480,7 @@ fn intersect_seg_tri(a: DVec3, d: DVec3, v0: DVec3, v1: DVec3, v2: DVec3) -> Opt
     let e2 = v2 - v0;
     let h = d.cross(e2);
     let det = e1.dot(h);
-    if det.abs() < 1e-12 {
+    if det.abs() <= f64::EPSILON * 32. * e1.length() * h.length() {
         return None;
     }
     let inv_det = 1.0 / det;
@@ -552,26 +504,18 @@ pub fn intersect_curve_surface(curve: &[DVec3], mesh: &TriMesh3D) -> Vec<DVec3> 
     if curve.len() < 2 || mesh.vertices.is_empty() || mesh.indices.is_empty() {
         return Vec::new();
     }
-    let pts: Vec<Point<f64>> = mesh
-        .vertices
-        .iter()
-        .map(|v| Point::new(v.pos.x, v.pos.y, v.pos.z))
-        .collect();
-    let tris: Vec<[u32; 3]> = mesh
-        .indices
-        .iter()
-        .map(|&[a, b, c]| [a as u32, b as u32, c as u32])
-        .collect();
+    let pts: Vec<Point<f64>> = mesh.vertices.iter().map(|v| Point::new(v.pos.x, v.pos.y, v.pos.z)).collect();
+    let tris: Vec<[u32; 3]> = mesh.indices.iter().map(|&[a, b, c]| [a as u32, b as u32, c as u32]).collect();
     let bvh = ParryTriMesh::new(pts, tris);
 
     let mut hits: Vec<DVec3> = Vec::new();
     for seg in curve.windows(2) {
         let (a, b) = (seg[0], seg[1]);
         let d = b - a;
-        if d.length_squared() < 1e-18 {
+        if d.length_squared() == 0. {
             continue;
         }
-        let eps = DVec3::splat(1e-6);
+        let eps = DVec3::splat(64. * f64::EPSILON * (a.length() + b.length() + d.length()));
         let mn = a.min(b) - eps;
         let mx = a.max(b) + eps;
         let query_aabb = Aabb::new(Point::new(mn.x, mn.y, mn.z), Point::new(mx.x, mx.y, mx.z));
@@ -585,19 +529,18 @@ pub fn intersect_curve_surface(curve: &[DVec3], mesh: &TriMesh3D) -> Vec<DVec3> 
         let mut seg_hits: Vec<(f64, DVec3)> = Vec::new();
         for idx in cands {
             let [i0, i1, i2] = mesh.indices[idx];
-            if let Some(t) = intersect_seg_tri(
-                a,
-                d,
-                mesh.vertices[i0].pos,
-                mesh.vertices[i1].pos,
-                mesh.vertices[i2].pos,
-            ) {
+            if let Some(t) =
+                intersect_seg_tri(a, d, mesh.vertices[i0].pos, mesh.vertices[i1].pos, mesh.vertices[i2].pos)
+            {
                 seg_hits.push((t, a + d * t));
             }
         }
         seg_hits.sort_by(|x, y| x.0.total_cmp(&y.0));
         for (_, hit) in seg_hits {
-            if hits.last().is_none_or(|&prev| prev.distance(hit) > 1e-4) {
+            if hits
+                .last()
+                .is_none_or(|&prev| prev.distance(hit) > 64. * f64::EPSILON * (a.length() + b.length() + d.length()))
+            {
                 hits.push(hit);
             }
         }
@@ -611,12 +554,7 @@ mod tests {
 
     #[test]
     fn intersect_curve_surface_hits_sphere_twice() {
-        let sphere = TriMesh3D::sphere(SphereSpec {
-            center: DVec3::ZERO,
-            radius: 1.0,
-            u_segs: 48,
-            v_segs: 32,
-        });
+        let sphere = TriMesh3D::sphere(SphereSpec { center: DVec3::ZERO, radius: 1.0, u_segs: 48, v_segs: 32 });
         let line = vec![DVec3::new(-2.0, 0.0, 0.0), DVec3::new(2.0, 0.0, 0.0)];
         let hits = intersect_curve_surface(&line, &sphere);
         assert_eq!(hits.len(), 2);
@@ -631,12 +569,7 @@ mod tests {
             v_count: 2,
             u_range: (0.0, 2.0),
             v_range: (0.0, 1.0),
-            points: vec![
-                [0.0, 0.0, 0.0],
-                [2.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0],
-                [2.0, 1.0, 0.0],
-            ],
+            points: vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 1.0, 0.0], [2.0, 1.0, 0.0]],
             normals: vec![[0.0, 0.0, 1.0]; 4],
             u_periodic: false,
             v_periodic: false,

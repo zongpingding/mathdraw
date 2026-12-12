@@ -227,7 +227,7 @@ module MathDraw.Core
   , paramSurfaceWithScalarRange
   ) where
 
-import Control.Exception (bracket)
+import Control.Exception (bracket, finally)
 import Data.Word (Word64)
 import System.Directory (makeAbsolute)
 import System.Environment (lookupEnv)
@@ -585,7 +585,16 @@ curve3dNum f (t0, t1) steps =
                 in f t
               | i <- [0 .. n]
               ]
-  in pts `seq` Curve3DData pts []
+      dt = (t1 - t0) / fromIntegral n
+      diff h (x,y,z) (u,v,w)
+        | h == 0 = (0,0,0)
+        | otherwise = ((u-x)/h, (v-y)/h, (w-z)/h)
+      tangents = case pts of
+        a:b:_ -> diff dt a b : zipWith (diff (2*dt)) pts (drop 2 pts)
+                 ++ [diff dt (pts !! (n-1)) (last pts)]
+        _ -> []
+      strictTangents = forcePt3List tangents
+  in pts `seq` strictTangents `seq` Curve3DData pts strictTangents
 
 curve3dFromPts :: [Pt3] -> Curve3DData
 curve3dFromPts pts = Curve3DData pts []
@@ -995,6 +1004,7 @@ sweep prof opts spine =
   let req = MpMap
         [ ("op", MpStr "Sweep")
         , ("spine", MpArr (map encVec3 (curveDataPts spine)))
+        , ("tangents", MpArr (map encVec3 (curveDataTangents spine)))
         , ("profile", encProfile prof)
         , ("opts", MpMap
             [ ("sweep_cap", MpBool (sweepCap opts))
@@ -1235,9 +1245,8 @@ runMathDraw :: FilePath -> Draw a -> IO (Either DrawError a)
 runMathDraw sockPath (Draw action) =
   bracket
     (connectDaemon sockPath)
-    (\conn -> do
-      _ <- callRpc conn (MpMap [("op", MpStr "EndSession")])
-      closeDaemon conn)
+    (\conn -> callRpc conn (MpMap [("op", MpStr "EndSession")])
+              `finally` closeDaemon conn)
     action
 
 -- Connects using MATHDRAW_SOCKET env var or the default /tmp/mathdraw-daemon.sock.

@@ -3,11 +3,9 @@ use std::path::Path;
 
 use glam::{DMat4, DVec3};
 use mathdraw_core::{
-    extract_pdf_page, intersect_curve_surface, layout_plain_text, layout_plain_text_with_opts,
-    AssetFlattenOpts,
-    load_asset_auto, load_pdf_doc, load_raster_image, load_svg_file, wrap_asset_onto_host,
-    ColorRgba, DvisvgmProvider, GeomHandle, GeomInput, ParamSurfaceGrid,
-    TriMesh3D, UVRect, WrapOptions,
+    extract_pdf_page, intersect_curve_surface, layout_plain_text, layout_plain_text_with_opts, load_asset_auto,
+    load_pdf_doc, load_raster_image, load_svg_file, wrap_asset_onto_host, AssetFlattenOpts, ColorRgba, DvisvgmProvider,
+    GeomHandle, GeomInput, ParamSurfaceGrid, TriMesh3D, UVRect, WrapOptions,
 };
 
 use crate::cache::{hash_bytes, DaemonCache, OpCacheKey};
@@ -44,11 +42,7 @@ pub fn handle_register_param_surface(
         grid.u_periodic,
         grid.v_periodic,
     ));
-    let key = OpCacheKey {
-        op_name: "param_surface",
-        input_hashes: Vec::new(),
-        params_hash,
-    };
+    let key = OpCacheKey { op_name: "param_surface", input_hashes: Vec::new(), params_hash };
     if let Some(cached) = cache.lookup_op(&key, pins) {
         return RpcResponse::Handle { handle: cached[0] };
     }
@@ -68,20 +62,19 @@ pub fn handle_transform_mesh(
         Ok(v) => v,
         Err(error) => return RpcResponse::Err { error },
     };
-    let key = OpCacheKey {
-        op_name: "transform_mesh",
-        input_hashes: vec![h_hash],
-        params_hash: hash_serde(&matrix),
-    };
+    let key = OpCacheKey { op_name: "transform_mesh", input_hashes: vec![h_hash], params_hash: hash_serde(&matrix) };
     if let Some(cached) = cache.lookup_op(&key, pins) {
         return RpcResponse::Handle { handle: cached[0] };
     }
-    let Some(base) = cache.get_mesh(h).cloned() else {
-        return RpcResponse::Err {
-            error: EngineError::new("INVALID_HANDLE", "missing target mesh for transform"),
-        };
+    let Some(base) = cache.get_mesh(h) else {
+        return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "missing target mesh for transform") };
     };
     let mat = DMat4::from_cols_array(&matrix);
+    if !mat.inverse().is_finite() || mat.row(3) != glam::DVec4::W {
+        return RpcResponse::Err {
+            error: EngineError::new("INVALID_TRANSFORM", "expected an invertible affine matrix"),
+        };
+    }
     let transformed = base.transform_affine(mat);
     let ch = hash_serde(&(h_hash, matrix));
     let handle = cache.insert_mesh(transformed, ch, pins);
@@ -99,16 +92,11 @@ pub fn handle_intersect_curve_surface(
         Ok(v) => v,
         Err(error) => return RpcResponse::Err { error },
     };
-    let Some(mesh) = cache.get_mesh(h).cloned() else {
-        return RpcResponse::Err {
-            error: EngineError::new("INVALID_HANDLE", "missing target mesh for intersection"),
-        };
+    let Some(mesh) = cache.get_mesh(h) else {
+        return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "missing target mesh for intersection") };
     };
     let pts: Vec<DVec3> = curve.iter().map(|p| DVec3::from_array(*p)).collect();
-    let hits: Vec<[f64; 3]> = intersect_curve_surface(&pts, &mesh)
-        .into_iter()
-        .map(|p| p.to_array())
-        .collect();
+    let hits: Vec<[f64; 3]> = intersect_curve_surface(&pts, mesh).into_iter().map(|p| p.to_array()).collect();
     RpcResponse::Points3D { points: hits }
 }
 
@@ -120,30 +108,18 @@ pub fn handle_import_asset(
 ) -> RpcResponse {
     let path = Path::new(path_str);
     let mtime_h = file_mtime_hash(path);
-    let key = OpCacheKey {
-        op_name: "import_asset",
-        input_hashes: vec![mtime_h],
-        params_hash: hash_serde(kind),
-    };
+    let key = OpCacheKey { op_name: "import_asset", input_hashes: vec![mtime_h], params_hash: hash_serde(kind) };
     if let Some(cached) = cache.lookup_op(&key, pins) {
         if let Some(asset) = cache.get_asset(cached[0]) {
             let (width_pt, height_pt) = asset.size_pt();
-            return RpcResponse::AssetInfo {
-                handle: cached[0],
-                width_pt,
-                height_pt,
-            };
+            return RpcResponse::AssetInfo { handle: cached[0], width_pt, height_pt };
         }
     }
 
     let loaded = match kind {
         AssetImportKind::Auto => load_asset_auto(path),
-        AssetImportKind::Svg => {
-            load_svg_file(path).map_err(|m| ("ASSET_PARSE_ERROR".to_string(), m))
-        }
-        AssetImportKind::Image => {
-            load_raster_image(path).map_err(|m| ("ASSET_PARSE_ERROR".to_string(), m))
-        }
+        AssetImportKind::Svg => load_svg_file(path).map_err(|m| ("ASSET_PARSE_ERROR".to_string(), m)),
+        AssetImportKind::Image => load_raster_image(path).map_err(|m| ("ASSET_PARSE_ERROR".to_string(), m)),
         AssetImportKind::PdfPage { page } => load_pdf_doc(path)
             .and_then(|doc| extract_pdf_page(&doc, *page))
             .map_err(|m| ("ASSET_PARSE_ERROR".to_string(), m)),
@@ -155,36 +131,19 @@ pub fn handle_import_asset(
             let ch = key.params_hash ^ key.input_hashes.first().copied().unwrap_or(0);
             let handle = cache.insert_asset(asset, ch, pins);
             cache.insert_op_result(key, vec![handle]);
-            RpcResponse::AssetInfo {
-                handle,
-                width_pt,
-                height_pt,
-            }
+            RpcResponse::AssetInfo { handle, width_pt, height_pt }
         }
-        Err((code, msg)) => RpcResponse::Err {
-            error: EngineError::new(&code, msg),
-        },
+        Err((code, msg)) => RpcResponse::Err { error: EngineError::new(&code, msg) },
     }
 }
 
-pub fn handle_import_pdf_doc(
-    path_str: &str,
-    cache: &mut DaemonCache,
-    pins: &mut HashSet<GeomHandle>,
-) -> RpcResponse {
+pub fn handle_import_pdf_doc(path_str: &str, cache: &mut DaemonCache, pins: &mut HashSet<GeomHandle>) -> RpcResponse {
     let path = Path::new(path_str);
     let mtime_h = file_mtime_hash(path);
-    let key = OpCacheKey {
-        op_name: "import_pdf_doc",
-        input_hashes: vec![mtime_h],
-        params_hash: 0,
-    };
+    let key = OpCacheKey { op_name: "import_pdf_doc", input_hashes: vec![mtime_h], params_hash: 0 };
     if let Some(cached) = cache.lookup_op(&key, pins) {
         if let Some(doc) = cache.get_pdf_doc(cached[0]) {
-            return RpcResponse::PdfDocInfo {
-                handle: cached[0],
-                page_count: doc.page_count,
-            };
+            return RpcResponse::PdfDocInfo { handle: cached[0], page_count: doc.page_count };
         }
     }
     match load_pdf_doc(path) {
@@ -194,9 +153,7 @@ pub fn handle_import_pdf_doc(
             cache.insert_op_result(key, vec![handle]);
             RpcResponse::PdfDocInfo { handle, page_count }
         }
-        Err(msg) => RpcResponse::Err {
-            error: EngineError::new("PDF_IMPORT_ERROR", msg),
-        },
+        Err(msg) => RpcResponse::Err { error: EngineError::new("PDF_IMPORT_ERROR", msg) },
     }
 }
 
@@ -207,29 +164,17 @@ pub fn handle_extract_pdf_page(
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
     let Some(doc_hash) = cache.content_hash_of(doc_handle) else {
-        return RpcResponse::Err {
-            error: EngineError::new("INVALID_HANDLE", "missing PdfDoc handle"),
-        };
+        return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "missing PdfDoc handle") };
     };
-    let key = OpCacheKey {
-        op_name: "extract_pdf_page",
-        input_hashes: vec![doc_hash],
-        params_hash: hash_serde(&page),
-    };
+    let key = OpCacheKey { op_name: "extract_pdf_page", input_hashes: vec![doc_hash], params_hash: hash_serde(&page) };
     if let Some(cached) = cache.lookup_op(&key, pins) {
         if let Some(asset) = cache.get_asset(cached[0]) {
             let (width_pt, height_pt) = asset.size_pt();
-            return RpcResponse::AssetInfo {
-                handle: cached[0],
-                width_pt,
-                height_pt,
-            };
+            return RpcResponse::AssetInfo { handle: cached[0], width_pt, height_pt };
         }
     }
     let Some(doc) = cache.get_pdf_doc(doc_handle).cloned() else {
-        return RpcResponse::Err {
-            error: EngineError::new("INVALID_HANDLE", "handle is not a PdfDoc"),
-        };
+        return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "handle is not a PdfDoc") };
     };
     match extract_pdf_page(&doc, page) {
         Ok(asset) => {
@@ -237,15 +182,9 @@ pub fn handle_extract_pdf_page(
             let ch = key.params_hash ^ key.input_hashes.first().copied().unwrap_or(0);
             let handle = cache.insert_asset(asset, ch, pins);
             cache.insert_op_result(key, vec![handle]);
-            RpcResponse::AssetInfo {
-                handle,
-                width_pt,
-                height_pt,
-            }
+            RpcResponse::AssetInfo { handle, width_pt, height_pt }
         }
-        Err(msg) => RpcResponse::Err {
-            error: EngineError::new("PDF_PAGE_ERROR", msg),
-        },
+        Err(msg) => RpcResponse::Err { error: EngineError::new("PDF_PAGE_ERROR", msg) },
     }
 }
 
@@ -267,11 +206,7 @@ pub fn handle_text_layout(
     if let Some(cached) = cache.lookup_op(&key, pins) {
         if let Some(asset) = cache.get_asset(cached[0]) {
             let (width_pt, height_pt) = asset.size_pt();
-            return RpcResponse::AssetInfo {
-                handle: cached[0],
-                width_pt,
-                height_pt,
-            };
+            return RpcResponse::AssetInfo { handle: cached[0], width_pt, height_pt };
         }
     }
     let res = match flatten_opts {
@@ -284,36 +219,18 @@ pub fn handle_text_layout(
             let ch = key.params_hash ^ key.input_hashes.first().copied().unwrap_or(0);
             let handle = cache.insert_asset(asset, ch, pins);
             cache.insert_op_result(key, vec![handle]);
-            RpcResponse::AssetInfo {
-                handle,
-                width_pt,
-                height_pt,
-            }
+            RpcResponse::AssetInfo { handle, width_pt, height_pt }
         }
-        Err(msg) => RpcResponse::Err {
-            error: EngineError::new("TEXT_LAYOUT_ERROR", msg),
-        },
+        Err(msg) => RpcResponse::Err { error: EngineError::new("TEXT_LAYOUT_ERROR", msg) },
     }
 }
 
-pub fn handle_tex_asset(
-    source: &str,
-    cache: &mut DaemonCache,
-    pins: &mut HashSet<GeomHandle>,
-) -> RpcResponse {
-    let key = OpCacheKey {
-        op_name: "tex_asset",
-        input_hashes: Vec::new(),
-        params_hash: hash_serde(&source),
-    };
+pub fn handle_tex_asset(source: &str, cache: &mut DaemonCache, pins: &mut HashSet<GeomHandle>) -> RpcResponse {
+    let key = OpCacheKey { op_name: "tex_asset", input_hashes: Vec::new(), params_hash: hash_serde(&source) };
     if let Some(cached) = cache.lookup_op(&key, pins) {
         if let Some(asset) = cache.get_asset(cached[0]) {
             let (width_pt, height_pt) = asset.size_pt();
-            return RpcResponse::AssetInfo {
-                handle: cached[0],
-                width_pt,
-                height_pt,
-            };
+            return RpcResponse::AssetInfo { handle: cached[0], width_pt, height_pt };
         }
     }
     match DvisvgmProvider.layout_tex_asset(source) {
@@ -322,15 +239,9 @@ pub fn handle_tex_asset(
             let ch = key.params_hash;
             let handle = cache.insert_asset(asset, ch, pins);
             cache.insert_op_result(key, vec![handle]);
-            RpcResponse::AssetInfo {
-                handle,
-                width_pt,
-                height_pt,
-            }
+            RpcResponse::AssetInfo { handle, width_pt, height_pt }
         }
-        Err(msg) => RpcResponse::Err {
-            error: EngineError::new("FORMULA_ERROR", msg),
-        },
+        Err(msg) => RpcResponse::Err { error: EngineError::new("FORMULA_ERROR", msg) },
     }
 }
 
@@ -350,9 +261,7 @@ pub fn handle_wrap_asset_onto(
         Err(error) => return RpcResponse::Err { error },
     };
     let Some(a_hash) = cache.content_hash_of(asset_handle) else {
-        return RpcResponse::Err {
-            error: EngineError::new("INVALID_HANDLE", "missing Asset2D handle"),
-        };
+        return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "missing Asset2D handle") };
     };
     let key = OpCacheKey {
         op_name: "wrap_asset_onto",
@@ -368,17 +277,12 @@ pub fn handle_wrap_asset_onto(
         };
     };
     let Some(asset) = cache.get_asset(asset_handle).cloned() else {
-        return RpcResponse::Err {
-            error: EngineError::new("INVALID_HANDLE", "handle is not an Asset2D"),
-        };
+        return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "handle is not an Asset2D") };
     };
     let wrapped = wrap_asset_onto_host(
         &host,
         rect,
-        WrapOptions {
-            wrap_lift: opts.wrap_lift,
-            max_subdiv_step: opts.max_subdiv_step,
-        },
+        WrapOptions { wrap_lift: opts.wrap_lift, max_subdiv_step: opts.max_subdiv_step },
         &asset,
         fill_visible,
         fill_hidden,

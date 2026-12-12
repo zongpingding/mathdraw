@@ -93,10 +93,7 @@ fn eval_div_jet(ja: Jet3, jb: Jet3) -> Jet3 {
     if denom.abs() < 1e-18 {
         return Jet3 { val: 0.0, grad: DVec3::ZERO };
     }
-    Jet3 {
-        val: ja.val / jb.val,
-        grad: (ja.grad * jb.val - jb.grad * ja.val) / denom,
-    }
+    Jet3 { val: ja.val / jb.val, grad: (ja.grad * jb.val - jb.grad * ja.val) / denom }
 }
 
 fn eval_pow_jet(ja: Jet3, jb: Jet3) -> Jet3 {

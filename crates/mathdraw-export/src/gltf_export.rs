@@ -165,16 +165,14 @@ pub fn write_scene_glb(scene: &Scene3D) -> Vec<u8> {
 mod tests {
     use super::*;
     use glam::DVec3;
-    use mathdraw_core::{CameraSpec, ColorRgba, LightingSpec, MaterialSpec, SceneMesh, ShadingMode, SphereSpec, TransparencyMode, TriMesh3D};
+    use mathdraw_core::{
+        CameraSpec, ColorRgba, LightingSpec, MaterialSpec, SceneMesh, ShadingMode, SphereSpec, TransparencyMode,
+        TriMesh3D,
+    };
 
     #[test]
     fn glb_export_has_valid_header_and_json_chunk() {
-        let sph = TriMesh3D::sphere(SphereSpec {
-            center: DVec3::ZERO,
-            radius: 1.0,
-            u_segs: 12,
-            v_segs: 8,
-        });
+        let sph = TriMesh3D::sphere(SphereSpec { center: DVec3::ZERO, radius: 1.0, u_segs: 12, v_segs: 8 });
         let scene = Scene3D {
             meshes: vec![SceneMesh {
                 mesh: sph,

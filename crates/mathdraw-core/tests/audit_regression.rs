@@ -17,46 +17,25 @@ fn camera_near_far_and_hlr_projection_accuracy() {
     // Orthographic HLR must use parallel rays so an off-axis curve behind a wall is hidden.
     let o = CameraSpec::orthographic(P::Z * 10.0, P::ZERO, 5.0);
     let wall = build_polyhedron(
-        &[
-            P::new(3.5, -1.0, 5.0),
-            P::new(4.5, -1.0, 5.0),
-            P::new(4.5, 1.0, 5.0),
-            P::new(3.5, 1.0, 5.0),
-        ],
+        &[P::new(3.5, -1.0, 5.0), P::new(4.5, -1.0, 5.0), P::new(4.5, 1.0, 5.0), P::new(3.5, 1.0, 5.0)],
         &[vec![0, 1, 2, 3]],
     )
     .unwrap();
     let edge = [P::new(4.0, -0.5, 0.0), P::new(4.0, 0.5, 0.0)];
     let res_o = clip_curve_hlr(&edge, &[&wall], &o, vp).polylines;
-    assert!(
-        res_o.iter().all(|seg| !seg.visible),
-        "orthographic curve behind wall must be hidden, got {:?}",
-        res_o
-    );
+    assert!(res_o.iter().all(|seg| !seg.visible), "orthographic curve behind wall must be hidden, got {:?}", res_o);
 
     // Perspective HLR must split at true projective screen x = 100.0 pt (not 81.25 pt).
     let p_wall = build_polyhedron(
-        &[
-            P::new(-4.0, -4.0, -5.0),
-            P::new(4.0, -4.0, -5.0),
-            P::new(0.0, 4.0, -5.0),
-        ],
+        &[P::new(-4.0, -4.0, -5.0), P::new(4.0, -4.0, -5.0), P::new(0.0, 4.0, -5.0)],
         &[vec![0, 1, 2]],
     )
     .unwrap();
     let line = [P::new(-1.0, 0.0, -2.0), P::new(1.0, 0.0, -8.0)];
     let res_p = clip_curve_hlr(&line, &[&p_wall], &c, vp).polylines;
-    let vis_end_x = res_p
-        .iter()
-        .find(|s| s.visible)
-        .and_then(|s| s.points.last())
-        .map(|p| p.x)
-        .expect("expected visible segment");
-    assert!(
-        (vis_end_x - 100.0).abs() < 0.05,
-        "expected perspective split near 100.0 pt, got {}",
-        vis_end_x
-    );
+    let vis_end_x =
+        res_p.iter().find(|s| s.visible).and_then(|s| s.points.last()).map(|p| p.x).expect("expected visible segment");
+    assert!((vis_end_x - 100.0).abs() < 0.05, "expected perspective split near 100.0 pt, got {}", vis_end_x);
 }
 
 #[test]
@@ -67,12 +46,7 @@ fn mesh_uv_concave_lightcut_sweep_and_panics() {
         v_count: 2,
         u_range: (0.0, 1.0),
         v_range: (0.0, 1.0),
-        points: vec![
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [1.0, 1.0, 0.0],
-        ],
+        points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]],
         normals: vec![[0.0, 0.0, 1.0]; 4],
         u_periodic: false,
         v_periodic: false,
@@ -83,30 +57,15 @@ fn mesh_uv_concave_lightcut_sweep_and_panics() {
     assert!((uv.x - 0.75).abs() < 1e-6 && (uv.y - 0.75).abs() < 1e-6, "got {:?}", uv);
 
     // 2. Concave U-shaped polygon must have area 7.0
-    let pts = [
-        (0.0, 0.0), (3.0, 0.0), (3.0, 3.0), (2.0, 3.0),
-        (2.0, 1.0), (1.0, 1.0), (1.0, 3.0), (0.0, 3.0),
-    ];
+    let pts = [(0.0, 0.0), (3.0, 0.0), (3.0, 3.0), (2.0, 3.0), (2.0, 1.0), (1.0, 1.0), (1.0, 3.0), (0.0, 3.0)];
     let vs: Vec<_> = pts.iter().map(|&(x, y)| P::new(x, y, 0.0)).collect();
     let u = build_polyhedron(&vs, &[(0..8).collect()]).unwrap();
-    let area: f64 = u
-        .indices
-        .iter()
-        .map(|&[a, b, c]| (vs[b] - vs[a]).cross(vs[c] - vs[a]).length() / 2.0)
-        .sum();
+    let area: f64 = u.indices.iter().map(|&[a, b, c]| (vs[b] - vs[a]).cross(vs[c] - vs[a]).length() / 2.0).sum();
     assert!((area - 7.0).abs() < 1e-6, "expected area 7, got {}", area);
 
     // 3. LightCut at existing ring z=0 must remain watertight and preserve vertex_colors
     let cyl = TriMesh3D::cylinder(
-        CylinderSpec {
-            center: P::ZERO,
-            radius: 1.0,
-            z_min: -1.0,
-            z_max: 1.0,
-            u_segs: 16,
-            v_segs: 2,
-            capped: true,
-        },
+        CylinderSpec { center: P::ZERO, radius: 1.0, z_min: -1.0, z_max: 1.0, u_segs: 16, v_segs: 2, capped: true },
         9,
     );
     let colored = cyl.with_vertex_colors(vec![[1.0, 0.0, 0.0]; cyl.vertices.len()]);
@@ -133,10 +92,7 @@ fn mesh_uv_concave_lightcut_sweep_and_panics() {
     let s = sweep_profile(
         &spine,
         &Profile2D::circle(0.05, 8),
-        SweepOptions {
-            closed_spine: Some(true),
-            ..Default::default()
-        },
+        SweepOptions { closed_spine: Some(true), ..Default::default() },
     );
     assert_eq!(s.vertices.len() / 8, 4);
     let sh = s.host.unwrap();
@@ -170,22 +126,13 @@ fn ssi_bbox_clamp_and_interior_wrapped_occlusion() {
     assert!(!branches.is_empty());
     for b in &branches {
         for p in b {
-            assert!(
-                p.z >= -2.501 && p.z <= 2.501,
-                "SSI point escaped bbox: {:?}",
-                p
-            );
+            assert!(p.z >= -2.501 && p.z <= 2.501, "SSI point escaped bbox: {:?}", p);
         }
     }
 
     // Interior blocker must punch a hole in a larger wrapped polygon
     let blocker = build_polyhedron(
-        &[
-            P::new(-0.25, -0.25, 1.0),
-            P::new(0.25, -0.25, 1.0),
-            P::new(0.25, 0.25, 1.0),
-            P::new(-0.25, 0.25, 1.0),
-        ],
+        &[P::new(-0.25, -0.25, 1.0), P::new(0.25, -0.25, 1.0), P::new(0.25, 0.25, 1.0), P::new(-0.25, 0.25, 1.0)],
         &[vec![0, 1, 2, 3]],
     )
     .unwrap();
@@ -199,12 +146,7 @@ fn ssi_bbox_clamp_and_interior_wrapped_occlusion() {
         transparency: TransparencyMode::PerSheetGroup,
         shading: ShadingMode::Faceted,
     };
-    let sm = SceneMesh {
-        mesh: blocker,
-        material: mat,
-        silhouette_stroke: None,
-        hidden_silhouette_stroke: None,
-    };
+    let sm = SceneMesh { mesh: blocker, material: mat, silhouette_stroke: None, hidden_silhouette_stroke: None };
     let poly = WrappedPolygon3D {
         vertices_3d: vec![
             P::new(-1.0, -1.0, 0.0),
@@ -233,9 +175,5 @@ fn ssi_bbox_clamp_and_interior_wrapped_occlusion() {
         tuning: TuningSpec::default(),
     };
     let r = scene.render_2d((200.0, 200.0));
-    assert!(
-        r.wrapped_polys[0].contours.len() >= 2,
-        "expected exterior + hole, got {:?}",
-        r.wrapped_polys[0].contours
-    );
+    assert!(r.wrapped_polys[0].contours.len() >= 2, "expected exterior + hole, got {:?}", r.wrapped_polys[0].contours);
 }

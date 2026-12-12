@@ -2,6 +2,8 @@
 """One-click builder and runner for all Rust and Haskell demos in vector-math-draw."""
 
 import argparse
+import tempfile
+from contextlib import contextmanager
 import os
 import re
 import shutil
@@ -78,18 +80,91 @@ def wait_for_socket(sock_path: Path, proc: subprocess.Popen, timeout_s: float = 
 
 
 
-def verify_fresh_outputs(src_text: str, run_cwd: Path, start_wall: float, name: str) -> None:
-    """Verify every review/*.pdf or review/*.svg output referenced in the demo was freshly written."""
-    targets = sorted(set(re.findall(r'"((?:\.\./)?review/[^"]+\.(?:pdf|svg))"', src_text)))
-    for rel in targets:
-        out_path = (run_cwd / rel).resolve()
-        if not out_path.is_file():
-            raise RuntimeError(f"{name}: expected output not created: {out_path}")
-        st = out_path.stat()
-        if st.st_size == 0:
-            raise RuntimeError(f"{name}: output file is empty: {out_path}")
-        if st.st_mtime < start_wall - 1.0:
-            raise RuntimeError(f"{name}: output file was NOT refreshed (stale mtime): {out_path}")
+def output_state(src: str, cwd: Path) -> dict:
+    names = set(re.findall(r'"((?:\.\./)?review/[^"]+\.(?:pdf|svg|glb))"', src))
+    if not names:
+        raise RuntimeError(f"No expected output paths found in demo source for {cwd}")
+    return {cwd / name: (cwd / name).stat().st_mtime_ns if (cwd / name).exists() else None
+            for name in names}
+
+
+def run_demo(binary, name, source, cwd, env, summary):
+    before = output_state(source, cwd)
+    dt = run_cmd([str(binary)], cwd, env, name)
+    for path, old in before.items():
+        if not path.is_file() or not path.stat().st_size or old == path.stat().st_mtime_ns:
+            raise RuntimeError(f"{name} did not refresh {path}")
+    summary.append((name, "PASS", dt))
+
+
+def ghc_build(root, src, name, env):
+    cache = root / ".build_demos_cache"
+    objects = cache / "objects" / name
+    objects.mkdir(parents=True, exist_ok=True)
+    binary = cache / name
+    run_cmd(["ghc", "-XHaskell2010", "-Wall", "-Werror", f"-i{root / 'haskell/src'}",
+             "-outputdir", str(objects), "-o", str(binary), str(src)], root, env, name)
+    return binary
+
+
+@contextmanager
+def managed_daemon(root, release, env, requested):
+    with tempfile.TemporaryDirectory(prefix="mathdraw-") as tmp:
+        sock = Path(requested).absolute() if requested else Path(tmp) / "demo.sock"
+        if os.path.lexists(sock):
+            raise RuntimeError(f"Already in use: {sock}")
+        log = root / ".build_demos_cache/mathdraw-daemon.log"
+        log.parent.mkdir(exist_ok=True)
+        with log.open("w") as stream:
+            proc = subprocess.Popen([str(release / "mathdraw-daemon"), "--socket", str(sock)],
+                                    cwd=root, env=env, stdout=stream, stderr=subprocess.STDOUT)
+        inode = None
+        try:
+            wait_for_socket(sock, proc)
+            inode = sock.lstat().st_ino
+            yield dict(env, MATHDRAW_SOCKET=str(sock))
+        finally:
+            stop_daemon(proc, sock, inode)
+
+
+def stop_daemon(proc, sock, inode):
+    proc.terminate()
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+    if sock.is_socket() and sock.lstat().st_ino == inode:
+        sock.unlink()
+
+
+def run_haskell(args, root, release, env, summary):
+    hs = root / "haskell"
+    use_cabal = not args.use_ghc and shutil.which("cabal") is not None
+    if args.use_cabal and not use_cabal:
+        raise RuntimeError("cabal is not available")
+    demos = [(name, src) for name, src in parse_cabal_executables(hs / "mathdraw.cabal")
+             if args.filter.lower() in (name + " " + src).lower()]
+    if args.test:
+        cmd = (["cabal", "test", "mathdraw-test"] if use_cabal else
+               [str(ghc_build(root, hs / "test/DualSpec.hs", "dual_spec", env))])
+        summary.append(("dual-spec", "PASS", run_cmd(cmd, hs, env, "dual-spec")))
+    if not demos and not args.test:
+        return
+    if use_cabal and demos:
+        cmd = ["cabal", "build"] + ["exe:" + name for name, _ in demos]
+        summary.append(("cabal-build", "PASS", run_cmd(cmd, hs, env, "cabal build")))
+    with managed_daemon(root, release, env, args.socket) as session:
+        if args.test:
+            cmd = (["cabal", "exec", "--", "runghc", "-package=mathdraw", "test/SessionSpec.hs"]
+                   if use_cabal else [str(ghc_build(root, hs / "test/SessionSpec.hs", "session_spec", env))])
+            summary.append(("session-spec", "PASS", run_cmd(cmd, hs, session, "session-spec")))
+        for name, src in demos:
+            path = hs / "app" / src
+            text = path.read_text()
+            binary = resolve_cabal_bin(name, hs, env) if use_cabal else ghc_build(root, path, name, env)
+            print(f"Running {name}...", flush=True)
+            run_demo(binary, name, text, hs if "../review/" in text else root, session, summary)
 
 
 def main() -> int:
@@ -99,12 +174,12 @@ def main() -> int:
     parser.add_argument("--skip-rust-build", action="store_true", help="Skip cargo release build.")
     parser.add_argument("--skip-rust-demos", action="store_true", help="Skip standalone Rust demos.")
     parser.add_argument("--skip-haskell", action="store_true", help="Skip Haskell EDSL demos.")
-    parser.add_argument("--test", action="store_true", help="Run cargo test and Haskell DualSpec.")
+    parser.add_argument("--test", action="store_true", help="Run cargo test, DualSpec and SessionSpec.")
     parser.add_argument("--filter", type=str, default="", help="Only run demos containing substring.")
     parser.add_argument(
         "--socket",
         type=str,
-        default="/tmp/mathdraw-daemon.sock",
+        default=None,
         help="Unix domain socket path for temporary mathdraw-daemon.",
     )
     hs_backend = parser.add_mutually_exclusive_group()
@@ -121,13 +196,11 @@ def main() -> int:
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parent.parent
-    haskell_dir = repo_root / "haskell"
-    cabal_file = haskell_dir / "mathdraw.cabal"
     review_dir = repo_root / "review"
     review_dir.mkdir(parents=True, exist_ok=True)
 
     env = os.environ.copy()
-    cargo_target = Path(env.get("CARGO_TARGET_DIR", str(repo_root / "target")))
+    cargo_target = Path(env.get("CARGO_TARGET_DIR", str(repo_root / "target"))).absolute()
     release_dir = cargo_target / "release"
     summary: List[Tuple[str, str, float]] = []
 
@@ -146,158 +219,21 @@ def main() -> int:
     # 3. Run standalone Rust demos
     if not args.skip_rust_demos:
         rust_demos = [
-            ("rust-mathdraw-export", release_dir / "mathdraw-export"),
-            ("rust-phase1-demo", release_dir / "phase1_demo"),
+            ("rust-mathdraw-export", release_dir / "mathdraw-export", "main.rs"),
+            ("rust-phase1-demo", release_dir / "phase1_demo", "bin/phase1_demo.rs"),
+            ("rust-boundary-demo", release_dir / "boundary_demo", "bin/boundary_demo.rs"),
         ]
-        for name, bin_path in rust_demos:
+        for name, bin_path, src in rust_demos:
             if args.filter and args.filter.lower() not in name.lower():
                 continue
             if not bin_path.exists():
                 raise RuntimeError(f"Missing Rust demo binary: {bin_path}")
             print(f"[3/4] Running {name}...", flush=True)
-            dt = run_cmd([str(bin_path)], repo_root, env, name)
-            summary.append((name, "PASS", dt))
+            text = (repo_root / "crates/mathdraw-export/src" / src).read_text()
+            run_demo(bin_path, name, text, repo_root, env, summary)
 
-    # 4. Compile & run all Haskell demos against a managed mathdraw-daemon
     if not args.skip_haskell:
-        hs_demos = parse_cabal_executables(cabal_file)
-        if args.filter:
-            hs_demos = [
-                (name, main_hs)
-                for (name, main_hs) in hs_demos
-                if args.filter.lower() in name.lower() or args.filter.lower() in main_hs.lower()
-            ]
-
-        has_cabal = shutil.which("cabal") is not None
-        if args.use_cabal and not has_cabal:
-            raise RuntimeError("--use-cabal requested, but `cabal` was not found in PATH.")
-        use_cabal = False if args.use_ghc else has_cabal
-
-        build_cache = repo_root / ".build_demos_cache"
-        shared_obj = build_cache / "shared_obj"
-        shared_obj.mkdir(parents=True, exist_ok=True)
-
-        if args.test:
-            print("[4/4] Running Haskell DualSpec...", flush=True)
-            if use_cabal:
-                dt = run_cmd(["cabal", "test", "mathdraw-test"], haskell_dir, env, "cabal test")
-            else:
-                for leftover in (shared_obj / "Main.o", shared_obj / "Main.hi"):
-                    if leftover.exists():
-                        leftover.unlink()
-                spec_bin = build_cache / "dual_spec"
-                t0 = time.monotonic()
-                run_cmd(
-                    [
-                        "ghc",
-                        "-XHaskell2010",
-                        "-Wall",
-                        "-Werror",
-                        f"-i{haskell_dir / 'src'}",
-                        "-outputdir",
-                        str(shared_obj),
-                        "-o",
-                        str(spec_bin),
-                        str(haskell_dir / "test" / "DualSpec.hs"),
-                    ],
-                    repo_root,
-                    env,
-                    "ghc DualSpec",
-                )
-                run_cmd([str(spec_bin)], repo_root, env, "DualSpec")
-                dt = time.monotonic() - t0
-            summary.append(("haskell-dual-spec", "PASS", dt))
-
-        if hs_demos:
-            # In cabal mode, compile all selected executables in one parallel invocation.
-            cabal_bins = {}
-            if use_cabal:
-                targets = [f"exe:{name}" for name, _ in hs_demos]
-                print(
-                    f"[4/4] Building {len(targets)} Haskell demo(s) with cabal...",
-                    flush=True,
-                )
-                dt = run_cmd(
-                    ["cabal", "build"] + targets,
-                    haskell_dir,
-                    env,
-                    "cabal build",
-                )
-                summary.append(("cabal-build-demos", "PASS", dt))
-                for name, _ in hs_demos:
-                    cabal_bins[name] = resolve_cabal_bin(name, haskell_dir, env)
-
-            daemon_bin = release_dir / "mathdraw-daemon"
-            if not daemon_bin.exists():
-                raise RuntimeError(f"Missing mathdraw-daemon binary: {daemon_bin}")
-
-            sock_path = Path(args.socket)
-            if sock_path.exists():
-                sock_path.unlink()
-
-            daemon_log = build_cache / "mathdraw-daemon.log"
-            with daemon_log.open("w", encoding="utf-8") as log_f:
-                daemon_proc = subprocess.Popen(
-                    [str(daemon_bin), "--socket", str(sock_path)],
-                    cwd=str(repo_root),
-                    env=env,
-                    stdout=log_f,
-                    stderr=subprocess.STDOUT,
-                )
-            try:
-                wait_for_socket(sock_path, daemon_proc)
-                demo_env = env.copy()
-                demo_env["MATHDRAW_SOCKET"] = str(sock_path)
-
-                for idx, (name, main_hs) in enumerate(hs_demos, 1):
-                    src_path = haskell_dir / "app" / main_hs
-                    src_text = src_path.read_text(encoding="utf-8")
-                    # Demos using "../review/..." expect cwd=haskell/; others expect cwd=repo_root.
-                    run_cwd = haskell_dir if "../review/" in src_text else repo_root
-                    t0 = time.monotonic()
-                    start_wall = time.time()
-                    if use_cabal:
-                        print(f"[4/4] ({idx}/{len(hs_demos)}) Running {name} ({main_hs})...", flush=True)
-                        run_cmd([str(cabal_bins[name])], run_cwd, demo_env, name)
-                    else:
-                        print(
-                            f"[4/4] ({idx}/{len(hs_demos)}) Building & running {name} ({main_hs})...",
-                            flush=True,
-                        )
-                        for leftover in (shared_obj / "Main.o", shared_obj / "Main.hi"):
-                            if leftover.exists():
-                                leftover.unlink()
-                        bin_out = build_cache / name
-                        run_cmd(
-                            [
-                                "ghc",
-                                "-XHaskell2010",
-                                "-Wall",
-                                "-Werror",
-                                f"-i{haskell_dir / 'src'}",
-                                "-outputdir",
-                                str(shared_obj),
-                                "-o",
-                                str(bin_out),
-                                str(src_path),
-                            ],
-                            repo_root,
-                            demo_env,
-                            f"ghc {name}",
-                        )
-                        run_cmd([str(bin_out)], run_cwd, demo_env, name)
-                    dt = time.monotonic() - t0
-                    verify_fresh_outputs(src_text, run_cwd, start_wall, name)
-                    summary.append((name, "PASS", dt))
-            finally:
-                daemon_proc.terminate()
-                try:
-                    daemon_proc.wait(timeout=3.0)
-                except subprocess.TimeoutExpired:
-                    daemon_proc.kill()
-                    daemon_proc.wait()
-                if sock_path.exists():
-                    sock_path.unlink()
+        run_haskell(args, repo_root, release_dir, env, summary)
 
     print("\n=== Build & Demo Summary ===")
     total_s = 0.0

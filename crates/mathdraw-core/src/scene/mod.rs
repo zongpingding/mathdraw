@@ -1,3 +1,5 @@
+mod clip;
+pub(crate) mod order;
 use std::collections::{HashMap, HashSet};
 
 use glam::{DVec2, DVec3};
@@ -5,17 +7,22 @@ use glam::{DVec2, DVec3};
 use crate::camera::CameraSpec;
 use crate::clip_contour::{build_smooth_clip_and_skirt, ClipContour2D};
 use crate::hlr::CurveSegment2D;
-use crate::markers::{build_curve_cone_mesh_from_base, eval_cone_marker_pose, eval_polyline_point_tangent, project_screen_marker, trim_polyline_for_cone_markers, CurveMarker, Marker3D, MarkerKind};
+use crate::markers::{
+    build_curve_cone_mesh_from_base, eval_cone_marker_pose, eval_polyline_point_tangent, project_visible_marker,
+    trim_polyline_for_cone_markers, CurveMarker, Marker3D, MarkerKind,
+};
 use crate::mesh::{MeshVertex, TriMesh3D};
+use crate::newell::tarjan_scc;
 use crate::path2d::Overlay2DLayer;
+use crate::raster_proj::{project_label_3d, project_raster_with_cover, Label3D, ProjectedRaster2D};
+use crate::silhouette::{
+    extract_crease_edges_hlr_with_tuning_cached, extract_smooth_silhouettes_hlr_with_tuning_cached, CubicBezier2D,
+};
+use crate::types::{ColorRgba, MaterialSpec, ShadingMode, StrokeStyle, TuningSpec};
+use crate::wrap::{WrappedPolygon3D, WrappedRaster3D};
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::float::single::SingleFloatOverlay;
-use crate::newell::{tarjan_scc};
-use crate::silhouette::{extract_crease_edges_hlr_with_tuning, extract_smooth_silhouettes_hlr_with_tuning, CubicBezier2D};
-use crate::types::{ColorRgba, MaterialSpec, ShadingMode, StrokeStyle, TuningSpec};
-use crate::raster_proj::{project_label_3d, project_wrapped_raster_2d_with_max_px, Label3D, ProjectedRaster2D};
-use crate::wrap::{WrappedPolygon3D, WrappedRaster3D};
 
 #[derive(Clone, Copy, Debug)]
 pub struct LightingSpec {
@@ -26,11 +33,7 @@ pub struct LightingSpec {
 
 impl Default for LightingSpec {
     fn default() -> Self {
-        Self {
-            dir: DVec3::new(1.0, 1.0, 2.0).normalize(),
-            ambient: 0.32,
-            diffuse: 0.68,
-        }
+        Self { dir: DVec3::new(1.0, 1.0, 2.0).normalize(), ambient: 0.32, diffuse: 0.68 }
     }
 }
 
@@ -136,6 +139,10 @@ type EdgeKey = (QuantPos, QuantPos);
 type EdgeAdjEntry = (bool, DVec3, DVec2, DVec2, f64);
 
 struct MeshProjectionAcc {
+    grid: Option<crate::tolerance::PositionGrid>,
+    collect_adj: bool,
+    front_z: Vec<[f64; 3]>,
+    back_z: Vec<[f64; 3]>,
     back_tris: Vec<ProjectedTri2D>,
     front_tris: Vec<ProjectedTri2D>,
     back_edge_set: HashSet<EdgeKey>,
@@ -148,8 +155,15 @@ struct MeshProjectionAcc {
 }
 
 impl MeshProjectionAcc {
-    fn new() -> Self {
+    fn new(sm: &SceneMesh) -> Self {
+        let collect_adj = sm.silhouette_stroke.is_some() && sm.material.shading != ShadingMode::Gouraud;
+        let grid = (collect_adj || sm.material.mesh_edge.is_some())
+            .then(|| crate::tolerance::PositionGrid::new(sm.mesh.vertices.iter().map(|v| v.pos)));
         Self {
+            grid,
+            collect_adj,
+            front_z: Vec::new(),
+            back_z: Vec::new(),
             back_tris: Vec::new(),
             front_tris: Vec::new(),
             back_edge_set: HashSet::new(),
@@ -174,7 +188,8 @@ impl MeshProjectionAcc {
         geo_normal: DVec3,
         collect_mesh_edges: bool,
     ) {
-        let key = canonical_edge(pa, pb);
+        let Some(grid) = &self.grid else { return };
+        let key = canonical_edge(grid.key(pa), grid.key(pb));
         if collect_mesh_edges {
             let (set, list) = if front_facing {
                 (&mut self.front_edge_set, &mut self.front_mesh_edges)
@@ -182,32 +197,16 @@ impl MeshProjectionAcc {
                 (&mut self.back_edge_set, &mut self.back_mesh_edges)
             };
             if set.insert(key) {
-                list.push(ProjectedEdge2D {
-                    a: sa,
-                    b: sb,
-                    depth: ez,
-                });
+                list.push(ProjectedEdge2D { a: sa, b: sb, depth: ez });
             }
         }
-        self.edge_adj
-            .entry(key)
-            .or_default()
-            .push((front_facing, geo_normal, sa, sb, ez));
+        if self.collect_adj {
+            self.edge_adj.entry(key).or_default().push((front_facing, geo_normal, sa, sb, ez));
+        }
     }
 }
 
-fn quantize_pos(p: DVec3) -> QuantPos {
-    const SCALE: f64 = 1e4;
-    (
-        (p.x * SCALE).round() as i64,
-        (p.y * SCALE).round() as i64,
-        (p.z * SCALE).round() as i64,
-    )
-}
-
-fn canonical_edge(a: DVec3, b: DVec3) -> EdgeKey {
-    let qa = quantize_pos(a);
-    let qb = quantize_pos(b);
+fn canonical_edge(qa: QuantPos, qb: QuantPos) -> EdgeKey {
     if qa <= qb {
         (qa, qb)
     } else {
@@ -265,11 +264,7 @@ fn shade_vertex(
     camera: &CameraSpec,
     lighting: LightingSpec,
 ) -> ColorRgba {
-    let n = if v.normal.length_squared() > 0.25 {
-        v.normal
-    } else {
-        geo_normal
-    };
+    let n = if v.normal.length_squared() > 0.25 { v.normal } else { geo_normal };
     let view_dir = camera.view_dir_from(v.pos);
     shade_color(base_col, n, view_dir, lighting, material.specular, material.shininess, material.cel_bands)
 }
@@ -298,11 +293,7 @@ fn extract_silhouette_edges(
     for adj in edge_adj.values() {
         if is_silhouette_or_crease(adj, creases_only, crease_cos) {
             let (_, _, sa, sb, ez) = adj[0];
-            out.push(ProjectedEdge2D {
-                a: sa,
-                b: sb,
-                depth: ez,
-            });
+            out.push(ProjectedEdge2D { a: sa, b: sb, depth: ez });
         }
     }
     out
@@ -317,11 +308,7 @@ fn process_mesh_triangle(
     acc: &mut MeshProjectionAcc,
 ) {
     let [i0, i1, i2] = tri_idx;
-    let (v0, v1, v2) = (
-        sm.mesh.vertices[i0],
-        sm.mesh.vertices[i1],
-        sm.mesh.vertices[i2],
-    );
+    let (v0, v1, v2) = (sm.mesh.vertices[i0], sm.mesh.vertices[i1], sm.mesh.vertices[i2]);
     let (Some((s0, z0)), Some((s1, z1)), Some((s2, z2))) = (
         camera.project_point(v0.pos, viewport_pt),
         camera.project_point(v1.pos, viewport_pt),
@@ -339,11 +326,7 @@ fn process_mesh_triangle(
     let view_dir = camera.view_dir_from(centroid);
     let front_facing = geo_normal.dot(view_dir) >= 0.0;
     let avg_normal = (v0.normal + v1.normal + v2.normal).normalize_or_zero();
-    let shade_normal = if avg_normal.length_squared() > 0.25 {
-        avg_normal
-    } else {
-        geo_normal
-    };
+    let shade_normal = if avg_normal.length_squared() > 0.25 { avg_normal } else { geo_normal };
 
     let depth = (z0 + z1 + z2) / 3.0;
     acc.depth_sum += depth;
@@ -379,19 +362,18 @@ fn process_mesh_triangle(
         shade_vertex(v2, b2, geo_normal, &sm.material, camera, lighting),
     ];
 
-    let tri = ProjectedTri2D {
-        p: [s0, s1, s2],
-        depth,
-        color,
-        vertex_colors,
-        front_facing,
-    };
+    let tri = ProjectedTri2D { p: [s0, s1, s2], depth, color, vertex_colors, front_facing };
     if front_facing {
+        acc.front_z.push([z0, z1, z2]);
         acc.front_tris.push(tri);
     } else {
+        acc.back_z.push([z0, z1, z2]);
         acc.back_tris.push(tri);
     }
 
+    if acc.grid.is_none() {
+        return;
+    }
     let collect_edges = sm.material.mesh_edge.is_some();
     let edges = [
         (v0.pos, v1.pos, s0, s1, 0.5 * (z0 + z1)),
@@ -405,20 +387,16 @@ fn process_mesh_triangle(
 
 fn project_mesh_2d(
     sm: &SceneMesh,
-    occluders: &[&TriMesh3D],
+    occluders: &[&(parry3d_f64::shape::TriMesh, f64)],
     camera: &CameraSpec,
     lighting: LightingSpec,
     viewport_pt: (f64, f64),
     tuning: &TuningSpec,
-) -> ProjectedMesh2D {
-    let mut acc = MeshProjectionAcc::new();
+) -> (ProjectedMesh2D, Vec<[f64; 3]>) {
+    let mut acc = MeshProjectionAcc::new(sm);
     for &tri_idx in &sm.mesh.indices {
         process_mesh_triangle(sm, tri_idx, camera, lighting, viewport_pt, &mut acc);
     }
-
-    // Painter's order: far-to-near depth sort.
-    acc.back_tris.sort_by(|a, b| b.depth.total_cmp(&a.depth));
-    acc.front_tris.sort_by(|a, b| b.depth.total_cmp(&a.depth));
 
     let use_smooth = sm.material.shading == ShadingMode::Gouraud;
     let silhouette_edges = if sm.silhouette_stroke.is_some() && !use_smooth {
@@ -428,14 +406,9 @@ fn project_mesh_2d(
     };
     let want_sil = sm.silhouette_stroke.is_some() || sm.hidden_silhouette_stroke.is_some();
     let (smooth_silhouettes, hidden_smooth_silhouettes) = if want_sil && use_smooth {
-        let (mut vis, mut hid) = extract_smooth_silhouettes_hlr_with_tuning(
-            &sm.mesh,
-            occluders,
-            camera,
-            viewport_pt,
-            tuning,
-        );
-        let (c_vis, c_hid) = extract_crease_edges_hlr_with_tuning(
+        let (mut vis, mut hid) =
+            extract_smooth_silhouettes_hlr_with_tuning_cached(&sm.mesh, occluders, camera, viewport_pt, tuning);
+        let (c_vis, c_hid) = extract_crease_edges_hlr_with_tuning_cached(
             &sm.mesh,
             occluders,
             camera,
@@ -451,35 +424,27 @@ fn project_mesh_2d(
     } else {
         (Vec::new(), Vec::new())
     };
-    let avg_depth = if acc.depth_cnt > 0 {
-        acc.depth_sum / acc.depth_cnt as f64
-    } else {
-        0.0
-    };
+    let avg_depth = if acc.depth_cnt > 0 { acc.depth_sum / acc.depth_cnt as f64 } else { 0.0 };
 
-    let (back_clip_contours, front_clip_contours) = if use_smooth {
-        let bc = build_smooth_clip_and_skirt(&mut acc.back_tris);
-        let fc = build_smooth_clip_and_skirt(&mut acc.front_tris);
-        (bc, fc)
-    } else {
-        (Vec::new(), Vec::new())
-    };
-
-    ProjectedMesh2D {
-        material: sm.material.clone(),
-        back_tris: acc.back_tris,
-        front_tris: acc.front_tris,
-        back_clip_contours,
-        front_clip_contours,
-        back_mesh_edges: acc.back_mesh_edges,
-        front_mesh_edges: acc.front_mesh_edges,
-        silhouette_edges,
-        smooth_silhouettes,
-        hidden_smooth_silhouettes,
-        silhouette_stroke: sm.silhouette_stroke.clone(),
-        hidden_silhouette_stroke: sm.hidden_silhouette_stroke.clone(),
-        avg_depth,
-    }
+    acc.front_z.extend(acc.back_z);
+    (
+        ProjectedMesh2D {
+            material: sm.material.clone(),
+            back_tris: acc.back_tris,
+            front_tris: acc.front_tris,
+            back_clip_contours: vec![],
+            front_clip_contours: vec![],
+            back_mesh_edges: acc.back_mesh_edges,
+            front_mesh_edges: acc.front_mesh_edges,
+            silhouette_edges,
+            smooth_silhouettes,
+            hidden_smooth_silhouettes,
+            silhouette_stroke: sm.silhouette_stroke.clone(),
+            hidden_silhouette_stroke: sm.hidden_silhouette_stroke.clone(),
+            avg_depth,
+        },
+        acc.front_z,
+    )
 }
 
 type WrappedTriDepth = ([DVec2; 3], [f64; 3]);
@@ -495,38 +460,28 @@ fn project_wrapped_poly_2d(
     let mut back_tris = Vec::new();
 
     for &[i0, i1, i2] in &poly.triangles {
-        let (p0, p1, p2) = (
-            poly.vertices_3d[i0],
-            poly.vertices_3d[i1],
-            poly.vertices_3d[i2],
-        );
-        let (Some((s0, z0)), Some((s1, z1)), Some((s2, z2))) = (
-            camera.project_point(p0, viewport_pt),
-            camera.project_point(p1, viewport_pt),
-            camera.project_point(p2, viewport_pt),
-        ) else {
-            continue;
-        };
-
-        let n = (poly.normals_3d[i0] + poly.normals_3d[i1] + poly.normals_3d[i2])
-            .normalize_or_zero();
-        let view_dir = camera.view_dir_from((p0 + p1 + p2) / 3.0);
-        if n.dot(view_dir) >= 0.0 {
-            front_tris.push([s0, s1, s2]);
-            front_depths.push(([s0, s1, s2], [z0, z1, z2]));
-        } else {
-            back_tris.push([s0, s1, s2]);
-        }
+        let ids = [i0, i1, i2];
+        let points = ids.map(|i| poly.vertices_3d[i]);
+        let n = ids.map(|i| poly.normals_3d[i]).into_iter().sum::<DVec3>();
+        let front = n.dot(camera.view_dir_from(points.into_iter().sum::<DVec3>() / 3.)) >= 0.;
+        camera.clip_triangle(points, |w| {
+            let [Some(a), Some(b), Some(c)] =
+                w.map(|t| camera.project_point(crate::geometry::clip::mix(points, t), viewport_pt))
+            else {
+                return;
+            };
+            let tri = [a.0, b.0, c.0];
+            if front {
+                front_tris.push(tri);
+                front_depths.push((tri, [a.1, b.1, c.1]));
+            } else {
+                back_tris.push(tri);
+            }
+        });
     }
-
     if !back_tris.is_empty() {
         if let Some(color) = poly.fill_hidden {
-            out.push(ProjectedPoly2D {
-                tris: back_tris,
-                contours: Vec::new(),
-                color,
-                front_facing: false,
-            });
+            out.push(ProjectedPoly2D { tris: back_tris, contours: Vec::new(), color, front_facing: false });
         }
     }
     if !front_tris.is_empty() {
@@ -540,15 +495,15 @@ fn project_wrapped_poly_2d(
     front_depths
 }
 
-fn ccw_tri_2d(p0: DVec2, p1: DVec2, p2: DVec2) -> Option<Vec<[f64; 2]>> {
+fn ccw_tri_2d(p0: DVec2, p1: DVec2, p2: DVec2) -> Option<[[f64; 2]; 3]> {
     let area2 = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x);
     if area2.abs() < 1e-10 {
         return None;
     }
     if area2 > 0.0 {
-        Some(vec![[p0.x, p0.y], [p1.x, p1.y], [p2.x, p2.y]])
+        Some([[p0.x, p0.y], [p1.x, p1.y], [p2.x, p2.y]])
     } else {
-        Some(vec![[p0.x, p0.y], [p2.x, p2.y], [p1.x, p1.y]])
+        Some([[p0.x, p0.y], [p2.x, p2.y], [p1.x, p1.y]])
     }
 }
 
@@ -556,106 +511,6 @@ fn tri_bbox_2d(p: &[DVec2; 3]) -> (DVec2, DVec2) {
     let mn = p[0].min(p[1]).min(p[2]);
     let mx = p[0].max(p[1]).max(p[2]);
     (mn, mx)
-}
-
-fn eval_tri_depth_at(tri: &[DVec2; 3], z: [f64; 3], q: DVec2) -> Option<f64> {
-    let v0 = tri[1] - tri[0];
-    let v1 = tri[2] - tri[0];
-    let v2 = q - tri[0];
-    let det = v0.x * v1.y - v1.x * v0.y;
-    if det.abs() < 1e-12 {
-        return None;
-    }
-    let u = (v2.x * v1.y - v1.x * v2.y) / det;
-    let v = (v0.x * v2.y - v2.x * v0.y) / det;
-    let w = 1.0 - u - v;
-    if u >= -0.05 && v >= -0.05 && w >= -0.05 {
-        Some(w * z[0] + u * z[1] + v * z[2])
-    } else {
-        None
-    }
-}
-
-fn probe_occludes_wrapped(
-    q: DVec2,
-    zt: f64,
-    wp_front_tris: &[WrappedTriDepth],
-) -> bool {
-    wp_front_tris.iter().any(|&(wt_s, wt_z)| {
-        eval_tri_depth_at(&wt_s, wt_z, q).is_some_and(|zw| zt < zw - 1e-3)
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn occluder_tri_2d(
-    p: [DVec3; 3],
-    wp_pts: &[(DVec2, f64)],
-    wp_front_tris: &[WrappedTriDepth],
-    wp_bounds: (DVec2, DVec2),
-    allow_interior_probe: bool,
-    camera: &CameraSpec,
-    viewport_pt: (f64, f64),
-) -> Option<Vec<[f64; 2]>> {
-    let geo_n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
-    if geo_n.dot(camera.view_dir_from((p[0] + p[1] + p[2]) / 3.0)) < 0.0 {
-        return None;
-    }
-    let (s0, z0) = camera.project_point(p[0], viewport_pt)?;
-    let (s1, z1) = camera.project_point(p[1], viewport_pt)?;
-    let (s2, z2) = camera.project_point(p[2], viewport_pt)?;
-    let tri_s = [s0, s1, s2];
-    let (tmin, tmax) = tri_bbox_2d(&tri_s);
-    let (wp_min, wp_max) = wp_bounds;
-    if tmax.x < wp_min.x || tmin.x > wp_max.x || tmax.y < wp_min.y || tmin.y > wp_max.y {
-        return None;
-    }
-    let tri_z = [z0, z1, z2];
-    let mut occludes = wp_pts
-        .iter()
-        .any(|&(q, zw)| eval_tri_depth_at(&tri_s, tri_z, q).is_some_and(|zt| zt < zw - 1e-3));
-    if !occludes && allow_interior_probe {
-        let tri_centroid = (s0 + s1 + s2) / 3.0;
-        let tri_centroid_z = (z0 + z1 + z2) / 3.0;
-        let probes = [(s0, z0), (s1, z1), (s2, z2), (tri_centroid, tri_centroid_z)];
-        occludes = probes.iter().any(|&(q, zt)| {
-            q.x >= wp_min.x && q.x <= wp_max.x && q.y >= wp_min.y && q.y <= wp_max.y
-                && probe_occludes_wrapped(q, zt, wp_front_tris)
-        });
-    }
-    if !occludes {
-        return None;
-    }
-    ccw_tri_2d(s0, s1, s2)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn collect_true_occluder_tris(
-    wp_pts: &[(DVec2, f64)],
-    wp_front_tris: &[WrappedTriDepth],
-    wp_bounds: (DVec2, DVec2),
-    wp_host_id: Option<u64>,
-    scene_meshes: &[SceneMesh],
-    camera: &CameraSpec,
-    viewport_pt: (f64, f64),
-) -> Vec<Vec<[f64; 2]>> {
-    let mut clips = Vec::new();
-    for sm in scene_meshes {
-        let is_host = wp_host_id.is_some()
-            && sm.mesh.host.as_ref().map(|h| h.host_id) == wp_host_id;
-        for &[i0, i1, i2] in &sm.mesh.indices {
-            let p = [
-                sm.mesh.vertices[i0].pos,
-                sm.mesh.vertices[i1].pos,
-                sm.mesh.vertices[i2].pos,
-            ];
-            if let Some(c) = occluder_tri_2d(
-                p, wp_pts, wp_front_tris, wp_bounds, !is_host, camera, viewport_pt,
-            ) {
-                clips.push(c);
-            }
-        }
-    }
-    clips
 }
 
 pub(crate) fn dissolve_tris_to_contours(tris: &[[DVec2; 3]]) -> Vec<Vec<DVec2>> {
@@ -672,8 +527,8 @@ pub(crate) fn dissolve_tris_to_contours(tris: &[[DVec2; 3]]) -> Vec<Vec<DVec2>> 
         return Vec::new();
     }
     let subj_refs: Vec<&[[f64; 2]]> = flat_tris.iter().map(|t| t.as_slice()).collect();
-    let shapes = i_overlay::float::overlay::FloatOverlay::with_subj(&subj_refs)
-        .overlay(OverlayRule::Union, FillRule::NonZero);
+    let shapes =
+        i_overlay::float::overlay::FloatOverlay::with_subj(&subj_refs).overlay(OverlayRule::Union, FillRule::NonZero);
     let mut contours = Vec::new();
     for shape in shapes {
         for ring in shape {
@@ -686,53 +541,6 @@ pub(crate) fn dissolve_tris_to_contours(tris: &[[DVec2; 3]]) -> Vec<Vec<DVec2>> 
 }
 
 #[allow(clippy::too_many_arguments)]
-fn clip_wrapped_to_contours(
-    front_tris: &[[DVec2; 3]],
-    wp_pts: &[(DVec2, f64)],
-    wp_front_tris: &[WrappedTriDepth],
-    wp_host_id: Option<u64>,
-    scene_meshes: &[SceneMesh],
-    camera: &CameraSpec,
-    viewport_pt: (f64, f64),
-) -> Vec<Vec<DVec2>> {
-    if front_tris.is_empty() {
-        return Vec::new();
-    }
-    let subj: Vec<Vec<[f64; 2]>> = front_tris
-        .iter()
-        .filter_map(|t| ccw_tri_2d(t[0], t[1], t[2]))
-        .collect();
-    if subj.is_empty() {
-        return Vec::new();
-    }
-    let clips = if wp_pts.is_empty() {
-        Vec::new()
-    } else {
-        let mut wp_min = DVec2::splat(f64::INFINITY);
-        let mut wp_max = DVec2::splat(f64::NEG_INFINITY);
-        for &(q, _) in wp_pts {
-            wp_min = wp_min.min(q);
-            wp_max = wp_max.max(q);
-        }
-        collect_true_occluder_tris(wp_pts, wp_front_tris, (wp_min, wp_max), wp_host_id, scene_meshes, camera, viewport_pt)
-    };
-    let shapes = if clips.is_empty() {
-        let empty: Vec<Vec<[f64; 2]>> = Vec::new();
-        subj.overlay(&empty, OverlayRule::Union, FillRule::NonZero)
-    } else {
-        subj.overlay(&clips, OverlayRule::Difference, FillRule::NonZero)
-    };
-    let mut contours = Vec::new();
-    for shape in shapes {
-        for ring in shape {
-            if ring.len() >= 3 {
-                contours.push(ring.into_iter().map(|[x, y]| DVec2::new(x, y)).collect());
-            }
-        }
-    }
-    contours
-}
-
 /// Detects if a 3D mesh is planar within `1e-4` and returns `(point_on_plane, normal_toward_camera)`.
 fn detect_mesh_plane(mesh: &TriMesh3D, camera: &CameraSpec) -> Option<(DVec3, DVec3)> {
     if mesh.indices.is_empty() || mesh.vertices.len() < 3 {
@@ -753,7 +561,8 @@ fn detect_mesh_plane(mesh: &TriMesh3D, camera: &CameraSpec) -> Option<(DVec3, DV
             p0 = a;
         }
     }
-    if best_area2 < 1e-16 {
+    let tol = crate::WorldTolerance::for_mesh(mesh);
+    if best_area2 <= tol.degen_area_eps.powi(2) {
         return None;
     }
     let mut n = best_n.normalize();
@@ -762,7 +571,7 @@ fn detect_mesh_plane(mesh: &TriMesh3D, camera: &CameraSpec) -> Option<(DVec3, DV
         let d = (v.pos - p0).dot(n).abs();
         if d > max_dev {
             max_dev = d;
-            if max_dev > 1e-4 {
+            if max_dev > tol.position_eps {
                 return None;
             }
         }
@@ -786,7 +595,7 @@ fn detect_mesh_plane(mesh: &TriMesh3D, camera: &CameraSpec) -> Option<(DVec3, DV
 /// Tests whether all vertices of `other` lie strictly on one side of the camera-facing plane `(p0, n)`.
 /// Returns `Some(true)` if `other` is behind the plane, `Some(false)` if in front, `None` if straddling.
 fn classify_mesh_vs_plane(other: &TriMesh3D, p0: DVec3, n: DVec3) -> Option<bool> {
-    let eps = 1e-4;
+    let eps = crate::WorldTolerance::for_mesh(other).position_eps;
     let mut min_s = f64::INFINITY;
     let mut max_s = f64::NEG_INFINITY;
     for v in &other.vertices {
@@ -810,138 +619,16 @@ fn classify_mesh_vs_plane(other: &TriMesh3D, p0: DVec3, n: DVec3) -> Option<bool
     }
 }
 
-fn compute_projected_mesh_bboxes(meshes: &[ProjectedMesh2D]) -> Vec<(DVec2, DVec2, f64, f64)> {
-    meshes
-        .iter()
-        .map(|m| {
-            let mut min_p = DVec2::splat(f64::INFINITY);
-            let mut max_p = DVec2::splat(f64::NEG_INFINITY);
-            let mut z_min = f64::INFINITY;
-            let mut z_max = f64::NEG_INFINITY;
-            for t in m.front_tris.iter().chain(m.back_tris.iter()) {
-                for &p in &t.p {
-                    min_p = min_p.min(p);
-                    max_p = max_p.max(p);
-                }
-                z_min = z_min.min(t.depth);
-                z_max = z_max.max(t.depth);
-            }
-            (min_p, max_p, z_min, z_max)
-        })
-        .collect()
-}
-
-fn order_meshes_newell(
-    meshes: Vec<ProjectedMesh2D>,
-    raw_meshes: &[&SceneMesh],
-    camera: &CameraSpec,
-) -> Vec<ProjectedMesh2D> {
-    let n = meshes.len();
-    if n <= 1 {
-        return meshes;
-    }
-    let planes: Vec<Option<(DVec3, DVec3)>> = raw_meshes
-        .iter()
-        .map(|sm| detect_mesh_plane(&sm.mesh, camera))
-        .collect();
-    let bboxes = compute_projected_mesh_bboxes(&meshes);
-
-    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
-    let eps2d = 1e-4;
-    for i in 0..n {
-        let (ai_min, ai_max, zi_min, zi_max) = bboxes[i];
-        if !ai_min.x.is_finite() {
-            continue;
-        }
-        for j in (i + 1)..n {
-            let (aj_min, aj_max, zj_min, zj_max) = bboxes[j];
-            if !aj_min.x.is_finite() {
-                continue;
-            }
-            // Skip pairs whose 2D screen projections do not overlap.
-            if ai_max.x <= aj_min.x + eps2d
-                || aj_max.x <= ai_min.x + eps2d
-                || ai_max.y <= aj_min.y + eps2d
-                || aj_max.y <= ai_min.y + eps2d
-            {
-                continue;
-            }
-            // 1. Exact 3D plane separation when either mesh is planar (e.g. box walls, floor, cutting planes).
-            let mut decided = false;
-            if let Some((pj, nj)) = planes[j] {
-                if let Some(i_behind_j) = classify_mesh_vs_plane(&raw_meshes[i].mesh, pj, nj) {
-                    if i_behind_j {
-                        adj[i].push(j);
-                    } else {
-                        adj[j].push(i);
-                    }
-                    decided = true;
-                }
-            }
-            if !decided {
-                if let Some((pi, ni)) = planes[i] {
-                    if let Some(j_behind_i) = classify_mesh_vs_plane(&raw_meshes[j].mesh, pi, ni) {
-                        if j_behind_i {
-                            adj[j].push(i);
-                        } else {
-                            adj[i].push(j);
-                        }
-                        decided = true;
-                    }
-                }
-            }
-            // 2. Non-overlapping camera depth intervals.
-            if !decided {
-                if zi_min >= zj_max - 1e-5 {
-                    adj[i].push(j);
-                    decided = true;
-                } else if zj_min >= zi_max - 1e-5 {
-                    adj[j].push(i);
-                    decided = true;
-                }
-            }
-            // 3. Centroid depth fallback for overlapping non-planar meshes.
-            if !decided {
-                if meshes[i].avg_depth > meshes[j].avg_depth + 1e-6 {
-                    adj[i].push(j);
-                } else if meshes[j].avg_depth > meshes[i].avg_depth + 1e-6 {
-                    adj[j].push(i);
-                }
-            }
-        }
-    }
-
-    let sccs = tarjan_scc(n, &adj);
-    let mut order = Vec::with_capacity(n);
-    for mut comp in sccs.into_iter().rev() {
-        if comp.len() > 1 {
-            comp.sort_by(|&a, &b| meshes[b].avg_depth.total_cmp(&meshes[a].avg_depth));
-        }
-        order.extend(comp);
-    }
-    let mut slots: Vec<Option<ProjectedMesh2D>> = meshes.into_iter().map(Some).collect();
-    order.into_iter().filter_map(|i| slots[i].take()).collect()
-}
-
 impl Scene3D {
-    fn project_all_wrapped_polys(&self, viewport_pt: (f64, f64)) -> Vec<ProjectedPoly2D> {
+    fn project_all_wrapped_polys(&self, cover: &order::Cover, viewport_pt: (f64, f64)) -> Vec<ProjectedPoly2D> {
         let mut wrapped_polys = Vec::new();
         for wp in &self.wrapped_polys {
             let start = wrapped_polys.len();
-            let wp_front_tris =
-                project_wrapped_poly_2d(&wp.poly, &self.camera, viewport_pt, &mut wrapped_polys);
-            let wp_pts: Vec<(DVec2, f64)> = wp
-                .poly
-                .vertices_3d
-                .iter()
-                .filter_map(|&p| self.camera.project_point(p, viewport_pt))
-                .collect();
+            let wp_front_tris = project_wrapped_poly_2d(&wp.poly, &self.camera, viewport_pt, &mut wrapped_polys);
             for poly in &mut wrapped_polys[start..] {
                 let tris = std::mem::take(&mut poly.tris);
                 poly.contours = if poly.front_facing {
-                    clip_wrapped_to_contours(
-                        &tris, &wp_pts, &wp_front_tris, wp.poly.host_id, &self.meshes, &self.camera, viewport_pt,
-                    )
+                    cover.visible(wp_front_tris.iter().copied(), wp.poly.host_id)
                 } else {
                     dissolve_tris_to_contours(&tris)
                 };
@@ -953,28 +640,43 @@ impl Scene3D {
     fn project_all_labels_and_markers(
         &self,
         viewport_pt: (f64, f64),
-        occluders: &[&TriMesh3D],
+        ctx: &crate::VisibilityContext,
     ) -> (Vec<ProjectedPoly2D>, Vec<ProjectedPoly2D>) {
         let mut labels = Vec::new();
         let mut hidden_markers = Vec::new();
         for c in &self.curves {
             for mk in &c.markers {
-                if let MarkerKind::ScreenAsset { ref asset, width_pt, height_pt, color } = mk.kind {
-                    if let Some((pos, tan)) = eval_polyline_point_tangent(&c.points, mk.position) {
-                        project_screen_marker(
-                            pos, Some(tan), asset, width_pt, height_pt, color,
-                            &self.camera, viewport_pt, occluders, true,
-                            &mut labels, &mut hidden_markers,
-                        );
-                    }
+                let MarkerKind::ScreenAsset { ref asset, width_pt, height_pt, color } = mk.kind else { continue };
+                if let Some((pos, tan)) = eval_polyline_point_tangent(&c.points, mk.position) {
+                    project_visible_marker(
+                        pos,
+                        Some(tan),
+                        asset,
+                        width_pt,
+                        height_pt,
+                        color,
+                        &self.camera,
+                        viewport_pt,
+                        ctx.point_visible(pos),
+                        &mut labels,
+                        &mut hidden_markers,
+                    );
                 }
             }
         }
         for m3 in &self.markers_3d {
-            project_screen_marker(
-                m3.position, None, &m3.asset, m3.width_pt, m3.height_pt, m3.color,
-                &self.camera, viewport_pt, occluders, m3.depth_test,
-                &mut labels, &mut hidden_markers,
+            project_visible_marker(
+                m3.position,
+                None,
+                &m3.asset,
+                m3.width_pt,
+                m3.height_pt,
+                m3.color,
+                &self.camera,
+                viewport_pt,
+                !m3.depth_test || ctx.point_visible(m3.position),
+                &mut labels,
+                &mut hidden_markers,
             );
         }
         for lbl in &self.labels {
@@ -983,60 +685,51 @@ impl Scene3D {
         (labels, hidden_markers)
     }
 
+    fn project_meshes(&self, all: &[&SceneMesh], vp: (f64, f64)) -> Vec<ProjectedMesh2D> {
+        let needs_sil = all.iter().any(|m| {
+            m.material.shading == ShadingMode::Gouraud
+                && (m.silhouette_stroke.is_some() || m.hidden_silhouette_stroke.is_some())
+        });
+        let bvhs: Vec<_> =
+            all.iter().map(|s| needs_sil.then(|| crate::silhouette::build_mesh_bvh(&s.mesh)).flatten()).collect();
+        let meshes = all
+            .iter()
+            .enumerate()
+            .map(|(i, sm)| {
+                let include_all = sm.hidden_silhouette_stroke.is_some();
+                let refs: Vec<_> = bvhs
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| include_all || *j == i || all[*j].material.base_color.a >= 0.999)
+                    .filter_map(|(_, b)| b.as_ref())
+                    .collect();
+                project_mesh_2d(sm, &refs, &self.camera, self.lighting, vp, &self.tuning)
+            })
+            .collect();
+        order::order(meshes, all, &self.camera)
+    }
+
     pub fn render_2d(&self, viewport_pt: (f64, f64)) -> RenderedScene2D {
         let mut cone_meshes = Vec::new();
         for c in &self.curves {
             for mk in &c.markers {
-                if let MarkerKind::Cone3D { radius, length, color, align } = mk.kind {
-                    if let Some((base_pos, dir, eff_len)) =
-                        eval_cone_marker_pose(&c.points, mk.position, length, align)
-                    {
-                        cone_meshes.push(build_curve_cone_mesh_from_base(
-                            base_pos, dir, radius, eff_len, color,
-                        ));
-                    }
+                let MarkerKind::Cone3D { radius, length, color, align } = mk.kind else { continue };
+                if let Some((base_pos, dir, eff_len)) = eval_cone_marker_pose(&c.points, mk.position, length, align) {
+                    cone_meshes.push(build_curve_cone_mesh_from_base(base_pos, dir, radius, eff_len, color));
                 }
             }
         }
-        let all_meshes: Vec<&SceneMesh> = self.meshes.iter().chain(cone_meshes.iter()).collect();
-        let occluders: Vec<&TriMesh3D> = all_meshes.iter().map(|m| &m.mesh).collect();
-        let opaque_occluders: Vec<&TriMesh3D> = all_meshes
-            .iter()
-            .filter(|m| m.material.base_color.a >= 0.999)
-            .map(|m| &m.mesh)
-            .collect();
-        let meshes: Vec<ProjectedMesh2D> = all_meshes
-            .iter()
-            .map(|sm| {
-                if sm.hidden_silhouette_stroke.is_some() {
-                    project_mesh_2d(sm, &occluders, &self.camera, self.lighting, viewport_pt, &self.tuning)
-                } else if sm.material.base_color.a >= 0.999 {
-                    project_mesh_2d(sm, &opaque_occluders, &self.camera, self.lighting, viewport_pt, &self.tuning)
-                } else {
-                    let mut self_occ = opaque_occluders.clone();
-                    self_occ.push(&sm.mesh);
-                    project_mesh_2d(sm, &self_occ, &self.camera, self.lighting, viewport_pt, &self.tuning)
-                }
-            })
-            .collect();
-        let meshes = order_meshes_newell(meshes, &all_meshes, &self.camera);
-
-        let vis_ctx = crate::context::VisibilityContext::build(
-            &occluders,
-            &[],
-            self.camera,
-            viewport_pt,
-            self.tuning,
-        );
+        let clipped: Vec<_> =
+            self.meshes.iter().chain(&cone_meshes).map(|sm| clip::clipped(sm, &self.camera)).collect();
+        let all_meshes: Vec<_> = clipped.iter().map(|sm| sm.as_ref()).collect();
+        let occluders: Vec<_> = all_meshes.iter().map(|sm| &sm.mesh).collect();
+        let meshes = self.project_meshes(&all_meshes, viewport_pt);
+        let vis_ctx = crate::VisibilityContext::for_scene(self, &occluders, viewport_pt);
         let curves = self
             .curves
             .iter()
             .map(|c| {
-                let (pts, cols) = trim_polyline_for_cone_markers(
-                    &c.points,
-                    c.vertex_colors.as_deref(),
-                    &c.markers,
-                );
+                let (pts, cols) = trim_polyline_for_cone_markers(&c.points, c.vertex_colors.as_deref(), &c.markers);
                 ProjectedCurve2D {
                     segments: crate::hlr::clip_curve_hlr_with_ctx(
                         &pts,
@@ -1054,13 +747,20 @@ impl Scene3D {
             })
             .collect();
 
-        let wrapped_polys = self.project_all_wrapped_polys(viewport_pt);
+        let cover = order::Cover::new(
+            if self.wrapped_polys.is_empty() && self.wrapped_rasters.is_empty() { &[] } else { &all_meshes },
+            &self.camera,
+            viewport_pt,
+        );
+        let wrapped_polys = self.project_all_wrapped_polys(&cover, viewport_pt);
         let wrapped_rasters: Vec<ProjectedRaster2D> = self
             .wrapped_rasters
             .iter()
-            .filter_map(|wr| project_wrapped_raster_2d_with_max_px(wr, &self.camera, viewport_pt, self.tuning.raster_max_px))
+            .filter_map(|wr| {
+                project_raster_with_cover(wr, &self.camera, viewport_pt, self.tuning.raster_max_px, Some(&cover))
+            })
             .collect();
-        let (labels, hidden_markers) = self.project_all_labels_and_markers(viewport_pt, &occluders);
+        let (labels, hidden_markers) = self.project_all_labels_and_markers(viewport_pt, &vis_ctx);
 
         RenderedScene2D {
             viewport_pt,
@@ -1084,11 +784,7 @@ mod scene_ordering_tests {
 
     #[test]
     fn planar_translucent_wall_sorts_in_front_of_opaque_cube() {
-        let cam = CameraSpec::orthographic(
-            DVec3::new(10.0, -10.0, 10.0),
-            DVec3::new(2.0, 3.5, 0.8),
-            4.0,
-        );
+        let cam = CameraSpec::orthographic(DVec3::new(10.0, -10.0, 10.0), DVec3::new(2.0, 3.5, 0.8), 4.0);
         let mut scene = Scene3D {
             meshes: Vec::new(),
             curves: Vec::new(),
@@ -1115,20 +811,45 @@ mod scene_ordering_tests {
         // Small opaque cube at x in [3.0, 4.0], y in [0.0, 1.4] (strictly behind x = 4.1, closer centroid!)
         let cube = build_polyhedron(
             &[
-                DVec3::new(3.0, 0.0, 0.0), DVec3::new(4.0, 0.0, 0.0),
-                DVec3::new(4.0, 1.4, 0.0), DVec3::new(3.0, 1.4, 0.0),
-                DVec3::new(3.0, 0.0, 1.0), DVec3::new(4.0, 0.0, 1.0),
-                DVec3::new(4.0, 1.4, 1.0), DVec3::new(3.0, 1.4, 1.0),
+                DVec3::new(3.0, 0.0, 0.0),
+                DVec3::new(4.0, 0.0, 0.0),
+                DVec3::new(4.0, 1.4, 0.0),
+                DVec3::new(3.0, 1.4, 0.0),
+                DVec3::new(3.0, 0.0, 1.0),
+                DVec3::new(4.0, 0.0, 1.0),
+                DVec3::new(4.0, 1.4, 1.0),
+                DVec3::new(3.0, 1.4, 1.0),
             ],
             &[
-                vec![0, 3, 2, 1], vec![4, 5, 6, 7],
-                vec![0, 1, 5, 4], vec![1, 2, 6, 5],
-                vec![2, 3, 7, 6], vec![3, 0, 4, 7],
+                vec![0, 3, 2, 1],
+                vec![4, 5, 6, 7],
+                vec![0, 1, 5, 4],
+                vec![1, 2, 6, 5],
+                vec![2, 3, 7, 6],
+                vec![3, 0, 4, 7],
             ],
         )
         .unwrap();
-        let wall_mat = MaterialSpec { base_color: ColorRgba::new(0.6, 0.36, 0.12, 0.55), specular: 0.05, shininess: 16.0, crease_angle_deg: 30.0, cel_bands: None, mesh_edge: None, transparency: TransparencyMode::PerSheetGroup, shading: ShadingMode::Gouraud };
-        let cube_mat = MaterialSpec { base_color: ColorRgba::new(0.95, 0.95, 0.95, 1.0), specular: 0.05, shininess: 16.0, crease_angle_deg: 30.0, cel_bands: None, mesh_edge: None, transparency: TransparencyMode::PerSheetGroup, shading: ShadingMode::Gouraud };
+        let wall_mat = MaterialSpec {
+            base_color: ColorRgba::new(0.6, 0.36, 0.12, 0.55),
+            specular: 0.05,
+            shininess: 16.0,
+            crease_angle_deg: 30.0,
+            cel_bands: None,
+            mesh_edge: None,
+            transparency: TransparencyMode::PerSheetGroup,
+            shading: ShadingMode::Gouraud,
+        };
+        let cube_mat = MaterialSpec {
+            base_color: ColorRgba::new(0.95, 0.95, 0.95, 1.0),
+            specular: 0.05,
+            shininess: 16.0,
+            crease_angle_deg: 30.0,
+            cel_bands: None,
+            mesh_edge: None,
+            transparency: TransparencyMode::PerSheetGroup,
+            shading: ShadingMode::Gouraud,
+        };
 
         scene.meshes.push(SceneMesh {
             mesh: wall,

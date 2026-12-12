@@ -3,7 +3,7 @@ module Main (main, renderPreview) where
 import Control.Arrow ((>>>))
 import MathDraw.Core
 import MathDraw.Core.Dual (constD)
-import System.Environment (getArgs)
+import System.Environment (getArgs, lookupEnv)
 import System.Exit (exitFailure)
 
 buildVivianiPanel :: Draw Diagram2D
@@ -104,10 +104,11 @@ renderPreview = do
 main :: IO ()
 main = do
   args <- getArgs
+  defaultSocket <- maybe "/tmp/mathdraw-daemon.sock" id <$> lookupEnv "MATHDRAW_SOCKET"
   let (sockPath, outPdf) = case args of
         [s, o] -> (s, o)
-        [o]    -> ("/tmp/mathdraw-daemon.sock", o)
-        _      -> ("/tmp/mathdraw-daemon.sock", "../review/phase2_demo.pdf")
+        [o]    -> (defaultSocket, o)
+        _      -> (defaultSocket, "../review/phase2_demo.pdf")
   res <- runMathDraw sockPath (buildPhase2Demo outPdf)
   case res of
     Left err -> do

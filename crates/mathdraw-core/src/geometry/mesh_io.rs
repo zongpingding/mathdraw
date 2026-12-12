@@ -26,29 +26,12 @@ fn default_crease_angle_deg() -> f64 {
 
 impl Default for MeshImportOpts {
     fn default() -> Self {
-        Self {
-            crease_angle_deg: default_crease_angle_deg(),
-            recompute_normals: false,
-            normalize_unit: false,
-        }
+        Self { crease_angle_deg: default_crease_angle_deg(), recompute_normals: false, normalize_unit: false }
     }
 }
 
-fn quantize_pos(p: DVec3) -> (i64, i64, i64) {
-    const S: f64 = 1e5;
-    (
-        (p.x * S).round() as i64,
-        (p.y * S).round() as i64,
-        (p.z * S).round() as i64,
-    )
-}
-
-fn compute_crease_normals(
-    positions: &[DVec3],
-    uvs: &[DVec2],
-    tris: &[[usize; 3]],
-    crease_angle_deg: f64,
-) -> TriMesh3D {
+fn compute_crease_normals(positions: &[DVec3], uvs: &[DVec2], tris: &[[usize; 3]], crease_angle_deg: f64) -> TriMesh3D {
+    let grid = crate::tolerance::PositionGrid::new(positions.iter().copied());
     let cos_thresh = crease_angle_deg.clamp(0.0, 180.0).to_radians().cos();
     let mut face_normals = Vec::with_capacity(tris.len());
     let mut face_areas = Vec::with_capacity(tris.len());
@@ -60,15 +43,11 @@ fn compute_crease_normals(
         let p2 = positions[i2];
         let cross = (p1 - p0).cross(p2 - p0);
         let area = cross.length();
-        let fnrm = if area > 1e-12 {
-            cross / area
-        } else {
-            DVec3::Z
-        };
+        let fnrm = if area > 1e-12 { cross / area } else { DVec3::Z };
         face_normals.push(fnrm);
         face_areas.push(area.max(1e-12));
         for &idx in &[i0, i1, i2] {
-            buckets.entry(quantize_pos(positions[idx])).or_default().push(fi);
+            buckets.entry(grid.key(positions[idx])).or_default().push(fi);
         }
     }
 
@@ -79,31 +58,22 @@ fn compute_crease_normals(
         let base = vertices.len();
         for &idx in &[i0, i1, i2] {
             let pos = positions[idx];
-            let mut acc = DVec3::ZERO;
-            if let Some(adj) = buckets.get(&quantize_pos(pos)) {
-                for &afi in adj {
-                    if fnrm.dot(face_normals[afi]) >= cos_thresh {
-                        acc += face_normals[afi] * face_areas[afi];
-                    }
-                }
-            }
-            let n = if acc.length_squared() > 1e-12 {
-                acc.normalize()
-            } else {
-                fnrm
-            };
+            let acc: DVec3 = buckets
+                .get(&grid.key(pos))
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|&i| fnrm.dot(face_normals[i]) >= cos_thresh)
+                .map(|i| face_normals[i] * face_areas[i])
+                .sum();
+            let n = if acc.length_squared() > 1e-12 { acc.normalize() } else { fnrm };
             let uv = uvs.get(idx).copied().unwrap_or(DVec2::ZERO);
             vertices.push(MeshVertex { pos, normal: n, uv });
         }
         indices.push([base, base + 1, base + 2]);
     }
 
-    TriMesh3D {
-        vertices,
-        indices,
-        vertex_colors: None,
-        host: None,
-    }
+    TriMesh3D { vertices, indices, vertex_colors: None, host: None }
 }
 
 fn normalize_mesh_unit(mesh: &mut TriMesh3D) {
@@ -139,24 +109,14 @@ fn resolve_obj_index(raw: i64, len: usize) -> Result<usize, String> {
 
 fn parse_obj_face_vertex(token: &str) -> Result<(i64, Option<i64>, Option<i64>), String> {
     let parts: Vec<&str> = token.split('/').collect();
-    let v_idx = parts[0]
-        .parse::<i64>()
-        .map_err(|_| format!("invalid OBJ vertex index: {}", token))?;
+    let v_idx = parts[0].parse::<i64>().map_err(|_| format!("invalid OBJ vertex index: {}", token))?;
     let vt_idx = if parts.len() > 1 && !parts[1].is_empty() {
-        Some(
-            parts[1]
-                .parse::<i64>()
-                .map_err(|_| format!("invalid OBJ uv index: {}", token))?,
-        )
+        Some(parts[1].parse::<i64>().map_err(|_| format!("invalid OBJ uv index: {}", token))?)
     } else {
         None
     };
     let vn_idx = if parts.len() > 2 && !parts[2].is_empty() {
-        Some(
-            parts[2]
-                .parse::<i64>()
-                .map_err(|_| format!("invalid OBJ normal index: {}", token))?,
-        )
+        Some(parts[2].parse::<i64>().map_err(|_| format!("invalid OBJ normal index: {}", token))?)
     } else {
         None
     };
@@ -208,30 +168,24 @@ pub fn parse_obj_bytes(bytes: &[u8], opts: MeshImportOpts) -> Result<TriMesh3D, 
                 if tokens.len() < 3 {
                     continue;
                 }
-                let mut poly = Vec::with_capacity(tokens.len());
+                let base = out_pos.len();
                 for tok in tokens {
                     let (vi, vti, vni) = parse_obj_face_vertex(tok)?;
                     let p = raw_pos[resolve_obj_index(vi, raw_pos.len())?];
-                    let uv = match vti {
-                        Some(ti) => raw_uv[resolve_obj_index(ti, raw_uv.len())?],
-                        None => DVec2::ZERO,
-                    };
-                    let n = match vni {
-                        Some(ni) => raw_nrm[resolve_obj_index(ni, raw_nrm.len())?],
-                        None => {
-                            all_have_normals = false;
-                            DVec3::ZERO
-                        }
-                    };
-                    let idx = out_pos.len();
+                    let uv = vti
+                        .map(|idx| resolve_obj_index(idx, raw_uv.len()))
+                        .transpose()?
+                        .map_or(DVec2::ZERO, |i| raw_uv[i]);
+                    all_have_normals &= vni.is_some();
+                    let n = vni
+                        .map(|idx| resolve_obj_index(idx, raw_nrm.len()))
+                        .transpose()?
+                        .map_or(DVec3::ZERO, |i| raw_nrm[i]);
                     out_pos.push(p);
                     out_uv.push(uv);
                     out_nrm.push(n);
-                    poly.push(idx);
                 }
-                for k in 1..(poly.len() - 1) {
-                    tris.push([poly[0], poly[k], poly[k + 1]]);
-                }
+                tris.extend(crate::solids::triangulate_face(&out_pos[base..], base)?);
             }
             _ => {}
         }
@@ -250,12 +204,7 @@ pub fn parse_obj_bytes(bytes: &[u8], opts: MeshImportOpts) -> Result<TriMesh3D, 
             .zip(out_uv)
             .map(|((pos, normal), uv)| MeshVertex { pos, normal, uv })
             .collect();
-        TriMesh3D {
-            vertices,
-            indices: tris,
-            vertex_colors: None,
-            host: None,
-        }
+        TriMesh3D { vertices, indices: tris, vertex_colors: None, host: None }
     };
 
     if opts.normalize_unit {
@@ -271,34 +220,17 @@ fn parse_binary_stl(bytes: &[u8]) -> Result<(Vec<DVec3>, Vec<[usize; 3]>), Strin
     let count = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
     let expected = 84 + count * 50;
     if bytes.len() != expected {
-        return Err(format!(
-            "binary STL size mismatch: got {} bytes, expected {}",
-            bytes.len(),
-            expected
-        ));
+        return Err(format!("binary STL size mismatch: got {} bytes, expected {}", bytes.len(), expected));
     }
-    let read_f32 = |off: usize| -> f64 {
-        f32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]) as f64
-    };
+    let read_f32 =
+        |off: usize| -> f64 { f32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]) as f64 };
     let mut positions = Vec::with_capacity(count * 3);
     let mut tris = Vec::with_capacity(count);
     for i in 0..count {
         let base_off = 84 + i * 50 + 12; // skip 12-byte facet normal
-        let v0 = DVec3::new(
-            read_f32(base_off),
-            read_f32(base_off + 4),
-            read_f32(base_off + 8),
-        );
-        let v1 = DVec3::new(
-            read_f32(base_off + 12),
-            read_f32(base_off + 16),
-            read_f32(base_off + 20),
-        );
-        let v2 = DVec3::new(
-            read_f32(base_off + 24),
-            read_f32(base_off + 28),
-            read_f32(base_off + 32),
-        );
+        let v0 = DVec3::new(read_f32(base_off), read_f32(base_off + 4), read_f32(base_off + 8));
+        let v1 = DVec3::new(read_f32(base_off + 12), read_f32(base_off + 16), read_f32(base_off + 20));
+        let v2 = DVec3::new(read_f32(base_off + 24), read_f32(base_off + 28), read_f32(base_off + 32));
         let idx = positions.len();
         positions.push(v0);
         positions.push(v1);
@@ -315,20 +247,15 @@ fn parse_ascii_stl(bytes: &[u8]) -> Result<(Vec<DVec3>, Vec<[usize; 3]>), String
     let mut cur: Vec<DVec3> = Vec::with_capacity(3);
     for raw_line in text.lines() {
         let line = raw_line.trim();
-        if let Some(rest) = line.strip_prefix("vertex ") {
-            let coords: Vec<f64> = rest
-                .split_whitespace()
-                .take(3)
-                .filter_map(|s| s.parse::<f64>().ok())
-                .collect();
-            if coords.len() == 3 {
-                cur.push(DVec3::new(coords[0], coords[1], coords[2]));
-                if cur.len() == 3 {
-                    let idx = positions.len();
-                    positions.extend_from_slice(&cur);
-                    tris.push([idx, idx + 1, idx + 2]);
-                    cur.clear();
-                }
+        let Some(rest) = line.strip_prefix("vertex ") else { continue };
+        let coords: Vec<f64> = rest.split_whitespace().take(3).filter_map(|s| s.parse::<f64>().ok()).collect();
+        if coords.len() == 3 {
+            cur.push(DVec3::new(coords[0], coords[1], coords[2]));
+            if cur.len() == 3 {
+                let idx = positions.len();
+                positions.extend_from_slice(&cur);
+                tris.push([idx, idx + 1, idx + 2]);
+                cur.clear();
             }
         }
     }
@@ -360,20 +287,12 @@ pub fn parse_stl_bytes(bytes: &[u8], opts: MeshImportOpts) -> Result<TriMesh3D, 
 
 /// Loads a 3D mesh file (.obj or .stl) from disk into a TriMesh3D.
 pub fn load_mesh_file(path: &Path, opts: MeshImportOpts) -> Result<TriMesh3D, String> {
-    let bytes =
-        std::fs::read(path).map_err(|e| format!("failed to read {}: {}", path.display(), e))?;
-    let ext = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
+    let bytes = std::fs::read(path).map_err(|e| format!("failed to read {}: {}", path.display(), e))?;
+    let ext = path.extension().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
     match ext.as_str() {
         "obj" => parse_obj_bytes(&bytes, opts),
         "stl" => parse_stl_bytes(&bytes, opts),
-        _ => Err(format!(
-            "unsupported 3D mesh format '{}' (supported: .obj, .stl)",
-            ext
-        )),
+        _ => Err(format!("unsupported 3D mesh format '{}' (supported: .obj, .stl)", ext)),
     }
 }
 
@@ -390,14 +309,7 @@ v 2 2 0
 v 0 2 0
 f -4 -3 -2 -1
 ";
-        let mesh = parse_obj_bytes(
-            obj,
-            MeshImportOpts {
-                normalize_unit: true,
-                ..MeshImportOpts::default()
-            },
-        )
-        .unwrap();
+        let mesh = parse_obj_bytes(obj, MeshImportOpts { normalize_unit: true, ..MeshImportOpts::default() }).unwrap();
         assert_eq!(mesh.indices.len(), 2);
         let (bmin, bmax) = mesh.bounding_box();
         assert!((bmax[0] - bmin[0] - 2.0).abs() < 1e-6);

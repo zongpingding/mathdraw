@@ -4,8 +4,8 @@ use parry3d_f64::query::{Ray, RayCast};
 use parry3d_f64::shape::TriMesh as ParryTriMesh;
 
 use crate::camera::CameraSpec;
-use crate::tolerance::{angular, parametric, WorldTolerance};
 use crate::mesh::TriMesh3D;
+use crate::tolerance::{angular, parametric, WorldTolerance};
 use crate::types::{ColorRgba, TuningSpec};
 
 #[derive(Clone, Debug)]
@@ -31,15 +31,8 @@ pub struct EdgeTileGrid {
 }
 
 impl EdgeTileGrid {
-    fn new(w: f64, h: f64, cols: usize, rows: usize) -> Self {
-        Self {
-            cols,
-            rows,
-            w: w.max(1.0),
-            h: h.max(1.0),
-            edges: Vec::new(),
-            tiles: vec![Vec::new(); cols * rows],
-        }
+    pub(crate) fn new(w: f64, h: f64, cols: usize, rows: usize) -> Self {
+        Self { cols, rows, w: w.max(1.0), h: h.max(1.0), edges: Vec::new(), tiles: vec![Vec::new(); cols * rows] }
     }
 
     fn cell_range(&self, a: DVec2, b: DVec2) -> (usize, usize, usize, usize) {
@@ -69,17 +62,11 @@ impl EdgeTileGrid {
         }
     }
 
-    fn collect_tile_intersections(
-        &self,
-        tile_idx: usize,
-        a: DVec2,
-        b: DVec2,
-        out_ts: &mut Vec<f64>,
-    ) {
+    fn collect_tile_intersections(&self, tile_idx: usize, a: DVec2, b: DVec2, out_ts: &mut Vec<f64>) {
         for &edge_idx in &self.tiles[tile_idx] {
             let (p, q) = self.edges[edge_idx];
             if let Some(t) = seg_intersect_2d(a, b, p, q) {
-                if t > 1e-4 && t < 1.0 - 1e-4 {
+                if t > parametric::T_SEG_MIN && t < 1.0 - parametric::T_SEG_MIN {
                     out_ts.push(t);
                 }
             }
@@ -133,7 +120,7 @@ fn build_occluder_bvh(occluders: &[&TriMesh3D]) -> Option<(ParryTriMesh, f64)> {
     if tris.is_empty() {
         return None;
     }
-    let scale = (max_p - min_p).length().max(1.0);
+    let scale = (max_p - min_p).length().max(1e-14);
     Some((ParryTriMesh::new(pts, tris), scale))
 }
 
@@ -143,23 +130,30 @@ fn insert_mesh_edges_into_grid(
     camera: &CameraSpec,
     viewport_pt: (f64, f64),
 ) {
-    for &[i0, i1, i2] in &mesh.indices {
-        let p0 = camera.project_point(mesh.vertices[i0].pos, viewport_pt);
-        let p1 = camera.project_point(mesh.vertices[i1].pos, viewport_pt);
-        let p2 = camera.project_point(mesh.vertices[i2].pos, viewport_pt);
-        if let (Some((a, _)), Some((b, _)), Some((c, _))) = (p0, p1, p2) {
+    // Project shared vertices once. Only partially visible triangles need clipping.
+    let screen: Vec<_> = mesh.vertices.iter().map(|v| camera.project_point(v.pos, viewport_pt).map(|p| p.0)).collect();
+    for ids in &mesh.indices {
+        if let [Some(a), Some(b), Some(c)] = ids.map(|i| screen[i]) {
             grid.insert(a, b);
             grid.insert(b, c);
             grid.insert(c, a);
+            continue;
         }
+        let pts = ids.map(|i| mesh.vertices[i].pos);
+        camera.clip_triangle(pts, |weights| {
+            let [Some((a, _)), Some((b, _)), Some((c, _))] =
+                weights.map(|w| camera.project_point(crate::geometry::clip::mix(pts, w), viewport_pt))
+            else {
+                return;
+            };
+            grid.insert(a, b);
+            grid.insert(b, c);
+            grid.insert(c, a);
+        });
     }
 }
 
-fn build_edge_tile_grid(
-    occluders: &[&TriMesh3D],
-    camera: &CameraSpec,
-    viewport_pt: (f64, f64),
-) -> EdgeTileGrid {
+fn build_edge_tile_grid(occluders: &[&TriMesh3D], camera: &CameraSpec, viewport_pt: (f64, f64)) -> EdgeTileGrid {
     let mut grid = EdgeTileGrid::new(viewport_pt.0, viewport_pt.1, 24, 24);
     for mesh in occluders {
         insert_mesh_edges_into_grid(&mut grid, mesh, camera, viewport_pt);
@@ -169,13 +163,7 @@ fn build_edge_tile_grid(
 
 /// Collects 3D curve-triangle penetration parameters via parry3d BVH ray marching.
 /// Filters out coplanar surface jitter by requiring endpoints to straddle +/- plane_eps.
-fn collect_3d_penetration_ts(
-    p0: DVec3,
-    p1: DVec3,
-    bvh: &ParryTriMesh,
-    plane_eps: f64,
-    out_ts: &mut Vec<f64>,
-) {
+fn collect_3d_penetration_ts(p0: DVec3, p1: DVec3, bvh: &ParryTriMesh, plane_eps: f64, out_ts: &mut Vec<f64>) {
     let seg_vec = p1 - p0;
     let seg_len = seg_vec.length();
     if seg_len <= 1e-9 {
@@ -184,16 +172,13 @@ fn collect_3d_penetration_ts(
 
     let dir = seg_vec / seg_len;
     let mut t_cursor = 0.0;
-    for _ in 0..8 {
+    while t_cursor < 1. {
         let remaining = (1.0 - t_cursor) * seg_len;
-        if remaining <= 1e-6 {
+        if remaining <= seg_len * parametric::T_SEG_MIN {
             break;
         }
         let origin = p0 + dir * (t_cursor * seg_len);
-        let ray = Ray::new(
-            Point3::new(origin.x, origin.y, origin.z),
-            Vector3::new(dir.x, dir.y, dir.z),
-        );
+        let ray = Ray::new(Point3::new(origin.x, origin.y, origin.z), Vector3::new(dir.x, dir.y, dir.z));
         let Some(hit) = bvh.cast_local_ray_and_get_normal(&ray, remaining, false) else {
             break;
         };
@@ -203,18 +188,17 @@ fn collect_3d_penetration_ts(
         let n = DVec3::new(hit.normal.x, hit.normal.y, hit.normal.z);
         let d0 = (p0 - hit_pt).dot(n);
         let d1 = (p1 - hit_pt).dot(n);
-        let crosses_plane = (d0 < -plane_eps && d1 > plane_eps)
-            || (d0 > plane_eps && d1 < -plane_eps);
-        if crosses_plane && t_hit > 1e-4 && t_hit < 1.0 - 1e-4 {
+        let crosses_plane = (d0 < -plane_eps && d1 > plane_eps) || (d0 > plane_eps && d1 < -plane_eps);
+        if crosses_plane && t_hit > parametric::T_SEG_MIN && t_hit < 1.0 - parametric::T_SEG_MIN {
             out_ts.push(t_hit);
         }
-        t_cursor = t_hit + 1e-4;
+        t_cursor = t_hit + parametric::T_SEG_MIN;
     }
 }
 
 /// Evaluates visibility of a 3D midpoint by offsetting toward the camera by ray_eps
 /// to avoid surface Z-fighting and finite-tessellation chord sagitta artifacts.
-fn is_midpoint_visible(
+pub(crate) fn is_midpoint_visible(
     mid_3d: DVec3,
     bvh_opt: Option<&(ParryTriMesh, f64)>,
     camera: &CameraSpec,
@@ -227,11 +211,7 @@ fn is_midpoint_visible(
     if view_dir.length_squared() < angular::UNIT_VEC_LEN_EPS {
         return true;
     }
-    let dist_to_cam = if camera.is_orthographic() {
-        (camera.camera_depth(mid_3d) - camera.near_plane()).max(0.0)
-    } else {
-        (camera.eye - mid_3d).length()
-    };
+    let dist_to_cam = camera.ray_limit(mid_3d);
     if dist_to_cam < 1e-6 {
         return true;
     }
@@ -239,11 +219,8 @@ fn is_midpoint_visible(
     let wtol = WorldTolerance::from_scale(*scale, tuning);
     let ray_eps = wtol.hlr_ray_bias;
     let start = mid_3d + view_dir * ray_eps;
-    let max_toi = (dist_to_cam - ray_eps - 1e-4).max(0.0);
-    let ray = Ray::new(
-        Point3::new(start.x, start.y, start.z),
-        Vector3::new(view_dir.x, view_dir.y, view_dir.z),
-    );
+    let max_toi = (dist_to_cam - ray_eps).max(0.0);
+    let ray = Ray::new(Point3::new(start.x, start.y, start.z), Vector3::new(view_dir.x, view_dir.y, view_dir.z));
     bvh.cast_local_ray(&ray, max_toi, false).is_none()
 }
 
@@ -280,15 +257,14 @@ fn split_curve_segment(
     camera: &CameraSpec,
     viewport_pt: (f64, f64),
     tuning: &TuningSpec,
-    out_pieces: &mut Vec<(DVec2, DVec2, bool)>,
+    out_pieces: &mut Vec<(DVec2, DVec2, bool, f64, f64)>,
 ) {
-    let Some((q0, q1, _, _)) = camera.clip_segment_near_far(p0, p1) else {
+    let Some((q0, q1, lo, hi)) = camera.clip_segment_near_far(p0, p1) else {
         return;
     };
-    let (Some((s0, z0)), Some((s1, z1))) = (
-        camera.project_point(q0, viewport_pt),
-        camera.project_point(q1, viewport_pt),
-    ) else {
+    let (Some((s0, z0)), Some((s1, z1))) =
+        (camera.project_point(q0, viewport_pt), camera.project_point(q1, viewport_pt))
+    else {
         return;
     };
 
@@ -315,18 +291,13 @@ fn split_curve_segment(
         let visible = is_midpoint_visible(mid_3d, bvh_opt, camera, tuning);
         let sa = world_t_to_screen_s(ta, z0, z1, is_ortho);
         let sb = world_t_to_screen_s(tb, z0, z1, is_ortho);
-        out_pieces.push((s0.lerp(s1, sa), s0.lerp(s1, sb), visible));
+        out_pieces.push((s0.lerp(s1, sa), s0.lerp(s1, sb), visible, lo + ta * (hi - lo), lo + tb * (hi - lo)));
     }
 }
 
 fn lerp_rgba(a: ColorRgba, b: ColorRgba, t: f64) -> ColorRgba {
     let f = t.clamp(0.0, 1.0) as f32;
-    ColorRgba::new(
-        a.r + (b.r - a.r) * f,
-        a.g + (b.g - a.g) * f,
-        a.b + (b.b - a.b) * f,
-        a.a + (b.a - a.a) * f,
-    )
+    ColorRgba::new(a.r + (b.r - a.r) * f, a.g + (b.g - a.g) * f, a.b + (b.b - a.b) * f, a.a + (b.a - a.a) * f)
 }
 
 fn try_append_piece(
@@ -358,18 +329,12 @@ fn try_append_piece(
 /// Chains consecutive sub-segments with identical visibility to preserve PDF dash phase.
 type HlrColorPiece = (DVec2, DVec2, bool, Option<(ColorRgba, ColorRgba)>);
 
-fn chain_curve_pieces(
-    pieces: Vec<HlrColorPiece>,
-) -> Vec<CurveSegment2D> {
+fn chain_curve_pieces(pieces: Vec<HlrColorPiece>) -> Vec<CurveSegment2D> {
     let mut polylines: Vec<CurveSegment2D> = Vec::new();
     for (a, b, visible, col_pair) in pieces {
         if !try_append_piece(&mut polylines, a, b, visible, col_pair) {
             let colors = col_pair.map(|(ca, cb)| vec![ca, cb]);
-            polylines.push(CurveSegment2D {
-                points: vec![a, b],
-                colors,
-                visible,
-            });
+            polylines.push(CurveSegment2D { points: vec![a, b], colors, visible });
         }
     }
     polylines
@@ -383,14 +348,7 @@ pub fn clip_curve_hlr_colored(
     camera: &CameraSpec,
     viewport_pt: (f64, f64),
 ) -> HlrCurveResult {
-    clip_curve_hlr_colored_with_tuning(
-        curve_pts,
-        vertex_colors,
-        occluders,
-        camera,
-        viewport_pt,
-        &TuningSpec::default(),
-    )
+    clip_curve_hlr_colored_with_tuning(curve_pts, vertex_colors, occluders, camera, viewport_pt, &TuningSpec::default())
 }
 
 /// Exact 1D space-curve HLR with explicit TuningSpec ray biases and pierce tolerance.
@@ -403,64 +361,12 @@ pub fn clip_curve_hlr_colored_with_tuning(
     tuning: &TuningSpec,
 ) -> HlrCurveResult {
     if curve_pts.len() < 2 {
-        return HlrCurveResult {
-            polylines: Vec::new(),
-        };
+        return HlrCurveResult { polylines: Vec::new() };
     }
 
-    let use_cols = vertex_colors.filter(|c| c.len() == curve_pts.len());
-    let bvh_opt = build_occluder_bvh(occluders);
+    let bvh = build_occluder_bvh(occluders);
     let grid = build_edge_tile_grid(occluders, camera, viewport_pt);
-    let mut colored_pieces = Vec::new();
-    let mut seg_pieces = Vec::new();
-
-    for i in 0..(curve_pts.len() - 1) {
-        let p0 = curve_pts[i];
-        let p1 = curve_pts[i + 1];
-        seg_pieces.clear();
-        split_curve_segment(
-            p0,
-            p1,
-            &grid,
-            bvh_opt.as_ref(),
-            camera,
-            viewport_pt,
-            tuning,
-            &mut seg_pieces,
-        );
-        if let Some(cols) = use_cols {
-            let (c0, c1) = (cols[i], cols[i + 1]);
-            let s0 = camera.project_point(p0, viewport_pt).map(|v| v.0);
-            let s1 = camera.project_point(p1, viewport_pt).map(|v| v.0);
-            for (a, b, vis) in seg_pieces.drain(..) {
-                let (ta, tb) = match (s0, s1) {
-                    (Some(u0), Some(u1)) if u1.distance_squared(u0) > 1e-10 => {
-                        let d = u1 - u0;
-                        let l2 = d.length_squared();
-                        (
-                            ((a - u0).dot(d) / l2).clamp(0.0, 1.0),
-                            ((b - u0).dot(d) / l2).clamp(0.0, 1.0),
-                        )
-                    }
-                    _ => (0.0, 1.0),
-                };
-                colored_pieces.push((
-                    a,
-                    b,
-                    vis,
-                    Some((lerp_rgba(c0, c1, ta), lerp_rgba(c0, c1, tb))),
-                ));
-            }
-        } else {
-            for (a, b, vis) in seg_pieces.drain(..) {
-                colored_pieces.push((a, b, vis, None));
-            }
-        }
-    }
-
-    HlrCurveResult {
-        polylines: chain_curve_pieces(colored_pieces),
-    }
+    clip_curve_hlr_with_ctx(curve_pts, vertex_colors, bvh.as_ref(), &grid, camera, viewport_pt, tuning)
 }
 
 /// Exact 1D space-curve HLR per ARCHITECTURE.md section 4.3.1.
@@ -496,9 +402,7 @@ pub fn clip_curve_hlr_with_ctx(
     tuning: &TuningSpec,
 ) -> HlrCurveResult {
     if curve_pts.len() < 2 {
-        return HlrCurveResult {
-            polylines: Vec::new(),
-        };
+        return HlrCurveResult { polylines: Vec::new() };
     }
     let use_cols = vertex_colors.filter(|c| c.len() == curve_pts.len());
     let mut colored_pieces = Vec::new();
@@ -509,31 +413,33 @@ pub fn clip_curve_hlr_with_ctx(
         let p1 = curve_pts[i + 1];
         seg_pieces.clear();
         split_curve_segment(p0, p1, grid, bvh_opt, camera, viewport_pt, tuning, &mut seg_pieces);
-        if let Some(cols) = use_cols {
-            let (c0, c1) = (cols[i], cols[i + 1]);
-            let s0 = camera.project_point(p0, viewport_pt).map(|v| v.0);
-            let s1 = camera.project_point(p1, viewport_pt).map(|v| v.0);
-            for (a, b, vis) in &seg_pieces {
-                let (ta, tb) = match (s0, s1) {
-                    (Some(u0), Some(u1)) => {
-                        let d = u1 - u0;
-                        let l2 = d.length_squared().max(angular::UNIT_VEC_LEN_EPS);
-                        (
-                            ((*a - u0).dot(d) / l2).clamp(0.0, 1.0),
-                            ((*b - u0).dot(d) / l2).clamp(0.0, 1.0),
-                        )
-                    }
-                    _ => (0.0, 1.0),
-                };
-                colored_pieces.push((*a, *b, *vis, Some((lerp_rgba(c0, c1, ta), lerp_rgba(c0, c1, tb)))));
-            }
-        } else {
-            for (a, b, vis) in &seg_pieces {
-                colored_pieces.push((*a, *b, *vis, None));
-            }
+        for &(a, b, vis, ta, tb) in &seg_pieces {
+            let cols = use_cols.map(|c| (lerp_rgba(c[i], c[i + 1], ta), lerp_rgba(c[i], c[i + 1], tb)));
+            colored_pieces.push((a, b, vis, cols));
         }
     }
-    HlrCurveResult {
-        polylines: chain_curve_pieces(colored_pieces),
+    HlrCurveResult { polylines: chain_curve_pieces(colored_pieces) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn one_segment_pierces_more_than_eight_sheets() {
+        let meshes: Vec<_> = (1..=12)
+            .map(|i| {
+                let z = i as f64;
+                crate::build_polyhedron(
+                    &[DVec3::new(-1., -1., z), DVec3::new(1., -1., z), DVec3::new(0., 1., z)],
+                    &[vec![0, 1, 2]],
+                )
+                .unwrap()
+            })
+            .collect();
+        let (bvh, _) = build_occluder_bvh(&meshes.iter().collect::<Vec<_>>()).unwrap();
+        let mut ts = Vec::new();
+        collect_3d_penetration_ts(DVec3::ZERO, DVec3::Z * 13., &bvh, 1e-9, &mut ts);
+        assert_eq!(ts.len(), 12);
+        assert!(ts.windows(2).all(|w| w[1] > w[0]));
     }
 }

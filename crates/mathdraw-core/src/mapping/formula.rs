@@ -35,10 +35,7 @@ fn eval_cubic(p0: DVec2, p1: DVec2, p2: DVec2, p3: DVec2, steps: usize, out: &mu
     for s in 1..=steps {
         let t = s as f64 / steps as f64;
         let u = 1.0 - t;
-        let p = p0 * (u * u * u)
-            + p1 * (3.0 * u * u * t)
-            + p2 * (3.0 * u * t * t)
-            + p3 * (t * t * t);
+        let p = p0 * (u * u * u) + p1 * (3.0 * u * u * t) + p2 * (3.0 * u * t * t) + p3 * (t * t * t);
         out.push([p.x, p.y]);
     }
 }
@@ -102,9 +99,7 @@ impl PathCursor {
         let raw = std::mem::take(&mut self.cur_path);
         let mut clean: Vec<[f64; 2]> = Vec::with_capacity(raw.len());
         for pt in raw {
-            let dup = clean
-                .last()
-                .is_some_and(|&q| (pt[0] - q[0]).hypot(pt[1] - q[1]) < 1e-7);
+            let dup = clean.last().is_some_and(|&q| (pt[0] - q[0]).hypot(pt[1] - q[1]) < 1e-7);
             if !dup {
                 clean.push(pt);
             }
@@ -125,9 +120,12 @@ impl PathCursor {
 
     fn step_cubic(&mut self, tokens: &[String], idx: &mut usize) -> bool {
         let vals = [
-            next_f64(tokens, idx), next_f64(tokens, idx),
-            next_f64(tokens, idx), next_f64(tokens, idx),
-            next_f64(tokens, idx), next_f64(tokens, idx),
+            next_f64(tokens, idx),
+            next_f64(tokens, idx),
+            next_f64(tokens, idx),
+            next_f64(tokens, idx),
+            next_f64(tokens, idx),
+            next_f64(tokens, idx),
         ];
         let [Some(x1), Some(y1), Some(x2), Some(y2), Some(x), Some(y)] = vals else {
             return false;
@@ -143,10 +141,7 @@ impl PathCursor {
     }
 
     fn step_smooth_cubic(&mut self, tokens: &[String], idx: &mut usize) -> bool {
-        let vals = [
-            next_f64(tokens, idx), next_f64(tokens, idx),
-            next_f64(tokens, idx), next_f64(tokens, idx),
-        ];
+        let vals = [next_f64(tokens, idx), next_f64(tokens, idx), next_f64(tokens, idx), next_f64(tokens, idx)];
         let [Some(x2), Some(y2), Some(x), Some(y)] = vals else {
             return false;
         };
@@ -164,10 +159,7 @@ impl PathCursor {
     }
 
     fn step_quad(&mut self, tokens: &[String], idx: &mut usize) -> bool {
-        let vals = [
-            next_f64(tokens, idx), next_f64(tokens, idx),
-            next_f64(tokens, idx), next_f64(tokens, idx),
-        ];
+        let vals = [next_f64(tokens, idx), next_f64(tokens, idx), next_f64(tokens, idx), next_f64(tokens, idx)];
         let [Some(x1), Some(y1), Some(x), Some(y)] = vals else {
             return false;
         };
@@ -283,10 +275,7 @@ fn extract_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 }
 
 fn translate_contours(contours: &[Vec<[f64; 2]>], dx: f64, dy: f64) -> Vec<Vec<[f64; 2]>> {
-    contours
-        .iter()
-        .map(|c| c.iter().map(|&[x, y]| [x + dx, y + dy]).collect())
-        .collect()
+    contours.iter().map(|c| c.iter().map(|&[x, y]| [x + dx, y + dy]).collect()).collect()
 }
 
 fn process_path_tag(
@@ -366,29 +355,15 @@ fn extract_svg_paths(svg: &str) -> VectorLayout2D {
         }
     }
     if !min_x.is_finite() {
-        return VectorLayout2D {
-            width_pt: 0.0,
-            height_pt: 0.0,
-            paths: Vec::new(),
-        };
+        return VectorLayout2D { width_pt: 0.0, height_pt: 0.0, paths: Vec::new() };
     }
 
     // Flip SVG Y-down into PDF Y-up and normalize origin to (0, 0).
     let width_pt = (max_x - min_x).max(1.0);
     let height_pt = (max_y - min_y).max(1.0);
-    let normalized = all_paths
-        .into_iter()
-        .map(|p| {
-            p.into_iter()
-                .map(|[x, y]| [x - min_x, max_y - y])
-                .collect()
-        })
-        .collect();
-    VectorLayout2D {
-        width_pt,
-        height_pt,
-        paths: normalized,
-    }
+    let normalized =
+        all_paths.into_iter().map(|p| p.into_iter().map(|[x, y]| [x - min_x, max_y - y]).collect()).collect();
+    VectorLayout2D { width_pt, height_pt, paths: normalized }
 }
 
 impl FormulaProvider for DvisvgmProvider {
@@ -415,13 +390,7 @@ impl FormulaProvider for DvisvgmProvider {
         }
 
         let dvisvgm_out = Command::new("dvisvgm")
-            .args([
-                "--no-fonts",
-                "--exact-bbox",
-                "-o",
-                "formula.svg",
-                "formula.dvi",
-            ])
+            .args(["--no-fonts", "--exact-bbox", "-o", "formula.svg", "formula.dvi"])
             .current_dir(&dir)
             .output()
             .map_err(|e| format!("failed to invoke dvisvgm: {}", e))?;
@@ -435,7 +404,6 @@ impl FormulaProvider for DvisvgmProvider {
         Ok(extract_svg_paths(&svg))
     }
 }
-
 
 impl DvisvgmProvider {
     /// Compiles LaTeX with dvisvgm --no-fonts and parses the resulting SVG via pure-Rust usvg
@@ -463,14 +431,7 @@ impl DvisvgmProvider {
         }
 
         let dvisvgm_out = Command::new("dvisvgm")
-            .args([
-                "--no-fonts",
-                "--exact-bbox",
-                "-n",
-                "-o",
-                "formula.svg",
-                "formula.dvi",
-            ])
+            .args(["--no-fonts", "--exact-bbox", "-n", "-o", "formula.svg", "formula.dvi"])
             .current_dir(&dir)
             .output()
             .map_err(|e| format!("failed to invoke dvisvgm: {}", e))?;

@@ -4,9 +4,9 @@ use std::path::PathBuf;
 
 use glam::{DVec2, DVec3};
 use mathdraw_core::{
-    cut_by_plane, wrap_onto_cylinder, CameraSpec, ColorRgba, Curve3D, CutOptions, CylinderSpec,
-    LightingSpec, MaterialSpec, Polygon2D, Scene3D, SceneMesh, SceneWrappedPoly, ShadingMode,
-    StrokeStyle, TransparencyMode, TriMesh3D, UVRect, WrapOptions,
+    cut_by_plane, wrap_onto_cylinder, CameraSpec, ColorRgba, Curve3D, CutOptions, CylinderSpec, LightingSpec,
+    MaterialSpec, Polygon2D, Scene3D, SceneMesh, SceneWrappedPoly, ShadingMode, StrokeStyle, TransparencyMode,
+    TriMesh3D, UVRect, WrapOptions,
 };
 use mathdraw_export::{write_vector_pdf, ViewportPanel};
 
@@ -60,16 +60,8 @@ fn build_benchmark_scene(material: MaterialSpec) -> Scene3D {
     // 3. wrapOnto: map 2D vector polygon onto the front UV patch of cyl_lower.
     let wrapped = wrap_onto_cylinder(
         cyl_lower.host.as_ref().expect("cylinder has ParametricHost"),
-        UVRect {
-            u_min: 0.15,
-            u_max: 1.25,
-            v_min: -1.15,
-            v_max: -0.15,
-        },
-        WrapOptions {
-            wrap_lift: 0.015,
-            max_subdiv_step: 0.04,
-        },
+        UVRect { u_min: 0.15, u_max: 1.25, v_min: -1.15, v_max: -0.15 },
+        WrapOptions { wrap_lift: 0.015, max_subdiv_step: 0.04 },
         &sample_badge_polygon_2d(),
         ColorRgba::rgb(0.11, 0.14, 0.19),
         Some(ColorRgba::new(0.35, 0.38, 0.42, 0.30)),
@@ -81,18 +73,10 @@ fn build_benchmark_scene(material: MaterialSpec) -> Scene3D {
         visible_stroke: StrokeStyle::solid(ColorRgba::new(0.80, 0.12, 0.18, 1.0), 1.55),
         vertex_colors: None,
         markers: Vec::new(),
-            hidden_stroke: Some(StrokeStyle::dashed(
-            ColorRgba::new(0.80, 0.12, 0.18, 0.42),
-            1.10,
-            3.0,
-            2.2,
-        )),
+        hidden_stroke: Some(StrokeStyle::dashed(ColorRgba::new(0.80, 0.12, 0.18, 0.42), 1.10, 3.0, 2.2)),
     };
 
-    let sil_stroke = Some(StrokeStyle::solid(
-        ColorRgba::new(0.14, 0.18, 0.24, 0.90),
-        0.75,
-    ));
+    let sil_stroke = Some(StrokeStyle::solid(ColorRgba::new(0.14, 0.18, 0.24, 0.90), 0.75));
 
     Scene3D {
         meshes: vec![
@@ -102,12 +86,7 @@ fn build_benchmark_scene(material: MaterialSpec) -> Scene3D {
                 silhouette_stroke: sil_stroke.clone(),
                 hidden_silhouette_stroke: None,
             },
-            SceneMesh {
-                mesh: cyl_upper,
-                material,
-                silhouette_stroke: sil_stroke,
-                hidden_silhouette_stroke: None,
-            },
+            SceneMesh { mesh: cyl_upper, material, silhouette_stroke: sil_stroke, hidden_silhouette_stroke: None },
         ],
         curves: vec![viviani],
         wrapped_rasters: Vec::new(),
@@ -115,25 +94,14 @@ fn build_benchmark_scene(material: MaterialSpec) -> Scene3D {
         markers_3d: Vec::new(),
         overlays_2d: Vec::new(),
         wrapped_polys: vec![SceneWrappedPoly { poly: wrapped }],
-        lighting: LightingSpec {
-            dir: DVec3::new(1.2, 1.0, 2.0).normalize(),
-            ambient: 0.34,
-            diffuse: 0.66,
-        },
-        camera: CameraSpec::perspective(
-            DVec3::new(7.4, 5.4, 3.6),
-            DVec3::new(0.95, 0.0, 0.32),
-            35.0,
-        ),
+        lighting: LightingSpec { dir: DVec3::new(1.2, 1.0, 2.0).normalize(), ambient: 0.34, diffuse: 0.66 },
+        camera: CameraSpec::perspective(DVec3::new(7.4, 5.4, 3.6), DVec3::new(0.95, 0.0, 0.32), 35.0),
         tuning: mathdraw_core::TuningSpec::default(),
     }
 }
 
 fn main() {
-    let out_path = std::env::args()
-        .nth(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("review/vivianim0a.pdf"));
+    let out_path = std::env::args().nth(1).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("review/vivianim0a.pdf"));
 
     // Left panel: Faceted + shared-edge deduplicated meshEdge + PerFacet transparency.
     let mat_faceted = MaterialSpec {
@@ -142,10 +110,7 @@ fn main() {
         shininess: 24.0,
         crease_angle_deg: 32.0,
         cel_bands: None,
-        mesh_edge: Some(StrokeStyle::solid(
-            ColorRgba::new(0.28, 0.36, 0.46, 0.36),
-            0.28,
-        )),
+        mesh_edge: Some(StrokeStyle::solid(ColorRgba::new(0.28, 0.36, 0.46, 0.36), 0.28)),
         transparency: TransparencyMode::PerFacet,
         shading: ShadingMode::Faceted,
     };
@@ -175,16 +140,8 @@ fn main() {
         page_w,
         page_h,
         &[
-            ViewportPanel {
-                offset_x_pt: margin,
-                offset_y_pt: margin,
-                scene: &rendered_left,
-            },
-            ViewportPanel {
-                offset_x_pt: margin + 200.0 + gap,
-                offset_y_pt: margin,
-                scene: &rendered_right,
-            },
+            ViewportPanel { offset_x_pt: margin, offset_y_pt: margin, scene: &rendered_left },
+            ViewportPanel { offset_x_pt: margin + 200.0 + gap, offset_y_pt: margin, scene: &rendered_right },
         ],
     );
 
@@ -194,9 +151,5 @@ fn main() {
         }
     }
     fs::write(&out_path, &pdf_bytes).expect("failed to write output PDF");
-    println!(
-        "Generated M0a benchmark PDF: {} ({} bytes)",
-        out_path.display(),
-        pdf_bytes.len()
-    );
+    println!("Generated M0a benchmark PDF: {} ({} bytes)", out_path.display(), pdf_bytes.len());
 }

@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use glam::DVec3;
 use mathdraw_cas_worker::{CasRequest, CasResponse, CasWorkerClient};
 use mathdraw_core::{
-    intersect_implicit_surfaces, sweep_profile, CameraSpec, ColorRgba, Curve3D, CylinderSpec,
-    LightingSpec, MaterialSpec, Profile2D, Scene3D, SceneMesh, ShadingMode, SphereSpec, SsiConfig,
-    StrokeStyle, SweepOptions, TransparencyMode, TriMesh3D,
+    intersect_implicit_surfaces, sweep_profile, CameraSpec, ColorRgba, Curve3D, CylinderSpec, LightingSpec,
+    MaterialSpec, Profile2D, Scene3D, SceneMesh, ShadingMode, SphereSpec, SsiConfig, StrokeStyle, SweepOptions,
+    TransparencyMode, TriMesh3D,
 };
 use mathdraw_export::{write_vector_pdf, ViewportPanel};
 
@@ -26,34 +26,21 @@ fn solve_viviani_ssi() -> (Vec<Vec<DVec3>>, Vec<DVec3>) {
     let eq1 = "x^2 + y^2 + z^2 == 4";
     let eq2 = "(x - 1)^2 + y^2 == 1";
     let mut client = CasWorkerClient::new(locate_cas_worker());
-    let req = CasRequest::FindSsiSingularities {
-        eq1: eq1.to_string(),
-        eq2: eq2.to_string(),
-    };
+    let req = CasRequest::FindSsiSingularities { eq1: eq1.to_string(), eq2: eq2.to_string() };
 
     let singularities: Vec<DVec3> = match client.query_with_timeout(&req) {
         Ok(CasResponse::Points { points }) => points.into_iter().map(DVec3::from_array).collect(),
         _ => Vec::new(),
     };
 
-    let cfg = SsiConfig {
-        bbox_min: DVec3::splat(-2.5),
-        bbox_max: DVec3::splat(2.5),
-        grid_res: 30,
-        ..SsiConfig::default()
-    };
-    let branches = intersect_implicit_surfaces(eq1, eq2, &singularities, cfg)
-        .expect("Viviani SSI solver must succeed");
+    let cfg =
+        SsiConfig { bbox_min: DVec3::splat(-2.5), bbox_max: DVec3::splat(2.5), grid_res: 30, ..SsiConfig::default() };
+    let branches = intersect_implicit_surfaces(eq1, eq2, &singularities, cfg).expect("Viviani SSI solver must succeed");
     (branches, singularities)
 }
 
 fn build_ssi_viviani_scene(branches: &[Vec<DVec3>]) -> Scene3D {
-    let sphere = TriMesh3D::sphere(SphereSpec {
-        center: DVec3::ZERO,
-        radius: 2.0,
-        u_segs: 48,
-        v_segs: 28,
-    });
+    let sphere = TriMesh3D::sphere(SphereSpec { center: DVec3::ZERO, radius: 2.0, u_segs: 48, v_segs: 28 });
     let cyl = TriMesh3D::cylinder(
         CylinderSpec {
             center: DVec3::new(1.0, 0.0, 0.0),
@@ -99,13 +86,8 @@ fn build_ssi_viviani_scene(branches: &[Vec<DVec3>]) -> Scene3D {
             points: pts.clone(),
             visible_stroke: StrokeStyle::solid(ColorRgba::rgb(0.84, 0.10, 0.14), 1.6),
             vertex_colors: None,
-        markers: Vec::new(),
-            hidden_stroke: Some(StrokeStyle::dashed(
-                ColorRgba::new(0.84, 0.10, 0.14, 0.75),
-                1.0,
-                3.5,
-                2.5,
-            )),
+            markers: Vec::new(),
+            hidden_stroke: Some(StrokeStyle::dashed(ColorRgba::new(0.84, 0.10, 0.14, 0.75), 1.0, 3.5, 2.5)),
         })
         .collect();
 
@@ -131,11 +113,7 @@ fn build_ssi_viviani_scene(branches: &[Vec<DVec3>]) -> Scene3D {
         overlays_2d: Vec::new(),
         wrapped_polys: Vec::new(),
         lighting: LightingSpec::default(),
-        camera: CameraSpec::perspective(
-            DVec3::new(6.8, -6.2, 3.8),
-            DVec3::new(0.2, 0.0, 0.0),
-            34.0,
-        ),
+        camera: CameraSpec::perspective(DVec3::new(6.8, -6.2, 3.8), DVec3::new(0.2, 0.0, 0.0), 34.0),
         tuning: mathdraw_core::TuningSpec::default(),
     }
 }
@@ -221,19 +199,13 @@ fn build_rmf_sweep_scene() -> Scene3D {
         overlays_2d: Vec::new(),
         wrapped_polys: Vec::new(),
         lighting: LightingSpec::default(),
-        camera: CameraSpec::perspective(
-            DVec3::new(5.7, -5.7, 3.0),
-            DVec3::new(0.0, 0.0, 0.0),
-            34.0,
-        ),
+        camera: CameraSpec::perspective(DVec3::new(5.7, -5.7, 3.0), DVec3::new(0.0, 0.0, 0.0), 34.0),
         tuning: mathdraw_core::TuningSpec::default(),
     }
 }
 
 fn main() {
-    let out_arg = env::args()
-        .nth(1)
-        .unwrap_or_else(|| "review/phase1_demo.pdf".to_string());
+    let out_arg = env::args().nth(1).unwrap_or_else(|| "review/phase1_demo.pdf".to_string());
     let (branches, singularities) = solve_viviani_ssi();
     println!(
         "Phase 1 SSI: {} branch(es), {} Giac singularity(ies): {:?}",
@@ -252,16 +224,8 @@ fn main() {
     let page_h = margin * 2.0 + vp.1 as f32;
 
     let panels = [
-        ViewportPanel {
-            offset_x_pt: margin,
-            offset_y_pt: margin,
-            scene: &left_2d,
-        },
-        ViewportPanel {
-            offset_x_pt: margin + vp.0 as f32 + gap,
-            offset_y_pt: margin,
-            scene: &right_2d,
-        },
+        ViewportPanel { offset_x_pt: margin, offset_y_pt: margin, scene: &left_2d },
+        ViewportPanel { offset_x_pt: margin + vp.0 as f32 + gap, offset_y_pt: margin, scene: &right_2d },
     ];
 
     let pdf_bytes = write_vector_pdf(page_w, page_h, &panels);

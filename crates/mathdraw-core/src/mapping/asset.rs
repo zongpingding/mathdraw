@@ -64,10 +64,7 @@ fn point_in_ring(pt: DVec2, ring: &[DVec2]) -> bool {
 
 /// Groups compound subpaths into (exterior, holes) pairs via nesting parity.
 pub fn group_rings_with_holes(rings: Vec<Vec<DVec2>>) -> Vec<(Vec<DVec2>, Vec<Vec<DVec2>>)> {
-    let valid: Vec<Vec<DVec2>> = rings
-        .into_iter()
-        .filter(|r| r.len() >= 3 && signed_area(r).abs() > 1e-10)
-        .collect();
+    let valid: Vec<Vec<DVec2>> = rings.into_iter().filter(|r| r.len() >= 3 && signed_area(r).abs() > 1e-10).collect();
     if valid.is_empty() {
         return Vec::new();
     }
@@ -85,12 +82,13 @@ pub fn group_rings_with_holes(rings: Vec<Vec<DVec2>>) -> Vec<(Vec<DVec2>, Vec<Ve
             if i == j || areas[j] <= areas[i] {
                 continue;
             }
-            if point_in_ring(sample, &valid[j]) {
-                depth[i] += 1;
-                if areas[j] < best_area {
-                    best_area = areas[j];
-                    best_parent = Some(j);
-                }
+            if !point_in_ring(sample, &valid[j]) {
+                continue;
+            }
+            depth[i] += 1;
+            if areas[j] < best_area {
+                best_area = areas[j];
+                best_parent = Some(j);
             }
         }
         parent[i] = best_parent;
@@ -105,12 +103,11 @@ pub fn group_rings_with_holes(rings: Vec<Vec<DVec2>>) -> Vec<(Vec<DVec2>, Vec<Ve
         }
     }
     for i in 0..n {
-        if depth[i] % 2 == 1 {
-            if let Some(p) = parent[i] {
-                if let Some(slot) = out_map[p] {
-                    result[slot].1.push(valid[i].clone());
-                }
-            }
+        if depth[i].is_multiple_of(2) {
+            continue;
+        }
+        if let Some(slot) = parent[i].and_then(|p| out_map[p]) {
+            result[slot].1.push(valid[i].clone());
         }
     }
     result
@@ -131,21 +128,11 @@ fn flatten_quad(ring: &mut Vec<DVec2>, p0: DVec2, p1: DVec2, p2: DVec2, steps: u
     }
 }
 
-fn flatten_cubic(
-    ring: &mut Vec<DVec2>,
-    p0: DVec2,
-    p1: DVec2,
-    p2: DVec2,
-    p3: DVec2,
-    steps: usize,
-) {
+fn flatten_cubic(ring: &mut Vec<DVec2>, p0: DVec2, p1: DVec2, p2: DVec2, p3: DVec2, steps: usize) {
     for s in 1..=steps {
         let t = s as f64 / steps as f64;
         let mt = 1.0 - t;
-        let pt = p0 * (mt * mt * mt)
-            + p1 * (3.0 * mt * mt * t)
-            + p2 * (3.0 * mt * t * t)
-            + p3 * (t * t * t);
+        let pt = p0 * (mt * mt * mt) + p1 * (3.0 * mt * mt * t) + p2 * (3.0 * mt * t * t) + p3 * (t * t * t);
         push_dedup(ring, pt);
     }
 }
@@ -193,14 +180,14 @@ fn extract_usvg_rings(path: &usvg::Path, curve_steps: usize) -> Vec<(Vec<DVec2>,
                 last = c3;
             }
             PathSegment::Close => {
-                if cur.len() >= 2 {
-                    if cur.len() > 2 && cur.first().unwrap().distance(*cur.last().unwrap()) < 1e-6 {
-                        cur.pop();
-                    }
-                    rings.push((std::mem::take(&mut cur), true));
-                } else {
+                if cur.len() < 2 {
                     cur.clear();
+                    continue;
                 }
+                if cur.len() > 2 && cur.first().unwrap().distance(*cur.last().unwrap()) < 1e-6 {
+                    cur.pop();
+                }
+                rings.push((std::mem::take(&mut cur), true));
             }
         }
     }
@@ -249,12 +236,9 @@ fn collect_usvg_group(group: &usvg::Group, group_opacity: f32, curve_steps: usiz
                 if !p.is_visible() {
                     continue;
                 }
-                let fill = p
-                    .fill()
-                    .and_then(|f| paint_to_rgba(f.paint(), f.opacity().get() * eff_op));
+                let fill = p.fill().and_then(|f| paint_to_rgba(f.paint(), f.opacity().get() * eff_op));
                 let stroke = p.stroke().and_then(|s| {
-                    paint_to_rgba(s.paint(), s.opacity().get() * eff_op)
-                        .map(|c| StrokeStyle::solid(c, s.width().get()))
+                    paint_to_rgba(s.paint(), s.opacity().get() * eff_op).map(|c| StrokeStyle::solid(c, s.width().get()))
                 });
                 if fill.is_none() && stroke.is_none() {
                     continue;
@@ -358,11 +342,7 @@ fn normalize_raw_shapes(
         }
     }
     if !min_x.is_finite() {
-        return Asset2D::Vector {
-            width_pt: fallback_w.max(1.0),
-            height_pt: fallback_h.max(1.0),
-            shapes: Vec::new(),
-        };
+        return Asset2D::Vector { width_pt: fallback_w.max(1.0), height_pt: fallback_h.max(1.0), shapes: Vec::new() };
     }
 
     min_x -= max_stroke_pad;
@@ -386,38 +366,27 @@ fn normalize_raw_shapes(
             for (ext, holes) in grouped {
                 shapes.push(VectorShape2D {
                     exterior: ext.into_iter().map(norm_pt).collect(),
-                    holes: holes
-                        .into_iter()
-                        .map(|hr| hr.into_iter().map(norm_pt).collect())
-                        .collect(),
+                    holes: holes.into_iter().map(|hr| hr.into_iter().map(norm_pt).collect()).collect(),
                     fill: Some(fill_col),
                     stroke: None,
                 });
             }
         }
-        if let Some(st) = s.stroke {
-            let half_w = (st.width_pt as f64 * 0.5).max(0.004 * w.max(h));
-            for (ring, closed) in &s.rings {
-                if let Some((ext, holes)) = expand_stroke_shape(ring, *closed, half_w, miter_min_cos) {
-                    shapes.push(VectorShape2D {
-                        exterior: ext.into_iter().map(norm_pt).collect(),
-                        holes: holes
-                            .into_iter()
-                            .map(|hr| hr.into_iter().map(norm_pt).collect())
-                            .collect(),
-                        fill: Some(st.color),
-                        stroke: None,
-                    });
-                }
+        let Some(st) = s.stroke else { continue };
+        let half_w = (st.width_pt as f64 * 0.5).max(0.004 * w.max(h));
+        for (ring, closed) in &s.rings {
+            if let Some((ext, holes)) = expand_stroke_shape(ring, *closed, half_w, miter_min_cos) {
+                shapes.push(VectorShape2D {
+                    exterior: ext.into_iter().map(norm_pt).collect(),
+                    holes: holes.into_iter().map(|hr| hr.into_iter().map(norm_pt).collect()).collect(),
+                    fill: Some(st.color),
+                    stroke: None,
+                });
             }
         }
     }
 
-    Asset2D::Vector {
-        width_pt: w,
-        height_pt: h,
-        shapes,
-    }
+    Asset2D::Vector { width_pt: w, height_pt: h, shapes }
 }
 
 /// Parses raw SVG bytes into a normalized multi-color Vector Asset2D using pure Rust `usvg`.
@@ -428,20 +397,12 @@ pub fn load_svg_bytes(bytes: &[u8]) -> Result<Asset2D, String> {
 /// Parses raw SVG bytes into a normalized Asset2D with explicit curve flattening and miter options.
 pub fn load_svg_bytes_with_opts(bytes: &[u8], flatten: &AssetFlattenOpts) -> Result<Asset2D, String> {
     let mut opts = usvg::Options::default();
-    opts.fontdb_mut()
-        .load_font_data(DEFAULT_FONT_BYTES.to_vec());
-    let tree = usvg::Tree::from_data(bytes, &opts)
-        .map_err(|e| format!("usvg parse error: {}", e))?;
+    opts.fontdb_mut().load_font_data(DEFAULT_FONT_BYTES.to_vec());
+    let tree = usvg::Tree::from_data(bytes, &opts).map_err(|e| format!("usvg parse error: {}", e))?;
     let size = tree.size();
     let mut raw = Vec::new();
     collect_usvg_group(tree.root(), 1.0, flatten.curve_steps, &mut raw);
-    Ok(normalize_raw_shapes(
-        raw,
-        size.width() as f64,
-        size.height() as f64,
-        true,
-        flatten.miter_min_cos,
-    ))
+    Ok(normalize_raw_shapes(raw, size.width() as f64, size.height() as f64, true, flatten.miter_min_cos))
 }
 
 /// Loads an SVG file from disk into a normalized multi-color Vector Asset2D.
@@ -454,75 +415,48 @@ pub fn load_svg_file(path: &Path) -> Result<Asset2D, String> {
 pub fn load_pdf_doc(path: &Path) -> Result<PdfDocData, String> {
     let bytes = fs::read(path).map_err(|e| format!("failed to read PDF {}: {}", path.display(), e))?;
     let arc_bytes = Arc::new(bytes);
-    let pdf = Pdf::new(Arc::clone(&arc_bytes))
-        .map_err(|e| format!("PDF parse error {}: {:?}", path.display(), e))?;
+    let pdf = Pdf::new(Arc::clone(&arc_bytes)).map_err(|e| format!("PDF parse error {}: {:?}", path.display(), e))?;
     let page_count = pdf.pages().len();
     if page_count == 0 {
         return Err(format!("PDF {} contains 0 pages", path.display()));
     }
-    Ok(PdfDocData {
-        bytes: arc_bytes,
-        page_count,
-    })
+    Ok(PdfDocData { bytes: arc_bytes, page_count })
 }
 
 /// Extracts a 1-based page from a loaded PdfDocData into a pure-vector Asset2D via `hayro-svg`.
 pub fn extract_pdf_page(doc: &PdfDocData, page_1based: usize) -> Result<Asset2D, String> {
     if page_1based == 0 || page_1based > doc.page_count {
-        return Err(format!(
-            "PDF page {} out of range (1..={})",
-            page_1based, doc.page_count
-        ));
+        return Err(format!("PDF page {} out of range (1..={})", page_1based, doc.page_count));
     }
-    let pdf = Pdf::new(Arc::clone(&doc.bytes))
-        .map_err(|e| format!("PDF reopen error: {:?}", e))?;
-    let page = pdf
-        .pages()
-        .get(page_1based - 1)
-        .ok_or_else(|| format!("missing PDF page {}", page_1based))?;
+    let pdf = Pdf::new(Arc::clone(&doc.bytes)).map_err(|e| format!("PDF reopen error: {:?}", e))?;
+    let page = pdf.pages().get(page_1based - 1).ok_or_else(|| format!("missing PDF page {}", page_1based))?;
     let cache = RenderCache::new();
-    let svg = hayro_svg::convert(
-        page,
-        &cache,
-        &InterpreterSettings::default(),
-        &SvgRenderSettings::default(),
-    );
+    let svg = hayro_svg::convert(page, &cache, &InterpreterSettings::default(), &SvgRenderSettings::default());
     load_svg_bytes(svg.as_bytes())
 }
 
 /// Loads a PNG or JPEG raster image using pure Rust `image` crate.
 pub fn load_raster_image(path: &Path) -> Result<Asset2D, String> {
-    let dyn_img = image::open(path)
-        .map_err(|e| format!("failed to decode image {}: {}", path.display(), e))?;
+    let dyn_img = image::open(path).map_err(|e| format!("failed to decode image {}: {}", path.display(), e))?;
     let rgba_img = dyn_img.to_rgba8();
     let (width, height) = rgba_img.dimensions();
     Ok(Asset2D::Raster {
         width_pt: width as f64,
         height_pt: height as f64,
-        image: RasterImage2D {
-            width,
-            height,
-            rgba: rgba_img.into_raw(),
-        },
+        image: RasterImage2D { width, height, rgba: rgba_img.into_raw() },
     })
 }
 
 /// Auto-dispatches `.svg`, `.pdf` (default page 1), `.png`, `.jpg`, `.jpeg` into Asset2D.
 pub fn load_asset_auto(path: &Path) -> Result<Asset2D, (String, String)> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
+    let ext = path.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
     match ext.as_str() {
         "svg" => load_svg_file(path).map_err(|m| ("ASSET_PARSE_ERROR".to_string(), m)),
         "pdf" => {
             let doc = load_pdf_doc(path).map_err(|m| ("ASSET_PARSE_ERROR".to_string(), m))?;
             extract_pdf_page(&doc, 1).map_err(|m| ("ASSET_PARSE_ERROR".to_string(), m))
         }
-        "png" | "jpg" | "jpeg" => {
-            load_raster_image(path).map_err(|m| ("ASSET_PARSE_ERROR".to_string(), m))
-        }
+        "png" | "jpg" | "jpeg" => load_raster_image(path).map_err(|m| ("ASSET_PARSE_ERROR".to_string(), m)),
         _ => Err((
             "UNSUPPORTED_ASSET_FORMAT".to_string(),
             format!("unsupported asset extension '.{}' for {}", ext, path.display()),
@@ -592,7 +526,13 @@ pub fn layout_plain_text(
     font_path: Option<&Path>,
     color: ColorRgba,
 ) -> Result<Asset2D, String> {
-    layout_plain_text_with_opts(text, font_size_pt, font_path, color, &AssetFlattenOpts { curve_steps: 6, miter_min_cos: 0.35 })
+    layout_plain_text_with_opts(
+        text,
+        font_size_pt,
+        font_path,
+        color,
+        &AssetFlattenOpts { curve_steps: 6, miter_min_cos: 0.35 },
+    )
 }
 
 /// Vectorizes plain text into normalized Asset2D outlines with explicit flattening options.

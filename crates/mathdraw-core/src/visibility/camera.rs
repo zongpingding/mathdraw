@@ -30,24 +30,14 @@ impl CameraSpec {
         Self::perspective_with_clip(eye, target, fov_y_deg, 0.1, 200.0)
     }
 
-    pub fn perspective_with_clip(
-        eye: DVec3,
-        target: DVec3,
-        fov_y_deg: f64,
-        near: f64,
-        far: f64,
-    ) -> Self {
+    pub fn perspective_with_clip(eye: DVec3, target: DVec3, fov_y_deg: f64, near: f64, far: f64) -> Self {
         let n = near.max(1e-6);
         let f = far.max(n + 1e-3);
         Self {
             eye,
             target,
             up: safe_up_vector(eye, target),
-            projection: Projection::Perspective {
-                fov_y_deg,
-                near: n,
-                far: f,
-            },
+            projection: Projection::Perspective { fov_y_deg, near: n, far: f },
         }
     }
 
@@ -55,23 +45,13 @@ impl CameraSpec {
         Self::orthographic_with_clip(eye, target, half_height, -200.0, 200.0)
     }
 
-    pub fn orthographic_with_clip(
-        eye: DVec3,
-        target: DVec3,
-        half_height: f64,
-        near: f64,
-        far: f64,
-    ) -> Self {
+    pub fn orthographic_with_clip(eye: DVec3, target: DVec3, half_height: f64, near: f64, far: f64) -> Self {
         let f = if far > near + 1e-3 { far } else { near + 1.0 };
         Self {
             eye,
             target,
             up: safe_up_vector(eye, target),
-            projection: Projection::Orthographic {
-                half_height: half_height.max(1e-3),
-                near,
-                far: f,
-            },
+            projection: Projection::Orthographic { half_height: half_height.max(1e-3), near, far: f },
         }
     }
 
@@ -81,16 +61,10 @@ impl CameraSpec {
 
     pub fn proj_matrix(&self, aspect: f64) -> DMat4 {
         match self.projection {
-            Projection::Perspective {
-                fov_y_deg,
-                near,
-                far,
-            } => DMat4::perspective_rh(fov_y_deg.to_radians(), aspect, near, far),
-            Projection::Orthographic {
-                half_height,
-                near,
-                far,
-            } => {
+            Projection::Perspective { fov_y_deg, near, far } => {
+                DMat4::perspective_rh(fov_y_deg.to_radians(), aspect, near, far)
+            }
+            Projection::Orthographic { half_height, near, far } => {
                 let half_w = half_height * aspect;
                 DMat4::orthographic_rh(-half_w, half_w, -half_height, half_height, near, far)
             }
@@ -124,8 +98,8 @@ impl CameraSpec {
         let z0 = -vm.transform_point3(p0).z;
         let z1 = -vm.transform_point3(p1).z;
         let dz = z1 - z0;
-        let near = self.near_plane() + 1e-6;
-        let far = self.far_plane() - 1e-6;
+        let near = self.near_plane();
+        let far = self.far_plane();
 
         let mut t_min = 0.0_f64;
         let mut t_max = 1.0_f64;
@@ -159,7 +133,8 @@ impl CameraSpec {
         let (w, h) = viewport_pt;
         let cam_p = self.view_matrix().transform_point3(world_p);
         let z_cam = -cam_p.z;
-        if z_cam < self.near_plane() || z_cam > self.far_plane() {
+        let err = 64. * f64::EPSILON * (world_p.abs().max_element() + self.eye.abs().max_element());
+        if !cam_p.is_finite() || z_cam < self.near_plane() - err || z_cam > self.far_plane() + err {
             return None;
         }
 
@@ -171,6 +146,35 @@ impl CameraSpec {
         let sx = (clip.x / clip.w * 0.5 + 0.5) * w;
         let sy = (clip.y / clip.w * 0.5 + 0.5) * h;
         Some((DVec2::new(sx, sy), z_cam))
+    }
+
+    pub(crate) fn ray_limit(&self, p: DVec3) -> f64 {
+        let d = self.camera_depth(p);
+        if self.is_orthographic() {
+            return (d - self.near_plane()).max(0.);
+        }
+        if d <= self.near_plane() {
+            return 0.;
+        }
+        p.distance(self.eye) * (1. - self.near_plane() / d)
+    }
+
+    /// Emit clipped fan triangles with weights relative to the source triangle.
+    pub(crate) fn clip_triangle(&self, points: [DVec3; 3], mut emit: impl FnMut([DVec3; 3])) {
+        let z = DVec3::from_array(points.map(|x| self.camera_depth(x)));
+        if !z.is_finite() || z.max_element() < self.near_plane() || z.min_element() > self.far_plane() {
+            return;
+        }
+        if z.min_element() >= self.near_plane() && z.max_element() <= self.far_plane() {
+            emit([DVec3::X, DVec3::Y, DVec3::Z]);
+            return;
+        }
+        let mut weights = vec![DVec3::X, DVec3::Y, DVec3::Z];
+        crate::geometry::clip::clip_weights(&mut weights, z - DVec3::splat(self.near_plane()));
+        crate::geometry::clip::clip_weights(&mut weights, DVec3::splat(self.far_plane()) - z);
+        for j in 2..weights.len() {
+            emit([weights[0], weights[j - 1], weights[j]]);
+        }
     }
 
     /// Returns the unit view direction vector pointing from world_p toward the camera.

@@ -1,7 +1,6 @@
 use mathdraw_core::{
-    AssetFlattenOpts, BoolOp, ColorRgba, Colormap, GeometrySolver, MaterialSpec, MeshImportOpts,
-    Path2DItem, PathCmd, PrimitiveSpec, Profile2D, RevolveOptions, StrokeStyle, SweepOptions,
-    TuningSpec, UVRect,
+    AssetFlattenOpts, BoolOp, ColorRgba, Colormap, GeometrySolver, MaterialSpec, MeshImportOpts, Path2DItem, PathCmd,
+    PrimitiveSpec, Profile2D, RevolveOptions, StrokeStyle, SweepOptions, TuningSpec, UVRect,
 };
 use mathdraw_core::{GeomHandle, GeomInput};
 use serde::{Deserialize, Serialize};
@@ -15,15 +14,16 @@ pub struct EngineError {
 
 impl EngineError {
     pub fn new(code: &str, message: impl Into<String>) -> Self {
-        Self {
-            code: code.to_string(),
-            message: message.into(),
-        }
+        Self { code: code.to_string(), message: message.into() }
     }
 }
 
-fn default_cut_plane_eps() -> f64 { 1e-8 }
-fn default_cut_cap_weld_eps() -> f64 { 1e-5 }
+fn default_cut_plane_eps() -> f64 {
+    1e-8
+}
+fn default_cut_cap_weld_eps() -> f64 {
+    1e-5
+}
 
 /// Wire options for plane cutting.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -201,23 +201,11 @@ pub struct Scene3DRef {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum Diagram2DRef {
-    Panel {
-        id: u64,
-        width_pt: f64,
-        height_pt: f64,
-    },
-    HCat {
-        items: Vec<Diagram2DRef>,
-    },
-    VCat {
-        items: Vec<Diagram2DRef>,
-    },
-    StrutX {
-        width_pt: f64,
-    },
-    StrutY {
-        height_pt: f64,
-    },
+    Panel { id: u64, width_pt: f64, height_pt: f64 },
+    HCat { items: Vec<Diagram2DRef> },
+    VCat { items: Vec<Diagram2DRef> },
+    StrutX { width_pt: f64 },
+    StrutY { height_pt: f64 },
 }
 
 /// Immediate Unix Domain Socket RPC request (MessagePack).
@@ -314,6 +302,8 @@ pub enum RpcRequest {
     },
     Sweep {
         spine: Vec<[f64; 3]>,
+        #[serde(default)]
+        tangents: Vec<[f64; 3]>,
         profile: Profile2D,
         opts: SweepOptions,
     },
@@ -439,48 +429,18 @@ pub enum RpcRequest {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "status")]
 pub enum RpcResponse {
-    Handle {
-        handle: GeomHandle,
-    },
-    CutHandles {
-        lower: GeomHandle,
-        upper: GeomHandle,
-    },
-    CurveBranches {
-        branches: Vec<Vec<[f64; 3]>>,
-        singularities: Vec<[f64; 3]>,
-    },
-    Points3D {
-        points: Vec<[f64; 3]>,
-    },
-    BBox {
-        min: [f64; 3],
-        max: [f64; 3],
-    },
-    ProjectedPt {
-        point: Option<[f64; 2]>,
-    },
-    FormulaLayout {
-        width_pt: f64,
-        height_pt: f64,
-        paths: Vec<Vec<[f64; 2]>>,
-    },
-    AssetInfo {
-        handle: GeomHandle,
-        width_pt: f64,
-        height_pt: f64,
-    },
-    PdfDocInfo {
-        handle: GeomHandle,
-        page_count: usize,
-    },
-    Diagram {
-        diagram: Diagram2DRef,
-    },
+    Handle { handle: GeomHandle },
+    CutHandles { lower: GeomHandle, upper: GeomHandle },
+    CurveBranches { branches: Vec<Vec<[f64; 3]>>, singularities: Vec<[f64; 3]> },
+    Points3D { points: Vec<[f64; 3]> },
+    BBox { min: [f64; 3], max: [f64; 3] },
+    ProjectedPt { point: Option<[f64; 2]> },
+    FormulaLayout { width_pt: f64, height_pt: f64, paths: Vec<Vec<[f64; 2]>> },
+    AssetInfo { handle: GeomHandle, width_pt: f64, height_pt: f64 },
+    PdfDocInfo { handle: GeomHandle, page_count: usize },
+    Diagram { diagram: Diagram2DRef },
     Ok,
-    Err {
-        error: EngineError,
-    },
+    Err { error: EngineError },
 }
 
 #[cfg(test)]
@@ -510,11 +470,8 @@ mod protocol_tuning_tests {
         assert!((t.panel_border_width_pt - 0.5).abs() < 1e-6);
         assert_eq!(t.raster_max_px, 420);
 
-        let part_buf = rmp_serde::to_vec_named(&PartialTuning {
-            panel_border_width_pt: 0.0,
-            raster_max_px: 800,
-        })
-        .unwrap();
+        let part_buf =
+            rmp_serde::to_vec_named(&PartialTuning { panel_border_width_pt: 0.0, raster_max_px: 800 }).unwrap();
         let pt: TuningSpec = rmp_serde::from_slice(&part_buf).expect("partial map deserializes");
         assert!((pt.panel_border_width_pt).abs() < 1e-6);
         assert_eq!(pt.raster_max_px, 800);

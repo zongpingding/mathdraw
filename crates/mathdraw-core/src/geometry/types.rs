@@ -1,4 +1,6 @@
-fn default_capped_true() -> bool { true }
+fn default_capped_true() -> bool {
+    true
+}
 
 use std::f64::consts::PI;
 
@@ -65,6 +67,8 @@ pub enum HostKind {
         points: Vec<[f64; 3]>,
         normals: Vec<[f64; 3]>,
         is_planar: bool,
+        #[serde(skip)]
+        index: std::sync::OnceLock<std::sync::Arc<super::grid::GridIndex>>,
     },
 }
 
@@ -97,6 +101,10 @@ fn eval_grid_bilinear(
     u: f64,
     v: f64,
 ) -> (DVec3, DVec3) {
+    if u_count < 2 || v_count < 2 || u_count.checked_mul(v_count) != Some(points.len()) || normals.len() != points.len()
+    {
+        return (DVec3::ZERO, DVec3::ZERO);
+    }
     let u_span = u_range.1 - u_range.0;
     let v_span = v_range.1 - v_range.0;
     let tu = if u_span.abs() <= 1e-12 { 0.0 } else { ((u - u_range.0) / u_span).clamp(0.0, 1.0) };
@@ -126,92 +134,17 @@ fn eval_grid_bilinear(
     (pos, n)
 }
 
-fn inverse_grid_uv(
-    u_count: usize,
-    v_count: usize,
-    u_range: (f64, f64),
-    v_range: (f64, f64),
-    points: &[[f64; 3]],
-    local_p: DVec3,
-) -> DVec2 {
-    let mut best_dist = f64::INFINITY;
-    let mut best_iu = 0usize;
-    let mut best_iv = 0usize;
-    for iv in 0..v_count {
-        for iu in 0..u_count {
-            let p = DVec3::from_array(points[iv * u_count + iu]);
-            let d = p.distance_squared(local_p);
-            if d < best_dist {
-                best_dist = d;
-                best_iu = iu;
-                best_iv = iv;
-            }
-        }
-    }
-    let tu = best_iu as f64 / (u_count.saturating_sub(1).max(1)) as f64;
-    let tv = best_iv as f64 / (v_count.saturating_sub(1).max(1)) as f64;
-    let mut u = u_range.0 + tu * (u_range.1 - u_range.0);
-    let mut v = v_range.0 + tv * (v_range.1 - v_range.0);
-
-    // Local tangent refinement checking both forward and backward grid neighbors.
-    let du = (u_range.1 - u_range.0) / (u_count.saturating_sub(1).max(1)) as f64;
-    let dv = (v_range.1 - v_range.0) / (v_count.saturating_sub(1).max(1)) as f64;
-    let (u_lo, u_hi) = (u_range.0.min(u_range.1), u_range.0.max(u_range.1));
-    let (v_lo, v_hi) = (v_range.0.min(v_range.1), v_range.0.max(v_range.1));
-    let p_cur = DVec3::from_array(points[best_iv * u_count + best_iu]);
-    let dp = local_p - p_cur;
-
-    let mut pu_step = 0.0_f64;
-    if best_iu + 1 < u_count {
-        let pu = DVec3::from_array(points[best_iv * u_count + best_iu + 1]) - p_cur;
-        let len2 = pu.length_squared();
-        if len2 > 1e-12 {
-            let s = dp.dot(pu) / len2;
-            if s > 0.0 || best_iu == 0 {
-                pu_step = s.clamp(-1.0, 1.0);
-            }
-        }
-    }
-    if pu_step == 0.0 && best_iu > 0 {
-        let pu_back = p_cur - DVec3::from_array(points[best_iv * u_count + best_iu - 1]);
-        let len2 = pu_back.length_squared();
-        if len2 > 1e-12 {
-            pu_step = (dp.dot(pu_back) / len2).clamp(-1.0, 1.0);
-        }
-    }
-    u = (u + pu_step * du).clamp(u_lo, u_hi);
-
-    let mut pv_step = 0.0_f64;
-    if best_iv + 1 < v_count {
-        let pv = DVec3::from_array(points[(best_iv + 1) * u_count + best_iu]) - p_cur;
-        let len2 = pv.length_squared();
-        if len2 > 1e-12 {
-            let s = dp.dot(pv) / len2;
-            if s > 0.0 || best_iv == 0 {
-                pv_step = s.clamp(-1.0, 1.0);
-            }
-        }
-    }
-    if pv_step == 0.0 && best_iv > 0 {
-        let pv_back = p_cur - DVec3::from_array(points[(best_iv - 1) * u_count + best_iu]);
-        let len2 = pv_back.length_squared();
-        if len2 > 1e-12 {
-            pv_step = (dp.dot(pv_back) / len2).clamp(-1.0, 1.0);
-        }
-    }
-    v = (v + pv_step * dv).clamp(v_lo, v_hi);
-    DVec2::new(u, v)
+pub(crate) fn fresh_host_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1 << 63);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 impl ParametricHost {
     pub fn cylinder(host_id: u64, center: [f64; 3], radius: f64, z_range: (f64, f64)) -> Self {
         Self {
             host_id,
-            kind: HostKind::Cylinder {
-                center,
-                radius,
-                z_range,
-            },
+            kind: HostKind::Cylinder { center, radius, z_range },
             u_periodic: Some(PeriodicRange { min: -PI, max: PI }),
             v_periodic: None,
             clip_planes: Vec::new(),
@@ -238,18 +171,14 @@ impl ParametricHost {
     /// Returns the natural ((u_min, u_max), (v_min, v_max)) parameter bounds of this host.
     /// Returns true if world-space point `p` lies within all recorded clip half-spaces.
     pub fn is_point_inside_clip_planes(&self, p: DVec3) -> bool {
-        self.clip_planes.iter().all(|pl| {
-            pl[0] * p.x + pl[1] * p.y + pl[2] * p.z + pl[3] >= -1e-6
-        })
+        self.clip_planes.iter().all(|pl| pl[0] * p.x + pl[1] * p.y + pl[2] * p.z + pl[3] >= -1e-6)
     }
 
     pub fn uv_bounds(&self) -> ((f64, f64), (f64, f64)) {
         match &self.kind {
             HostKind::Cylinder { z_range, .. } => ((-PI, PI), *z_range),
             HostKind::Sphere { .. } => ((-PI, PI), (0.0, PI)),
-            HostKind::ParamGrid {
-                u_range, v_range, ..
-            } => (*u_range, *v_range),
+            HostKind::ParamGrid { u_range, v_range, .. } => (*u_range, *v_range),
         }
     }
 
@@ -267,17 +196,9 @@ impl ParametricHost {
                 let n = DVec3::new(sp * ct, sp * st, cp);
                 (DVec3::from_array(*center) + n * *radius, n)
             }
-            HostKind::ParamGrid {
-                u_count,
-                v_count,
-                u_range,
-                v_range,
-                points,
-                normals,
-                ..
-            } => eval_grid_bilinear(
-                *u_count, *v_count, *u_range, *v_range, points, normals, u, v,
-            ),
+            HostKind::ParamGrid { u_count, v_count, u_range, v_range, points, normals, .. } => {
+                eval_grid_bilinear(*u_count, *v_count, *u_range, *v_range, points, normals, u, v)
+            }
         };
 
         let mat = DMat4::from_cols_array(&self.transform);
@@ -290,7 +211,14 @@ impl ParametricHost {
 
     /// Maps a world-space 3D point back into the host's (u, v) parameter space.
     pub fn inverse_uv(&self, world_p: DVec3) -> DVec2 {
+        self.inverse_uv_seeded(world_p, None)
+    }
+
+    pub(crate) fn inverse_uv_seeded(&self, world_p: DVec3, hint: Option<DVec2>) -> DVec2 {
         let inv = DMat4::from_cols_array(&self.transform).inverse();
+        if !inv.is_finite() || !world_p.is_finite() {
+            return DVec2::ZERO;
+        }
         let p = inv.transform_point3(world_p);
         match &self.kind {
             HostKind::Cylinder { center, .. } => {
@@ -304,14 +232,25 @@ impl ParametricHost {
                 let phi = (d.z / r).clamp(-1.0, 1.0).acos();
                 DVec2::new(theta, phi)
             }
-            HostKind::ParamGrid {
-                u_count,
-                v_count,
-                u_range,
-                v_range,
-                points,
-                ..
-            } => inverse_grid_uv(*u_count, *v_count, *u_range, *v_range, points, p),
+            HostKind::ParamGrid { u_count, v_count, u_range, v_range, points, index, .. } => {
+                let (n, m) = (*u_count, *v_count);
+                if n < 2 || m < 2 || n.checked_mul(m) != Some(points.len()) {
+                    return DVec2::ZERO;
+                }
+                let tree = index.get_or_init(|| std::sync::Arc::new(super::grid::GridIndex::build(points, n)));
+                let mut best = hint.map_or((f64::INFINITY, DVec2::ZERO), |uv| {
+                    let cell = DVec2::new(
+                        (uv.x - u_range.0) * (n - 1) as f64 / (u_range.1 - u_range.0),
+                        (uv.y - v_range.0) * (m - 1) as f64 / (v_range.1 - v_range.0),
+                    );
+                    super::grid::GridIndex::seed(points, n, p, cell)
+                });
+                tree.search(points, n, p, &mut best);
+                DVec2::new(
+                    u_range.0 + best.1.x * (u_range.1 - u_range.0) / (n - 1) as f64,
+                    v_range.0 + best.1.y * (v_range.1 - v_range.0) / (m - 1) as f64,
+                )
+            }
         }
     }
 
@@ -319,6 +258,13 @@ impl ParametricHost {
     pub fn with_transform(&self, mat: DMat4) -> Self {
         let mut updated = self.clone();
         let cur = DMat4::from_cols_array(&self.transform);
+        if mat != DMat4::IDENTITY {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            self.host_id.hash(&mut h);
+            mat.to_cols_array().map(f64::to_bits).hash(&mut h);
+            updated.host_id = h.finish();
+        }
         updated.transform = (mat * cur).to_cols_array();
 
         let inv_t = mat.inverse().transpose();
@@ -391,19 +337,11 @@ pub struct StrokeStyle {
 
 impl StrokeStyle {
     pub fn solid(color: ColorRgba, width_pt: f32) -> Self {
-        Self {
-            color,
-            width_pt,
-            dash_pt: Vec::new(),
-        }
+        Self { color, width_pt, dash_pt: Vec::new() }
     }
 
     pub fn dashed(color: ColorRgba, width_pt: f32, on_pt: f32, off_pt: f32) -> Self {
-        Self {
-            color,
-            width_pt,
-            dash_pt: vec![on_pt, off_pt],
-        }
+        Self { color, width_pt, dash_pt: vec![on_pt, off_pt] }
     }
 }
 
@@ -475,10 +413,7 @@ pub struct AssetFlattenOpts {
 
 impl Default for AssetFlattenOpts {
     fn default() -> Self {
-        Self {
-            curve_steps: 10,
-            miter_min_cos: 0.35,
-        }
+        Self { curve_steps: 10, miter_min_cos: 0.35 }
     }
 }
 
@@ -492,10 +427,7 @@ pub struct RevolveOptions {
 
 impl Default for RevolveOptions {
     fn default() -> Self {
-        Self {
-            clamp_full_turn: true,
-            closed_v: false,
-        }
+        Self { clamp_full_turn: true, closed_v: false }
     }
 }
 
@@ -528,31 +460,15 @@ pub struct RasterImage2D {
 /// Unified 2D external or synthesized asset (SVG, PDF page, PNG/JPG, or plain text outlines).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Asset2D {
-    Vector {
-        width_pt: f64,
-        height_pt: f64,
-        shapes: Vec<VectorShape2D>,
-    },
-    Raster {
-        width_pt: f64,
-        height_pt: f64,
-        image: RasterImage2D,
-    },
+    Vector { width_pt: f64, height_pt: f64, shapes: Vec<VectorShape2D> },
+    Raster { width_pt: f64, height_pt: f64, image: RasterImage2D },
 }
 
 impl Asset2D {
     pub fn size_pt(&self) -> (f64, f64) {
         match self {
-            Self::Vector {
-                width_pt,
-                height_pt,
-                ..
-            } => (*width_pt, *height_pt),
-            Self::Raster {
-                width_pt,
-                height_pt,
-                ..
-            } => (*width_pt, *height_pt),
+            Self::Vector { width_pt, height_pt, .. } => (*width_pt, *height_pt),
+            Self::Raster { width_pt, height_pt, .. } => (*width_pt, *height_pt),
         }
     }
 }

@@ -27,13 +27,7 @@ impl Default for SsiConfig {
 }
 
 /// Projects a 3D point onto F1(x) = 0 and F2(x) = 0 using Gauss-Newton 2x3 pseudoinverse.
-pub fn gauss_newton_project(
-    f1: &Expr,
-    f2: &Expr,
-    start: DVec3,
-    max_iters: usize,
-    tol: f64,
-) -> Option<DVec3> {
+pub fn gauss_newton_project(f1: &Expr, f2: &Expr, start: DVec3, max_iters: usize, tol: f64) -> Option<DVec3> {
     let mut x = start;
     for _ in 0..max_iters {
         let j1 = f1.eval_jet(x);
@@ -53,7 +47,7 @@ pub fn gauss_newton_project(
         let l1 = (c * j1.val - b * j2.val) / det;
         let l2 = (-b * j1.val + a * j2.val) / det;
         let step = j1.grad * l1 + j2.grad * l2;
-        if !step.is_finite() || step.length() > 2.0 {
+        if !step.is_finite() {
             return None;
         }
         x -= step;
@@ -61,7 +55,7 @@ pub fn gauss_newton_project(
 
     let r1 = f1.eval_jet(x).val.abs();
     let r2 = f2.eval_jet(x).val.abs();
-    if r1 <= tol * 100.0 && r2 <= tol * 100.0 {
+    if r1 <= tol && r2 <= tol {
         Some(x)
     } else {
         None
@@ -127,7 +121,10 @@ fn try_seed_voxel(
     let Some(pt) = gauss_newton_project(f1, f2, center, cfg.max_newton_iters, cfg.tol) else {
         return;
     };
-    let min_sep = (step.length() * 0.22).max(1e-3);
+    if !in_bbox(pt, cfg.bbox_min, cfg.bbox_max) {
+        return;
+    }
+    let min_sep = step.length() * 0.22;
     if out.iter().all(|q| q.distance_squared(pt) > min_sep * min_sep) {
         out.push(pt);
     }
@@ -159,11 +156,7 @@ fn clip_step_to_bbox(curr: DVec3, next: DVec3, bmin: DVec3, bmax: DVec3) -> Opti
                 return None;
             }
         } else {
-            let t_exit = if da > 0.0 {
-                (bmax[axis] - c) / da
-            } else {
-                (bmin[axis] - c) / da
-            };
+            let t_exit = if da > 0.0 { (bmax[axis] - c) / da } else { (bmin[axis] - c) / da };
             t_max = t_max.min(t_exit);
         }
     }
@@ -176,6 +169,28 @@ fn clip_step_to_bbox(curr: DVec3, next: DVec3, bmin: DVec3, bmax: DVec3) -> Opti
 
 fn in_bbox(p: DVec3, bmin: DVec3, bmax: DVec3) -> bool {
     p.x >= bmin.x && p.x <= bmax.x && p.y >= bmin.y && p.y <= bmax.y && p.z >= bmin.z && p.z <= bmax.z
+}
+
+fn boundary_root(f: &Expr, g: &Expr, mut x: DVec3, cfg: &SsiConfig) -> Option<DVec3> {
+    let gap = (x - cfg.bbox_min).abs().min((x - cfg.bbox_max).abs());
+    let i = (0..3).min_by(|&i, &j| gap[i].total_cmp(&gap[j]))?;
+    let (u, v) = ((i + 1) % 3, (i + 2) % 3);
+    x[i] =
+        if (x[i] - cfg.bbox_min[i]).abs() < (x[i] - cfg.bbox_max[i]).abs() { cfg.bbox_min[i] } else { cfg.bbox_max[i] };
+    for _ in 0..cfg.max_newton_iters {
+        let (a, b) = (f.eval_jet(x), g.eval_jet(x));
+        if a.val.abs().max(b.val.abs()) <= cfg.tol {
+            break;
+        }
+        let det = a.grad[u] * b.grad[v] - a.grad[v] * b.grad[u];
+        if det == 0. {
+            return None;
+        }
+        x[u] += (b.val * a.grad[v] - a.val * b.grad[v]) / det;
+        x[v] += (a.val * b.grad[u] - b.val * a.grad[u]) / det;
+    }
+    (in_bbox(x, cfg.bbox_min, cfg.bbox_max) && f.eval_jet(x).val.abs() <= cfg.tol && g.eval_jet(x).val.abs() <= cfg.tol)
+        .then_some(x)
 }
 
 fn trace_branch_dir(
@@ -216,7 +231,9 @@ fn trace_branch_dir(
         }
 
         if !in_bbox(next, cfg.bbox_min, cfg.bbox_max) {
-            if let Some(edge_pt) = clip_step_to_bbox(curr, next, cfg.bbox_min, cfg.bbox_max) {
+            if let Some(edge_pt) =
+                clip_step_to_bbox(curr, next, cfg.bbox_min, cfg.bbox_max).and_then(|x| boundary_root(f1, f2, x, cfg))
+            {
                 pts.push(edge_pt);
             }
             break;
@@ -264,6 +281,25 @@ pub fn intersect_implicit_surfaces(
 ) -> Result<Vec<Vec<DVec3>>, String> {
     let f1 = Expr::parse_implicit(eq1)?;
     let f2 = Expr::parse_implicit(eq2)?;
+    if !(1..=128).contains(&cfg.grid_res)
+        || !cfg.bbox_min.is_finite()
+        || !cfg.bbox_max.is_finite()
+        || !cfg.bbox_min.cmplt(cfg.bbox_max).all()
+        || cfg.tol <= 0.
+        || !cfg.tol.is_finite()
+    {
+        return Err("invalid SSI bounds, resolution or tolerance".into());
+    }
+    let anchors: Vec<_> = singularities
+        .iter()
+        .copied()
+        .filter(|&x| {
+            in_bbox(x, cfg.bbox_min, cfg.bbox_max)
+                && f1.eval_jet(x).val.abs() <= cfg.tol
+                && f2.eval_jet(x).val.abs() <= cfg.tol
+        })
+        .collect();
+    let singularities = &anchors[..];
     let seeds = collect_ssi_seeds(&f1, &f2, cfg);
     if seeds.is_empty() {
         return Ok(Vec::new());
@@ -313,8 +349,7 @@ mod tests {
         let eq1 = "x^2 + y^2 + z^2 == 4";
         let eq2 = "(x - 1)^2 + y^2 == 1";
         let sing = [DVec3::new(2.0, 0.0, 0.0)];
-        let branches = intersect_implicit_surfaces(eq1, eq2, &sing, SsiConfig::default())
-            .expect("SSI should succeed");
+        let branches = intersect_implicit_surfaces(eq1, eq2, &sing, SsiConfig::default()).expect("SSI should succeed");
         assert!(!branches.is_empty());
 
         let f1 = Expr::parse_implicit(eq1).unwrap();

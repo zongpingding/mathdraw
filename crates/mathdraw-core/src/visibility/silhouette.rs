@@ -39,22 +39,11 @@ impl IsoSample3D {
         } else {
             SampleKind::Smooth
         };
-        Self {
-            pos: self.pos.lerp(other.pos, t),
-            normal: self.normal.lerp(other.normal, t).normalize_or_zero(),
-            kind,
-        }
+        Self { pos: self.pos.lerp(other.pos, t), normal: self.normal.lerp(other.normal, t).normalize_or_zero(), kind }
     }
 }
 
-fn find_zero_crossing(
-    p0: DVec3,
-    p1: DVec3,
-    n0: DVec3,
-    n1: DVec3,
-    g0: f64,
-    g1: f64,
-) -> Option<IsoSample3D> {
+fn find_zero_crossing(p0: DVec3, p1: DVec3, n0: DVec3, n1: DVec3, g0: f64, g1: f64) -> Option<IsoSample3D> {
     if (g0 > 0.0 && g1 > 0.0) || (g0 < 0.0 && g1 < 0.0) {
         return None;
     }
@@ -63,25 +52,14 @@ fn find_zero_crossing(
         return None;
     }
     let t = (g0 / denom).clamp(0.0, 1.0);
-    Some(IsoSample3D {
-        pos: p0.lerp(p1, t),
-        normal: n0.lerp(n1, t).normalize_or_zero(),
-        kind: SampleKind::Smooth,
-    })
+    Some(IsoSample3D { pos: p0.lerp(p1, t), normal: n0.lerp(n1, t).normalize_or_zero(), kind: SampleKind::Smooth })
 }
 
-fn extract_tri_isocontour(
-    p: [DVec3; 3],
-    n: [DVec3; 3],
-    g: [f64; 3],
-) -> Option<(IsoSample3D, IsoSample3D)> {
+fn extract_tri_isocontour(p: [DVec3; 3], n: [DVec3; 3], g: [f64; 3]) -> Option<(IsoSample3D, IsoSample3D)> {
     let mut hits: Vec<IsoSample3D> = Vec::with_capacity(3);
     for (a, b) in [(0, 1), (1, 2), (2, 0)] {
         if let Some(sample) = find_zero_crossing(p[a], p[b], n[a], n[b], g[a], g[b]) {
-            if hits
-                .iter()
-                .all(|h| h.pos.distance_squared(sample.pos) > 1e-12)
-            {
+            if hits.iter().all(|h| h.pos.distance_squared(sample.pos) > 1e-12) {
                 hits.push(sample);
             }
         }
@@ -93,11 +71,7 @@ fn extract_tri_isocontour(
     }
 }
 
-fn find_connected_seg_3d(
-    remaining: &[(IsoSample3D, IsoSample3D)],
-    end_pos: DVec3,
-    eps: f64,
-) -> Option<(usize, bool)> {
+fn find_connected_seg_3d(remaining: &[(IsoSample3D, IsoSample3D)], end_pos: DVec3, eps: f64) -> Option<(usize, bool)> {
     let mut best: Option<(usize, bool, f64)> = None;
     for (idx, &(a, b)) in remaining.iter().enumerate() {
         let da = end_pos.distance(a.pos);
@@ -113,29 +87,19 @@ fn find_connected_seg_3d(
 }
 
 /// Chains silhouette segments in 3D space so crossing branches at different depths never merge.
-fn chain_3d_segments(
-    segments: &[(IsoSample3D, IsoSample3D)],
-    eps: f64,
-) -> Vec<Vec<IsoSample3D>> {
-    let mut remaining: Vec<(IsoSample3D, IsoSample3D)> = segments
-        .iter()
-        .copied()
-        .filter(|(a, b)| a.pos.distance_squared(b.pos) > 1e-12)
-        .collect();
+fn chain_3d_segments(segments: &[(IsoSample3D, IsoSample3D)], eps: f64) -> Vec<Vec<IsoSample3D>> {
+    let mut remaining: Vec<(IsoSample3D, IsoSample3D)> =
+        segments.iter().copied().filter(|(a, b)| a.pos.distance_squared(b.pos) > 1e-12).collect();
     let mut chains = Vec::new();
 
     while let Some((s, e)) = remaining.pop() {
         let mut chain = vec![s, e];
-        while let Some((idx, rev)) =
-            find_connected_seg_3d(&remaining, chain.last().unwrap().pos, eps)
-        {
+        while let Some((idx, rev)) = find_connected_seg_3d(&remaining, chain.last().unwrap().pos, eps) {
             let (a, b) = remaining.swap_remove(idx);
             chain.push(if rev { a } else { b });
         }
         chain.reverse();
-        while let Some((idx, rev)) =
-            find_connected_seg_3d(&remaining, chain.last().unwrap().pos, eps)
-        {
+        while let Some((idx, rev)) = find_connected_seg_3d(&remaining, chain.last().unwrap().pos, eps) {
             let (a, b) = remaining.swap_remove(idx);
             chain.push(if rev { a } else { b });
         }
@@ -144,7 +108,7 @@ fn chain_3d_segments(
     chains
 }
 
-fn build_mesh_bvh(mesh: &TriMesh3D) -> Option<(ParryTriMesh, f64)> {
+pub(crate) fn build_mesh_bvh(mesh: &TriMesh3D) -> Option<(ParryTriMesh, f64)> {
     if mesh.indices.is_empty() {
         return None;
     }
@@ -159,18 +123,14 @@ fn build_mesh_bvh(mesh: &TriMesh3D) -> Option<(ParryTriMesh, f64)> {
             Point3::new(v.pos.x, v.pos.y, v.pos.z)
         })
         .collect();
-    let tris: Vec<[u32; 3]> = mesh
-        .indices
-        .iter()
-        .map(|&[a, b, c]| [a as u32, b as u32, c as u32])
-        .collect();
-    let scale = (max_p - min_p).length().max(1.0);
+    let tris: Vec<[u32; 3]> = mesh.indices.iter().map(|&[a, b, c]| [a as u32, b as u32, c as u32]).collect();
+    let scale = (max_p - min_p).length().max(1e-14);
     Some((ParryTriMesh::new(pts, tris), scale))
 }
 
 fn is_sample_visible_against(
     sample: IsoSample3D,
-    bvhs: &[(ParryTriMesh, f64)],
+    bvhs: &[&(ParryTriMesh, f64)],
     camera: &CameraSpec,
     tuning: &TuningSpec,
 ) -> bool {
@@ -181,18 +141,15 @@ fn is_sample_visible_against(
     if dir.length_squared() < 1e-12 {
         return true;
     }
-    let dist = match camera.projection {
-        crate::camera::Projection::Perspective { .. } => (camera.eye - sample.pos).length(),
-        crate::camera::Projection::Orthographic { .. } => 1000.0,
-    };
-    for (bvh, scale) in bvhs {
+    for &(bvh, scale) in bvhs {
+        let tol = crate::WorldTolerance::from_scale(*scale, tuning);
         let (origin, eps_d) = match sample.kind {
             SampleKind::Crease => {
                 // Sharp creases (e.g. capped cylinder/cone rims) carry the outward bisector
                 // normal of both adjacent faces; always push outward along it so grazing rims
                 // meet smooth silhouettes seamlessly even when one adjacent cap faces away.
-                let en = tuning.sil_smooth_normal_bias * scale;
-                let ed = tuning.sil_open_ray_bias * scale;
+                let en = tol.sil_smooth_norm;
+                let ed = tol.sil_open_bias;
                 if sample.normal.length_squared() >= 0.25 {
                     (sample.pos + sample.normal * en + dir * ed, ed)
                 } else {
@@ -202,25 +159,22 @@ fn is_sample_visible_against(
             SampleKind::OpenBoundary => {
                 // Open boundaries: push outward on front/grazing faces, but offset strictly
                 // toward the camera on back-facing open rims (e.g. hollow loft tops).
-                let ed = tuning.sil_open_ray_bias * scale;
+                let ed = tol.sil_open_bias;
                 if sample.normal.length_squared() >= 0.25 && sample.normal.dot(dir) >= -0.05 {
-                    let en = tuning.sil_smooth_normal_bias * scale;
+                    let en = tol.sil_smooth_norm;
                     (sample.pos + sample.normal * en + dir * ed, ed)
                 } else {
                     (sample.pos + dir * ed, ed)
                 }
             }
             SampleKind::Smooth => {
-                let en = tuning.sil_smooth_normal_bias * scale;
-                let ed = tuning.sil_smooth_view_bias * scale;
+                let en = tol.sil_smooth_norm;
+                let ed = tol.sil_smooth_view;
                 (sample.pos + sample.normal * en + dir * ed, ed)
             }
         };
-        let max_toi = (dist - 2.0 * eps_d).max(0.0);
-        let ray = Ray::new(
-            Point3::new(origin.x, origin.y, origin.z),
-            Vector3::new(dir.x, dir.y, dir.z),
-        );
+        let max_toi = (camera.ray_limit(origin) - eps_d).max(0.);
+        let ray = Ray::new(Point3::new(origin.x, origin.y, origin.z), Vector3::new(dir.x, dir.y, dir.z));
         if bvh.cast_local_ray(&ray, max_toi, false).is_some() {
             return false;
         }
@@ -232,7 +186,7 @@ fn find_visibility_split_t(
     a: IsoSample3D,
     b: IsoSample3D,
     a_vis: bool,
-    bvhs: &[(ParryTriMesh, f64)],
+    bvhs: &[&(ParryTriMesh, f64)],
     camera: &CameraSpec,
     tuning: &TuningSpec,
 ) -> f64 {
@@ -249,17 +203,10 @@ fn find_visibility_split_t(
     0.5 * (lo + hi)
 }
 
-fn push_projected_segment(
-    current: &mut Vec<DVec2>,
-    a: DVec3,
-    b: DVec3,
-    camera: &CameraSpec,
-    viewport_pt: (f64, f64),
-) {
-    if let (Some((a2, _)), Some((b2, _))) = (
-        camera.project_point(a, viewport_pt),
-        camera.project_point(b, viewport_pt),
-    ) {
+fn push_projected_segment(current: &mut Vec<DVec2>, a: DVec3, b: DVec3, camera: &CameraSpec, viewport_pt: (f64, f64)) {
+    let Some((a, b, _, _)) = camera.clip_segment_near_far(a, b) else { return };
+    if let (Some((a2, _)), Some((b2, _))) = (camera.project_point(a, viewport_pt), camera.project_point(b, viewport_pt))
+    {
         if current.is_empty() {
             current.push(a2);
         }
@@ -277,15 +224,12 @@ fn flush_run(runs: &mut Vec<Vec<DVec2>>, current: &mut Vec<DVec2>) {
 
 fn split_vis_hid_subchains(
     chain: &[IsoSample3D],
-    bvhs: &[(ParryTriMesh, f64)],
+    bvhs: &[&(ParryTriMesh, f64)],
     camera: &CameraSpec,
     viewport_pt: (f64, f64),
     tuning: &TuningSpec,
 ) -> (Vec<Vec<DVec2>>, Vec<Vec<DVec2>>) {
-    let vis: Vec<bool> = chain
-        .iter()
-        .map(|&s| is_sample_visible_against(s, bvhs, camera, tuning))
-        .collect();
+    let vis: Vec<bool> = chain.iter().map(|&s| is_sample_visible_against(s, bvhs, camera, tuning)).collect();
     let mut vis_runs = Vec::new();
     let mut hid_runs = Vec::new();
     let mut cur_vis = Vec::new();
@@ -408,12 +352,7 @@ fn fit_catmull_rom_beziers(pts: &[DVec2], corner_cos: f64, out: &mut Vec<CubicBe
         let h2 = raw_h2.clamp_length_max(max_h);
         let c1 = p1 + h1;
         let c2 = p2 - h2;
-        out.push(CubicBezier2D {
-            p0: p1,
-            p1: c1,
-            p2: c2,
-            p3: p2,
-        });
+        out.push(CubicBezier2D { p0: p1, p1: c1, p2: c2, p3: p2 });
     }
 }
 
@@ -427,19 +366,25 @@ pub fn extract_smooth_silhouettes_hlr(
     camera: &CameraSpec,
     viewport_pt: (f64, f64),
 ) -> (Vec<CubicBezier2D>, Vec<CubicBezier2D>) {
-    extract_smooth_silhouettes_hlr_with_tuning(
-        mesh,
-        occluders,
-        camera,
-        viewport_pt,
-        &TuningSpec::default(),
-    )
+    extract_smooth_silhouettes_hlr_with_tuning(mesh, occluders, camera, viewport_pt, &TuningSpec::default())
 }
 
 /// Extracts smooth silhouettes with explicit TuningSpec ray biases and Bezier corner threshold.
 pub fn extract_smooth_silhouettes_hlr_with_tuning(
     mesh: &TriMesh3D,
     occluders: &[&TriMesh3D],
+    camera: &CameraSpec,
+    viewport_pt: (f64, f64),
+    tuning: &TuningSpec,
+) -> (Vec<CubicBezier2D>, Vec<CubicBezier2D>) {
+    let owned: Vec<_> = occluders.iter().filter_map(|m| build_mesh_bvh(m)).collect();
+    let refs: Vec<_> = owned.iter().collect();
+    extract_smooth_silhouettes_hlr_with_tuning_cached(mesh, &refs, camera, viewport_pt, tuning)
+}
+
+pub(crate) fn extract_smooth_silhouettes_hlr_with_tuning_cached(
+    mesh: &TriMesh3D,
+    bvhs: &[&(ParryTriMesh, f64)],
     camera: &CameraSpec,
     viewport_pt: (f64, f64),
     tuning: &TuningSpec,
@@ -453,7 +398,11 @@ pub fn extract_smooth_silhouettes_hlr_with_tuning(
             // Simulation of Simplicity: tiny positive bias avoids exact g == 0 degeneracies
             // when a mesh ring (e.g. sphere equator) is orthogonal to an orthographic view ray.
             let val = ni.dot(camera.view_dir_from(pi)) - 1e-7;
-            if val.abs() < 1e-11 { 1e-11 } else { val }
+            if val.abs() < 1e-11 {
+                1e-11
+            } else {
+                val
+            }
         };
         let g = [eval_g(n[0], p[0]), eval_g(n[1], p[1]), eval_g(n[2], p[2])];
         if let Some(seg) = extract_tri_isocontour(p, n, g) {
@@ -461,17 +410,13 @@ pub fn extract_smooth_silhouettes_hlr_with_tuning(
         }
     }
 
-    let bvhs: Vec<(ParryTriMesh, f64)> = occluders
-        .iter()
-        .filter_map(|m| build_mesh_bvh(m))
-        .collect();
     let chains_3d = chain_3d_segments(&segs_3d, 1e-3);
     let mut vis_beziers = Vec::new();
     let mut hid_beziers = Vec::new();
     let corner_cos = tuning.sil_corner_split_deg.clamp(0.0, 180.0).to_radians().cos();
     let step_pt = tuning.sil_simplify_pt.max(0.0);
     for chain in &chains_3d {
-        let (vis_runs, hid_runs) = split_vis_hid_subchains(chain, &bvhs, camera, viewport_pt, tuning);
+        let (vis_runs, hid_runs) = split_vis_hid_subchains(chain, bvhs, camera, viewport_pt, tuning);
         for run_2d in vis_runs {
             let cleaned = trim_cusp_hairpins(&run_2d, step_pt);
             fit_catmull_rom_beziers(&cleaned, corner_cos, &mut vis_beziers);
@@ -494,21 +439,11 @@ pub fn extract_smooth_silhouettes(
     extract_smooth_silhouettes_hlr(mesh, &[mesh], camera, viewport_pt).0
 }
 
-fn quantize_crease_pt(p: DVec3) -> (i64, i64, i64) {
-    const S: f64 = 1e4;
-    ((p.x * S).round() as i64, (p.y * S).round() as i64, (p.z * S).round() as i64)
-}
-
 fn polyline_to_linear_beziers(pts: &[DVec2]) -> Vec<CubicBezier2D> {
     let mut out = Vec::with_capacity(pts.len().saturating_sub(1));
     for w in pts.windows(2) {
         let (a, b) = (w[0], w[1]);
-        out.push(CubicBezier2D {
-            p0: a,
-            p1: a.lerp(b, 1.0 / 3.0),
-            p2: a.lerp(b, 2.0 / 3.0),
-            p3: b,
-        });
+        out.push(CubicBezier2D { p0: a, p1: a.lerp(b, 1.0 / 3.0), p2: a.lerp(b, 2.0 / 3.0), p3: b });
     }
     out
 }
@@ -516,6 +451,7 @@ fn polyline_to_linear_beziers(pts: &[DVec2]) -> Vec<CubicBezier2D> {
 fn collect_crease_segments_3d(mesh: &TriMesh3D, crease_angle_deg: f64) -> Vec<(IsoSample3D, IsoSample3D)> {
     use std::collections::HashMap;
     type Key = ((i64, i64, i64), (i64, i64, i64));
+    let grid = crate::tolerance::PositionGrid::new(mesh.vertices.iter().map(|v| v.pos));
     type EdgeFace = (DVec3, DVec3, DVec3);
     let mut edge_faces: HashMap<Key, (DVec3, DVec3, Vec<EdgeFace>)> = HashMap::new();
 
@@ -527,34 +463,24 @@ fn collect_crease_segments_3d(mesh: &TriMesh3D, crease_angle_deg: f64) -> Vec<(I
             continue;
         }
         for (a, b) in [(0, 1), (1, 2), (2, 0)] {
-            let (qa, qb) = (quantize_crease_pt(p[a]), quantize_crease_pt(p[b]));
+            let (qa, qb) = (grid.key(p[a]), grid.key(p[b]));
             let (key, pa, pb, na, nb) = if qa <= qb {
                 ((qa, qb), p[a], p[b], v[a].normal, v[b].normal)
             } else {
                 ((qb, qa), p[b], p[a], v[b].normal, v[a].normal)
             };
-            edge_faces
-                .entry(key)
-                .or_insert_with(|| (pa, pb, Vec::new()))
-                .2
-                .push((fnrm, na, nb));
+            edge_faces.entry(key).or_insert_with(|| (pa, pb, Vec::new())).2.push((fnrm, na, nb));
         }
     }
 
     let mut segs = Vec::new();
     for (pa, pb, faces) in edge_faces.into_values() {
         let is_boundary = faces.len() == 1;
-        let face_dot = if faces.len() >= 2 {
-            faces[0].0.dot(faces[1].0)
-        } else {
-            1.0
-        };
+        let face_dot = if faces.len() >= 2 { faces[0].0.dot(faces[1].0) } else { 1.0 };
         let crease_cos = crease_angle_deg.clamp(0.0, 180.0).to_radians().cos();
         let is_crease = faces.len() >= 2
             && (face_dot < crease_cos
-                || (face_dot < 0.96
-                    && (faces[0].1.dot(faces[1].1) < 0.90
-                        || faces[0].2.dot(faces[1].2) < 0.90)));
+                || (face_dot < 0.96 && (faces[0].1.dot(faces[1].1) < 0.90 || faces[0].2.dot(faces[1].2) < 0.90)));
         if !is_boundary && !is_crease {
             continue;
         }
@@ -566,15 +492,8 @@ fn collect_crease_segments_3d(mesh: &TriMesh3D, crease_angle_deg: f64) -> Vec<(I
             let avg = (faces[0].0 + faces[1].0).normalize_or_zero();
             (avg, avg)
         };
-        let kind = if is_boundary {
-            SampleKind::OpenBoundary
-        } else {
-            SampleKind::Crease
-        };
-        segs.push((
-            IsoSample3D { pos: pa, normal: na_out, kind },
-            IsoSample3D { pos: pb, normal: nb_out, kind },
-        ));
+        let kind = if is_boundary { SampleKind::OpenBoundary } else { SampleKind::Crease };
+        segs.push((IsoSample3D { pos: pa, normal: na_out, kind }, IsoSample3D { pos: pb, normal: nb_out, kind }));
     }
     segs
 }
@@ -587,14 +506,7 @@ pub fn extract_crease_edges_hlr(
     camera: &CameraSpec,
     viewport_pt: (f64, f64),
 ) -> (Vec<CubicBezier2D>, Vec<CubicBezier2D>) {
-    extract_crease_edges_hlr_with_tuning(
-        mesh,
-        occluders,
-        camera,
-        viewport_pt,
-        32.0,
-        &TuningSpec::default(),
-    )
+    extract_crease_edges_hlr_with_tuning(mesh, occluders, camera, viewport_pt, 32.0, &TuningSpec::default())
 }
 
 /// Extracts sharp crease and open-boundary edges with explicit dihedral threshold and TuningSpec.
@@ -606,22 +518,31 @@ pub fn extract_crease_edges_hlr_with_tuning(
     crease_angle_deg: f64,
     tuning: &TuningSpec,
 ) -> (Vec<CubicBezier2D>, Vec<CubicBezier2D>) {
+    let mut owned: Vec<_> = occluders.iter().filter_map(|m| build_mesh_bvh(m)).collect();
+    if owned.is_empty() {
+        owned.extend(build_mesh_bvh(mesh));
+    }
+    let refs: Vec<_> = owned.iter().collect();
+    extract_crease_edges_hlr_with_tuning_cached(mesh, &refs, camera, viewport_pt, crease_angle_deg, tuning)
+}
+
+pub(crate) fn extract_crease_edges_hlr_with_tuning_cached(
+    mesh: &TriMesh3D,
+    bvhs: &[&(ParryTriMesh, f64)],
+    camera: &CameraSpec,
+    viewport_pt: (f64, f64),
+    crease_angle_deg: f64,
+    tuning: &TuningSpec,
+) -> (Vec<CubicBezier2D>, Vec<CubicBezier2D>) {
     let segs = collect_crease_segments_3d(mesh, crease_angle_deg);
     if segs.is_empty() {
         return (Vec::new(), Vec::new());
     }
     let chains = chain_3d_segments(&segs, 1e-3);
-    let mut bvhs: Vec<(ParryTriMesh, f64)> = occluders.iter().filter_map(|m| build_mesh_bvh(m)).collect();
-    if bvhs.is_empty() {
-        if let Some(self_bvh) = build_mesh_bvh(mesh) {
-            bvhs.push(self_bvh);
-        }
-    }
-
     let mut vis_out = Vec::new();
     let mut hid_out = Vec::new();
     for chain in &chains {
-        let (vis_runs, hid_runs) = split_vis_hid_subchains(chain, &bvhs, camera, viewport_pt, tuning);
+        let (vis_runs, hid_runs) = split_vis_hid_subchains(chain, bvhs, camera, viewport_pt, tuning);
         for run in &vis_runs {
             vis_out.extend(polyline_to_linear_beziers(run));
         }
@@ -639,11 +560,7 @@ mod tests {
 
     #[test]
     fn cylinder_bottom_rim_closes_with_smooth_silhouette() {
-        let cam = CameraSpec::perspective(
-            DVec3::new(5.4, -4.4, 2.2),
-            DVec3::new(0.1, 0.0, 0.0),
-            34.0,
-        );
+        let cam = CameraSpec::perspective(DVec3::new(5.4, -4.4, 2.2), DVec3::new(0.1, 0.0, 0.0), 34.0);
         let vp = (245.0, 215.0);
         for capped in [false, true] {
             let cyl = TriMesh3D::cylinder(

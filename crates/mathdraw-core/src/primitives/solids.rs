@@ -52,11 +52,7 @@ pub fn eval_colormap(palette: Colormap, t: f64) -> [f32; 3] {
     let f = scaled - i0 as f32;
     let a = stops[i0];
     let b = stops[i0 + 1];
-    [
-        a[0] + (b[0] - a[0]) * f,
-        a[1] + (b[1] - a[1]) * f,
-        a[2] + (b[2] - a[2]) * f,
-    ]
+    [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f]
 }
 
 fn push_disk_cap(
@@ -72,11 +68,7 @@ fn push_disk_cap(
     }
     let n = DVec3::new(0.0, 0.0, normal_z);
     let c_idx = verts.len();
-    verts.push(MeshVertex {
-        pos: center,
-        normal: n,
-        uv: DVec2::ZERO,
-    });
+    verts.push(MeshVertex { pos: center, normal: n, uv: DVec2::ZERO });
     let ring_start = verts.len();
     for iu in 0..u_segs {
         let u = -PI + 2.0 * PI * (iu as f64) / (u_segs as f64);
@@ -148,11 +140,7 @@ pub fn build_cone_with_apex_eps(
             let (su, cu) = u.sin_cos();
             let p = DVec3::new(center.x + r * cu, center.y + r * su, z);
             let n = DVec3::new(nr * cu, nr * su, nz).normalize_or_zero();
-            verts.push(MeshVertex {
-                pos: p,
-                normal: n,
-                uv: DVec2::new(u, h * tv),
-            });
+            verts.push(MeshVertex { pos: p, normal: n, uv: DVec2::new(u, h * tv) });
             grid_pts.push(p.to_array());
             grid_nrm.push(n.to_array());
         }
@@ -173,19 +161,13 @@ pub fn build_cone_with_apex_eps(
 
     if capped {
         push_disk_cap(&mut verts, &mut indices, center, rb, us, -1.0);
-        push_disk_cap(
-            &mut verts,
-            &mut indices,
-            DVec3::new(center.x, center.y, center.z + h),
-            rt,
-            us,
-            1.0,
-        );
+        push_disk_cap(&mut verts, &mut indices, DVec3::new(center.x, center.y, center.z + h), rt, us, 1.0);
     }
 
     let host = ParametricHost {
-        host_id: 21,
+        host_id: crate::types::fresh_host_id(),
         kind: HostKind::ParamGrid {
+            index: Default::default(),
             u_count: us + 1,
             v_count: vs + 1,
             u_range: (-PI, PI),
@@ -200,12 +182,7 @@ pub fn build_cone_with_apex_eps(
         transform: DMat4::IDENTITY.to_cols_array(),
     };
 
-    TriMesh3D {
-        vertices: verts,
-        indices,
-        vertex_colors: None,
-        host: Some(host),
-    }
+    TriMesh3D { vertices: verts, indices, vertex_colors: None, host: Some(host) }
 }
 
 fn resample_section(pts: &[DVec3], count: usize, closed: bool) -> Vec<DVec3> {
@@ -228,10 +205,7 @@ fn resample_section(pts: &[DVec3], count: usize, closed: bool) -> Vec<DVec3> {
     let denom = (count - 1).max(1) as f64;
     for k in 0..count {
         let target = total * (k as f64) / denom;
-        let idx = acc
-            .partition_point(|&d| d < target)
-            .saturating_sub(1)
-            .min(ring.len() - 2);
+        let idx = acc.partition_point(|&d| d < target).saturating_sub(1).min(ring.len() - 2);
         let seg_len = (acc[idx + 1] - acc[idx]).max(1e-12);
         let f = ((target - acc[idx]) / seg_len).clamp(0.0, 1.0);
         out.push(ring[idx].lerp(ring[idx + 1], f));
@@ -268,13 +242,11 @@ pub fn build_loft(
         }
     }
     let u_count = u_segs.max(8) + 1;
-    let resampled: Vec<Vec<DVec3>> = sections
-        .iter()
-        .map(|s| resample_section(s, u_count, closed_u))
-        .collect();
+    let resampled: Vec<Vec<DVec3>> = sections.iter().map(|s| resample_section(s, u_count, closed_u)).collect();
 
     let steps = v_subdivs.max(1);
     let n_sec = resampled.len();
+    let interpolator = if smooth_v && n_sec >= 3 { catmull_rom } else { |_, b: DVec3, c, _, t| b.lerp(c, t) };
     let mut rows: Vec<Vec<DVec3>> = Vec::new();
     for s in 0..(n_sec - 1) {
         let p0_row = &resampled[s.saturating_sub(1)];
@@ -286,11 +258,7 @@ pub fn build_loft(
             let t = (k as f64) / (steps as f64);
             let mut row = Vec::with_capacity(u_count);
             for iu in 0..u_count {
-                let pt = if smooth_v && n_sec >= 3 {
-                    catmull_rom(p0_row[iu], p1_row[iu], p2_row[iu], p3_row[iu], t)
-                } else {
-                    p1_row[iu].lerp(p2_row[iu], t)
-                };
+                let pt = interpolator(p0_row[iu], p1_row[iu], p2_row[iu], p3_row[iu], t);
                 row.push(pt);
             }
             rows.push(row);
@@ -303,39 +271,30 @@ pub fn build_loft(
     for iv in 0..v_count {
         for iu in 0..u_count {
             points.push(rows[iv][iu].to_array());
-            let iu_prev = if iu == 0 {
-                if closed_u { u_count - 2 } else { 0 }
-            } else {
-                iu - 1
-            };
-            let iu_next = if iu + 1 >= u_count {
-                if closed_u { 1 } else { u_count - 1 }
-            } else {
-                iu + 1
-            };
+            let iu_prev = if closed_u && iu == 0 { u_count - 2 } else { iu.saturating_sub(1) };
+            let iu_next = if closed_u && iu + 1 == u_count { 1 } else { (iu + 1).min(u_count - 1) };
             let iv_prev = iv.saturating_sub(1);
             let iv_next = (iv + 1).min(v_count - 1);
             let du = rows[iv][iu_next] - rows[iv][iu_prev];
             let dv = rows[iv_next][iu] - rows[iv_prev][iu];
             let n = du.cross(dv).normalize_or_zero();
-            normals.push(if n.length_squared() > 1e-12 {
-                n.to_array()
-            } else {
-                [0.0, 0.0, 1.0]
-            });
+            normals.push(if n.length_squared() > 1e-12 { n.to_array() } else { [0.0, 0.0, 1.0] });
         }
     }
 
-    Ok(TriMesh3D::from_param_grid(ParamSurfaceGrid {
-        u_count,
-        v_count,
-        u_range: (0.0, 1.0),
-        v_range: (0.0, 1.0),
-        points,
-        normals,
-        u_periodic: closed_u,
-        v_periodic: false,
-    }, 22))
+    Ok(TriMesh3D::from_param_grid(
+        ParamSurfaceGrid {
+            u_count,
+            v_count,
+            u_range: (0.0, 1.0),
+            v_range: (0.0, 1.0),
+            points,
+            normals,
+            u_periodic: closed_u,
+            v_periodic: false,
+        },
+        crate::types::fresh_host_id(),
+    ))
 }
 
 fn newell_face_normal(pts: &[DVec3]) -> DVec3 {
@@ -348,7 +307,40 @@ fn newell_face_normal(pts: &[DVec3]) -> DVec3 {
         n.z += (curr.x - next.x) * (curr.y + next.y);
     }
     let unit = n.normalize_or_zero();
-    if unit.length_squared() > 1e-12 { unit } else { DVec3::Z }
+    if unit.length_squared() > 1e-12 {
+        unit
+    } else {
+        DVec3::Z
+    }
+}
+
+pub(crate) fn triangulate_face(pts: &[DVec3], base: usize) -> Result<Vec<[usize; 3]>, String> {
+    let norm = newell_face_normal(pts);
+    let helper = if norm.z.abs() < 0.9 { DVec3::Z } else { DVec3::X };
+    let t1 = norm.cross(helper).normalize();
+    let t2 = norm.cross(t1);
+    let mut flat = Vec::with_capacity(pts.len() * 2);
+    for &p in pts {
+        let q = p - pts[0];
+        flat.extend([q.dot(t1), q.dot(t2)]);
+    }
+    let ids = earcutr::earcut(&flat, &[], 2).map_err(|_| "invalid polygon")?;
+    if ids.is_empty() {
+        return Err("degenerate polygon".into());
+    }
+    Ok(ids
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|&[i, j, k]| {
+            let forward = (pts[j] - pts[i]).cross(pts[k] - pts[i]).dot(norm) >= 0.;
+            if forward {
+                [base + i, base + j, base + k]
+            } else {
+                [base + i, base + k, base + j]
+            }
+        })
+        .collect())
 }
 
 /// Builds a faceted polyhedron from explicit vertices and polygonal faces with crisp sharp creases.
@@ -365,58 +357,22 @@ pub fn build_polyhedron(vertices: &[DVec3], faces: &[Vec<usize>]) -> Result<TriM
         }
         let mut fpts = Vec::with_capacity(face.len());
         for &idx in face {
-            let p = vertices
-                .get(idx)
-                .ok_or_else(|| format!("polyhedron face index {} out of range", idx))?;
+            let p = vertices.get(idx).ok_or_else(|| format!("polyhedron face index {} out of range", idx))?;
             fpts.push(*p);
         }
         let norm = newell_face_normal(&fpts);
-        let helper = if norm.z.abs() < 0.9 { DVec3::Z } else { DVec3::X };
-        let t1 = norm.cross(helper).normalize();
-        let t2 = norm.cross(t1).normalize();
-        let origin = fpts[0];
-        let mut flat_2d = Vec::with_capacity(fpts.len() * 2);
-        for &p in &fpts {
-            let rel = p - origin;
-            flat_2d.push(rel.dot(t1));
-            flat_2d.push(rel.dot(t2));
-        }
         let base = out_verts.len();
         for p in &fpts {
-            out_verts.push(MeshVertex {
-                pos: *p,
-                normal: norm,
-                uv: DVec2::ZERO,
-            });
+            out_verts.push(MeshVertex { pos: *p, normal: norm, uv: DVec2::ZERO });
         }
-        if let Ok(tris) = earcutr::earcut(&flat_2d, &[], 2) {
-            for chunk in tris.as_chunks::<3>().0 {
-                let (i0, i1, i2) = (base + chunk[0], base + chunk[1], base + chunk[2]);
-                let fn_dir = (out_verts[i1].pos - out_verts[i0].pos)
-                    .cross(out_verts[i2].pos - out_verts[i0].pos);
-                if fn_dir.dot(norm) >= 0.0 {
-                    out_tris.push([i0, i1, i2]);
-                } else {
-                    out_tris.push([i0, i2, i1]);
-                }
-            }
-        }
+        out_tris.extend(triangulate_face(&fpts, base)?);
     }
 
-    Ok(TriMesh3D {
-        vertices: out_verts,
-        indices: out_tris,
-        vertex_colors: None,
-        host: None,
-    })
+    Ok(TriMesh3D { vertices: out_verts, indices: out_tris, vertex_colors: None, host: None })
 }
 
 /// Revolves a 2D (r, z) profile curve around the Z axis with default boundary closure options.
-pub fn build_revolve(
-    profile_rz: &[(f64, f64)],
-    angle_range: (f64, f64),
-    u_segs: usize,
-) -> Result<TriMesh3D, String> {
+pub fn build_revolve(profile_rz: &[(f64, f64)], angle_range: (f64, f64), u_segs: usize) -> Result<TriMesh3D, String> {
     build_revolve_with_opts(profile_rz, angle_range, u_segs, crate::types::RevolveOptions::default())
 }
 
@@ -455,12 +411,20 @@ pub fn build_revolve_with_opts(
     for iv in 0..v_count {
         let (r, z) = prof[iv];
         let i_prev = if iv == 0 {
-            if closed_v { v_count - 2 } else { 0 }
+            if closed_v {
+                v_count - 2
+            } else {
+                0
+            }
         } else {
             iv - 1
         };
         let i_next = if iv + 1 >= v_count {
-            if closed_v { 1 } else { v_count - 1 }
+            if closed_v {
+                1
+            } else {
+                v_count - 1
+            }
         } else {
             iv + 1
         };
@@ -477,25 +441,23 @@ pub fn build_revolve_with_opts(
         }
     }
 
-    Ok(TriMesh3D::from_param_grid(ParamSurfaceGrid {
-        u_count,
-        v_count,
-        u_range: eff_range,
-        v_range: (0.0, 1.0),
-        points,
-        normals,
-        u_periodic: is_full,
-        v_periodic: closed_v,
-    }, 23))
+    Ok(TriMesh3D::from_param_grid(
+        ParamSurfaceGrid {
+            u_count,
+            v_count,
+            u_range: eff_range,
+            v_range: (0.0, 1.0),
+            points,
+            normals,
+            u_periodic: is_full,
+            v_periodic: closed_v,
+        },
+        crate::types::fresh_host_id(),
+    ))
 }
 
 /// Extrudes a 2D (x, y) profile along +Z with optional earcutr-triangulated end caps.
-pub fn build_extrude(
-    profile_xy: &[(f64, f64)],
-    height: f64,
-    v_segs: usize,
-    capped: bool,
-) -> Result<TriMesh3D, String> {
+pub fn build_extrude(profile_xy: &[(f64, f64)], height: f64, v_segs: usize, capped: bool) -> Result<TriMesh3D, String> {
     if profile_xy.len() < 3 {
         return Err("extrude requires at least 3 profile vertices".to_string());
     }
@@ -544,22 +506,14 @@ pub fn build_extrude(
         if let Ok(ear_idx) = earcutr::earcut(&flat, &[], 2) {
             let bot_base = verts.len();
             for &(x, y) in profile_xy {
-                verts.push(MeshVertex {
-                    pos: DVec3::new(x, y, 0.0),
-                    normal: DVec3::NEG_Z,
-                    uv: DVec2::new(x, y),
-                });
+                verts.push(MeshVertex { pos: DVec3::new(x, y, 0.0), normal: DVec3::NEG_Z, uv: DVec2::new(x, y) });
             }
             for tri in ear_idx.as_chunks::<3>().0 {
                 tris.push([bot_base + tri[0], bot_base + tri[2], bot_base + tri[1]]);
             }
             let top_base = verts.len();
             for &(x, y) in profile_xy {
-                verts.push(MeshVertex {
-                    pos: DVec3::new(x, y, h),
-                    normal: DVec3::Z,
-                    uv: DVec2::new(x, y),
-                });
+                verts.push(MeshVertex { pos: DVec3::new(x, y, h), normal: DVec3::Z, uv: DVec2::new(x, y) });
             }
             for tri in ear_idx.as_chunks::<3>().0 {
                 tris.push([top_base + tri[0], top_base + tri[1], top_base + tri[2]]);
@@ -567,42 +521,37 @@ pub fn build_extrude(
         }
     }
 
-    Ok(TriMesh3D {
-        vertices: verts,
-        indices: tris,
-        vertex_colors: None,
-        host: None,
-    })
+    Ok(TriMesh3D { vertices: verts, indices: tris, vertex_colors: None, host: None })
 }
 
 /// Merges multiple transformed instances of a prototype mesh into a single batched TriMesh3D.
-pub fn build_instanced_mesh(
-    proto: &TriMesh3D,
-    instances: &[([f64; 16], Option<[f32; 3]>)],
-) -> TriMesh3D {
+pub fn build_instanced_mesh(proto: &TriMesh3D, instances: &[([f64; 16], Option<[f32; 3]>)]) -> TriMesh3D {
     let mut verts = Vec::with_capacity(proto.vertices.len() * instances.len());
     let mut tris = Vec::with_capacity(proto.indices.len() * instances.len());
     let has_colors = proto.vertex_colors.is_some() || instances.iter().any(|(_, c)| c.is_some());
-    let mut vcolors = if has_colors {
-        Vec::with_capacity(proto.vertices.len() * instances.len())
-    } else {
-        Vec::new()
-    };
+    let mut vcolors = if has_colors { Vec::with_capacity(proto.vertices.len() * instances.len()) } else { Vec::new() };
 
     for (mat_arr, inst_color) in instances {
-        let xf = proto.transform_affine(DMat4::from_cols_array(mat_arr));
+        let mat = DMat4::from_cols_array(mat_arr);
+        let normal = glam::DMat3::from_mat4(mat).inverse().transpose();
+        let mirrored = mat.determinant() < 0.;
         let offset = verts.len();
-        verts.extend_from_slice(&xf.vertices);
-        for &[a, b, c] in &xf.indices {
+        verts.extend(proto.vertices.iter().map(|v| MeshVertex {
+            pos: mat.transform_point3(v.pos),
+            normal: (normal * v.normal).normalize_or_zero(),
+            uv: v.uv,
+        }));
+        for &[a, b, c] in &proto.indices {
+            let (b, c) = if mirrored { (c, b) } else { (b, c) };
             tris.push([a + offset, b + offset, c + offset]);
         }
         if has_colors {
             if let Some(rgb) = inst_color {
-                vcolors.extend(std::iter::repeat_n(*rgb, xf.vertices.len()));
-            } else if let Some(ref pvc) = xf.vertex_colors {
+                vcolors.extend(std::iter::repeat_n(*rgb, proto.vertices.len()));
+            } else if let Some(ref pvc) = proto.vertex_colors {
                 vcolors.extend_from_slice(pvc);
             } else {
-                vcolors.extend(std::iter::repeat_n([0.75, 0.78, 0.84], xf.vertices.len()));
+                vcolors.extend(std::iter::repeat_n([0.75, 0.78, 0.84], proto.vertices.len()));
             }
         }
     }
@@ -639,10 +588,7 @@ mod tests {
             let a = TAU * (i as f64) / (n as f64);
             prof.push((2.0 + 0.5 * a.cos(), 0.5 * a.sin()));
         }
-        let opts = crate::types::RevolveOptions {
-            clamp_full_turn: true,
-            closed_v: true,
-        };
+        let opts = crate::types::RevolveOptions { clamp_full_turn: true, closed_v: true };
         let mesh = build_revolve_with_opts(&prof, (0.0, TAU * 1.5), 24, opts).unwrap();
         // With clamp_full_turn, u wraps cleanly and closed_v welds seam normals.
         let n0 = mesh.vertices[0].normal;
@@ -651,14 +597,25 @@ mod tests {
         let n_last_u = mesh.vertices[24].normal;
         assert!(n0.dot(n_last_v) > 0.99, "closed_v must produce matching v-seam normals");
         assert!(n0.dot(n_last_u) > 0.99, "clamp_full_turn must produce matching u-seam normals");
-        let col_mesh = mesh.with_scalar_colormap_range(&vec![0.0; mesh.vertices.len()], Some((-1.0, 1.0)), Colormap::Viridis);
+        let col_mesh =
+            mesh.with_scalar_colormap_range(&vec![0.0; mesh.vertices.len()], Some((-1.0, 1.0)), Colormap::Viridis);
         assert_eq!(col_mesh.vertex_colors.as_ref().unwrap().len(), mesh.vertices.len());
     }
 
     #[test]
     fn loft_polyhedron_revolve_extrude_and_colormap_work() {
-        let sec0 = vec![DVec3::new(1.0, 0.0, 0.0), DVec3::new(0.0, 1.0, 0.0), DVec3::new(-1.0, 0.0, 0.0), DVec3::new(0.0, -1.0, 0.0)];
-        let sec1 = vec![DVec3::new(0.6, 0.6, 1.5), DVec3::new(-0.6, 0.6, 1.5), DVec3::new(-0.6, -0.6, 1.5), DVec3::new(0.6, -0.6, 1.5)];
+        let sec0 = vec![
+            DVec3::new(1.0, 0.0, 0.0),
+            DVec3::new(0.0, 1.0, 0.0),
+            DVec3::new(-1.0, 0.0, 0.0),
+            DVec3::new(0.0, -1.0, 0.0),
+        ];
+        let sec1 = vec![
+            DVec3::new(0.6, 0.6, 1.5),
+            DVec3::new(-0.6, 0.6, 1.5),
+            DVec3::new(-0.6, -0.6, 1.5),
+            DVec3::new(0.6, -0.6, 1.5),
+        ];
         let loft = build_loft(&[sec0, sec1], 16, 4, true, false).unwrap();
         assert!(loft.host.is_some());
         let (mn, mx) = loft.bounding_box();
@@ -669,9 +626,15 @@ mod tests {
         assert_eq!(colored.vertex_colors.as_ref().unwrap().len(), loft.vertices.len());
 
         let poly = build_polyhedron(
-            &[DVec3::new(0.0, 0.0, 0.0), DVec3::new(1.0, 0.0, 0.0), DVec3::new(0.0, 1.0, 0.0), DVec3::new(0.0, 0.0, 1.0)],
+            &[
+                DVec3::new(0.0, 0.0, 0.0),
+                DVec3::new(1.0, 0.0, 0.0),
+                DVec3::new(0.0, 1.0, 0.0),
+                DVec3::new(0.0, 0.0, 1.0),
+            ],
             &[vec![0, 2, 1], vec![0, 1, 3], vec![1, 2, 3], vec![2, 0, 3]],
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(poly.indices.len(), 4);
 
         let rev = build_revolve(&[(0.5, 0.0), (1.0, 0.5), (0.6, 1.0)], (0.0, std::f64::consts::TAU), 16).unwrap();

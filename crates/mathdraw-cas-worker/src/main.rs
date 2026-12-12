@@ -13,9 +13,7 @@ fn handle_request(req: CasRequest, backend: &dyn SymbolicBackend) -> CasResponse
 fn handle_line(line: &str, backend: &dyn SymbolicBackend) -> CasResponse {
     match serde_json::from_str::<CasRequest>(line.trim()) {
         Ok(req) => handle_request(req, backend),
-        Err(e) => CasResponse::Err {
-            message: e.to_string(),
-        },
+        Err(e) => CasResponse::Err { message: e.to_string() },
     }
 }
 

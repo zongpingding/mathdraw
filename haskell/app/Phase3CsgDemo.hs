@@ -2,7 +2,7 @@ module Main (main, renderPreview) where
 
 import Control.Arrow ((>>>))
 import MathDraw.Core
-import System.Environment (getArgs)
+import System.Environment (getArgs, lookupEnv)
 import System.Exit (exitFailure)
 
 buildCsgPanel :: Color -> Geometry3D -> Draw Diagram2D
@@ -91,10 +91,11 @@ renderPreview = do
 main :: IO ()
 main = do
   args <- getArgs
+  defaultSocket <- maybe "/tmp/mathdraw-daemon.sock" id <$> lookupEnv "MATHDRAW_SOCKET"
   let (sockPath, outPdf, outSvg, outGltf) = case args of
         [s, p, g, b] -> (s, p, g, b)
         [s, p]       -> (s, p, "../review/phase3_csg_demo.svg", "../review/phase3_csg_demo.glb")
-        _            -> ("/tmp/mathdraw-daemon.sock", "../review/phase3_csg_demo.pdf", "../review/phase3_csg_demo.svg", "../review/phase3_csg_demo.glb")
+        _            -> (defaultSocket, "../review/phase3_csg_demo.pdf", "../review/phase3_csg_demo.svg", "../review/phase3_csg_demo.glb")
   res <- runMathDraw sockPath (buildCsgDemo outPdf outSvg outGltf)
   case res of
     Left err -> do

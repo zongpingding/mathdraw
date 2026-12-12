@@ -3,7 +3,7 @@ module Main (main, renderPreview) where
 import Control.Arrow ((>>>))
 import MathDraw.Core
 import MathDraw.Core.Dual (constD)
-import System.Environment (getArgs)
+import System.Environment (getArgs, lookupEnv)
 import System.Exit (exitFailure)
 
 -- Normalizes formula glyph contours from physical pt into [0, 1]^2 UV box.
@@ -131,10 +131,11 @@ renderPreview = do
 main :: IO ()
 main = do
   args <- getArgs
+  defaultSocket <- maybe "/tmp/mathdraw-daemon.sock" id <$> lookupEnv "MATHDRAW_SOCKET"
   let (sockPath, outPdf, outSvg) = case args of
         [s, p, g] -> (s, p, g)
         [s, p]    -> (s, p, "../review/phase3_tex_wrap_demo.svg")
-        _         -> ("/tmp/mathdraw-daemon.sock", "../review/phase3_tex_wrap_demo.pdf", "../review/phase3_tex_wrap_demo.svg")
+        _         -> (defaultSocket, "../review/phase3_tex_wrap_demo.pdf", "../review/phase3_tex_wrap_demo.svg")
   res <- runMathDraw sockPath (buildTexWrapDemo outPdf outSvg)
   case res of
     Left err -> do

@@ -11,10 +11,7 @@ pub struct Polygon2D {
 
 impl Polygon2D {
     pub fn simple(exterior: Vec<DVec2>) -> Self {
-        Self {
-            exterior,
-            holes: Vec::new(),
-        }
+        Self { exterior, holes: Vec::new() }
     }
 }
 
@@ -28,10 +25,7 @@ pub struct WrapOptions {
 
 impl Default for WrapOptions {
     fn default() -> Self {
-        Self {
-            wrap_lift: 0.015,
-            max_subdiv_step: 0.05,
-        }
+        Self { wrap_lift: 0.015, max_subdiv_step: 0.05 }
     }
 }
 
@@ -51,6 +45,7 @@ pub struct WrappedPolygon3D {
 /// Raster image mapped onto a 3D parametric surface grid for inverse-UV rendering + vector clipping.
 #[derive(Clone, Debug)]
 pub struct WrappedRaster3D {
+    pub host_id: Option<u64>,
     pub vertices_3d: Vec<DVec3>,
     pub normals_3d: Vec<DVec3>,
     pub uv_norm: Vec<DVec2>,
@@ -106,11 +101,7 @@ pub fn wrap_onto_host(
     fill_visible: ColorRgba,
     fill_hidden: Option<ColorRgba>,
 ) -> WrappedPolygon3D {
-    let eff_step = if host.is_planar() {
-        1e9
-    } else {
-        opts.max_subdiv_step.max(1e-3)
-    };
+    let eff_step = if host.is_planar() { 1e9 } else { opts.max_subdiv_step.max(1e-3) };
 
     let ext_2d = subdivide_ring_2d(&poly.exterior, eff_step);
     let boundary_len = ext_2d.len();
@@ -132,10 +123,7 @@ pub fn wrap_onto_host(
     }
 
     let tri_raw = earcutr::earcut(&flat_2d, &hole_indices, 2).unwrap_or_default();
-    let triangles = tri_raw
-        .as_chunks::<3>().0.iter()
-        .map(|c| [c[0], c[1], c[2]])
-        .collect();
+    let triangles = tri_raw.as_chunks::<3>().0.iter().map(|c| [c[0], c[1], c[2]]).collect();
 
     let mut vertices_3d = Vec::with_capacity(all_2d.len());
     let mut normals_3d = Vec::with_capacity(all_2d.len());
@@ -219,13 +207,7 @@ pub fn wrap_raster_onto_host(
         }
     }
 
-    WrappedRaster3D {
-        vertices_3d,
-        normals_3d,
-        uv_norm,
-        triangles,
-        image,
-    }
+    WrappedRaster3D { host_id: Some(host.host_id), vertices_3d, normals_3d, uv_norm, triangles, image }
 }
 
 /// Wraps any Asset2D (multi-color SVG/PDF/text vector or PNG/JPG raster) onto a ParametricHost.
@@ -243,22 +225,14 @@ pub fn wrap_asset_onto_host(
             for s in shapes {
                 let poly = Polygon2D {
                     exterior: s.exterior.iter().map(|p| DVec2::from_array(*p)).collect(),
-                    holes: s
-                        .holes
-                        .iter()
-                        .map(|hr| hr.iter().map(|p| DVec2::from_array(*p)).collect())
-                        .collect(),
+                    holes: s.holes.iter().map(|hr| hr.iter().map(|p| DVec2::from_array(*p)).collect()).collect(),
                 };
-                let fill_vis = override_visible
-                    .or(s.fill)
-                    .unwrap_or_else(|| ColorRgba::rgb(0.12, 0.14, 0.18));
+                let fill_vis = override_visible.or(s.fill).unwrap_or_else(|| ColorRgba::rgb(0.12, 0.14, 0.18));
                 let fill_hid = override_hidden.or_else(|| Some(fill_vis.with_alpha(0.20)));
                 out.push(wrap_onto_host(host, rect, opts, &poly, fill_vis, fill_hid));
             }
             WrappedAsset3D::Polys(out)
         }
-        Asset2D::Raster { image, .. } => {
-            WrappedAsset3D::Raster(wrap_raster_onto_host(host, rect, opts, image.clone()))
-        }
+        Asset2D::Raster { image, .. } => WrappedAsset3D::Raster(wrap_raster_onto_host(host, rect, opts, image.clone())),
     }
 }

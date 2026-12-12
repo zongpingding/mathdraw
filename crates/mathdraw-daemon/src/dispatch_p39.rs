@@ -2,19 +2,16 @@ use std::collections::HashSet;
 
 use glam::DVec3;
 use mathdraw_core::{
-    load_mesh_file, MeshImportOpts,
-    build_cone_with_apex_eps, build_extrude, build_instanced_mesh, build_loft,
-    build_path2d_asset, build_polyhedron, build_revolve_with_opts, parse_svg_path_asset_with_opts,
-    Asset2D, AssetFlattenOpts, CameraSpec, RevolveOptions, TuningSpec,
-    ColorRgba, Colormap, CurveMarker, GeomHandle, GeomInput, Marker3D, MarkerKind, Overlay2DLayer,
-    Path2DItem, RenderedScene2D, StampedAsset2D, StrokeStyle, TriMesh3D,
+    build_cone_with_apex_eps, build_extrude, build_instanced_mesh, build_loft, build_path2d_asset, build_polyhedron,
+    build_revolve_with_opts, load_mesh_file, parse_svg_path_asset_with_opts, Asset2D, AssetFlattenOpts, CameraSpec,
+    ColorRgba, Colormap, CurveMarker, GeomHandle, GeomInput, Marker3D, MarkerKind, MeshImportOpts, Overlay2DLayer,
+    Path2DItem, RenderedScene2D, RevolveOptions, StampedAsset2D, StrokeStyle, TriMesh3D, TuningSpec,
 };
 
 use crate::cache::{hash_bytes, DaemonCache, OpCacheKey};
 use crate::dispatch::resolve_geom_input;
 use crate::protocol::{
-    CameraRef, CurveMarkerRef, Diagram2DRef, EngineError, Marker3DRef, MarkerKindRef,
-    Overlay2DLayerRef, RpcResponse,
+    CameraRef, CurveMarkerRef, Diagram2DRef, EngineError, Marker3DRef, MarkerKindRef, Overlay2DLayerRef, RpcResponse,
 };
 
 fn hash_serde<T: serde::Serialize>(val: &T) -> u64 {
@@ -24,11 +21,7 @@ fn hash_serde<T: serde::Serialize>(val: &T) -> u64 {
 
 fn asset_dims(asset: &Asset2D) -> (f64, f64) {
     match asset {
-        Asset2D::Vector {
-            width_pt,
-            height_pt,
-            ..
-        } => (*width_pt, *height_pt),
+        Asset2D::Vector { width_pt, height_pt, .. } => (*width_pt, *height_pt),
         Asset2D::Raster { width_pt, height_pt, .. } => (*width_pt, *height_pt),
     }
 }
@@ -37,30 +30,24 @@ fn cache_mesh_with_key(
     op_name: &'static str,
     input_hashes: Vec<u64>,
     params_hash: u64,
-    build_fn: impl FnOnce() -> Result<TriMesh3D, String>,
+    build_fn: impl FnOnce(&DaemonCache) -> Result<TriMesh3D, String>,
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
-    let key = OpCacheKey {
-        op_name,
-        input_hashes,
-        params_hash,
-    };
+    let key = OpCacheKey { op_name, input_hashes, params_hash };
     if let Some(handles) = cache.lookup_op(&key, pins) {
         if let Some(&h) = handles.first() {
             return RpcResponse::Handle { handle: h };
         }
     }
-    match build_fn() {
+    match build_fn(cache) {
         Ok(mesh) => {
             let content_hash = hash_serde(&(op_name, &key.input_hashes, params_hash));
             let h = cache.insert_mesh(mesh, content_hash, pins);
             cache.insert_op_result(key, vec![h]);
             RpcResponse::Handle { handle: h }
         }
-        Err(msg) => RpcResponse::Err {
-            error: EngineError::new("SOLIDS_ERROR", msg),
-        },
+        Err(msg) => RpcResponse::Err { error: EngineError::new("SOLIDS_ERROR", msg) },
     }
 }
 
@@ -71,20 +58,12 @@ fn cache_asset_with_key(
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
-    let key = OpCacheKey {
-        op_name,
-        input_hashes: Vec::new(),
-        params_hash,
-    };
+    let key = OpCacheKey { op_name, input_hashes: Vec::new(), params_hash };
     if let Some(handles) = cache.lookup_op(&key, pins) {
         if let Some(&h) = handles.first() {
             if let Some(asset) = cache.get_asset(h) {
                 let (w, ht) = asset_dims(asset);
-                return RpcResponse::AssetInfo {
-                    handle: h,
-                    width_pt: w,
-                    height_pt: ht,
-                };
+                return RpcResponse::AssetInfo { handle: h, width_pt: w, height_pt: ht };
             }
         }
     }
@@ -93,15 +72,9 @@ fn cache_asset_with_key(
             let (w, ht) = asset_dims(&asset);
             let h = cache.insert_asset(asset, params_hash, pins);
             cache.insert_op_result(key, vec![h]);
-            RpcResponse::AssetInfo {
-                handle: h,
-                width_pt: w,
-                height_pt: ht,
-            }
+            RpcResponse::AssetInfo { handle: h, width_pt: w, height_pt: ht }
         }
-        Err(msg) => RpcResponse::Err {
-            error: EngineError::new("PATH2D_ERROR", msg),
-        },
+        Err(msg) => RpcResponse::Err { error: EngineError::new("PATH2D_ERROR", msg) },
     }
 }
 
@@ -152,7 +125,7 @@ pub fn handle_register_cone(
         "RegisterCone",
         Vec::new(),
         params_hash,
-        || {
+        |_| {
             Ok(build_cone_with_apex_eps(
                 DVec3::from_array(center),
                 r_bottom,
@@ -183,11 +156,9 @@ pub fn handle_register_loft(
         "RegisterLoft",
         Vec::new(),
         params_hash,
-        || {
-            let secs: Vec<Vec<DVec3>> = sections
-                .iter()
-                .map(|s| s.iter().map(|&p| DVec3::from_array(p)).collect())
-                .collect();
+        |_| {
+            let secs: Vec<Vec<DVec3>> =
+                sections.iter().map(|s| s.iter().map(|&p| DVec3::from_array(p)).collect()).collect();
             build_loft(&secs, u_segs, v_subdivs, closed_u, smooth_v)
         },
         cache,
@@ -206,7 +177,7 @@ pub fn handle_register_polyhedron(
         "RegisterPolyhedron",
         Vec::new(),
         params_hash,
-        || {
+        |_| {
             let verts: Vec<DVec3> = vertices.iter().map(|&p| DVec3::from_array(p)).collect();
             build_polyhedron(&verts, faces)
         },
@@ -228,7 +199,7 @@ pub fn handle_register_revolve(
         "RegisterRevolve",
         Vec::new(),
         params_hash,
-        || {
+        |_| {
             let prof: Vec<(f64, f64)> = profile_rz.iter().map(|p| (p[0], p[1])).collect();
             build_revolve_with_opts(&prof, angle_range, u_segs, opts)
         },
@@ -250,7 +221,7 @@ pub fn handle_register_extrude(
         "RegisterExtrude",
         Vec::new(),
         params_hash,
-        || {
+        |_| {
             let prof: Vec<(f64, f64)> = profile_xy.iter().map(|p| (p[0], p[1])).collect();
             build_extrude(&prof, height, v_segs, capped)
         },
@@ -269,17 +240,16 @@ pub fn handle_build_instanced_mesh(
         Ok(v) => v,
         Err(e) => return RpcResponse::Err { error: e },
     };
-    let Some(proto) = cache.get_mesh(h_in).cloned() else {
-        return RpcResponse::Err {
-            error: EngineError::new("INVALID_HANDLE", "prototype mesh not found"),
-        };
-    };
     let params_hash = hash_serde(&instances);
     cache_mesh_with_key(
         "BuildInstancedMesh",
         vec![hash_in],
         params_hash,
-        || Ok(build_instanced_mesh(&proto, instances)),
+        |c| {
+            c.peek_mesh(h_in)
+                .map(|proto| build_instanced_mesh(proto, instances))
+                .ok_or_else(|| "invalid mesh handle".into())
+        },
         cache,
         pins,
     )
@@ -297,17 +267,16 @@ pub fn handle_apply_scalar_colormap(
         Ok(v) => v,
         Err(e) => return RpcResponse::Err { error: e },
     };
-    let Some(mesh) = cache.get_mesh(h_in).cloned() else {
-        return RpcResponse::Err {
-            error: EngineError::new("INVALID_HANDLE", "target mesh not found"),
-        };
-    };
     let params_hash = hash_serde(&(scalars, palette, range));
     cache_mesh_with_key(
         "ApplyScalarColormap",
         vec![hash_in],
         params_hash,
-        || Ok(mesh.with_scalar_colormap_range(scalars, range, palette)),
+        |c| {
+            c.peek_mesh(h_in)
+                .map(|mesh| mesh.with_scalar_colormap_range(scalars, range, palette))
+                .ok_or_else(|| "invalid mesh handle".into())
+        },
         cache,
         pins,
     )
@@ -323,45 +292,34 @@ pub fn handle_set_vertex_colors(
         Ok(v) => v,
         Err(e) => return RpcResponse::Err { error: e },
     };
-    let Some(mesh) = cache.get_mesh(h_in).cloned() else {
-        return RpcResponse::Err {
-            error: EngineError::new("INVALID_HANDLE", "target mesh not found"),
-        };
-    };
     let params_hash = hash_serde(&colors);
     cache_mesh_with_key(
         "SetVertexColors",
         vec![hash_in],
         params_hash,
-        || Ok(mesh.with_vertex_colors(colors.to_vec())),
+        |c| {
+            c.peek_mesh(h_in)
+                .map(|mesh| mesh.with_vertex_colors(colors.to_vec()))
+                .ok_or_else(|| "invalid mesh handle".into())
+        },
         cache,
         pins,
     )
 }
 
-pub fn handle_bounding_box(
-    target: &GeomInput,
-    cache: &mut DaemonCache,
-    pins: &mut HashSet<GeomHandle>,
-) -> RpcResponse {
+pub fn handle_bounding_box(target: &GeomInput, cache: &mut DaemonCache, pins: &mut HashSet<GeomHandle>) -> RpcResponse {
     let (h_in, _) = match resolve_geom_input(target, cache, pins) {
         Ok(v) => v,
         Err(e) => return RpcResponse::Err { error: e },
     };
     let Some(mesh) = cache.get_mesh(h_in) else {
-        return RpcResponse::Err {
-            error: EngineError::new("INVALID_HANDLE", "target mesh not found"),
-        };
+        return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "target mesh not found") };
     };
     let (min, max) = mesh.bounding_box();
     RpcResponse::BBox { min, max }
 }
 
-pub fn handle_project_point(
-    camera: CameraRef,
-    viewport_pt: [f64; 2],
-    point: [f64; 3],
-) -> RpcResponse {
+pub fn handle_project_point(camera: CameraRef, viewport_pt: [f64; 2], point: [f64; 3]) -> RpcResponse {
     let eye = DVec3::from_array(camera.eye);
     let target = DVec3::from_array(camera.target);
     let near = camera.near.unwrap_or(0.05);
@@ -370,26 +328,17 @@ pub fn handle_project_point(
         Some(hh) => CameraSpec::orthographic_with_clip(eye, target, hh, near, far),
         None => CameraSpec::perspective_with_clip(eye, target, camera.fov_y_deg, near, far),
     };
-    let pt = cam
-        .project_point(DVec3::from_array(point), (viewport_pt[0], viewport_pt[1]))
-        .map(|(p2, _)| [p2.x, p2.y]);
+    let pt = cam.project_point(DVec3::from_array(point), (viewport_pt[0], viewport_pt[1])).map(|(p2, _)| [p2.x, p2.y]);
     RpcResponse::ProjectedPt { point: pt }
 }
 
-pub fn resolve_overlay_layer(
-    layer_ref: &Overlay2DLayerRef,
-    cache: &mut DaemonCache,
-) -> Overlay2DLayer {
+pub fn resolve_overlay_layer(layer_ref: &Overlay2DLayerRef, cache: &mut DaemonCache) -> Overlay2DLayer {
     let mut stamped_assets = Vec::new();
     for st in &layer_ref.stamps {
         if let Some(Asset2D::Vector { shapes, .. }) = cache.get_asset(st.asset) {
             let mut cloned = shapes.clone();
-            if let Some(col) = st.color_override {
-                for sh in &mut cloned {
-                    if sh.fill.is_some() {
-                        sh.fill = Some(col);
-                    }
-                }
+            for sh in &mut cloned {
+                sh.fill = sh.fill.map(|v| st.color_override.unwrap_or(v));
             }
             stamped_assets.push(StampedAsset2D {
                 x_pt: st.x_pt,
@@ -400,26 +349,14 @@ pub fn resolve_overlay_layer(
             });
         }
     }
-    Overlay2DLayer {
-        clip_cmds: layer_ref.clip_cmds.clone(),
-        items: layer_ref.items.clone(),
-        stamped_assets,
-    }
+    Overlay2DLayer { clip_cmds: layer_ref.clip_cmds.clone(), items: layer_ref.items.clone(), stamped_assets }
 }
 
-pub fn resolve_curve_markers(
-    markers: &[CurveMarkerRef],
-    cache: &mut DaemonCache,
-) -> Vec<CurveMarker> {
+pub fn resolve_curve_markers(markers: &[CurveMarkerRef], cache: &mut DaemonCache) -> Vec<CurveMarker> {
     let mut out = Vec::new();
     for m in markers {
         match &m.kind {
-            MarkerKindRef::ScreenAsset {
-                asset,
-                width_pt,
-                height_pt,
-                color,
-            } => {
+            MarkerKindRef::ScreenAsset { asset, width_pt, height_pt, color } => {
                 if let Some(a) = cache.get_asset(*asset) {
                     out.push(CurveMarker {
                         position: m.position,
@@ -432,26 +369,14 @@ pub fn resolve_curve_markers(
                     });
                 }
             }
-            MarkerKindRef::Cone3D {
-                radius,
-                length,
-                color,
-                align,
-            } => {
+            MarkerKindRef::Cone3D { radius, length, color, align } => {
                 let core_align = match align {
                     crate::protocol::ConeAlignRef::Chord => mathdraw_core::markers::ConeAlign::Chord,
-                    crate::protocol::ConeAlignRef::BaseTangent => {
-                        mathdraw_core::markers::ConeAlign::BaseTangent
-                    }
+                    crate::protocol::ConeAlignRef::BaseTangent => mathdraw_core::markers::ConeAlign::BaseTangent,
                 };
                 out.push(CurveMarker {
                     position: m.position,
-                    kind: MarkerKind::Cone3D {
-                        radius: *radius,
-                        length: *length,
-                        color: *color,
-                        align: core_align,
-                    },
+                    kind: MarkerKind::Cone3D { radius: *radius, length: *length, color: *color, align: core_align },
                 });
             }
         }
@@ -497,11 +422,7 @@ pub fn handle_render_2d_overlay(
     let h = hash_serde(&(viewport_pt, layer_ref));
     let panel_id = cache.insert_panel(rendered, h, pins);
     RpcResponse::Diagram {
-        diagram: Diagram2DRef::Panel {
-            id: panel_id.0,
-            width_pt: viewport_pt[0],
-            height_pt: viewport_pt[1],
-        },
+        diagram: Diagram2DRef::Panel { id: panel_id.0, width_pt: viewport_pt[0], height_pt: viewport_pt[1] },
     }
 }
 
@@ -525,12 +446,5 @@ pub fn handle_import_mesh3d(
     buf.push(u8::from(opts.recompute_normals));
     buf.push(u8::from(opts.normalize_unit));
     let params_hash = hash_bytes(&buf);
-    cache_mesh_with_key(
-        "ImportMesh3D",
-        Vec::new(),
-        params_hash,
-        || load_mesh_file(p_ref, opts),
-        cache,
-        pins,
-    )
+    cache_mesh_with_key("ImportMesh3D", Vec::new(), params_hash, |_| load_mesh_file(p_ref, opts), cache, pins)
 }

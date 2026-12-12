@@ -11,29 +11,9 @@ use crate::types::{ColorRgba, StrokeStyle};
 pub enum PathCmd {
     MoveTo { x: f64, y: f64 },
     LineTo { x: f64, y: f64 },
-    CubicTo {
-        x1: f64,
-        y1: f64,
-        x2: f64,
-        y2: f64,
-        x: f64,
-        y: f64,
-    },
-    QuadTo {
-        x1: f64,
-        y1: f64,
-        x: f64,
-        y: f64,
-    },
-    ArcTo {
-        rx: f64,
-        ry: f64,
-        x_rot_deg: f64,
-        large_arc: bool,
-        sweep: bool,
-        x: f64,
-        y: f64,
-    },
+    CubicTo { x1: f64, y1: f64, x2: f64, y2: f64, x: f64, y: f64 },
+    QuadTo { x1: f64, y1: f64, x: f64, y: f64 },
+    ArcTo { rx: f64, ry: f64, x_rot_deg: f64, large_arc: bool, sweep: bool, x: f64, y: f64 },
     Close,
 }
 
@@ -76,29 +56,15 @@ pub fn path_cmds_to_svg_d(cmds: &[PathCmd]) -> String {
             PathCmd::MoveTo { x, y } => d.push_str(&format!("M{:.4} {:.4} ", x, y)),
             PathCmd::LineTo { x, y } => d.push_str(&format!("L{:.4} {:.4} ", x, y)),
             PathCmd::CubicTo { x1, y1, x2, y2, x, y } => {
-                d.push_str(&format!(
-                    "C{:.4} {:.4} {:.4} {:.4} {:.4} {:.4} ",
-                    x1, y1, x2, y2, x, y
-                ));
+                d.push_str(&format!("C{:.4} {:.4} {:.4} {:.4} {:.4} {:.4} ", x1, y1, x2, y2, x, y));
             }
             PathCmd::QuadTo { x1, y1, x, y } => {
                 d.push_str(&format!("Q{:.4} {:.4} {:.4} {:.4} ", x1, y1, x, y));
             }
-            PathCmd::ArcTo {
-                rx,
-                ry,
-                x_rot_deg,
-                large_arc,
-                sweep,
-                x,
-                y,
-            } => {
+            PathCmd::ArcTo { rx, ry, x_rot_deg, large_arc, sweep, x, y } => {
                 let la = if *large_arc { 1 } else { 0 };
                 let sw = if *sweep { 1 } else { 0 };
-                d.push_str(&format!(
-                    "A{:.4} {:.4} {:.4} {} {} {:.4} {:.4} ",
-                    rx, ry, x_rot_deg, la, sw, x, y
-                ));
+                d.push_str(&format!("A{:.4} {:.4} {:.4} {} {} {:.4} {:.4} ", rx, ry, x_rot_deg, la, sw, x, y));
             }
             PathCmd::Close => d.push_str("Z "),
         }
@@ -145,11 +111,7 @@ pub fn build_path2d_asset(items: &[Path2DItem]) -> Result<Asset2D, String> {
 }
 
 /// Parses an SVG path `d` string with optional fill & stroke directly into an Asset2D via usvg.
-pub fn parse_svg_path_asset(
-    d: &str,
-    fill: Option<ColorRgba>,
-    stroke: Option<StrokeStyle>,
-) -> Result<Asset2D, String> {
+pub fn parse_svg_path_asset(d: &str, fill: Option<ColorRgba>, stroke: Option<StrokeStyle>) -> Result<Asset2D, String> {
     parse_svg_path_asset_with_opts(d, fill, stroke, &AssetFlattenOpts::default())
 }
 
@@ -207,24 +169,9 @@ pub fn flatten_cmd_to_pdf_ops(cmds: &[PathCmd]) -> Vec<PathCmd> {
                 let c1 = cur + (q - cur) * (2.0 / 3.0);
                 let c2 = p2 + (q - p2) * (2.0 / 3.0);
                 cur = p2;
-                out.push(PathCmd::CubicTo {
-                    x1: c1.x,
-                    y1: c1.y,
-                    x2: c2.x,
-                    y2: c2.y,
-                    x,
-                    y,
-                });
+                out.push(PathCmd::CubicTo { x1: c1.x, y1: c1.y, x2: c2.x, y2: c2.y, x, y });
             }
-            PathCmd::ArcTo {
-                rx,
-                ry,
-                x_rot_deg,
-                large_arc,
-                sweep,
-                x,
-                y,
-            } => {
+            PathCmd::ArcTo { rx, ry, x_rot_deg, large_arc, sweep, x, y } => {
                 let end = DVec2::new(x, y);
                 append_arc_lines(&mut out, cur, end, rx, ry, x_rot_deg, large_arc, sweep);
                 cur = end;
@@ -315,7 +262,8 @@ mod tests {
         }];
         let a1 = build_path2d_asset(&items).unwrap();
         assert!(matches!(a1, Asset2D::Vector { .. }));
-        let a2 = parse_svg_path_asset("M0 0 L10 5 L0 10 L3 5 Z", Some(ColorRgba::new(0.8, 0.1, 0.1, 1.0)), None).unwrap();
+        let a2 =
+            parse_svg_path_asset("M0 0 L10 5 L0 10 L3 5 Z", Some(ColorRgba::new(0.8, 0.1, 0.1, 1.0)), None).unwrap();
         assert!(matches!(a2, Asset2D::Vector { .. }));
     }
 }

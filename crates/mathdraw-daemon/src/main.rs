@@ -40,11 +40,8 @@ fn apply_cli_arg(cli: &mut CliArgs, arg: &str, rest: &mut impl Iterator<Item = S
 }
 
 fn parse_args() -> CliArgs {
-    let mut cli = CliArgs {
-        socket_path: PathBuf::from("/tmp/mathdraw-daemon.sock"),
-        max_cache_mb: 512,
-        cas_timeout_ms: 1500,
-    };
+    let mut cli =
+        CliArgs { socket_path: PathBuf::from("/tmp/mathdraw-daemon.sock"), max_cache_mb: 512, cas_timeout_ms: 1500 };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         apply_cli_arg(&mut cli, &arg, &mut args);
@@ -54,9 +51,7 @@ fn parse_args() -> CliArgs {
 
 fn main() {
     let cli = parse_args();
-    let config = DaemonCacheConfig {
-        max_bytes: cli.max_cache_mb * 1024 * 1024,
-    };
+    let config = DaemonCacheConfig { max_bytes: cli.max_cache_mb * 1024 * 1024 };
     let mut cache = DaemonCache::new(config);
     let cas_timeout = Duration::from_millis(cli.cas_timeout_ms);
     if let Err(e) = serve_unix_socket(&cli.socket_path, &mut cache, cas_timeout) {

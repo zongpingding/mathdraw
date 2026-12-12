@@ -11,11 +11,7 @@ pub struct PlacedPanel {
 /// Computes the physical (width_pt, height_pt) bounding box of a Diagram2DRef tree.
 pub fn measure_diagram(node: &Diagram2DRef) -> (f64, f64) {
     match node {
-        Diagram2DRef::Panel {
-            width_pt,
-            height_pt,
-            ..
-        } => (*width_pt, *height_pt),
+        Diagram2DRef::Panel { width_pt, height_pt, .. } => (*width_pt, *height_pt),
         Diagram2DRef::StrutX { width_pt } => (*width_pt, 0.0),
         Diagram2DRef::StrutY { height_pt } => (0.0, *height_pt),
         Diagram2DRef::HCat { items } => measure_hcat(items),
@@ -48,11 +44,7 @@ fn measure_vcat(items: &[Diagram2DRef]) -> (f64, f64) {
 /// Collects placed panels in PDF bottom-left coordinates (pt) inside a box anchored at (ox, oy).
 pub fn layout_diagram(node: &Diagram2DRef, ox: f64, oy: f64, out: &mut Vec<PlacedPanel>) {
     match node {
-        Diagram2DRef::Panel { id, .. } => out.push(PlacedPanel {
-            id: *id,
-            x_pt: ox as f32,
-            y_pt: oy as f32,
-        }),
+        Diagram2DRef::Panel { id, .. } => out.push(PlacedPanel { id: *id, x_pt: ox as f32, y_pt: oy as f32 }),
         Diagram2DRef::StrutX { .. } | Diagram2DRef::StrutY { .. } => {}
         Diagram2DRef::HCat { items } => layout_hcat(items, ox, oy, out),
         Diagram2DRef::VCat { items } => layout_vcat(items, ox, oy, out),

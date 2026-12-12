@@ -1,7 +1,7 @@
 module Main (main) where
 
 import MathDraw.Core
-import System.Environment (getArgs)
+import System.Environment (getArgs, lookupEnv)
 import System.Exit (exitFailure)
 
 -- Samples Viviani's curve: r(t) = (1 + cos t, sin t, 2 sin(t/2)), t in [-2pi, 2pi].
@@ -74,10 +74,11 @@ buildBenchmark outPdf = do
 main :: IO ()
 main = do
   args <- getArgs
+  defaultSocket <- maybe "/tmp/mathdraw-daemon.sock" id <$> lookupEnv "MATHDRAW_SOCKET"
   let (sockPath, outPdf) = case args of
         [s, o] -> (s, o)
-        [o]    -> ("/tmp/mathdraw-daemon.sock", o)
-        _      -> ("/tmp/mathdraw-daemon.sock", "review/vivianim0b.pdf")
+        [o]    -> (defaultSocket, o)
+        _      -> (defaultSocket, "review/vivianim0b.pdf")
   res <- runMathDraw sockPath (buildBenchmark outPdf)
   case res of
     Left err -> do

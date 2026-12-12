@@ -14,10 +14,15 @@ pub struct WorldTolerance {
 }
 
 impl WorldTolerance {
+    pub fn for_mesh(mesh: &crate::TriMesh3D) -> Self {
+        let (lo, hi) = mesh.bounding_box();
+        let scale = glam::DVec3::from_array(lo).distance(glam::DVec3::from_array(hi));
+        Self::from_scale(scale, &TuningSpec::default())
+    }
     pub fn from_scale(scale: f64, tuning: &TuningSpec) -> Self {
-        let s = scale.abs().max(1e-6);
-        let position_eps = (1e-9_f64).max(1e-7 * s);
-        let weld_eps = (1e-7_f64).max(1e-6 * s);
+        let s = scale.abs().max(1e-14);
+        let position_eps = 1e-9 * s;
+        let weld_eps = 1e-8 * s;
         Self {
             position_eps,
             weld_eps,
@@ -41,8 +46,8 @@ pub mod angular {
 /// Parametric [0, 1] and UV domain tolerances.
 pub mod parametric {
     pub const SPAN_EPS: f64 = 1e-12;
-    pub const T_DEDUP_EPS: f64 = 1e-4;
-    pub const T_SEG_MIN: f64 = 1e-4;
+    pub const T_DEDUP_EPS: f64 = 1e-10;
+    pub const T_SEG_MIN: f64 = 1e-10;
     pub const UV_SEAM_EPS: f64 = 1e-6;
     pub const RESIDUAL_EPS: f64 = 1e-9;
 }
@@ -66,5 +71,25 @@ impl ScreenTolerancePt {
             gouraud_bleed_pt: 0.50,
             contour_snap_pt: 1e-5,
         }
+    }
+}
+
+/// Quantize in a local frame so large world translations do not saturate the keys.
+pub(crate) struct PositionGrid {
+    origin: glam::DVec3,
+    step: f64,
+}
+
+impl PositionGrid {
+    pub(crate) fn new(points: impl Iterator<Item = glam::DVec3>) -> Self {
+        let inf = glam::DVec3::splat(f64::INFINITY);
+        let (lo, hi) = points.fold((inf, -inf), |(lo, hi), p| (lo.min(p), hi.max(p)));
+        let tol = WorldTolerance::from_scale(hi.distance(lo), &TuningSpec::default());
+        Self { origin: lo, step: tol.weld_eps }
+    }
+
+    pub(crate) fn key(&self, p: glam::DVec3) -> (i64, i64, i64) {
+        let q = ((p - self.origin) / self.step).round();
+        (q.x as i64, q.y as i64, q.z as i64)
     }
 }

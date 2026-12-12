@@ -39,6 +39,7 @@ struct ImageXObjEntry {
     width: u32,
     height: u32,
     rgb: Vec<u8>,
+    mask: Option<(Ref, Vec<u8>)>,
 }
 
 struct ShadingEntry {
@@ -86,61 +87,30 @@ impl PdfRenderCtx {
         name
     }
 
-    fn register_xobject(
-        &mut self,
-        bbox: Rect,
-        stream: Vec<u8>,
-        shading_refs: Vec<(String, Ref)>,
-    ) -> String {
+    fn register_xobject(&mut self, bbox: Rect, stream: Vec<u8>, shading_refs: Vec<(String, Ref)>) -> String {
         let name = format!("XO{}", self.xobjects.len());
         let obj_ref = self.alloc_ref();
-        self.xobjects.push(FormXObjEntry {
-            name: name.clone(),
-            obj_ref,
-            bbox,
-            stream,
-            shading_refs,
-        });
+        self.xobjects.push(FormXObjEntry { name: name.clone(), obj_ref, bbox, stream, shading_refs });
         name
     }
 
-    fn register_image(&mut self, width: u32, height: u32, rgb: Vec<u8>) -> String {
+    fn register_image(&mut self, width: u32, height: u32, rgb: Vec<u8>, alpha: &[u8]) -> String {
         let name = format!("IM{}", self.images.len());
         let obj_ref = self.alloc_ref();
-        self.images.push(ImageXObjEntry {
-            name: name.clone(),
-            obj_ref,
-            width,
-            height,
-            rgb,
-        });
+        let mask = alpha.iter().any(|a| *a != 255).then(|| (self.alloc_ref(), alpha.to_vec()));
+        self.images.push(ImageXObjEntry { mask, name: name.clone(), obj_ref, width, height, rgb });
         name
     }
 
-    fn register_shading(
-        &mut self,
-        data: GouraudShadingStream,
-        page_level: bool,
-    ) -> (String, Ref) {
+    fn register_shading(&mut self, data: GouraudShadingStream, page_level: bool) -> (String, Ref) {
         let name = format!("SH{}", self.shadings.len());
         let obj_ref = self.alloc_ref();
-        self.shadings.push(ShadingEntry {
-            name: name.clone(),
-            obj_ref,
-            data,
-            page_level,
-        });
+        self.shadings.push(ShadingEntry { name: name.clone(), obj_ref, data, page_level });
         (name, obj_ref)
     }
 }
 
-fn draw_triangles_stream(
-    content: &mut Content,
-    tris: &[ProjectedTri2D],
-    ox: f32,
-    oy: f32,
-    bevel_pt: f32,
-) {
+fn draw_triangles_stream(content: &mut Content, tris: &[ProjectedTri2D], ox: f32, oy: f32, bevel_pt: f32) {
     let use_bevel = bevel_pt > 0.0;
     if use_bevel {
         content.set_line_width(bevel_pt);
@@ -259,14 +229,7 @@ fn draw_polylines_stream(
     content.restore_state();
 }
 
-fn emit_solid_poly_tris(
-    content: &mut Content,
-    tris: &[[DVec2; 3]],
-    color: ColorRgba,
-    ox: f32,
-    oy: f32,
-    bevel_pt: f32,
-) {
+fn emit_solid_poly_tris(content: &mut Content, tris: &[[DVec2; 3]], color: ColorRgba, ox: f32, oy: f32, bevel_pt: f32) {
     let use_bevel = bevel_pt > 0.0;
     content.set_fill_rgb(color.r, color.g, color.b);
     if use_bevel {
@@ -287,13 +250,7 @@ fn emit_solid_poly_tris(
     }
 }
 
-fn emit_poly_contours(
-    content: &mut Content,
-    contours: &[Vec<DVec2>],
-    color: ColorRgba,
-    ox: f32,
-    oy: f32,
-) {
+fn emit_poly_contours(content: &mut Content, contours: &[Vec<DVec2>], color: ColorRgba, ox: f32, oy: f32) {
     content.set_fill_rgb(color.r, color.g, color.b);
     let mut has_any = false;
     for ring in contours {
@@ -503,9 +460,7 @@ fn draw_panel_back_pass(
     ctx: &mut PdfRenderCtx,
 ) {
     for mesh in &scene.meshes {
-        if mesh.material.transparency == TransparencyMode::WholeObjectGroup
-            && mesh.material.base_color.a < 0.999
-        {
+        if mesh.material.transparency == TransparencyMode::WholeObjectGroup && mesh.material.base_color.a < 0.999 {
             continue;
         }
         emit_sheet_tris(content, mesh, &mesh.back_tris, &mesh.back_clip_contours, ox, oy, vp, ctx);
@@ -552,6 +507,28 @@ fn draw_panel_hidden_pass(
     }
 }
 
+fn whole_object(mesh: &ProjectedMesh2D, vp: (f32, f32), ctx: &mut PdfRenderCtx) -> String {
+    let mut content = Content::new();
+    let mut refs = Vec::new();
+    for (tris, clip) in [(&mesh.back_tris, &mesh.back_clip_contours), (&mesh.front_tris, &mesh.front_clip_contours)] {
+        if tris.is_empty() {
+            continue;
+        }
+        if mesh.material.shading == ShadingMode::Gouraud {
+            let sh = ctx.register_shading(encode_gouraud_stream(tris, 0., 0.), false);
+            content.save_state();
+            emit_clip_contours_pdf(&mut content, clip, 0., 0.);
+            content.shading(Name(sh.0.as_bytes()));
+            content.restore_state();
+            refs.push(sh);
+        } else {
+            let bevel = if mesh.material.mesh_edge.is_none() { ctx.anti_seam_bevel_pt } else { 0. };
+            draw_triangles_stream(&mut content, tris, 0., 0., bevel);
+        }
+    }
+    ctx.register_xobject(Rect::new(0., 0., vp.0, vp.1), content.finish(), refs)
+}
+
 fn draw_panel_front_pass(
     content: &mut Content,
     scene: &RenderedScene2D,
@@ -561,18 +538,9 @@ fn draw_panel_front_pass(
     ctx: &mut PdfRenderCtx,
 ) {
     for mesh in &scene.meshes {
-        if mesh.material.transparency == TransparencyMode::WholeObjectGroup
-            && mesh.material.base_color.a < 0.999
-        {
-            let mut combined = Vec::with_capacity(mesh.back_tris.len() + mesh.front_tris.len());
-            combined.extend_from_slice(&mesh.back_tris);
-            combined.extend_from_slice(&mesh.front_tris);
-            if !combined.is_empty() {
-                let mut x_content = Content::new();
-                let bevel = if mesh.material.mesh_edge.is_none() { ctx.anti_seam_bevel_pt } else { 0.0 };
-                draw_triangles_stream(&mut x_content, &combined, 0.0, 0.0, bevel);
-                let bbox = Rect::new(0.0, 0.0, vp.0, vp.1);
-                let x_name = ctx.register_xobject(bbox, x_content.finish(), Vec::new());
+        if mesh.material.transparency == TransparencyMode::WholeObjectGroup && mesh.material.base_color.a < 0.999 {
+            if !mesh.front_tris.is_empty() || !mesh.back_tris.is_empty() {
+                let x_name = whole_object(mesh, vp, ctx);
                 let gs = ctx.gs_name_for(mesh.material.base_color.a);
                 content.save_state();
                 content.set_parameters(Name(gs.as_bytes()));
@@ -593,17 +561,11 @@ fn draw_panel_front_pass(
     }
 }
 
-fn draw_wrapped_raster_stream(
-    content: &mut Content,
-    wr: &ProjectedRaster2D,
-    ox: f32,
-    oy: f32,
-    ctx: &mut PdfRenderCtx,
-) {
+fn draw_wrapped_raster_stream(content: &mut Content, wr: &ProjectedRaster2D, ox: f32, oy: f32, ctx: &mut PdfRenderCtx) {
     if wr.clip_rings.is_empty() || wr.width == 0 || wr.height == 0 {
         return;
     }
-    let img_name = ctx.register_image(wr.width, wr.height, wr.rgb.clone());
+    let img_name = ctx.register_image(wr.width, wr.height, wr.rgb.clone(), &wr.alpha);
     let bw = (wr.bbox_max.x - wr.bbox_min.x) as f32;
     let bh = (wr.bbox_max.y - wr.bbox_min.y) as f32;
     if bw <= 1e-4 || bh <= 1e-4 {
@@ -622,14 +584,7 @@ fn draw_wrapped_raster_stream(
     }
     content.clip_nonzero();
     content.end_path();
-    content.transform([
-        bw,
-        0.0,
-        0.0,
-        bh,
-        ox + wr.bbox_min.x as f32,
-        oy + wr.bbox_min.y as f32,
-    ]);
+    content.transform([bw, 0.0, 0.0, bh, ox + wr.bbox_min.x as f32, oy + wr.bbox_min.y as f32]);
     content.x_object(Name(img_name.as_bytes()));
     content.restore_state();
 }
@@ -654,15 +609,7 @@ fn draw_panel_visible_pass(
         let mut plain_lines: Vec<&[DVec2]> = Vec::new();
         for seg in curve.segments.iter().filter(|s| s.visible) {
             if let Some(ref cols) = seg.colors {
-                draw_colored_curve_segment(
-                    content,
-                    &seg.points,
-                    cols,
-                    &curve.visible_stroke,
-                    ox,
-                    oy,
-                    ctx,
-                );
+                draw_colored_curve_segment(content, &seg.points, cols, &curve.visible_stroke, ox, oy, ctx);
             } else {
                 plain_lines.push(seg.points.as_slice());
             }
@@ -680,17 +627,10 @@ fn draw_panel_visible_pass(
     }
 }
 
-fn draw_viewport_panel(
-    content: &mut Content,
-    panel: &ViewportPanel<'_>,
-    ctx: &mut PdfRenderCtx,
-) {
+fn draw_viewport_panel(content: &mut Content, panel: &ViewportPanel<'_>, ctx: &mut PdfRenderCtx) {
     let ox = panel.offset_x_pt;
     let oy = panel.offset_y_pt;
-    let vp = (
-        panel.scene.viewport_pt.0 as f32,
-        panel.scene.viewport_pt.1 as f32,
-    );
+    let vp = (panel.scene.viewport_pt.0 as f32, panel.scene.viewport_pt.1 as f32);
 
     ctx.anti_seam_bevel_pt = panel.scene.tuning.anti_seam_bevel_pt.max(0.0);
 
@@ -740,7 +680,7 @@ fn write_page_resources(
     }
     if !ctx.xobjects.is_empty() || !ctx.images.is_empty() {
         let mut xobjs = resources.x_objects();
-            for xo in &ctx.xobjects {
+        for xo in &ctx.xobjects {
             xobjs.pair(Name(xo.name.as_bytes()), xo.obj_ref);
         }
         for im in &ctx.images {
@@ -766,8 +706,20 @@ fn write_pdf_indirect_objects(pdf: &mut Pdf, ctx: &PdfRenderCtx) {
         write_gouraud_object(pdf, sh.obj_ref, &sh.data);
     }
     for im in &ctx.images {
+        if let Some((id, alpha)) = &im.mask {
+            let bytes = compress_zlib(alpha);
+            let mut mask = pdf.image_xobject(*id, &bytes);
+            mask.filter(Filter::FlateDecode);
+            mask.width(im.width as i32);
+            mask.height(im.height as i32);
+            mask.color_space().device_gray();
+            mask.bits_per_component(8);
+        }
         let img_z = compress_zlib(&im.rgb);
         let mut img = pdf.image_xobject(im.obj_ref, &img_z);
+        if let Some((id, _)) = &im.mask {
+            img.s_mask(*id);
+        }
         img.filter(Filter::FlateDecode);
         img.width(im.width as i32);
         img.height(im.height as i32);
@@ -793,8 +745,7 @@ fn write_pdf_indirect_objects(pdf: &mut Pdf, ctx: &PdfRenderCtx) {
 /// Encodes one or more physical-pt viewport panels into a pure-vector PDF byte stream.
 pub fn write_vector_pdf(page_w_pt: f32, page_h_pt: f32, panels: &[ViewportPanel<'_>]) -> Vec<u8> {
     let mut pdf = Pdf::new();
-    let (catalog_id, pages_id, page_id, content_id) =
-        (Ref::new(1), Ref::new(2), Ref::new(3), Ref::new(4));
+    let (catalog_id, pages_id, page_id, content_id) = (Ref::new(1), Ref::new(2), Ref::new(3), Ref::new(4));
     let mut ctx = PdfRenderCtx::new(5);
     let mut page_content = Content::new();
 
@@ -811,14 +762,7 @@ pub fn write_vector_pdf(page_w_pt: f32, page_h_pt: f32, panels: &[ViewportPanel<
 
     pdf.catalog(catalog_id).pages(pages_id);
     pdf.pages(pages_id).kids([page_id]).count(1);
-    write_page_resources(
-        &mut pdf,
-        page_id,
-        pages_id,
-        content_id,
-        Rect::new(0.0, 0.0, page_w_pt, page_h_pt),
-        &ctx,
-    );
+    write_page_resources(&mut pdf, page_id, pages_id, content_id, Rect::new(0.0, 0.0, page_w_pt, page_h_pt), &ctx);
     write_pdf_indirect_objects(&mut pdf, &ctx);
 
     let page_bytes = compress_zlib(&page_content.finish());

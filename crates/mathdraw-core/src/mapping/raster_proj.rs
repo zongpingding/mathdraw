@@ -1,12 +1,8 @@
-use glam::{DVec2, DVec3};
-use i_overlay::core::fill_rule::FillRule;
-use i_overlay::core::overlay_rule::OverlayRule;
-use i_overlay::float::single::SingleFloatOverlay;
-
 use crate::camera::CameraSpec;
 use crate::scene::ProjectedPoly2D;
 use crate::types::{Asset2D, ColorRgba, RasterImage2D};
 use crate::wrap::WrappedRaster3D;
+use glam::{DVec2, DVec3};
 
 /// Projected raster patch with inverse-UV sampled RGB buffer and pure-vector clip boundary.
 #[derive(Clone, Debug)]
@@ -17,6 +13,7 @@ pub struct ProjectedRaster2D {
     pub height: u32,
     /// Row-major top-to-bottom RGB8 pixels (width * height * 3 bytes).
     pub rgb: Vec<u8>,
+    pub alpha: Vec<u8>,
     /// Pure-vector outer silhouette polygons (in pt) used for PDF/SVG clipping.
     pub clip_rings: Vec<Vec<DVec2>>,
 }
@@ -35,7 +32,8 @@ pub struct Label3D {
 struct ScreenTriUv {
     p: [DVec2; 3],
     uv: [DVec2; 3],
-    depth: f64,
+    depth: [f64; 3],
+    perspective: bool,
 }
 
 fn sample_bilinear_rgba(img: &RasterImage2D, u: f64, v: f64) -> [u8; 4] {
@@ -54,12 +52,7 @@ fn sample_bilinear_rgba(img: &RasterImage2D, u: f64, v: f64) -> [u8; 4] {
 
     let pix = |x: u32, y: u32| -> [f64; 4] {
         let i = ((y * img.width + x) * 4) as usize;
-        [
-            img.rgba[i] as f64,
-            img.rgba[i + 1] as f64,
-            img.rgba[i + 2] as f64,
-            img.rgba[i + 3] as f64,
-        ]
+        [img.rgba[i] as f64, img.rgba[i + 1] as f64, img.rgba[i + 2] as f64, img.rgba[i + 3] as f64]
     };
     let c00 = pix(x0, y0);
     let c10 = pix(x1, y0);
@@ -84,6 +77,7 @@ fn rasterize_tri_into_buf(
     bw: u32,
     bh: u32,
     rgb: &mut [u8],
+    alpha: &mut [u8],
     zbuf: &mut [f64],
 ) {
     let span = (bbox_max - bbox_min).max(DVec2::splat(1e-6));
@@ -115,31 +109,22 @@ fn rasterize_tri_into_buf(
                 continue;
             }
             let pidx = (row * bw + px) as usize;
-            if tri.depth >= zbuf[pidx] {
+            let mut w = DVec3::new(b0, b1, b2);
+            let z = DVec3::from_array(tri.depth);
+            if tri.perspective {
+                w /= z;
+                w /= w.element_sum();
+            }
+            let depth = w.dot(z);
+            if depth >= zbuf[pidx] {
                 continue;
             }
-            zbuf[pidx] = tri.depth;
-            let uv = tri.uv[0] * b0 + tri.uv[1] * b1 + tri.uv[2] * b2;
+            zbuf[pidx] = depth;
+            let uv = tri.uv[0] * w.x + tri.uv[1] * w.y + tri.uv[2] * w.z;
             let rgba = sample_bilinear_rgba(img, uv.x, uv.y);
-            let a = rgba[3] as f64 / 255.0;
-            let base = pidx * 3;
-            for ch in 0..3 {
-                let blended = rgba[ch] as f64 * a + 255.0 * (1.0 - a);
-                rgb[base + ch] = blended.round().clamp(0.0, 255.0) as u8;
-            }
+            alpha[pidx] = rgba[3];
+            rgb[pidx * 3..pidx * 3 + 3].copy_from_slice(&rgba[..3]);
         }
-    }
-}
-
-fn ccw_tri(p: [DVec2; 3]) -> Option<Vec<[f64; 2]>> {
-    let area2 = (p[1].x - p[0].x) * (p[2].y - p[0].y) - (p[1].y - p[0].y) * (p[2].x - p[0].x);
-    if area2.abs() < 1e-10 {
-        return None;
-    }
-    if area2 > 0.0 {
-        Some(vec![[p[0].x, p[0].y], [p[1].x, p[1].y], [p[2].x, p[2].y]])
-    } else {
-        Some(vec![[p[0].x, p[0].y], [p[2].x, p[2].y], [p[1].x, p[1].y]])
     }
 }
 
@@ -159,6 +144,20 @@ pub fn project_wrapped_raster_2d_with_max_px(
     viewport_pt: (f64, f64),
     max_px: u32,
 ) -> Option<ProjectedRaster2D> {
+    project_raster_with_cover(wr, camera, viewport_pt, max_px, None)
+}
+
+pub(crate) fn project_raster_with_cover(
+    wr: &WrappedRaster3D,
+    camera: &CameraSpec,
+    viewport_pt: (f64, f64),
+    max_px: u32,
+    cover: Option<&crate::scene::order::Cover>,
+) -> Option<ProjectedRaster2D> {
+    let len = (wr.image.width as usize).checked_mul(wr.image.height as usize)?.checked_mul(4)?;
+    if len == 0 || wr.image.rgba.len() != len {
+        return None;
+    }
     let mut tris = Vec::new();
     let mut bbox_min = DVec2::splat(f64::INFINITY);
     let mut bbox_max = DVec2::splat(f64::NEG_INFINITY);
@@ -170,22 +169,24 @@ pub fn project_wrapped_raster_2d_with_max_px(
         if n.dot(view_dir) < 0.0 {
             continue;
         }
-        let (Some((s0, z0)), Some((s1, z1)), Some((s2, z2))) = (
-            camera.project_point(p0, viewport_pt),
-            camera.project_point(p1, viewport_pt),
-            camera.project_point(p2, viewport_pt),
-        ) else {
-            continue;
-        };
-        bbox_min = bbox_min.min(s0).min(s1).min(s2);
-        bbox_max = bbox_max.max(s0).max(s1).max(s2);
-        tris.push(ScreenTriUv {
-            p: [s0, s1, s2],
-            uv: [wr.uv_norm[i0], wr.uv_norm[i1], wr.uv_norm[i2]],
-            depth: (z0 + z1 + z2) / 3.0,
+        let pts = [p0, p1, p2];
+        let uv = [i0, i1, i2].map(|i| wr.uv_norm[i]);
+        camera.clip_triangle(pts, |weights| {
+            let [Some(a), Some(b), Some(c)] =
+                weights.map(|w| camera.project_point(crate::geometry::clip::mix(pts, w), viewport_pt))
+            else {
+                return;
+            };
+            bbox_min = bbox_min.min(a.0).min(b.0).min(c.0);
+            bbox_max = bbox_max.max(a.0).max(b.0).max(c.0);
+            tris.push(ScreenTriUv {
+                p: [a.0, b.0, c.0],
+                depth: [a.1, b.1, c.1],
+                perspective: !camera.is_orthographic(),
+                uv: weights.map(|w| uv[0] * w.x + uv[1] * w.y + uv[2] * w.z),
+            });
         });
     }
-
     if tris.is_empty() {
         return None;
     }
@@ -198,40 +199,21 @@ pub fn project_wrapped_raster_2d_with_max_px(
     let bh = ((span.y * scale).ceil() as u32).clamp(16, cap);
 
     let mut rgb = vec![255u8; (bw * bh * 3) as usize];
+    let mut alpha = vec![0; (bw * bh) as usize];
     let mut zbuf = vec![f64::INFINITY; (bw * bh) as usize];
     for tri in &tris {
-        rasterize_tri_into_buf(tri, &wr.image, bbox_min, bbox_max, bw, bh, &mut rgb, &mut zbuf);
+        rasterize_tri_into_buf(tri, &wr.image, bbox_min, bbox_max, bw, bh, &mut rgb, &mut alpha, &mut zbuf);
     }
 
-    let tri_polys: Vec<Vec<[f64; 2]>> = tris.iter().filter_map(|t| ccw_tri(t.p)).collect();
-    let empty: Vec<Vec<[f64; 2]>> = Vec::new();
-    let union = tri_polys.overlay(&empty, OverlayRule::Union, FillRule::NonZero);
-    let mut clip_rings = Vec::new();
-    for shape in union {
-        for ring in shape {
-            if ring.len() >= 3 {
-                clip_rings.push(ring.into_iter().map(|[x, y]| DVec2::new(x, y)).collect());
-            }
-        }
-    }
-
-    Some(ProjectedRaster2D {
-        bbox_min,
-        bbox_max,
-        width: bw,
-        height: bh,
-        rgb,
-        clip_rings,
-    })
+    let clip_rings = match cover {
+        Some(c) => c.visible(tris.iter().map(|t| (t.p, t.depth)), wr.host_id),
+        None => crate::scene::dissolve_tris_to_contours(&tris.iter().map(|t| t.p).collect::<Vec<_>>()),
+    };
+    Some(ProjectedRaster2D { bbox_min, bbox_max, width: bw, height: bh, rgb, alpha, clip_rings })
 }
 
 /// Projects a 3D billboard Label3D into screen-space 1:1 physical pt vector polygons.
-pub fn project_label_3d(
-    label: &Label3D,
-    camera: &CameraSpec,
-    viewport_pt: (f64, f64),
-    out: &mut Vec<ProjectedPoly2D>,
-) {
+pub fn project_label_3d(label: &Label3D, camera: &CameraSpec, viewport_pt: (f64, f64), out: &mut Vec<ProjectedPoly2D>) {
     let Some((anchor_2d, _)) = camera.project_point(label.anchor, viewport_pt) else {
         return;
     };
@@ -261,15 +243,7 @@ pub fn project_label_3d(
                 );
             }
         }
-        let color = label
-            .color_override
-            .or(shape.fill)
-            .unwrap_or_else(|| ColorRgba::rgb(0.08, 0.10, 0.14));
-        out.push(ProjectedPoly2D {
-            tris: Vec::new(),
-            contours,
-            color,
-            front_facing: true,
-        });
+        let color = label.color_override.or(shape.fill).unwrap_or_else(|| ColorRgba::rgb(0.08, 0.10, 0.14));
+        out.push(ProjectedPoly2D { tris: Vec::new(), contours, color, front_facing: true });
     }
 }

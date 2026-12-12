@@ -32,13 +32,8 @@ fn emit_pdf_path_cmds(content: &mut Content, cmds: &[PathCmd], ox: f32, oy: f32)
 }
 
 /// Emits native PDF m/l/c/h/W n/f/S operators for a pure-vector Overlay2DLayer.
-pub fn draw_pdf_overlay_layer<F>(
-    content: &mut Content,
-    layer: &Overlay2DLayer,
-    ox: f32,
-    oy: f32,
-    mut set_alpha: F,
-) where
+pub fn draw_pdf_overlay_layer<F>(content: &mut Content, layer: &Overlay2DLayer, ox: f32, oy: f32, mut set_alpha: F)
+where
     F: FnMut(&mut Content, f32, f32),
 {
     content.save_state();
@@ -93,7 +88,16 @@ pub fn draw_pdf_overlay_layer<F>(
             content.save_state();
             set_alpha(content, fill.a, 1.0);
             content.set_fill_rgb(fill.r, fill.g, fill.b);
-            emit_stamped_ring(content, &shape.exterior, ox, oy, stamp.x_pt, stamp.y_pt, stamp.width_pt, stamp.height_pt);
+            emit_stamped_ring(
+                content,
+                &shape.exterior,
+                ox,
+                oy,
+                stamp.x_pt,
+                stamp.y_pt,
+                stamp.width_pt,
+                stamp.height_pt,
+            );
             for hole in &shape.holes {
                 emit_stamped_ring(content, hole, ox, oy, stamp.x_pt, stamp.y_pt, stamp.width_pt, stamp.height_pt);
             }
@@ -240,7 +244,7 @@ pub fn emit_svg_overlay_layer(
                 for (i, p) in ring.iter().enumerate() {
                     let px = ox + (stamp.x_pt + p[0] * stamp.width_pt) as f32;
                     let py = page_h - (oy + (stamp.y_pt + p[1] * stamp.height_pt) as f32);
-                    let cmd = if i == 0 { "M" } else { "L" };
+                    let cmd = ["L", "M"][usize::from(i == 0)];
                     let _ = write!(d, "{}{:.2} {:.2} ", cmd, px, py);
                 }
                 d.push_str("Z ");
