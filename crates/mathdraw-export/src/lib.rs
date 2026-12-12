@@ -9,6 +9,7 @@ pub use svg::write_vector_svg;
 use std::collections::HashMap;
 
 use glam::DVec2;
+use mathdraw_core::clip_contour::ClipContour2D;
 use mathdraw_core::scene::{ProjectedEdge2D, ProjectedMesh2D, ProjectedTri2D, RenderedScene2D};
 use mathdraw_core::ProjectedRaster2D;
 use mathdraw_core::{ColorRgba, CubicBezier2D, ShadingMode, StrokeStyle, TransparencyMode};
@@ -350,9 +351,31 @@ fn draw_filled_poly_stream(
     content.restore_state();
 }
 
+fn emit_clip_contours_pdf(content: &mut Content, contours: &[ClipContour2D], ox: f32, oy: f32) {
+    let mut has_path = false;
+    for contour in contours {
+        if contour.points.len() < 3 {
+            continue;
+        }
+        let first = contour.points[0];
+        content.move_to(ox + first.x as f32, oy + first.y as f32);
+        for &pt in &contour.points[1..] {
+            content.line_to(ox + pt.x as f32, oy + pt.y as f32);
+        }
+        content.close_path();
+        has_path = true;
+    }
+    if has_path {
+        content.clip_even_odd();
+        content.end_path();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn emit_gouraud_sheet(
     page_content: &mut Content,
     tris: &[ProjectedTri2D],
+    clip_contours: &[ClipContour2D],
     alpha: f32,
     ox: f32,
     oy: f32,
@@ -366,6 +389,7 @@ fn emit_gouraud_sheet(
         let (sh_name, _) = ctx.register_shading(data, true);
         page_content.save_state();
         page_content.set_parameters(Name(gs.as_bytes()));
+        emit_clip_contours_pdf(page_content, clip_contours, ox, oy);
         page_content.shading(Name(sh_name.as_bytes()));
         page_content.restore_state();
         return;
@@ -374,6 +398,7 @@ fn emit_gouraud_sheet(
     let data = encode_gouraud_stream(tris, 0.0, 0.0);
     let (sh_name, sh_ref) = ctx.register_shading(data, false);
     let mut x_content = Content::new();
+    emit_clip_contours_pdf(&mut x_content, clip_contours, 0.0, 0.0);
     x_content.shading(Name(sh_name.as_bytes()));
     let bbox = Rect::new(0.0, 0.0, vp.0, vp.1);
     let x_name = ctx.register_xobject(bbox, x_content.finish(), vec![(sh_name, sh_ref)]);
@@ -389,10 +414,12 @@ fn emit_gouraud_sheet(
 /// - Gouraud: single PDF Shading Type 4 stream (Isolated XObject if semi-transparent).
 /// - Faceted PerSheetGroup (semi-transparent): Isolated Form XObject + 0.12pt bevel.
 /// - Faceted PerFacet / opaque: direct stream; 0.12pt bevel only when opaque without meshEdge.
+#[allow(clippy::too_many_arguments)]
 fn emit_sheet_tris(
     page_content: &mut Content,
     mesh: &ProjectedMesh2D,
     tris: &[ProjectedTri2D],
+    clip_contours: &[ClipContour2D],
     ox: f32,
     oy: f32,
     vp: (f32, f32),
@@ -404,7 +431,7 @@ fn emit_sheet_tris(
     let mat = &mesh.material;
     let alpha = mat.base_color.a;
     if mat.shading == ShadingMode::Gouraud {
-        emit_gouraud_sheet(page_content, tris, alpha, ox, oy, vp, ctx);
+        emit_gouraud_sheet(page_content, tris, clip_contours, alpha, ox, oy, vp, ctx);
         return;
     }
 
@@ -476,7 +503,7 @@ fn draw_panel_back_pass(
     ctx: &mut PdfRenderCtx,
 ) {
     for mesh in &scene.meshes {
-        emit_sheet_tris(content, mesh, &mesh.back_tris, ox, oy, vp, ctx);
+        emit_sheet_tris(content, mesh, &mesh.back_tris, &mesh.back_clip_contours, ox, oy, vp, ctx);
         if let Some(ref style) = mesh.material.mesh_edge {
             draw_edges_stream(content, &mesh.back_mesh_edges, style, ox, oy, ctx);
         }
@@ -529,7 +556,7 @@ fn draw_panel_front_pass(
     ctx: &mut PdfRenderCtx,
 ) {
     for mesh in &scene.meshes {
-        emit_sheet_tris(content, mesh, &mesh.front_tris, ox, oy, vp, ctx);
+        emit_sheet_tris(content, mesh, &mesh.front_tris, &mesh.front_clip_contours, ox, oy, vp, ctx);
         if let Some(ref style) = mesh.material.mesh_edge {
             draw_edges_stream(content, &mesh.front_mesh_edges, style, ox, oy, ctx);
         }

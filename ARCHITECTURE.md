@@ -484,7 +484,7 @@ main = runMathDrawWithDefaultDaemon $ do
 
 * **抗锯齿白缝（Conflation Artifact）防御与半透明叠色规则**：
 
-  * **`Gouraud` 模式**：同一连通可见曲面片必须合并写入**单个 PDF Shading Type 4 自由网格顶点流**（同一 Shading 流内部光栅化无边界抗锯齿接缝），绝不可拆成逐三角形 Shading。
+  * **`Gouraud` 模式（Type 4 单流 + 精确溶解外轮廓 `W* n` 抗锯齿裁剪 + `0.5 pt` 微裙边）**：同一连通可见曲面片（含半透明物体的 `back_tris` 与 `front_tris`）合并写入**单个 PDF Shading Type 4 自由网格顶点流**（内部光栅化零接缝）；同时在 `mathdraw-core::clip_contour` 中经 `i_overlay` 溶解该片集的精确闭合 2D 外环与内洞，在原三角形底层前置一圈按边界顶点色插值的 `0.5 pt` 外扩微裙边（Bleed Skirt），并在 PDF（`q ... W* n /Sh sh Q`，半透明片集内置于 Form XObject 中）与 SVG（`<clipPath clip-rule="evenodd">`）执行精确矢量裁剪。该设计既彻底消除主流 PDF 阅读器对裸 `sh` 边界不做抗锯齿导致的 1px 阶梯锯齿，又避免启发式 2D 样条弯折带来的立方体棱角鼓包与低面数环面轮廓凹凸振荡。
 
   * **`Faceted` 有显式 `meshEdge`**：基于无向边哈希表执行**共享边去重**，防止半透明公共边双重叠加发黑；去重后的网格线本身已覆盖公共边，**不附加** `0.18 pt` 防缝描边。
 
@@ -506,7 +506,7 @@ main = runMathDrawWithDefaultDaemon $ do
 
 | 自研桥接子模块 | 预估 Rust 代码量 | 实现策略要点 | 
 | ----- | ----- | ----- | 
-| **PDF 防白缝与共享边去重写入** | \~90 行 | 合并 Type 4 流 + 分档控制 `0.18pt` bevel（仅不透明或 `PerSheetGroup` 组内）+ 无向边去重 | 
+| **PDF 防白缝、外轮廓裁剪与共享边去重** | \~240 行 | 合并 Type 4 流 + `i_overlay` 精确 `W* n` 抗锯齿裁剪与 `0.5pt` 微裙边 + 分档 `0.18pt` bevel + 无向边去重 | 
 | **`unwrapUV` 跨周期切断 & 近平面裁剪** | \~120 行 | 检测 $\vert{}\Delta u\vert{} > \pi$ 插值切缝 + 齐次 Clip-Space 近平面裁剪 | 
 | **Gauss-Newton SSI 投影收敛器** | \~150 行 | `parry3d` 网格种子 + $2\times 3$ 伪逆迭代 + 奇点锚定 | 
 | **光滑轮廓零等值贝塞尔提取** | \~180 行 | 三角形内部 $\mathbf{n}\cdot\mathbf{v}=0$ 等值线段连结与拟合 | 
@@ -767,8 +767,8 @@ pub enum RpcResponse {
      * `silhouette.rs`：**法向感知的掠射边缘可见性判定**——在 `collect_crease_segments_3d` 中保留外法向并以 `SampleKind` 区分 `Smooth`、`Crease`（双面硬折痕）与 `OpenBoundary`（单面开放边界）；在 `is_sample_visible_against` 中对 `Crease` 始终沿双面外角平分线叠加外法向推离 `sil_smooth_normal_bias * scale`（不受底盖背向影响），仅对 `OpenBoundary` 背面（$\mathbf{n}\cdot\mathbf{d} < -0.05$）保持纯相机向偏置 `sil_open_ray_bias`，既消除 `loft` 顶边自遮挡虚线，又彻底根治圆柱光滑侧轮廓与底面圆环交界处的 ~1.19 pt 断裂白缝（已纳入永久回归测试 `cylinder_bottom_rim_closes_with_smooth_silhouette`）；同时引入圆锥微半径尖顶闭合与 Catmull-Rom 尖角切向分裂（消除锥顶黑块与轮廓 S 弯）；
      * `asset.rs`：保留 `usvg::PathSegment::Close` 闭合标记，补齐闭合描边 miter 钳位外扩与包围盒半线宽外扩（修复 `svgPath` 五角星闭合缺边）；
      * `mathdraw-export` & `MathDraw.Core`：将 `defaultMat` 默认透明模式升级为 `PerSheetGroup`，抗接缝 `BevelJoin` 描边默认统一为 `0.18 pt`（可通过 `TuningSpec` 覆写），根治半透明平面三角对角线抗锯齿白缝；`ProjectedPoly2D` 新增原生闭合轮廓通道 `contours`（`label3d`/`marker3d` 跳过三角化直出外环+孔洞，`wrapped_polys`/`unwrap_uv` 经 `i_overlay` 溶解内部三角边），PDF `f*` / SVG `fill-rule=\"evenodd\"` 无描边单路径填充彻底消除小字号与贴面文字锯齿；`TriMesh3D::from_param_grid` 自动过滤退化三角并修复极点（如 $r=0$）零法向。
-     * `scene.rs` / `markers.rs` / `svg.rs`：网格可见轮廓 HLR 跳过半透明遮挡体（仅保留半透明网格自遮挡）并统一 PDF/SVG 逐网格正面+轮廓绘制顺序，使半透明箱壁后方的不透明物体边线完整保留并自然叠色；`order_meshes_newell` 升级为精确 3D 平面半空间分离判定（无需手动切片大平板）；`trim_polyline_for_cone_markers` 自动按 `ConeMarker3D` 锥长裁切端点轴线，根治直线穿出三维锥体箭头的问题。
-   * **终版冻结验收基准（已完成）**：新增 6 个 Phase 3.9 专项演示与 2 个 `luadraw` 经典复刻演示（`luadraw-sugar-box-demo`、`luadraw-villarceau-demo`），配套一键构建与运行脚本 `scripts/build_all_demos.py`，全量 17 个演示、29 项 Rust 单元测试与 Haskell `DualSpec` 全部通过；全量底层原语接口冻结并归档于 `docs/PRIMITIVES.md`，正式进入 Phase 4。
+     * `scene.rs` / `markers.rs` / `clip_contour.rs` / `mathdraw-export`：网格可见轮廓 HLR 跳过半透明遮挡体（仅保留半透明网格自遮挡）并统一 PDF/SVG 逐网格正面+轮廓绘制顺序，使半透明箱壁后方的不透明物体边线完整保留并自然叠色；`order_meshes_newell` 升级为精确 3D 平面半空间分离判定（无需手动切片大平板）；`trim_polyline_for_cone_markers` + `ConeAlign`（`Chord` 弦对齐 / `BaseTangent` 底面切线严格垂直对齐）同时解决直线穿模与弯曲路径末端偏斜问题；新增 `clip_contour.rs` 为全部 Gouraud 曲面片提供 `i_overlay` 精确闭合外轮廓 `W* n`（PDF）/ `<clipPath>`（SVG）抗锯齿裁剪与 `0.5 pt` 底层微裙边，根治无描边 Type 4 曲面（如向量场圆锥、半透明环面）的 1px 边界毛刺且保持零几何畸变。
+   * **终版冻结验收基准（已完成）**：新增 6 个 Phase 3.9 专项演示、2 个 `luadraw` 经典复刻演示（`luadraw-sugar-box-demo`、`luadraw-villarceau-demo`）与 1 个 Type 4 边界抗锯齿压力测试演示（`type4-clip-stress-demo`），配套一键构建与运行脚本 `scripts/build_all_demos.py`（自动优先使用 `cabal` 并行编译），全量 18 个演示、31 项 Rust 单元测试与 Haskell `DualSpec` 全部通过；全量底层原语接口冻结并归档于 `docs/PRIMITIVES.md`，正式进入 Phase 4。
 
 8. **Phase 4：上层生态库与 LaTeX `.pdf_tex` 出版工作流**
 

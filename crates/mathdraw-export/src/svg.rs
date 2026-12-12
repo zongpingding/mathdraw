@@ -5,6 +5,7 @@ use image::{ImageFormat, RgbImage};
 use mathdraw_core::ProjectedRaster2D;
 use std::fmt::Write as FmtWrite;
 
+use mathdraw_core::clip_contour::ClipContour2D;
 use mathdraw_core::scene::{ProjectedMesh2D, ProjectedPoly2D, ProjectedTri2D};
 use mathdraw_core::{ColorRgba, CubicBezier2D, StrokeStyle, TransparencyMode};
 
@@ -43,10 +44,53 @@ fn stroke_attrs(style: &StrokeStyle) -> String {
     s
 }
 
+fn emit_svg_clip_contours(
+    out: &mut String,
+    clip_id: &str,
+    contours: &[ClipContour2D],
+    ox: f32,
+    oy: f32,
+    page_h: f32,
+) -> bool {
+    let mut d = String::new();
+    for contour in contours {
+        if contour.points.len() < 3 {
+            continue;
+        }
+        let first = contour.points[0];
+        let _ = write!(
+            d,
+            "M{:.2} {:.2}",
+            ox + first.x as f32,
+            page_h - (oy + first.y as f32)
+        );
+        for &pt in &contour.points[1..] {
+            let _ = write!(
+                d,
+                "L{:.2} {:.2}",
+                ox + pt.x as f32,
+                page_h - (oy + pt.y as f32)
+            );
+        }
+        d.push('Z');
+    }
+    if d.is_empty() {
+        return false;
+    }
+    let _ = writeln!(
+        out,
+        "<clipPath id=\"{}\"><path d=\"{}\" clip-rule=\"evenodd\"/></clipPath>",
+        clip_id, d
+    );
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_svg_tris(
     out: &mut String,
     tris: &[ProjectedTri2D],
+    clip_contours: &[ClipContour2D],
+    clip_id: &str,
     alpha: f32,
     per_sheet: bool,
     ox: f32,
@@ -57,8 +101,13 @@ fn emit_svg_tris(
     if tris.is_empty() {
         return;
     }
+    let has_clip = emit_svg_clip_contours(out, clip_id, clip_contours, ox, oy, page_h);
     let grouped = per_sheet && alpha < 0.999;
-    if grouped {
+    if has_clip && grouped {
+        let _ = writeln!(out, "<g clip-path=\"url(#{})\" opacity=\"{:.3}\">", clip_id, alpha);
+    } else if has_clip {
+        let _ = writeln!(out, "<g clip-path=\"url(#{})\">", clip_id);
+    } else if grouped {
         let _ = writeln!(out, "<g opacity=\"{:.3}\">", alpha);
     }
     let tri_alpha = if grouped { 1.0 } else { alpha };
@@ -85,7 +134,7 @@ fn emit_svg_tris(
             );
         }
     }
-    if grouped {
+    if has_clip || grouped {
         let _ = writeln!(out, "</g>");
     }
 }
@@ -350,9 +399,10 @@ fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_
         );
     }
     let _ = writeln!(out, "<g clip-path=\"url(#vp_{})\">", idx);
-    for mesh in &panel.scene.meshes {
+    for (mi, mesh) in panel.scene.meshes.iter().enumerate() {
         let per_sheet = mesh.material.transparency == TransparencyMode::PerSheetGroup;
-        emit_svg_tris(out, &mesh.back_tris, mesh.material.base_color.a, per_sheet, ox, oy, page_h_pt, bevel_pt);
+        let cid = format!("mc_{}_{}_b", idx, mi);
+        emit_svg_tris(out, &mesh.back_tris, &mesh.back_clip_contours, &cid, mesh.material.base_color.a, per_sheet, ox, oy, page_h_pt, bevel_pt);
     }
     for mesh in &panel.scene.meshes {
         emit_svg_mesh_hidden_silhouettes(out, mesh, ox, oy, page_h_pt);
@@ -360,9 +410,10 @@ fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_
     emit_svg_wrapped_polys(out, &panel.scene.wrapped_polys, false, ox, oy, page_h_pt, bevel_pt);
     emit_svg_wrapped_polys(out, &panel.scene.hidden_markers, false, ox, oy, page_h_pt, bevel_pt);
     emit_svg_curves(out, panel, ox, oy, page_h_pt, false);
-    for mesh in &panel.scene.meshes {
+    for (mi, mesh) in panel.scene.meshes.iter().enumerate() {
         let per_sheet = mesh.material.transparency == TransparencyMode::PerSheetGroup;
-        emit_svg_tris(out, &mesh.front_tris, mesh.material.base_color.a, per_sheet, ox, oy, page_h_pt, bevel_pt);
+        let cid = format!("mc_{}_{}_f", idx, mi);
+        emit_svg_tris(out, &mesh.front_tris, &mesh.front_clip_contours, &cid, mesh.material.base_color.a, per_sheet, ox, oy, page_h_pt, bevel_pt);
         emit_svg_mesh_visible_silhouettes(out, mesh, ox, oy, page_h_pt);
     }
     emit_svg_wrapped_rasters(out, idx, &panel.scene.wrapped_rasters, ox, oy, page_h_pt);

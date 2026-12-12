@@ -172,7 +172,7 @@ buildDemo = do
   p3 <- renderViewport vp sc3
 
   -- Panel 4: instancedMesh 3D swirling vector field + Frenet frame + boundingBox
-  arrowProto <- cone (0.0, 0.0, 0.0) 0.075 0.0 0.28 12 2 True
+  arrowProto <- cone (0.0, 0.0, 0.0) 0.075 0.0 0.28 28 2 True
   let fieldInsts =
         [ let vx = -y
               vy = x

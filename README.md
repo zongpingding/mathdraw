@@ -8,7 +8,7 @@
 
 ## 核心特性
 
-- **纯矢量 3D 渲染管线**：PDF Shading Type 4 单流 Gouraud 着色、`PerSheetGroup` 隔离透明组防白缝、3D 平面半空间 Newell + Tarjan SCC 深度排序、完整 1D/2.5D HLR 显隐轮廓与虚线拆分（不透明轮廓穿透半透明面自动叠色）、`ConeMarker3D` 三维锥体箭头自动截断防穿模、原生闭合轮廓偶数填充（消除小字号与贴面文字锯齿）。
+- **纯矢量 3D 渲染管线**：PDF Shading Type 4 单流 Gouraud 着色 + 精确外轮廓 `W* n` 抗锯齿裁剪（配 `0.5 pt` 微裙边根治 1px 阶梯锯齿）、`PerSheetGroup` 隔离透明组防白缝、3D 平面半空间 Newell + Tarjan SCC 深度排序、完整 1D/2.5D HLR 显隐轮廓与虚线拆分（不透明轮廓穿透半透明面自动叠色）、`ConeMarker3D` 三维锥体箭头自动截断防穿模、原生闭合轮廓偶数填充（消除小字号与贴面文字锯齿）。
 - **完备底层几何原语**：参数曲面 `paramSurface`、解析锥/台 `cone`、多截面放样 `loft`、旋转/拉伸 `revolve`/`extrude`、显式多面体 `polyhedron`、RMF 无扭结扫掠 `sweep`、`Manifold` 水密布尔、`LightCut` 平面切分、Giac 奇点锚定空间交线（SSI）、曲面+曲线双侧 `ColorFunction` 逐顶点着色、三层正交/斜投影与 UV 展开、两层可配置参数（按原语选项 + 场景级 `TuningSpec`）。
 - **零 CLI 依赖外部资产导入**：100% 纯 Rust 导入 SVG（`usvg`）、多页 PDF 按页提取（`hayro-svg`）、PNG/JPG（`image`）、普通文本矢量化（`ttf-parser`）及 `.obj`/`.stl` 三维网格。
 - **单一守护进程托管**：仅需启动 `mathdraw-daemon`，内置 `512 MB` LRU + `Session Pinning` 缓存，并自动按需拉起、超时熔断与回收 `mathdraw-cas-worker` 和 `giac` 子进程。
@@ -21,7 +21,7 @@
 | `crates/mathdraw-export` | 统一多后端导出：无损压缩纯矢量 PDF、纯 `<path>` 矢量 SVG、单文件二进制 glTF 2.0（`.glb`） |
 | `crates/mathdraw-daemon` | 常驻 Unix Domain Socket + MessagePack 即时 RPC 守护进程与物理 `pt` 2D 排版引擎 |
 | `crates/mathdraw-cas-worker` | 独立子进程隔离的常驻 Giac 符号计算 Worker（由 `mathdraw-daemon` 自动托管，默认 `1.5 s` 超时熔断） |
-| `haskell/` | 零 `LANGUAGE` 扩展的纯核心 Haskell2010 EDSL 客户端（`MathDraw.Core` / `MathDraw.Core.Dual` / `MathDraw.Std.Layout` / `MathDraw.Wire.*`）与 15 个官方示例 |
+| `haskell/` | 零 `LANGUAGE` 扩展的纯核心 Haskell2010 EDSL 客户端（`MathDraw.Core` / `MathDraw.Core.Dual` / `MathDraw.Std.Layout` / `MathDraw.Wire.*`）与 16 个官方示例 |
 | `scripts/build_all_demos.py` | 一键编译、测试并运行全部 Rust 与 Haskell 示例的 Python 脚本 |
 | `docs/PRIMITIVES.md` | 冻结后的 `MathDraw.Core` 全量底层原语参考手册 |
 | `review/` | 所有官方示例生成的 PDF / SVG / `.glb` 审阅输出目录 |
@@ -39,10 +39,10 @@
 在仓库根目录执行 `scripts/build_all_demos.py`，脚本会自动完成 Rust release 构建、运行全部 Rust 示例、托管启停单一 `mathdraw-daemon`、动态解析 `haskell/mathdraw.cabal` 并编译运行全部 Haskell 示例（产物统一输出到 `review/`）：
 
 ```bash
-# 一键编译并运行全部 17 个官方示例（2 个 Rust + 15 个 Haskell）
+# 一键编译并运行全部 18 个官方示例（2 个 Rust + 16 个 Haskell）
 python3 scripts/build_all_demos.py
 
-# 同时执行 Rust 工作区单元测试（29 项）与 Haskell DualSpec 测试
+# 同时执行 Rust 工作区单元测试（31 项）与 Haskell DualSpec 测试
 python3 scripts/build_all_demos.py --test
 
 # 跳过 Rust 重编，仅按关键字筛选运行指定示例（如只跑 luadraw 复刻示例）
@@ -99,7 +99,7 @@ cargo test --workspace
 cd haskell && cabal test
 ```
 
-## 官方示例一览（共 17 个）
+## 官方示例一览（共 18 个）
 
 | 分类 | 可执行名 | 源码位置 | 输出文件（`review/`） |
 | --- | --- | --- | --- |
@@ -120,6 +120,7 @@ cd haskell && cabal test
 | Phase 3.9 | `phase39-tuning-demo` | `haskell/app/Phase39TuningDemo.hs` | `phase39_tuning_demo.{pdf,svg}` |
 | `luadraw` 复刻 | `luadraw-sugar-box-demo` | `haskell/app/LuadrawSugarBoxDemo.hs` | `luadraw_sugar_box.{pdf,svg}` |
 | `luadraw` 复刻 | `luadraw-villarceau-demo` | `haskell/app/LuadrawVillarceauDemo.hs` | `luadraw_villarceau.{pdf,svg}` |
+| 边界抗锯齿验证 | `type4-clip-stress-demo` | `haskell/app/Type4ClipStressDemo.hs` | `type4_clip_stress_demo.{pdf,svg}` |
 
 ## 当前进度与下一步
 

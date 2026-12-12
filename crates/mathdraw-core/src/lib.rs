@@ -1,6 +1,7 @@
 pub mod asset;
 pub mod boolean;
 pub mod camera;
+pub mod clip_contour;
 pub mod expr;
 pub mod formula;
 pub mod hlr;

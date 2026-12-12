@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use glam::{DVec2, DVec3};
 
 use crate::camera::CameraSpec;
+use crate::clip_contour::{build_smooth_clip_and_skirt, ClipContour2D};
 use crate::hlr::{clip_curve_hlr_colored_with_tuning, CurveSegment2D};
 use crate::markers::{build_curve_cone_mesh_from_base, eval_cone_marker_pose, eval_polyline_point_tangent, project_screen_marker, trim_polyline_for_cone_markers, CurveMarker, Marker3D, MarkerKind};
 use crate::mesh::{MeshVertex, TriMesh3D};
@@ -90,6 +91,8 @@ pub struct ProjectedMesh2D {
     pub material: MaterialSpec,
     pub back_tris: Vec<ProjectedTri2D>,
     pub front_tris: Vec<ProjectedTri2D>,
+    pub back_clip_contours: Vec<ClipContour2D>,
+    pub front_clip_contours: Vec<ClipContour2D>,
     pub back_mesh_edges: Vec<ProjectedEdge2D>,
     pub front_mesh_edges: Vec<ProjectedEdge2D>,
     pub silhouette_edges: Vec<ProjectedEdge2D>,
@@ -453,10 +456,20 @@ fn project_mesh_2d(
         0.0
     };
 
+    let (back_clip_contours, front_clip_contours) = if use_smooth {
+        let bc = build_smooth_clip_and_skirt(&mut acc.back_tris);
+        let fc = build_smooth_clip_and_skirt(&mut acc.front_tris);
+        (bc, fc)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
     ProjectedMesh2D {
         material: sm.material.clone(),
         back_tris: acc.back_tris,
         front_tris: acc.front_tris,
+        back_clip_contours,
+        front_clip_contours,
         back_mesh_edges: acc.back_mesh_edges,
         front_mesh_edges: acc.front_mesh_edges,
         silhouette_edges,
