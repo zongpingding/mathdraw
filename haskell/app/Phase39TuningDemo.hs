@@ -225,7 +225,9 @@ renderPreview = do
   res <- runMathDrawDefault $
     buildTuningDemo "review/phase39_tuning_demo.pdf" "review/phase39_tuning_demo.svg"
   case res of
-    Left err -> putStrLn ("MathDraw error: " ++ show err)
+    Left err -> do
+      putStrLn ("MathDraw error: " ++ show err)
+      exitFailure
     Right () -> putStrLn "Rendered review/phase39_tuning_demo.{pdf,svg}"
 
 main :: IO ()

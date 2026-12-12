@@ -1,3 +1,4 @@
+use crate::geometry::tolerance::angular;
 use glam::{DMat4, DVec2, DVec3, DVec4};
 use serde::{Deserialize, Serialize};
 
@@ -17,7 +18,7 @@ pub struct CameraSpec {
 
 fn safe_up_vector(eye: DVec3, target: DVec3) -> DVec3 {
     let dir = (eye - target).normalize_or_zero();
-    if dir.dot(DVec3::Z).abs() > 0.995 {
+    if dir.dot(DVec3::Z).abs() > angular::SAFE_UP_COS_MAX {
         DVec3::Y
     } else {
         DVec3::Z
@@ -96,25 +97,74 @@ impl CameraSpec {
         }
     }
 
-    fn near_plane(&self) -> f64 {
+    pub fn near_plane(&self) -> f64 {
         match self.projection {
             Projection::Perspective { near, .. } | Projection::Orthographic { near, .. } => near,
         }
     }
 
+    pub fn far_plane(&self) -> f64 {
+        match self.projection {
+            Projection::Perspective { far, .. } | Projection::Orthographic { far, .. } => far,
+        }
+    }
+
+    pub fn is_orthographic(&self) -> bool {
+        matches!(self.projection, Projection::Orthographic { .. })
+    }
+
+    pub fn camera_depth(&self, world_p: DVec3) -> f64 {
+        -self.view_matrix().transform_point3(world_p).z
+    }
+
+    /// Clips a 3D world segment against the camera near and far planes.
+    /// Returns clipped endpoints and their original [0, 1] interpolation parameters.
+    pub fn clip_segment_near_far(&self, p0: DVec3, p1: DVec3) -> Option<(DVec3, DVec3, f64, f64)> {
+        let vm = self.view_matrix();
+        let z0 = -vm.transform_point3(p0).z;
+        let z1 = -vm.transform_point3(p1).z;
+        let dz = z1 - z0;
+        let near = self.near_plane() + 1e-6;
+        let far = self.far_plane() - 1e-6;
+
+        let mut t_min = 0.0_f64;
+        let mut t_max = 1.0_f64;
+
+        if dz.abs() < angular::UNIT_VEC_LEN_EPS {
+            if z0 < near || z0 > far {
+                return None;
+            }
+        } else {
+            let t_near = (near - z0) / dz;
+            let t_far = (far - z0) / dz;
+            if dz > 0.0 {
+                t_min = t_min.max(t_near);
+                t_max = t_max.min(t_far);
+            } else {
+                t_min = t_min.max(t_far);
+                t_max = t_max.min(t_near);
+            }
+        }
+
+        if t_min > t_max {
+            return None;
+        }
+        Some((p0.lerp(p1, t_min), p0.lerp(p1, t_max), t_min, t_max))
+    }
+
     /// Projects a 3D world point into PDF physical pt coordinates (bottom-left origin)
     /// and returns camera-space depth z_cam (larger is farther).
-    /// Returns None if the point lies behind the near clipping plane.
+    /// Returns None if the point lies outside [near, far].
     pub fn project_point(&self, world_p: DVec3, viewport_pt: (f64, f64)) -> Option<(DVec2, f64)> {
         let (w, h) = viewport_pt;
         let cam_p = self.view_matrix().transform_point3(world_p);
         let z_cam = -cam_p.z;
-        if z_cam <= self.near_plane() {
+        if z_cam < self.near_plane() || z_cam > self.far_plane() {
             return None;
         }
 
         let clip = self.proj_matrix(w / h) * DVec4::new(cam_p.x, cam_p.y, cam_p.z, 1.0);
-        if clip.w.abs() < 1e-12 {
+        if clip.w.abs() < angular::UNIT_VEC_LEN_EPS {
             return None;
         }
 

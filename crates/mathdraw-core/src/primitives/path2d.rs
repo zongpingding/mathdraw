@@ -238,6 +238,7 @@ pub fn flatten_cmd_to_pdf_ops(cmds: &[PathCmd]) -> Vec<PathCmd> {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn append_arc_lines(
     out: &mut Vec<PathCmd>,
     p0: DVec2,

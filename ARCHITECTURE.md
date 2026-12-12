@@ -357,7 +357,7 @@ buildScene = do
   formulaPaths <- texLayout "(x - 1)^2 + y^2 = 1"
   formulaOnCyl <-
     formulaPaths
-      |> wrapOnto cylLower (uvRect (-0.3, 1.4) (-0.6, -0.1)) defaultWrap { wrapLift = 0.005 }
+      |> wrapOnto cylLower (uvRect (-0.3, 1.4) (-0.6, -0.1)) defaultWrap { wrapLift = 0.015 }
       |> fmap (fill3d black (Just (withAlpha 0.25 gray)))
 
   mainLabel <- texLabel3d (evalCurveAtArc vivianiPrimary 0.33) "\\Gamma = S^2 \\cap C"
@@ -503,7 +503,7 @@ main = runMathDrawWithDefaultDaemon $ do
 
   * **`PerSheetGroup`（`defaultMat` 默认模式，无网格线半透明曲面与平面首选）**：按法向朝向与深度单调性将前表面片集、后表面片集分别建入各自独立的 PDF Isolated Transparency Group（组内不透明 + `0.18 pt` 防白缝，组外统一半透明），兼顾无白缝、零叠黑线与前后壁透视层次。
 
-  * **`WholeObjectGroup`**：将整物体放入单一 PDF Transparency Group（内部不透明绘制、组外统一 `alpha`）。**注意**：闭合体使用此模式会使前壁 100% 遮死后壁，成图类似扁平剪影贴纸，文档与 API 注释中需明确提示适用场景（如不需透视后壁的实心装配体）。
+  * **`WholeObjectGroup`**：默认禁用，仅在刻意需要剪影效果或不需透视后壁的实心装配体时显式开启；PDF 与 SVG 后端均提供独立整物体透明组实现（将整物体前后壁合入同一 Isolated Form XObject / `<g opacity>`）。
 
 ### 4.5 核心自研几何桥接层工程规模量化评估
 
@@ -802,7 +802,7 @@ pub enum RpcResponse {
 
    * **通用 2D 自由矢量绘图（`Path2D` / `svgPath`）、裁剪覆盖层与箭头装饰钩子（`MarkerSpec`）**：
 
-     * Core 提供与 PDF 路径指令（`m`/`l`/`c`/`h`/`f`/`S`）1:1 对应的 `Path2D` 组合子（`moveTo`/`lineTo`/`cubicTo`/`quadTo`/`arcTo`/`closePath`，支持同时指定填充与描边）及薄包装 `svgPath :: String -> Asset2D`（复用 `usvg` 解析 SVG `d` 字符串），统一产出 `Asset2D`；
+     * Core 提供与 PDF 路径指令（`m`/`l`/`c`/`h`/`f`/`S`）1:1 对应的 `Path2D` 组合子（`moveTo`/`lineTo`/`cubicTo`/`quadTo`/`arcTo`/`closePath`，支持同时指定填充与描边）及即时 RPC 包装 `svgPath :: String -> Maybe Color -> Maybe StrokeStyle -> Draw Asset2D`（构造期即报解析错误）（复用 `usvg` 解析 SVG `d` 字符串），统一产出 `Asset2D`；
 
      * 在 `StrokeStyle` / `Curve3D` 上新增端点与中段装饰钩子（`startMarker`、`endMarker`、`midMarkers`），支持 **2D 屏幕空间物理 `pt` 箭头**（以任意 `Asset2D` 定义形状）与 **3D 切向锥体箭头**；具体预设样式（`stealthArrow`、`latexArrow`、`barbArrow`、`dotMarker`、`tickMarker` 等）全部放在 `std` 层；
 
@@ -865,3 +865,28 @@ pub enum RpcResponse {
    * 完善 `MathDraw.Std.{Color, Surfaces, Plot, Fields, Decorations, Spherical, Hyperbolic, Mol}`。
 
    * 补齐 `.pdf` + `.pdf_tex` 双文件导出模式与 LaTeX 宏包胶水层（Freeze/外部化缓存模式），完成完整出版级回归测试。
+
+---
+
+## 十二、Phase 3.10 冻结记录（稳定性、容差体系、六子目录重组与性能收敛）
+
+在基线 `7763059` 全量代码审计基础上，Phase 3.10 完成了微核地基的全面加固与规范收口，正式为 Phase 4（`MathDraw.Std.*`）交付可信赖的冻结内核：
+
+1. **已裁决并同步落地的 9 项架构与规范口径**：
+   - **`WholeObjectGroup`**：保留显式选项，默认 `PerSheetGroup`；PDF 与 SVG 后端均补齐独立的整物体透明组渲染，同时 SVG 补齐 `mesh_edge` 网格线绘制。
+   - **`Newell + Tarjan SCC`**：保留原设计，仅对 Tarjan 检出的循环遮挡簇（`len(scc) > 1`）做局部处理。
+   - **`SSI` 求交路线**：确立为「体素变号播种 + 梯度叉积追踪 + Gauss-Newton 投影 + Giac 奇点锚定」；补齐 `ssiBbox` 硬裁剪、用户 `tol`/`max_newton_iters` 透传。
+   - **`svgPath`**：保留 `Draw Asset2D` 即时 RPC 签名。
+   - **`cylinder`**：`CylinderSpec` 与 RPC 显式透传 `cylCapped :: Bool`（默认 `True` 保持全部 18 个 Demo 兼容）。
+   - **`defaultMat`**：保持 `Faceted` 默认着色，文档完全对齐。
+   - **`wrapLift`**：Haskell、Rust (`mapping/wrap.rs`) 与文档三处统一为 `0.015`。
+   - **严格曲线采样**：`curve3d`/`curve3dNum` 在 Haskell 侧强制严格求值，`evalCurveAtArc`/`evalCurveTangent` 跳过零长段，`evalCurveFrame` 强制正交化 `N`。
+   - **微核规模定义**：以「原语正交 + 零 GUI 重依赖 + 单函数 ≤ 100 行 + 最大控制流嵌套 ≤ 3 层」为准绳，由 `scripts/check_hygiene.py` 自动化门禁守卫。
+2. **核心结构重构（两项专项）**：
+   - **`mathdraw-core` 六子目录重组**：平铺的 22 个模块按职责归位至 `geometry/`、`primitives/`、`operations/`、`visibility/`、`mapping/`、`scene/`，由 `lib.rs` 完整 `pub use` 向下兼容重导出。
+   - **统一容差体系 (`geometry/tolerance.rs`)**：按物理空间强类型分层（`WorldTolerance`、`angular`、`parametric`、`ScreenTolerancePt`），清理散落的魔法数字并接入 `hlr.rs`、`camera.rs`、`lightcut.rs`、`clip_contour.rs`。
+3. **P0/P1 正确性与性能闭环**：
+   - **缓存与变换修复**：派生算子缓存键统一哈希 `(op_name, input_hashes, params_hash)`；`Core.hs` 全部 8 个重算子统一 `bakeTranslate`；`MsgPack.hs` 升级为纯 Haskell2010 1–4 字节 UTF-8 编解码；`Scene3D` `Semigroup` 修复为满足 `Monoid` 律；`runMathDraw` 改用 `bracket` 防止异常泄漏 socket。
+   - **几何、相机与 HLR 精度闭环**：`camera.rs` 补齐 `near <= z <= far` 裁剪与 `clip_segment_near_far`；`hlr.rs` 统一正交 `max_toi` 与透视精确 3D 参数逆映射；`lightcut.rs` 正确处理共面网格环与 `vertex_colors` 继承；`build_polyhedron` 改用 Newell 法向 + `earcutr` 支持凹多边形；`sweep_profile` 强制闭合无缝衔接；`inverse_grid_uv` 双向邻域反查与 `unwrap_uv_scene` 裁剪面过滤；贴面多边形支持内部遮挡扣孔；`build_loft` 与 `ParametricHost` 非法输入零 panic。
+   - **渲染性能与内存收敛**：引入 `visibility/context.rs`（`VisibilityContext`）在单次 `render_2d` 内共享 BVH 与 `EdgeTileGrid`；`dissolve_tris_to_contours` 与 `clip_contour.rs` 改为连续 `Vec<[[f64; 2]; 3]>` 零拷贝切片；`cache.rs` `remove_handle` 同步清理 `op_index`。
+   - **构建与发布规范**：`review/assets/` 迁入根目录 `assets/meshes/`；13 个 Haskell Demo 错误时返回非零退出码；`scripts/build_all_demos.py` 增加目标 PDF/SVG 的 `mtime` 新鲜度与非空校验；全工作区 35/35 Rust 测试、Haskell `DualSpec` 及 18 个官方 Demo 全部通过。

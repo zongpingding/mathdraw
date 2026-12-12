@@ -104,6 +104,7 @@ pub fn draw_pdf_overlay_layer<F>(
     content.restore_state();
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_stamped_ring(
     content: &mut Content,
     ring: &[[f64; 2]],

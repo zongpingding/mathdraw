@@ -11,7 +11,7 @@ use usvg::tiny_skia_path::PathSegment;
 
 use crate::types::{Asset2D, AssetFlattenOpts, ColorRgba, RasterImage2D, StrokeStyle, VectorShape2D};
 
-static DEFAULT_FONT_BYTES: &[u8] = include_bytes!("../assets/LiberationSans-Regular.ttf");
+static DEFAULT_FONT_BYTES: &[u8] = include_bytes!("../../assets/LiberationSans-Regular.ttf");
 
 /// Cached pure-Rust PDF document supporting repeated 1-based page extraction.
 #[derive(Clone, Debug)]
@@ -99,7 +99,7 @@ pub fn group_rings_with_holes(rings: Vec<Vec<DVec2>>) -> Vec<(Vec<DVec2>, Vec<Ve
     let mut out_map: Vec<Option<usize>> = vec![None; n];
     let mut result: Vec<(Vec<DVec2>, Vec<Vec<DVec2>>)> = Vec::new();
     for i in 0..n {
-        if depth[i] % 2 == 0 {
+        if depth[i].is_multiple_of(2) {
             out_map[i] = Some(result.len());
             result.push((valid[i].clone(), Vec::new()));
         }
@@ -117,7 +117,7 @@ pub fn group_rings_with_holes(rings: Vec<Vec<DVec2>>) -> Vec<(Vec<DVec2>, Vec<Ve
 }
 
 fn push_dedup(ring: &mut Vec<DVec2>, pt: DVec2) {
-    if ring.last().map_or(true, |&q| q.distance_squared(pt) > 1e-10) {
+    if ring.last().is_none_or(|&q| q.distance_squared(pt) > 1e-10) {
         ring.push(pt);
     }
 }

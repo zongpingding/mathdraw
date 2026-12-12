@@ -93,6 +93,7 @@ fn emit_svg_tris(
     clip_id: &str,
     alpha: f32,
     per_sheet: bool,
+    mesh_edge: Option<&StrokeStyle>,
     ox: f32,
     oy: f32,
     page_h: f32,
@@ -120,7 +121,24 @@ fn emit_svg_tris(
         let y1 = page_h - (oy + tri.p[1].y as f32);
         let x2 = ox + tri.p[2].x as f32;
         let y2 = page_h - (oy + tri.p[2].y as f32);
-        if tri_alpha >= 0.999 && bevel_pt > 0.0 {
+        if let Some(edge) = mesh_edge {
+            let e_col = fmt_rgb(edge.color);
+            let e_op = if edge.color.a < 0.999 {
+                format!(" stroke-opacity=\"{:.3}\"", edge.color.a)
+            } else {
+                String::new()
+            };
+            let f_op = if tri_alpha < 0.999 {
+                format!(" fill-opacity=\"{:.3}\"", tri_alpha)
+            } else {
+                String::new()
+            };
+            let _ = writeln!(
+                out,
+                "<path d=\"M{:.2} {:.2}L{:.2} {:.2}L{:.2} {:.2}Z\" fill=\"{}\"{} stroke=\"{}\" stroke-width=\"{:.3}\"{} stroke-linejoin=\"bevel\"/>",
+                x0, y0, x1, y1, x2, y2, fill, f_op, e_col, edge.width_pt, e_op
+            );
+        } else if tri_alpha >= 0.999 && bevel_pt > 0.0 {
             let _ = writeln!(
                 out,
                 "<path d=\"M{:.2} {:.2}L{:.2} {:.2}L{:.2} {:.2}Z\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{:.3}\" stroke-linejoin=\"bevel\"/>",
@@ -227,7 +245,7 @@ fn emit_svg_chained_beziers(
     let mut d = String::new();
     let mut prev_end: Option<glam::DVec2> = None;
     for b in beziers {
-        let contiguous = prev_end.map_or(false, |e| e.distance(b.p0) < 0.25);
+        let contiguous = prev_end.is_some_and(|e| e.distance(b.p0) < 0.25);
         if !contiguous {
             let _ = write!(d, "M{:.2} {:.2}", ox + b.p0.x as f32, page_h - (oy + b.p0.y as f32));
         }
@@ -400,9 +418,12 @@ fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_
     }
     let _ = writeln!(out, "<g clip-path=\"url(#vp_{})\">", idx);
     for (mi, mesh) in panel.scene.meshes.iter().enumerate() {
+        if mesh.material.transparency == TransparencyMode::WholeObjectGroup && mesh.material.base_color.a < 0.999 {
+            continue;
+        }
         let per_sheet = mesh.material.transparency == TransparencyMode::PerSheetGroup;
         let cid = format!("mc_{}_{}_b", idx, mi);
-        emit_svg_tris(out, &mesh.back_tris, &mesh.back_clip_contours, &cid, mesh.material.base_color.a, per_sheet, ox, oy, page_h_pt, bevel_pt);
+        emit_svg_tris(out, &mesh.back_tris, &mesh.back_clip_contours, &cid, mesh.material.base_color.a, per_sheet, mesh.material.mesh_edge.as_ref(), ox, oy, page_h_pt, bevel_pt);
     }
     for mesh in &panel.scene.meshes {
         emit_svg_mesh_hidden_silhouettes(out, mesh, ox, oy, page_h_pt);
@@ -411,9 +432,19 @@ fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_
     emit_svg_wrapped_polys(out, &panel.scene.hidden_markers, false, ox, oy, page_h_pt, bevel_pt);
     emit_svg_curves(out, panel, ox, oy, page_h_pt, false);
     for (mi, mesh) in panel.scene.meshes.iter().enumerate() {
-        let per_sheet = mesh.material.transparency == TransparencyMode::PerSheetGroup;
-        let cid = format!("mc_{}_{}_f", idx, mi);
-        emit_svg_tris(out, &mesh.front_tris, &mesh.front_clip_contours, &cid, mesh.material.base_color.a, per_sheet, ox, oy, page_h_pt, bevel_pt);
+        let whole_obj = mesh.material.transparency == TransparencyMode::WholeObjectGroup && mesh.material.base_color.a < 0.999;
+        if whole_obj {
+            let _ = writeln!(out, "<g opacity=\"{:.3}\">", mesh.material.base_color.a);
+            let cid_b = format!("mc_{}_{}_b", idx, mi);
+            let cid_f = format!("mc_{}_{}_f", idx, mi);
+            emit_svg_tris(out, &mesh.back_tris, &mesh.back_clip_contours, &cid_b, 1.0, false, mesh.material.mesh_edge.as_ref(), ox, oy, page_h_pt, bevel_pt);
+            emit_svg_tris(out, &mesh.front_tris, &mesh.front_clip_contours, &cid_f, 1.0, false, mesh.material.mesh_edge.as_ref(), ox, oy, page_h_pt, bevel_pt);
+            let _ = writeln!(out, "</g>");
+        } else {
+            let per_sheet = mesh.material.transparency == TransparencyMode::PerSheetGroup;
+            let cid = format!("mc_{}_{}_f", idx, mi);
+            emit_svg_tris(out, &mesh.front_tris, &mesh.front_clip_contours, &cid, mesh.material.base_color.a, per_sheet, mesh.material.mesh_edge.as_ref(), ox, oy, page_h_pt, bevel_pt);
+        }
         emit_svg_mesh_visible_silhouettes(out, mesh, ox, oy, page_h_pt);
     }
     emit_svg_wrapped_rasters(out, idx, &panel.scene.wrapped_rasters, ox, oy, page_h_pt);

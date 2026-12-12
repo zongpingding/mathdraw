@@ -29,7 +29,7 @@ pub struct WrapOptions {
 impl Default for WrapOptions {
     fn default() -> Self {
         Self {
-            wrap_lift: 0.008,
+            wrap_lift: 0.015,
             max_subdiv_step: 0.05,
         }
     }
@@ -45,6 +45,7 @@ pub struct WrappedPolygon3D {
     pub boundary_loop: Vec<usize>,
     pub fill_visible: ColorRgba,
     pub fill_hidden: Option<ColorRgba>,
+    pub host_id: Option<u64>,
 }
 
 /// Raster image mapped onto a 3D parametric surface grid for inverse-UV rendering + vector clipping.
@@ -67,7 +68,7 @@ pub enum WrappedAsset3D {
 fn subdivide_ring_2d(pts: &[DVec2], max_step: f64) -> Vec<DVec2> {
     let mut ring: Vec<DVec2> = Vec::with_capacity(pts.len());
     for &p in pts {
-        if ring.last().map_or(true, |&q| p.distance_squared(q) > 1e-14) {
+        if ring.last().is_none_or(|&q| p.distance_squared(q) > 1e-14) {
             ring.push(p);
         }
     }
@@ -132,7 +133,7 @@ pub fn wrap_onto_host(
 
     let tri_raw = earcutr::earcut(&flat_2d, &hole_indices, 2).unwrap_or_default();
     let triangles = tri_raw
-        .chunks_exact(3)
+        .as_chunks::<3>().0.iter()
         .map(|c| [c[0], c[1], c[2]])
         .collect();
 
@@ -157,6 +158,7 @@ pub fn wrap_onto_host(
         boundary_loop: (0..boundary_len).collect(),
         fill_visible,
         fill_hidden,
+        host_id: Some(host.host_id),
     }
 }
 

@@ -75,6 +75,7 @@ fn sample_bilinear_rgba(img: &RasterImage2D, u: f64, v: f64) -> [u8; 4] {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rasterize_tri_into_buf(
     tri: &ScreenTriUv,
     img: &RasterImage2D,

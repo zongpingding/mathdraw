@@ -98,7 +98,7 @@ fn triangulate_shape_on_plane(
     }
 
     if let Ok(idxs) = earcutr::earcut(&flat, &holes, 2) {
-        for tri in idxs.chunks_exact(3) {
+        for tri in idxs.as_chunks::<3>().0 {
             out_tris.push([base_v + tri[0], base_v + tri[1], base_v + tri[2]]);
         }
     }
@@ -208,6 +208,27 @@ fn split_periodic_uv(pts: &[DVec2], u_min: f64, u_max: f64) -> Vec<Vec<DVec2>> {
 
 /// Unwraps 3D curves and wrapped polygons residing on a ParametricHost into its 2D (u, v) domain,
 /// automatically splitting segments across periodic seams without wraparound artifacts.
+fn clip_polyline_to_host_planes(host: &ParametricHost, pts: &[DVec3]) -> Vec<Vec<DVec3>> {
+    if host.clip_planes.is_empty() {
+        return vec![pts.to_vec()];
+    }
+    let mut chains: Vec<Vec<DVec3>> = Vec::new();
+    let mut cur: Vec<DVec3> = Vec::new();
+    for &pt in pts {
+        if host.is_point_inside_clip_planes(pt) {
+            cur.push(pt);
+        } else if cur.len() >= 2 {
+            chains.push(std::mem::take(&mut cur));
+        } else {
+            cur.clear();
+        }
+    }
+    if cur.len() >= 2 {
+        chains.push(cur);
+    }
+    chains
+}
+
 pub fn unwrap_uv_scene(
     host: &ParametricHost,
     curves_3d: &[Curve3D],
@@ -228,7 +249,8 @@ pub fn unwrap_uv_scene(
 
     let mut out_curves = Vec::new();
     for c in curves_3d {
-        let uv_pts: Vec<DVec2> = c.points.iter().map(|&p| eval_host_uv(host, p)).collect();
+        for valid_pts in clip_polyline_to_host_planes(host, &c.points) {
+        let uv_pts: Vec<DVec2> = valid_pts.iter().map(|&p| eval_host_uv(host, p)).collect();
         let u_pieces = if host.u_periodic.is_some() {
             split_periodic_uv(&uv_pts, u_min, u_max)
         } else {
@@ -260,6 +282,7 @@ pub fn unwrap_uv_scene(
                     hidden_stroke: None,
                 });
             }
+        }
         }
     }
 

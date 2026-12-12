@@ -77,6 +77,21 @@ def wait_for_socket(sock_path: Path, proc: subprocess.Popen, timeout_s: float = 
     raise RuntimeError(f"Timed out waiting for mathdraw-daemon socket: {sock_path}")
 
 
+
+def verify_fresh_outputs(src_text: str, run_cwd: Path, start_wall: float, name: str) -> None:
+    """Verify every review/*.pdf or review/*.svg output referenced in the demo was freshly written."""
+    targets = sorted(set(re.findall(r'"((?:\.\./)?review/[^"]+\.(?:pdf|svg))"', src_text)))
+    for rel in targets:
+        out_path = (run_cwd / rel).resolve()
+        if not out_path.is_file():
+            raise RuntimeError(f"{name}: expected output not created: {out_path}")
+        st = out_path.stat()
+        if st.st_size == 0:
+            raise RuntimeError(f"{name}: output file is empty: {out_path}")
+        if st.st_mtime < start_wall - 1.0:
+            raise RuntimeError(f"{name}: output file was NOT refreshed (stale mtime): {out_path}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Build and run all vector-math-draw Rust & Haskell demos."
@@ -240,6 +255,7 @@ def main() -> int:
                     # Demos using "../review/..." expect cwd=haskell/; others expect cwd=repo_root.
                     run_cwd = haskell_dir if "../review/" in src_text else repo_root
                     t0 = time.monotonic()
+                    start_wall = time.time()
                     if use_cabal:
                         print(f"[4/4] ({idx}/{len(hs_demos)}) Running {name} ({main_hs})...", flush=True)
                         run_cmd([str(cabal_bins[name])], run_cwd, demo_env, name)
@@ -271,6 +287,7 @@ def main() -> int:
                         )
                         run_cmd([str(bin_out)], run_cwd, demo_env, name)
                     dt = time.monotonic() - t0
+                    verify_fresh_outputs(src_text, run_cwd, start_wall, name)
                     summary.append((name, "PASS", dt))
             finally:
                 daemon_proc.terminate()

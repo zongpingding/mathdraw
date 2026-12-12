@@ -46,6 +46,7 @@ fn build_primitive_mesh(spec: &PrimitiveSpec, host_id: u64) -> TriMesh3D {
             z_max,
             u_segs,
             v_segs,
+            capped,
         } => TriMesh3D::cylinder(
             CylinderSpec {
                 center: DVec3::from_array(*center),
@@ -54,7 +55,7 @@ fn build_primitive_mesh(spec: &PrimitiveSpec, host_id: u64) -> TriMesh3D {
                 z_max: *z_max,
                 u_segs: *u_segs,
                 v_segs: *v_segs,
-                capped: true,
+                capped: *capped,
             },
             host_id,
         ),
@@ -392,6 +393,7 @@ fn handle_tex_layout(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_wrap_onto(
     host_input: &GeomInput,
     rect: UVRect,
@@ -629,6 +631,18 @@ fn build_scene_from_ref(
         });
     }
 
+    let scene = assemble_scene_3d(scene_ref, meshes, wrapped_polys, wrapped_rasters, labels, cache);
+    Ok((scene, input_hashes))
+}
+
+fn assemble_scene_3d(
+    scene_ref: &Scene3DRef,
+    meshes: Vec<SceneMesh>,
+    wrapped_polys: Vec<SceneWrappedPoly>,
+    wrapped_rasters: Vec<mathdraw_core::WrappedRaster3D>,
+    labels: Vec<Label3D>,
+    cache: &mut DaemonCache,
+) -> Scene3D {
     let curves = scene_ref
         .curves
         .iter()
@@ -640,7 +654,6 @@ fn build_scene_from_ref(
             markers: resolve_curve_markers(&c.markers, cache),
         })
         .collect();
-
     let eye = DVec3::from_array(scene_ref.camera.eye);
     let target = DVec3::from_array(scene_ref.camera.target);
     let near = scene_ref.camera.near.unwrap_or(0.05);
@@ -649,28 +662,22 @@ fn build_scene_from_ref(
         Some(hh) => CameraSpec::orthographic_with_clip(eye, target, hh, near, far),
         None => CameraSpec::perspective_with_clip(eye, target, scene_ref.camera.fov_y_deg, near, far),
     };
-
-    let scene = Scene3D {
+    Scene3D {
         meshes,
         curves,
         wrapped_polys,
         wrapped_rasters,
         labels,
         markers_3d: resolve_markers_3d(&scene_ref.markers_3d, cache),
-        overlays_2d: scene_ref
-            .overlays_2d
-            .iter()
-            .map(|l| resolve_overlay_layer(l, cache))
-            .collect(),
+        overlays_2d: scene_ref.overlays_2d.iter().map(|l| resolve_overlay_layer(l, cache)).collect(),
         lighting: LightingSpec {
             dir: DVec3::from_array(scene_ref.lighting.dir).normalize_or_zero(),
             ambient: scene_ref.lighting.ambient,
             diffuse: scene_ref.lighting.diffuse,
         },
         camera,
-        tuning: scene_ref.tuning.clone(),
-    };
-    Ok((scene, input_hashes))
+        tuning: scene_ref.tuning,
+    }
 }
 
 fn handle_render_2d(
@@ -712,10 +719,13 @@ fn handle_render_2d(
     }
 }
 
+type PlacedRenderedPanel = (f32, f32, mathdraw_core::RenderedScene2D);
+type ResolvedDiagram = (f32, f32, Vec<PlacedRenderedPanel>);
+
 fn collect_layout_panels(
     diagram: &Diagram2DRef,
     cache: &mut DaemonCache,
-) -> Result<(f32, f32, Vec<(f32, f32, mathdraw_core::RenderedScene2D)>), EngineError> {
+) -> Result<ResolvedDiagram, EngineError> {
     let margin = 14.0_f64;
     let (content_w, content_h) = measure_diagram(diagram);
     let page_w = (content_w + 2.0 * margin) as f32;
@@ -889,109 +899,77 @@ pub fn dispatch_request(
         RpcRequest::IntersectCurveSurface { curve, target } => {
             handle_intersect_curve_surface(&curve, &target, cache, pins)
         }
+        other => dispatch_p39_request(other, cache, pins, cas_client),
+    }
+}
+
+fn dispatch_p39_request(
+    req: RpcRequest,
+    cache: &mut DaemonCache,
+    pins: &mut HashSet<GeomHandle>,
+    cas_client: &mut CasWorkerClient,
+) -> RpcResponse {
+    match req {
         RpcRequest::BuildPath2D { items } => handle_build_path2d(&items, cache, pins),
         RpcRequest::ParseSvgPath { d, fill, stroke, flatten_opts } => {
             handle_parse_svg_path(&d, fill, stroke, flatten_opts, cache, pins)
         }
         RpcRequest::RegisterCone {
-            center,
-            r_bottom,
-            r_top,
-            height,
-            u_segs,
-            v_segs,
-            capped,
-            apex_eps_ratio,
-        } => handle_register_cone(center, r_bottom, r_top, height, u_segs, v_segs, capped, apex_eps_ratio, cache, pins),
-        RpcRequest::RegisterLoft {
-            sections,
-            u_segs,
-            v_subdivs,
-            closed_u,
-            smooth_v,
-        } => handle_register_loft(&sections, u_segs, v_subdivs, closed_u, smooth_v, cache, pins),
+            center, r_bottom, r_top, height, u_segs, v_segs, capped, apex_eps_ratio,
+        } => handle_register_cone(
+            center, r_bottom, r_top, height, u_segs, v_segs, capped, apex_eps_ratio, cache, pins,
+        ),
+        RpcRequest::RegisterLoft { sections, u_segs, v_subdivs, closed_u, smooth_v } => {
+            handle_register_loft(&sections, u_segs, v_subdivs, closed_u, smooth_v, cache, pins)
+        }
         RpcRequest::RegisterPolyhedron { vertices, faces } => {
             handle_register_polyhedron(&vertices, &faces, cache, pins)
         }
-        RpcRequest::RegisterRevolve {
-            profile_rz,
-            angle_range,
-            u_segs,
-            opts,
-        } => handle_register_revolve(&profile_rz, angle_range, u_segs, opts, cache, pins),
-        RpcRequest::RegisterExtrude {
-            profile_xy,
-            height,
-            v_segs,
-            capped,
-        } => handle_register_extrude(&profile_xy, height, v_segs, capped, cache, pins),
+        RpcRequest::RegisterRevolve { profile_rz, angle_range, u_segs, opts } => {
+            handle_register_revolve(&profile_rz, angle_range, u_segs, opts, cache, pins)
+        }
+        RpcRequest::RegisterExtrude { profile_xy, height, v_segs, capped } => {
+            handle_register_extrude(&profile_xy, height, v_segs, capped, cache, pins)
+        }
         RpcRequest::BuildInstancedMesh { target, instances } => {
             handle_build_instanced_mesh(&target, &instances, cache, pins)
         }
-        RpcRequest::ApplyScalarColormap {
-            target,
-            scalars,
-            palette,
-            range,
-        } => handle_apply_scalar_colormap(&target, &scalars, palette, range, cache, pins),
+        RpcRequest::ApplyScalarColormap { target, scalars, palette, range } => {
+            handle_apply_scalar_colormap(&target, &scalars, palette, range, cache, pins)
+        }
         RpcRequest::SetVertexColors { target, colors } => {
             handle_set_vertex_colors(&target, &colors, cache, pins)
         }
         RpcRequest::ImportMesh3D { path, opts } => handle_import_mesh3d(&path, opts, cache, pins),
         RpcRequest::BoundingBox { target } => handle_bounding_box(&target, cache, pins),
-        RpcRequest::ProjectPoint {
-            camera,
-            viewport_pt,
-            point,
-        } => handle_project_point(camera, viewport_pt, point),
+        RpcRequest::ProjectPoint { camera, viewport_pt, point } => {
+            handle_project_point(camera, viewport_pt, point)
+        }
         RpcRequest::Render2DOverlay { viewport_pt, layer } => {
             handle_render_2d_overlay(viewport_pt, &layer, cache, pins)
         }
-        RpcRequest::WrapOnto {
-            host,
-            rect,
-            opts,
-            path,
-            fill_visible,
-            fill_hidden,
-        } => handle_wrap_onto(
-            &host,
-            rect,
-            opts,
-            &path,
-            fill_visible,
-            fill_hidden,
-            cache,
-            pins,
-        ),
-        RpcRequest::Sweep {
-            spine,
-            profile,
-            opts,
-        } => handle_sweep(&spine, &profile, opts, cache, pins),
+        other => dispatch_p39_tail(other, cache, pins, cas_client),
+    }
+}
+
+fn dispatch_p39_tail(
+    req: RpcRequest,
+    cache: &mut DaemonCache,
+    pins: &mut HashSet<GeomHandle>,
+    cas_client: &mut CasWorkerClient,
+) -> RpcResponse {
+    match req {
+        RpcRequest::WrapOnto { host, rect, opts, path, fill_visible, fill_hidden } => {
+            handle_wrap_onto(&host, rect, opts, &path, fill_visible, fill_hidden, cache, pins)
+        }
+        RpcRequest::Sweep { spine, profile, opts } => {
+            handle_sweep(&spine, &profile, opts, cache, pins)
+        }
         RpcRequest::IntersectSurfaces {
-            eq1,
-            eq2,
-            bbox_min,
-            bbox_max,
-            grid_res,
-            timeout_ms,
-            max_newton_iters,
-            tol,
-            max_trace_steps,
+            eq1, eq2, bbox_min, bbox_max, grid_res, timeout_ms, max_newton_iters, tol, max_trace_steps,
         } => handle_intersect_surfaces(
-            &eq1,
-            &eq2,
-            bbox_min,
-            bbox_max,
-            grid_res,
-            timeout_ms,
-            max_newton_iters,
-            tol,
-            max_trace_steps,
-            cache,
-            pins,
-            cas_client,
+            &eq1, &eq2, bbox_min, bbox_max, grid_res, timeout_ms, max_newton_iters, tol,
+            max_trace_steps, cache, pins, cas_client,
         ),
         RpcRequest::Render2D { viewport_pt, scene } => {
             handle_render_2d(viewport_pt, &scene, cache, pins)
@@ -1003,5 +981,6 @@ pub fn dispatch_request(
             cache.unpin_session(pins);
             RpcResponse::Ok
         }
+        _ => unreachable!("handled in dispatch_request"),
     }
 }

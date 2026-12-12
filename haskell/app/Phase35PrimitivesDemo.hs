@@ -1,5 +1,6 @@
 module Main (main, renderPreview) where
 
+import System.Exit (exitFailure)
 import MathDraw.Core
 import MathDraw.Core.Dual (Dual, constD)
 
@@ -154,7 +155,9 @@ renderPreview = do
   res <- runMathDrawDefault buildDemo
   case res of
     Right () -> putStrLn "Rendered review/phase35_primitives_demo.pdf and .svg"
-    Left err -> putStrLn ("Phase35PrimitivesDemo failed: " ++ show err)
+    Left err -> do
+      putStrLn ("Phase35PrimitivesDemo failed: " ++ show err)
+      exitFailure
 
 main :: IO ()
 main = renderPreview

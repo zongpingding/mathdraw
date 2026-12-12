@@ -104,7 +104,7 @@ impl PathCursor {
         for pt in raw {
             let dup = clean
                 .last()
-                .map_or(false, |&q| (pt[0] - q[0]).hypot(pt[1] - q[1]) < 1e-7);
+                .is_some_and(|&q| (pt[0] - q[0]).hypot(pt[1] - q[1]) < 1e-7);
             if !dup {
                 clean.push(pt);
             }

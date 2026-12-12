@@ -112,6 +112,7 @@ pub fn build_cone(
 }
 
 /// Builds a cone or frustum with a configurable micro-radius apex closure ratio.
+#[allow(clippy::too_many_arguments)]
 pub fn build_cone_with_apex_eps(
     center: DVec3,
     r_bottom: f64,
@@ -258,6 +259,14 @@ pub fn build_loft(
     if sections.len() < 2 {
         return Err("loft requires at least 2 cross-section curves".to_string());
     }
+    for (idx, sec) in sections.iter().enumerate() {
+        if sec.len() < 2 {
+            return Err(format!("loft section {} requires at least 2 points", idx));
+        }
+        if sec.iter().any(|pt| !pt.is_finite()) {
+            return Err(format!("loft section {} contains non-finite coordinates", idx));
+        }
+    }
     let u_count = u_segs.max(8) + 1;
     let resampled: Vec<Vec<DVec3>> = sections
         .iter()
@@ -329,6 +338,19 @@ pub fn build_loft(
     }, 22))
 }
 
+fn newell_face_normal(pts: &[DVec3]) -> DVec3 {
+    let mut n = DVec3::ZERO;
+    for i in 0..pts.len() {
+        let curr = pts[i];
+        let next = pts[(i + 1) % pts.len()];
+        n.x += (curr.y - next.y) * (curr.z + next.z);
+        n.y += (curr.z - next.z) * (curr.x + next.x);
+        n.z += (curr.x - next.x) * (curr.y + next.y);
+    }
+    let unit = n.normalize_or_zero();
+    if unit.length_squared() > 1e-12 { unit } else { DVec3::Z }
+}
+
 /// Builds a faceted polyhedron from explicit vertices and polygonal faces with crisp sharp creases.
 pub fn build_polyhedron(vertices: &[DVec3], faces: &[Vec<usize>]) -> Result<TriMesh3D, String> {
     if vertices.len() < 3 || faces.is_empty() {
@@ -348,8 +370,17 @@ pub fn build_polyhedron(vertices: &[DVec3], faces: &[Vec<usize>]) -> Result<TriM
                 .ok_or_else(|| format!("polyhedron face index {} out of range", idx))?;
             fpts.push(*p);
         }
-        let n = (fpts[1] - fpts[0]).cross(fpts[2] - fpts[0]).normalize_or_zero();
-        let norm = if n.length_squared() > 1e-12 { n } else { DVec3::Z };
+        let norm = newell_face_normal(&fpts);
+        let helper = if norm.z.abs() < 0.9 { DVec3::Z } else { DVec3::X };
+        let t1 = norm.cross(helper).normalize();
+        let t2 = norm.cross(t1).normalize();
+        let origin = fpts[0];
+        let mut flat_2d = Vec::with_capacity(fpts.len() * 2);
+        for &p in &fpts {
+            let rel = p - origin;
+            flat_2d.push(rel.dot(t1));
+            flat_2d.push(rel.dot(t2));
+        }
         let base = out_verts.len();
         for p in &fpts {
             out_verts.push(MeshVertex {
@@ -358,8 +389,17 @@ pub fn build_polyhedron(vertices: &[DVec3], faces: &[Vec<usize>]) -> Result<TriM
                 uv: DVec2::ZERO,
             });
         }
-        for k in 1..(fpts.len() - 1) {
-            out_tris.push([base, base + k, base + k + 1]);
+        if let Ok(tris) = earcutr::earcut(&flat_2d, &[], 2) {
+            for chunk in tris.as_chunks::<3>().0 {
+                let (i0, i1, i2) = (base + chunk[0], base + chunk[1], base + chunk[2]);
+                let fn_dir = (out_verts[i1].pos - out_verts[i0].pos)
+                    .cross(out_verts[i2].pos - out_verts[i0].pos);
+                if fn_dir.dot(norm) >= 0.0 {
+                    out_tris.push([i0, i1, i2]);
+                } else {
+                    out_tris.push([i0, i2, i1]);
+                }
+            }
         }
     }
 
@@ -510,7 +550,7 @@ pub fn build_extrude(
                     uv: DVec2::new(x, y),
                 });
             }
-            for tri in ear_idx.chunks_exact(3) {
+            for tri in ear_idx.as_chunks::<3>().0 {
                 tris.push([bot_base + tri[0], bot_base + tri[2], bot_base + tri[1]]);
             }
             let top_base = verts.len();
@@ -521,7 +561,7 @@ pub fn build_extrude(
                     uv: DVec2::new(x, y),
                 });
             }
-            for tri in ear_idx.chunks_exact(3) {
+            for tri in ear_idx.as_chunks::<3>().0 {
                 tris.push([top_base + tri[0], top_base + tri[1], top_base + tri[2]]);
             }
         }
@@ -558,11 +598,11 @@ pub fn build_instanced_mesh(
         }
         if has_colors {
             if let Some(rgb) = inst_color {
-                vcolors.extend(std::iter::repeat(*rgb).take(xf.vertices.len()));
+                vcolors.extend(std::iter::repeat_n(*rgb, xf.vertices.len()));
             } else if let Some(ref pvc) = xf.vertex_colors {
                 vcolors.extend_from_slice(pvc);
             } else {
-                vcolors.extend(std::iter::repeat([0.75, 0.78, 0.84]).take(xf.vertices.len()));
+                vcolors.extend(std::iter::repeat_n([0.75, 0.78, 0.84], xf.vertices.len()));
             }
         }
     }

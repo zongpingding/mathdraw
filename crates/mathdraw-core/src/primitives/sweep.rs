@@ -177,7 +177,7 @@ fn append_sweep_cap(
         });
     }
 
-    for c in tri_idx.chunks_exact(3) {
+    for c in tri_idx.as_chunks::<3>().0 {
         let (i0, i1, i2) = (base + c[0], base + c[1], base + c[2]);
         let n = (mesh.vertices[i1].pos - mesh.vertices[i0].pos)
             .cross(mesh.vertices[i2].pos - mesh.vertices[i0].pos);
@@ -328,13 +328,28 @@ pub fn sweep_profile(spine: &[DVec3], profile: &Profile2D, opts: SweepOptions) -
     let eps = opts.closure_eps.max(1e-9);
     let auto_closed = spine.len() >= 4 && spine[0].distance(*spine.last().unwrap()) < eps;
     let closed_spine = match opts.closed_spine {
-        Some(true) => spine.len() >= 4,
+        Some(true) => spine.len() >= 3,
         Some(false) => false,
         None => auto_closed,
     };
-    let mut frames = compute_rmf_frames(spine);
-    if closed_spine {
+    let mut closed_buf;
+    let effective_spine = if closed_spine && !auto_closed {
+        closed_buf = spine.to_vec();
+        closed_buf.push(spine[0]);
+        closed_buf.as_slice()
+    } else {
+        spine
+    };
+    let mut frames = compute_rmf_frames(effective_spine);
+    if closed_spine && frames.len() >= 2 {
         distribute_closure_twist(&mut frames);
+        let first = frames[0];
+        if let Some(last) = frames.last_mut() {
+            last.pos = first.pos;
+            last.tangent = first.tangent;
+            last.normal = first.normal;
+            last.binormal = first.binormal;
+        }
     }
     build_sweep_surface(&frames, &prof_pts, closed_profile, closed_spine, opts.sweep_cap)
 }

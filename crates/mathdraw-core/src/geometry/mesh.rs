@@ -217,6 +217,27 @@ fn compute_grid_normals(u_count: usize, v_count: usize, points: &[[f64; 3]]) -> 
     normals
 }
 
+fn triangulate_param_grid(u_count: usize, v_count: usize, vertices: &[MeshVertex]) -> Vec<[usize; 3]> {
+    let mut indices = Vec::with_capacity((u_count - 1) * (v_count - 1) * 2);
+    for iv in 0..(v_count - 1) {
+        for iu in 0..(u_count - 1) {
+            let a = iv * u_count + iu;
+            let b = a + 1;
+            let c = a + u_count;
+            let d = c + 1;
+            let fn1 = (vertices[b].pos - vertices[a].pos).cross(vertices[d].pos - vertices[a].pos);
+            if fn1.length_squared() > 1e-18 {
+                indices.push([a, b, d]);
+            }
+            let fn2 = (vertices[d].pos - vertices[a].pos).cross(vertices[c].pos - vertices[a].pos);
+            if fn2.length_squared() > 1e-18 {
+                indices.push([a, d, c]);
+            }
+        }
+    }
+    indices
+}
+
 impl TriMesh3D {
     pub fn new() -> Self {
         Self {
@@ -309,23 +330,7 @@ impl TriMesh3D {
             }
         }
 
-        let mut indices = Vec::with_capacity((grid.u_count - 1) * (grid.v_count - 1) * 2);
-        for iv in 0..(grid.v_count - 1) {
-            for iu in 0..(grid.u_count - 1) {
-                let a = iv * grid.u_count + iu;
-                let b = a + 1;
-                let c = a + grid.u_count;
-                let d = c + 1;
-                let fn1 = (vertices[b].pos - vertices[a].pos).cross(vertices[d].pos - vertices[a].pos);
-                if fn1.length_squared() > 1e-18 {
-                    indices.push([a, b, d]);
-                }
-                let fn2 = (vertices[d].pos - vertices[a].pos).cross(vertices[c].pos - vertices[a].pos);
-                if fn2.length_squared() > 1e-18 {
-                    indices.push([a, d, c]);
-                }
-            }
-        }
+        let indices = triangulate_param_grid(grid.u_count, grid.v_count, &vertices);
 
         // Repair degenerate zero-length analytical normals (e.g. polar apex r == 0)
         // by averaging non-degenerate incident face normals.
@@ -348,7 +353,7 @@ impl TriMesh3D {
                     pole_accum[i2] += fnrm;
                 }
             }
-            for (v, acc) in vertices.iter_mut().zip(pole_accum.into_iter()) {
+            for (v, acc) in vertices.iter_mut().zip(pole_accum) {
                 if v.normal.length_squared() < 1e-12 && acc.length_squared() > 1e-12 {
                     v.normal = acc.normalize();
                 }
@@ -538,7 +543,7 @@ fn intersect_seg_tri(a: DVec3, d: DVec3, v0: DVec3, v1: DVec3, v2: DVec3) -> Opt
         return None;
     }
     let t = inv_det * e2.dot(q);
-    (t >= -1e-9 && t <= 1.0 + 1e-9).then(|| t.clamp(0.0, 1.0))
+    (-1e-9..=1.0 + 1e-9).contains(&t).then(|| t.clamp(0.0, 1.0))
 }
 
 /// Computes exact 3D intersection points between a 3D polyline curve and a triangle mesh
@@ -592,7 +597,7 @@ pub fn intersect_curve_surface(curve: &[DVec3], mesh: &TriMesh3D) -> Vec<DVec3> 
         }
         seg_hits.sort_by(|x, y| x.0.total_cmp(&y.0));
         for (_, hit) in seg_hits {
-            if hits.last().map_or(true, |&prev| prev.distance(hit) > 1e-4) {
+            if hits.last().is_none_or(|&prev| prev.distance(hit) > 1e-4) {
                 hits.push(hit);
             }
         }

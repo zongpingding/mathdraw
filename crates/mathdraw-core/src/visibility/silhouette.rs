@@ -101,11 +101,11 @@ fn find_connected_seg_3d(
     let mut best: Option<(usize, bool, f64)> = None;
     for (idx, &(a, b)) in remaining.iter().enumerate() {
         let da = end_pos.distance(a.pos);
-        if da <= eps && best.map_or(true, |(_, _, d)| da < d) {
+        if da <= eps && best.is_none_or(|(_, _, d)| da < d) {
             best = Some((idx, false, da));
         }
         let db = end_pos.distance(b.pos);
-        if db <= eps && best.map_or(true, |(_, _, d)| db < d) {
+        if db <= eps && best.is_none_or(|(_, _, d)| db < d) {
             best = Some((idx, true, db));
         }
     }

@@ -96,7 +96,9 @@ renderPreview :: IO ()
 renderPreview = do
   res <- runMathDrawDefault (buildPhase2Demo "../review/phase2_demo.pdf")
   case res of
-    Left err -> putStrLn ("MathDraw error: " ++ show err)
+    Left err -> do
+      putStrLn ("MathDraw error: " ++ show err)
+      exitFailure
     Right () -> putStrLn "Rendered ../review/phase2_demo.pdf via mathdraw-daemon"
 
 main :: IO ()

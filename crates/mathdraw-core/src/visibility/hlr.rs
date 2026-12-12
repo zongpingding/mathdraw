@@ -4,6 +4,7 @@ use parry3d_f64::query::{Ray, RayCast};
 use parry3d_f64::shape::TriMesh as ParryTriMesh;
 
 use crate::camera::CameraSpec;
+use crate::tolerance::{angular, parametric, WorldTolerance};
 use crate::mesh::TriMesh3D;
 use crate::types::{ColorRgba, TuningSpec};
 
@@ -20,7 +21,7 @@ pub struct HlrCurveResult {
 }
 
 /// Uniform 2D screen-space tile grid accelerating edge-curve intersection queries.
-struct EdgeTileGrid {
+pub struct EdgeTileGrid {
     cols: usize,
     rows: usize,
     w: f64,
@@ -222,14 +223,21 @@ fn is_midpoint_visible(
     let Some((bvh, scale)) = bvh_opt else {
         return true;
     };
-    let to_cam = camera.eye - mid_3d;
-    let dist_to_cam = to_cam.length();
+    let view_dir = camera.view_dir_from(mid_3d);
+    if view_dir.length_squared() < angular::UNIT_VEC_LEN_EPS {
+        return true;
+    }
+    let dist_to_cam = if camera.is_orthographic() {
+        (camera.camera_depth(mid_3d) - camera.near_plane()).max(0.0)
+    } else {
+        (camera.eye - mid_3d).length()
+    };
     if dist_to_cam < 1e-6 {
         return true;
     }
 
-    let view_dir = to_cam / dist_to_cam;
-    let ray_eps = (tuning.hlr_ray_bias * scale).max(tuning.hlr_ray_bias_min);
+    let wtol = WorldTolerance::from_scale(*scale, tuning);
+    let ray_eps = wtol.hlr_ray_bias;
     let start = mid_3d + view_dir * ray_eps;
     let max_toi = (dist_to_cam - ray_eps - 1e-4).max(0.0);
     let ray = Ray::new(
@@ -237,6 +245,30 @@ fn is_midpoint_visible(
         Vector3::new(view_dir.x, view_dir.y, view_dir.z),
     );
     bvh.cast_local_ray(&ray, max_toi, false).is_none()
+}
+
+fn screen_s_to_world_t(s: f64, z0: f64, z1: f64, is_ortho: bool) -> f64 {
+    if is_ortho {
+        return s.clamp(0.0, 1.0);
+    }
+    let denom = (1.0 - s) * z1 + s * z0;
+    if denom.abs() < 1e-12 {
+        s.clamp(0.0, 1.0)
+    } else {
+        (s * z0 / denom).clamp(0.0, 1.0)
+    }
+}
+
+fn world_t_to_screen_s(t: f64, z0: f64, z1: f64, is_ortho: bool) -> f64 {
+    if is_ortho {
+        return t.clamp(0.0, 1.0);
+    }
+    let denom = (1.0 - t) * z0 + t * z1;
+    if denom.abs() < 1e-12 {
+        t.clamp(0.0, 1.0)
+    } else {
+        (t * z1 / denom).clamp(0.0, 1.0)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -250,30 +282,40 @@ fn split_curve_segment(
     tuning: &TuningSpec,
     out_pieces: &mut Vec<(DVec2, DVec2, bool)>,
 ) {
-    let (Some((s0, _)), Some((s1, _))) = (
-        camera.project_point(p0, viewport_pt),
-        camera.project_point(p1, viewport_pt),
+    let Some((q0, q1, _, _)) = camera.clip_segment_near_far(p0, p1) else {
+        return;
+    };
+    let (Some((s0, z0)), Some((s1, z1))) = (
+        camera.project_point(q0, viewport_pt),
+        camera.project_point(q1, viewport_pt),
     ) else {
         return;
     };
 
+    let is_ortho = camera.is_orthographic();
+    let mut screen_ss = Vec::new();
+    grid.collect_intersections(s0, s1, &mut screen_ss);
     let mut split_ts = vec![0.0_f64, 1.0_f64];
-    grid.collect_intersections(s0, s1, &mut split_ts);
+    for s in screen_ss {
+        split_ts.push(screen_s_to_world_t(s, z0, z1, is_ortho));
+    }
     if let Some((bvh, _)) = bvh_opt {
-        collect_3d_penetration_ts(p0, p1, bvh, tuning.hlr_pierce_eps, &mut split_ts);
+        collect_3d_penetration_ts(q0, q1, bvh, tuning.hlr_pierce_eps, &mut split_ts);
     }
 
     split_ts.sort_by(|a, b| a.total_cmp(b));
-    split_ts.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
+    split_ts.dedup_by(|a, b| (*a - *b).abs() < parametric::T_DEDUP_EPS);
 
     for pair in split_ts.windows(2) {
         let (ta, tb) = (pair[0], pair[1]);
-        if tb - ta < 1e-4 {
+        if tb - ta < parametric::T_SEG_MIN {
             continue;
         }
-        let mid_3d = p0.lerp(p1, 0.5 * (ta + tb));
+        let mid_3d = q0.lerp(q1, 0.5 * (ta + tb));
         let visible = is_midpoint_visible(mid_3d, bvh_opt, camera, tuning);
-        out_pieces.push((s0.lerp(s1, ta), s0.lerp(s1, tb), visible));
+        let sa = world_t_to_screen_s(ta, z0, z1, is_ortho);
+        let sb = world_t_to_screen_s(tb, z0, z1, is_ortho);
+        out_pieces.push((s0.lerp(s1, sa), s0.lerp(s1, sb), visible));
     }
 }
 
@@ -288,7 +330,7 @@ fn lerp_rgba(a: ColorRgba, b: ColorRgba, t: f64) -> ColorRgba {
 }
 
 fn try_append_piece(
-    polylines: &mut Vec<CurveSegment2D>,
+    polylines: &mut [CurveSegment2D],
     a: DVec2,
     b: DVec2,
     visible: bool,
@@ -314,8 +356,10 @@ fn try_append_piece(
 }
 
 /// Chains consecutive sub-segments with identical visibility to preserve PDF dash phase.
+type HlrColorPiece = (DVec2, DVec2, bool, Option<(ColorRgba, ColorRgba)>);
+
 fn chain_curve_pieces(
-    pieces: Vec<(DVec2, DVec2, bool, Option<(ColorRgba, ColorRgba)>)>,
+    pieces: Vec<HlrColorPiece>,
 ) -> Vec<CurveSegment2D> {
     let mut polylines: Vec<CurveSegment2D> = Vec::new();
     for (a, b, visible, col_pair) in pieces {
@@ -427,4 +471,69 @@ pub fn clip_curve_hlr(
     viewport_pt: (f64, f64),
 ) -> HlrCurveResult {
     clip_curve_hlr_colored(curve_pts, None, occluders, camera, viewport_pt)
+}
+
+pub(crate) fn build_occluder_bvh_pub(occluders: &[&TriMesh3D]) -> Option<(ParryTriMesh, f64)> {
+    build_occluder_bvh(occluders)
+}
+
+pub(crate) fn build_edge_tile_grid_pub(
+    occluders: &[&TriMesh3D],
+    camera: &CameraSpec,
+    viewport_pt: (f64, f64),
+) -> EdgeTileGrid {
+    build_edge_tile_grid(occluders, camera, viewport_pt)
+}
+
+/// Exact 1D space-curve HLR reusing a prebuilt BVH and EdgeTileGrid from VisibilityContext.
+pub fn clip_curve_hlr_with_ctx(
+    curve_pts: &[DVec3],
+    vertex_colors: Option<&[ColorRgba]>,
+    bvh_opt: Option<&(ParryTriMesh, f64)>,
+    grid: &EdgeTileGrid,
+    camera: &CameraSpec,
+    viewport_pt: (f64, f64),
+    tuning: &TuningSpec,
+) -> HlrCurveResult {
+    if curve_pts.len() < 2 {
+        return HlrCurveResult {
+            polylines: Vec::new(),
+        };
+    }
+    let use_cols = vertex_colors.filter(|c| c.len() == curve_pts.len());
+    let mut colored_pieces = Vec::new();
+    let mut seg_pieces = Vec::new();
+
+    for i in 0..(curve_pts.len() - 1) {
+        let p0 = curve_pts[i];
+        let p1 = curve_pts[i + 1];
+        seg_pieces.clear();
+        split_curve_segment(p0, p1, grid, bvh_opt, camera, viewport_pt, tuning, &mut seg_pieces);
+        if let Some(cols) = use_cols {
+            let (c0, c1) = (cols[i], cols[i + 1]);
+            let s0 = camera.project_point(p0, viewport_pt).map(|v| v.0);
+            let s1 = camera.project_point(p1, viewport_pt).map(|v| v.0);
+            for (a, b, vis) in &seg_pieces {
+                let (ta, tb) = match (s0, s1) {
+                    (Some(u0), Some(u1)) => {
+                        let d = u1 - u0;
+                        let l2 = d.length_squared().max(angular::UNIT_VEC_LEN_EPS);
+                        (
+                            ((*a - u0).dot(d) / l2).clamp(0.0, 1.0),
+                            ((*b - u0).dot(d) / l2).clamp(0.0, 1.0),
+                        )
+                    }
+                    _ => (0.0, 1.0),
+                };
+                colored_pieces.push((*a, *b, *vis, Some((lerp_rgba(c0, c1, ta), lerp_rgba(c0, c1, tb)))));
+            }
+        } else {
+            for (a, b, vis) in &seg_pieces {
+                colored_pieces.push((*a, *b, *vis, None));
+            }
+        }
+    }
+    HlrCurveResult {
+        polylines: chain_curve_pieces(colored_pieces),
+    }
 }

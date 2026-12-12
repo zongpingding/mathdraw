@@ -1,3 +1,5 @@
+fn default_capped_true() -> bool { true }
+
 use std::f64::consts::PI;
 
 use glam::{DMat3, DMat4, DVec2, DVec3};
@@ -17,6 +19,8 @@ pub enum PrimitiveSpec {
         z_max: f64,
         u_segs: usize,
         v_segs: usize,
+        #[serde(default = "default_capped_true")]
+        capped: bool,
     },
     Sphere {
         center: [f64; 3],
@@ -82,6 +86,7 @@ pub struct ParametricHost {
     pub transform: [f64; 16],
 }
 
+#[allow(clippy::too_many_arguments)]
 fn eval_grid_bilinear(
     u_count: usize,
     v_count: usize,
@@ -92,8 +97,10 @@ fn eval_grid_bilinear(
     u: f64,
     v: f64,
 ) -> (DVec3, DVec3) {
-    let tu = ((u - u_range.0) / (u_range.1 - u_range.0).max(1e-12)).clamp(0.0, 1.0);
-    let tv = ((v - v_range.0) / (v_range.1 - v_range.0).max(1e-12)).clamp(0.0, 1.0);
+    let u_span = u_range.1 - u_range.0;
+    let v_span = v_range.1 - v_range.0;
+    let tu = if u_span.abs() <= 1e-12 { 0.0 } else { ((u - u_range.0) / u_span).clamp(0.0, 1.0) };
+    let tv = if v_span.abs() <= 1e-12 { 0.0 } else { ((v - v_range.0) / v_span).clamp(0.0, 1.0) };
 
     let fu = tu * (u_count.saturating_sub(1)) as f64;
     let fv = tv * (v_count.saturating_sub(1)) as f64;
@@ -146,25 +153,53 @@ fn inverse_grid_uv(
     let mut u = u_range.0 + tu * (u_range.1 - u_range.0);
     let mut v = v_range.0 + tv * (v_range.1 - v_range.0);
 
-    // One-step local tangent refinement for smooth UV unwrapping.
+    // Local tangent refinement checking both forward and backward grid neighbors.
     let du = (u_range.1 - u_range.0) / (u_count.saturating_sub(1).max(1)) as f64;
     let dv = (v_range.1 - v_range.0) / (v_count.saturating_sub(1).max(1)) as f64;
+    let (u_lo, u_hi) = (u_range.0.min(u_range.1), u_range.0.max(u_range.1));
+    let (v_lo, v_hi) = (v_range.0.min(v_range.1), v_range.0.max(v_range.1));
     let p_cur = DVec3::from_array(points[best_iv * u_count + best_iu]);
     let dp = local_p - p_cur;
+
+    let mut pu_step = 0.0_f64;
     if best_iu + 1 < u_count {
         let pu = DVec3::from_array(points[best_iv * u_count + best_iu + 1]) - p_cur;
         let len2 = pu.length_squared();
         if len2 > 1e-12 {
-            u = (u + (dp.dot(pu) / len2).clamp(-1.0, 1.0) * du).clamp(u_range.0, u_range.1);
+            let s = dp.dot(pu) / len2;
+            if s > 0.0 || best_iu == 0 {
+                pu_step = s.clamp(-1.0, 1.0);
+            }
         }
     }
+    if pu_step == 0.0 && best_iu > 0 {
+        let pu_back = p_cur - DVec3::from_array(points[best_iv * u_count + best_iu - 1]);
+        let len2 = pu_back.length_squared();
+        if len2 > 1e-12 {
+            pu_step = (dp.dot(pu_back) / len2).clamp(-1.0, 1.0);
+        }
+    }
+    u = (u + pu_step * du).clamp(u_lo, u_hi);
+
+    let mut pv_step = 0.0_f64;
     if best_iv + 1 < v_count {
         let pv = DVec3::from_array(points[(best_iv + 1) * u_count + best_iu]) - p_cur;
         let len2 = pv.length_squared();
         if len2 > 1e-12 {
-            v = (v + (dp.dot(pv) / len2).clamp(-1.0, 1.0) * dv).clamp(v_range.0, v_range.1);
+            let s = dp.dot(pv) / len2;
+            if s > 0.0 || best_iv == 0 {
+                pv_step = s.clamp(-1.0, 1.0);
+            }
         }
     }
+    if pv_step == 0.0 && best_iv > 0 {
+        let pv_back = p_cur - DVec3::from_array(points[(best_iv - 1) * u_count + best_iu]);
+        let len2 = pv_back.length_squared();
+        if len2 > 1e-12 {
+            pv_step = (dp.dot(pv_back) / len2).clamp(-1.0, 1.0);
+        }
+    }
+    v = (v + pv_step * dv).clamp(v_lo, v_hi);
     DVec2::new(u, v)
 }
 
@@ -201,6 +236,13 @@ impl ParametricHost {
     }
 
     /// Returns the natural ((u_min, u_max), (v_min, v_max)) parameter bounds of this host.
+    /// Returns true if world-space point `p` lies within all recorded clip half-spaces.
+    pub fn is_point_inside_clip_planes(&self, p: DVec3) -> bool {
+        self.clip_planes.iter().all(|pl| {
+            pl[0] * p.x + pl[1] * p.y + pl[2] * p.z + pl[3] >= -1e-6
+        })
+    }
+
     pub fn uv_bounds(&self) -> ((f64, f64), (f64, f64)) {
         match &self.kind {
             HostKind::Cylinder { z_range, .. } => ((-PI, PI), *z_range),

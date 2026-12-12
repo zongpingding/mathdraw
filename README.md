@@ -126,3 +126,11 @@ cd haskell && cabal test
 
 - **Milestone 0a – Phase 3.9（已完成）**：`MathDraw.Core` 底层原语与 MessagePack RPC 协议已正式冻结，全部 28 项 Rust 单元测试、Haskell `DualSpec` 与 17 个官方示例验证通过。
 - **Phase 4（进行中）**：基于冻结后的 `MathDraw.Core` 构建上层纯 Haskell 生态库 `MathDraw.Std.{Color, Surfaces, Plot, Fields, Decorations, Spherical, Hyperbolic, Mol}` 及 LaTeX `.pdf_tex` 双文件出版工作流。
+
+### Hygiene & Regression Checks
+
+```bash
+python3 scripts/check_hygiene.py
+cargo test --workspace
+python3 scripts/build_all_demos.py --test
+```

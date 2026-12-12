@@ -214,7 +214,7 @@ fn draw_beziers_stream(
     apply_stroke_style(content, style, &gs);
     let mut prev_end: Option<DVec2> = None;
     for b in beziers {
-        let contiguous = prev_end.map_or(false, |e| e.distance_squared(b.p0) < 1e-3);
+        let contiguous = prev_end.is_some_and(|e| e.distance_squared(b.p0) < 1e-3);
         if !contiguous {
             content.move_to(ox + b.p0.x as f32, oy + b.p0.y as f32);
         }
@@ -503,6 +503,11 @@ fn draw_panel_back_pass(
     ctx: &mut PdfRenderCtx,
 ) {
     for mesh in &scene.meshes {
+        if mesh.material.transparency == TransparencyMode::WholeObjectGroup
+            && mesh.material.base_color.a < 0.999
+        {
+            continue;
+        }
         emit_sheet_tris(content, mesh, &mesh.back_tris, &mesh.back_clip_contours, ox, oy, vp, ctx);
         if let Some(ref style) = mesh.material.mesh_edge {
             draw_edges_stream(content, &mesh.back_mesh_edges, style, ox, oy, ctx);
@@ -556,7 +561,28 @@ fn draw_panel_front_pass(
     ctx: &mut PdfRenderCtx,
 ) {
     for mesh in &scene.meshes {
-        emit_sheet_tris(content, mesh, &mesh.front_tris, &mesh.front_clip_contours, ox, oy, vp, ctx);
+        if mesh.material.transparency == TransparencyMode::WholeObjectGroup
+            && mesh.material.base_color.a < 0.999
+        {
+            let mut combined = Vec::with_capacity(mesh.back_tris.len() + mesh.front_tris.len());
+            combined.extend_from_slice(&mesh.back_tris);
+            combined.extend_from_slice(&mesh.front_tris);
+            if !combined.is_empty() {
+                let mut x_content = Content::new();
+                let bevel = if mesh.material.mesh_edge.is_none() { ctx.anti_seam_bevel_pt } else { 0.0 };
+                draw_triangles_stream(&mut x_content, &combined, 0.0, 0.0, bevel);
+                let bbox = Rect::new(0.0, 0.0, vp.0, vp.1);
+                let x_name = ctx.register_xobject(bbox, x_content.finish(), Vec::new());
+                let gs = ctx.gs_name_for(mesh.material.base_color.a);
+                content.save_state();
+                content.set_parameters(Name(gs.as_bytes()));
+                content.transform([1.0, 0.0, 0.0, 1.0, ox, oy]);
+                content.x_object(Name(x_name.as_bytes()));
+                content.restore_state();
+            }
+        } else {
+            emit_sheet_tris(content, mesh, &mesh.front_tris, &mesh.front_clip_contours, ox, oy, vp, ctx);
+        }
         if let Some(ref style) = mesh.material.mesh_edge {
             draw_edges_stream(content, &mesh.front_mesh_edges, style, ox, oy, ctx);
         }

@@ -11,7 +11,7 @@ module MathDraw.Wire.MsgPack
 
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as BS
-import qualified Data.ByteString.Char8 as BSC
+import Data.Char (chr, ord)
 import Data.Word (Word32, Word64, Word8)
 import GHC.Float (castDoubleToWord64, castWord64ToDouble)
 
@@ -64,9 +64,58 @@ encodeInt n
   | n >= -32  = BS.singleton (fromIntegral (0x100 + n))
   | otherwise = BS.pack (0xd3 : be64 (fromIntegral n))
 
+encodeUtf8Char :: Char -> [Word8]
+encodeUtf8Char c =
+  let cp = ord c
+  in if cp <= 0x7f
+       then [fromIntegral cp]
+       else if cp <= 0x7ff
+         then [ fromIntegral (0xc0 .|. shiftR cp 6)
+              , fromIntegral (0x80 .|. (cp .&. 0x3f))
+              ]
+         else if cp <= 0xffff
+           then [ fromIntegral (0xe0 .|. shiftR cp 12)
+                , fromIntegral (0x80 .|. (shiftR cp 6 .&. 0x3f))
+                , fromIntegral (0x80 .|. (cp .&. 0x3f))
+                ]
+           else [ fromIntegral (0xf0 .|. shiftR cp 18)
+                , fromIntegral (0x80 .|. (shiftR cp 12 .&. 0x3f))
+                , fromIntegral (0x80 .|. (shiftR cp 6 .&. 0x3f))
+                , fromIntegral (0x80 .|. (cp .&. 0x3f))
+                ]
+
+encodeUtf8 :: String -> BS.ByteString
+encodeUtf8 = BS.pack . concatMap encodeUtf8Char
+
+decodeUtf8Bytes :: [Word8] -> Either String String
+decodeUtf8Bytes [] = Right []
+decodeUtf8Bytes (b0 : rest)
+  | b0 <= 0x7f = fmap (chr (fromIntegral b0) :) (decodeUtf8Bytes rest)
+  | b0 >= 0xc2 && b0 <= 0xdf = case rest of
+      (b1 : r) | (b1 .&. 0xc0) == 0x80 ->
+        let cp = shiftL (fromIntegral (b0 .&. 0x1f)) 6 .|. fromIntegral (b1 .&. 0x3f)
+        in fmap (chr cp :) (decodeUtf8Bytes r)
+      _ -> Left "invalid 2-byte UTF-8 sequence"
+  | b0 >= 0xe0 && b0 <= 0xef = case rest of
+      (b1 : b2 : r) | (b1 .&. 0xc0) == 0x80 && (b2 .&. 0xc0) == 0x80 ->
+        let cp = shiftL (fromIntegral (b0 .&. 0x0f)) 12
+                 .|. shiftL (fromIntegral (b1 .&. 0x3f)) 6
+                 .|. fromIntegral (b2 .&. 0x3f)
+        in fmap (chr cp :) (decodeUtf8Bytes r)
+      _ -> Left "invalid 3-byte UTF-8 sequence"
+  | b0 >= 0xf0 && b0 <= 0xf4 = case rest of
+      (b1 : b2 : b3 : r) | (b1 .&. 0xc0) == 0x80 && (b2 .&. 0xc0) == 0x80 && (b3 .&. 0xc0) == 0x80 ->
+        let cp = shiftL (fromIntegral (b0 .&. 0x07)) 18
+                 .|. shiftL (fromIntegral (b1 .&. 0x3f)) 12
+                 .|. shiftL (fromIntegral (b2 .&. 0x3f)) 6
+                 .|. fromIntegral (b3 .&. 0x3f)
+        in fmap (chr cp :) (decodeUtf8Bytes r)
+      _ -> Left "invalid 4-byte UTF-8 sequence"
+  | otherwise = Left ("invalid UTF-8 lead byte: " ++ show b0)
+
 encodeStr :: String -> BS.ByteString
 encodeStr s =
-  let raw = BSC.pack s
+  let raw = encodeUtf8 s
       len = BS.length raw
       hdr
         | len <= 31    = BS.singleton (fromIntegral (0xa0 + len))
@@ -135,7 +184,8 @@ readU64 bs = do
 decodeStrLen :: Int -> BS.ByteString -> Either String (MpVal, BS.ByteString)
 decodeStrLen n bs = do
   (raw, rest) <- takeBytes n bs
-  Right (MpStr (BSC.unpack raw), rest)
+  str <- decodeUtf8Bytes (BS.unpack raw)
+  Right (MpStr str, rest)
 
 decodeArrItems :: Int -> BS.ByteString -> Either String ([MpVal], BS.ByteString)
 decodeArrItems 0 bs = Right ([], bs)

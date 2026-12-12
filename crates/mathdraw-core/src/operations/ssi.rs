@@ -101,6 +101,7 @@ fn sample_scalar_grid(expr: &Expr, cfg: SsiConfig) -> Vec<f64> {
     vals
 }
 
+#[allow(clippy::too_many_arguments)]
 fn try_seed_voxel(
     f1: &Expr,
     f2: &Expr,
@@ -147,6 +148,36 @@ fn collect_ssi_seeds(f1: &Expr, f2: &Expr, cfg: SsiConfig) -> Vec<DVec3> {
 }
 
 /// Traces one smooth curve branch from a seed using tangent-guided marching + Gauss-Newton.
+fn clip_step_to_bbox(curr: DVec3, next: DVec3, bmin: DVec3, bmax: DVec3) -> Option<DVec3> {
+    let mut t_max = 1.0_f64;
+    let d = next - curr;
+    for axis in 0..3 {
+        let c = curr[axis];
+        let da = d[axis];
+        if da.abs() < 1e-12 {
+            if c < bmin[axis] || c > bmax[axis] {
+                return None;
+            }
+        } else {
+            let t_exit = if da > 0.0 {
+                (bmax[axis] - c) / da
+            } else {
+                (bmin[axis] - c) / da
+            };
+            t_max = t_max.min(t_exit);
+        }
+    }
+    if (0.0..=1.0).contains(&t_max) {
+        Some(curr + d * t_max)
+    } else {
+        None
+    }
+}
+
+fn in_bbox(p: DVec3, bmin: DVec3, bmax: DVec3) -> bool {
+    p.x >= bmin.x && p.x <= bmax.x && p.y >= bmin.y && p.y <= bmax.y && p.z >= bmin.z && p.z <= bmax.z
+}
+
 fn trace_branch_dir(
     f1: &Expr,
     f2: &Expr,
@@ -154,13 +185,13 @@ fn trace_branch_dir(
     init_dir: DVec3,
     step_len: f64,
     singularities: &[DVec3],
-    max_steps: usize,
+    cfg: &SsiConfig,
 ) -> Vec<DVec3> {
     let mut pts = Vec::new();
     let mut curr = start;
     let mut prev_dir = init_dir;
 
-    for step_idx in 0..max_steps {
+    for step_idx in 0..cfg.max_trace_steps {
         let g1 = f1.eval_jet(curr).grad;
         let g2 = f2.eval_jet(curr).grad;
         let mut tang = g1.cross(g2);
@@ -174,7 +205,7 @@ fn trace_branch_dir(
         }
 
         let guess = curr + tang * step_len;
-        let Some(next) = gauss_newton_project(f1, f2, guess, 8, 1e-10) else {
+        let Some(next) = gauss_newton_project(f1, f2, guess, cfg.max_newton_iters, cfg.tol) else {
             break;
         };
 
@@ -184,6 +215,12 @@ fn trace_branch_dir(
             break;
         }
 
+        if !in_bbox(next, cfg.bbox_min, cfg.bbox_max) {
+            if let Some(edge_pt) = clip_step_to_bbox(curr, next, cfg.bbox_min, cfg.bbox_max) {
+                pts.push(edge_pt);
+            }
+            break;
+        }
         pts.push(next);
         prev_dir = (next - curr).normalize_or_zero();
         curr = next;
@@ -247,12 +284,11 @@ pub fn intersect_implicit_surfaces(
             continue;
         }
 
-        let max_steps = cfg.max_trace_steps.max(16);
-        let fwd = trace_branch_dir(&f1, &f2, start, t0, step_len, singularities, max_steps);
-        let is_closed = fwd.last().map_or(false, |&end| end.distance(start) < step_len * 0.5);
+        let fwd = trace_branch_dir(&f1, &f2, start, t0, step_len, singularities, &cfg);
+        let is_closed = fwd.last().is_some_and(|&end| end.distance(start) < step_len * 0.5);
         let mut branch = Vec::new();
         if !is_closed {
-            let mut bwd = trace_branch_dir(&f1, &f2, start, -t0, step_len, singularities, max_steps);
+            let mut bwd = trace_branch_dir(&f1, &f2, start, -t0, step_len, singularities, &cfg);
             bwd.reverse();
             branch.extend(bwd);
         }

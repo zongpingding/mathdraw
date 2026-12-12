@@ -227,6 +227,7 @@ module MathDraw.Core
   , paramSurfaceWithScalarRange
   ) where
 
+import Control.Exception (bracket)
 import Data.Word (Word64)
 import System.Directory (makeAbsolute)
 import System.Environment (lookupEnv)
@@ -398,10 +399,11 @@ data CylinderSpec = CylinderSpec
   , cylZMax   :: Double
   , cylUSegs  :: Int
   , cylVSegs  :: Int
+  , cylCapped :: Bool
   } deriving (Show, Eq)
 
 defaultCyl :: CylinderSpec
-defaultCyl = CylinderSpec (1.0, 0.0, 0.0) 1.0 (-2.0) 2.0 48 12
+defaultCyl = CylinderSpec (1.0, 0.0, 0.0) 1.0 (-2.0) 2.0 48 12 True
 
 data SphereSpec = SphereSpec
   { sphCenter :: Pt3
@@ -554,6 +556,16 @@ data Curve3DData = Curve3DData
   , curveDataTangents :: [Vec3]
   } deriving (Show, Eq)
 
+forcePt3 :: Pt3 -> Pt3
+forcePt3 p@(x, y, z) = x `seq` y `seq` z `seq` p
+
+forcePt3List :: [Pt3] -> [Pt3]
+forcePt3List [] = []
+forcePt3List (p:ps) =
+  let p' = forcePt3 p
+      ps' = forcePt3List ps
+  in p' `seq` ps' `seq` (p' : ps')
+
 curve3d :: (Dual -> (Dual, Dual, Dual)) -> (Double, Double) -> Int -> Curve3DData
 curve3d f (t0, t1) steps =
   let n = max 2 steps
@@ -561,16 +573,19 @@ curve3d f (t0, t1) steps =
                   in evalWithDeriv f t
                 | i <- [0 .. n]
                 ]
-  in Curve3DData (map fst samples) (map snd samples)
+      pts = forcePt3List (map fst samples)
+      tangs = forcePt3List (map snd samples)
+  in pts `seq` tangs `seq` Curve3DData pts tangs
 
 curve3dNum :: (Double -> Pt3) -> (Double, Double) -> Int -> Curve3DData
 curve3dNum f (t0, t1) steps =
   let n = max 2 steps
-      pts = [ let t = t0 + (fromIntegral i / fromIntegral n) * (t1 - t0)
-              in f t
-            | i <- [0 .. n]
-            ]
-  in Curve3DData pts []
+      pts = forcePt3List
+              [ let t = t0 + (fromIntegral i / fromIntegral n) * (t1 - t0)
+                in f t
+              | i <- [0 .. n]
+              ]
+  in pts `seq` Curve3DData pts []
 
 curve3dFromPts :: [Pt3] -> Curve3DData
 curve3dFromPts pts = Curve3DData pts []
@@ -686,8 +701,8 @@ instance Semigroup Scene3D where
     , sceneLabels       = sceneLabels a ++ sceneLabels b
     , sceneMarkers3d    = sceneMarkers3d a ++ sceneMarkers3d b
     , sceneOverlays2d   = sceneOverlays2d a ++ sceneOverlays2d b
-    , sceneLighting     = sceneLighting b
-    , sceneCamera       = sceneCamera b
+    , sceneLighting     = if sceneLighting b /= defaultLight then sceneLighting b else sceneLighting a
+    , sceneCamera       = if sceneCamera b /= defaultCamera then sceneCamera b else sceneCamera a
     , sceneCameraClip   = maybe (sceneCameraClip a) Just (sceneCameraClip b)
     , sceneTuning       = if sceneTuning b /= defaultTuning then sceneTuning b else sceneTuning a
     }
@@ -865,6 +880,7 @@ encGeomInput g = case geomRef g of
           , ("z_max", MpFloat (cylZMax c))
           , ("u_segs", MpInt (cylUSegs c))
           , ("v_segs", MpInt (cylVSegs c))
+          , ("capped", MpBool (cylCapped c))
           ]
     in MpMap [("Inline", MpMap [("Cylinder", cylMap)])]
   GeomInlineSphere s ->
@@ -932,7 +948,8 @@ rpcDraw req parseOk = Draw $ \conn -> do
     Right mpVal  -> parseResponse DrawError mpVal parseOk
 
 cutByPlane :: (Double, Double, Double, Double) -> CutOptions -> Geometry3D -> Draw CutResult
-cutByPlane (a, b, c, d) opts target =
+cutByPlane (a, b, c, d) opts targetRaw = do
+  target <- bakeTranslate targetRaw
   let req = MpMap
         [ ("op", MpStr "CutByPlane")
         , ("target", encGeomInput target)
@@ -949,7 +966,7 @@ cutByPlane (a, b, c, d) opts target =
         hi <- lookupKey "upper" kvs >>= expectUInt
         Right (CutResult (Geometry3D (GeomHandleRef lo) (0, 0, 0) SolverAuto)
                          (Geometry3D (GeomHandleRef hi) (0, 0, 0) SolverAuto))
-  in rpcDraw req parse
+  rpcDraw req parse
 
 wrapOnto
   :: Geometry3D
@@ -959,7 +976,8 @@ wrapOnto
   -> Maybe Color
   -> [Pt2]
   -> Draw WrappedPoly3D
-wrapOnto host (UVRect u0 u1 v0 v1) opts visCol hidCol polyPts =
+wrapOnto hostRaw (UVRect u0 u1 v0 v1) opts visCol hidCol polyPts = do
+  host <- bakeTranslate hostRaw
   let req = MpMap
         [ ("op", MpStr "WrapOnto")
         , ("host", encGeomInput host)
@@ -970,7 +988,7 @@ wrapOnto host (UVRect u0 u1 v0 v1) opts visCol hidCol polyPts =
         , ("fill_hidden", encMaybe encColor hidCol)
         ]
       parse kvs = fmap WrappedPoly3D (lookupKey "handle" kvs >>= expectUInt)
-  in rpcDraw req parse
+  rpcDraw req parse
 
 sweep :: Profile2D -> SweepOptions -> Curve3DData -> Draw Geometry3D
 sweep prof opts spine =
@@ -1029,7 +1047,9 @@ boolOp :: BoolOp -> Geometry3D -> Geometry3D -> Draw Geometry3D
 boolOp = boolOpWithCrease 32.0
 
 boolOpWithCrease :: Double -> BoolOp -> Geometry3D -> Geometry3D -> Draw Geometry3D
-boolOpWithCrease creaseDeg op a b =
+boolOpWithCrease creaseDeg op aRaw bRaw = do
+  a <- bakeTranslate aRaw
+  b <- bakeTranslate bRaw
   let req = MpMap
         [ ("op", MpStr "BoolOp")
         , ("bool_op", encBoolOp op)
@@ -1041,7 +1061,7 @@ boolOpWithCrease creaseDeg op a b =
       parse kvs = do
         h <- lookupKey "handle" kvs >>= expectUInt
         Right (Geometry3D (GeomHandleRef h) (0.0, 0.0, 0.0) SolverAuto)
-  in rpcDraw req parse
+  rpcDraw req parse
 
 boolUnion, boolIntersect, boolDiff :: Geometry3D -> Geometry3D -> Draw Geometry3D
 boolUnion     = boolOp BoolUnion
@@ -1049,7 +1069,8 @@ boolIntersect = boolOp BoolIntersect
 boolDiff      = boolOp BoolDifference
 
 projectMeshOntoPlane :: Plane3D -> Geometry3D -> Draw Geometry3D
-projectMeshOntoPlane (a, b, c, d) target =
+projectMeshOntoPlane (a, b, c, d) targetRaw = do
+  target <- bakeTranslate targetRaw
   let req = MpMap
         [ ("op", MpStr "ProjectMesh")
         , ("target", encGeomInput target)
@@ -1059,10 +1080,11 @@ projectMeshOntoPlane (a, b, c, d) target =
       parse kvs = do
         h <- lookupKey "handle" kvs >>= expectUInt
         Right (Geometry3D (GeomHandleRef h) (0.0, 0.0, 0.0) SolverAuto)
-  in rpcDraw req parse
+  rpcDraw req parse
 
 projectMeshAlong :: Plane3D -> Vec3 -> Geometry3D -> Draw Geometry3D
-projectMeshAlong (a, b, c, d) dir target =
+projectMeshAlong (a, b, c, d) dir targetRaw = do
+  target <- bakeTranslate targetRaw
   let req = MpMap
         [ ("op", MpStr "ProjectMesh")
         , ("target", encGeomInput target)
@@ -1072,10 +1094,11 @@ projectMeshAlong (a, b, c, d) dir target =
       parse kvs = do
         h <- lookupKey "handle" kvs >>= expectUInt
         Right (Geometry3D (GeomHandleRef h) (0.0, 0.0, 0.0) SolverAuto)
-  in rpcDraw req parse
+  rpcDraw req parse
 
 unwrapUV :: Geometry3D -> Viewport -> [Curve3D] -> Draw Diagram2D
-unwrapUV host (Viewport vw vh) curves =
+unwrapUV hostRaw (Viewport vw vh) curves = do
+  host <- bakeTranslate hostRaw
   let req = MpMap
         [ ("op", MpStr "UnwrapUv")
         , ("host", encGeomInput host)
@@ -1088,7 +1111,7 @@ unwrapUV host (Viewport vw vh) curves =
         w    <- lookupKey "width_pt" dMap >>= expectDouble
         h    <- lookupKey "height_pt" dMap >>= expectDouble
         Right (Panel2D pid w h)
-  in rpcDraw req parse
+  rpcDraw req parse
 
 unwrapUVCurves :: Geometry3D -> Viewport -> StrokeStyle -> [Curve3DData] -> Draw Diagram2D
 unwrapUVCurves host vp sty curves =
@@ -1209,12 +1232,13 @@ outputGltf path scene = Draw $ \conn -> do
 
 -- Connects to mathdraw-daemon, executes the Draw session, and guarantees EndSession unpinning.
 runMathDraw :: FilePath -> Draw a -> IO (Either DrawError a)
-runMathDraw sockPath (Draw action) = do
-  conn <- connectDaemon sockPath
-  res <- action conn
-  _ <- callRpc conn (MpMap [("op", MpStr "EndSession")])
-  closeDaemon conn
-  pure res
+runMathDraw sockPath (Draw action) =
+  bracket
+    (connectDaemon sockPath)
+    (\conn -> do
+      _ <- callRpc conn (MpMap [("op", MpStr "EndSession")])
+      closeDaemon conn)
+    action
 
 -- Connects using MATHDRAW_SOCKET env var or the default /tmp/mathdraw-daemon.sock.
 runMathDrawDefault :: Draw a -> IO (Either DrawError a)
@@ -1404,7 +1428,8 @@ paramSurfaceNum fn (u0, u1) (v0, v1) (uSegs, vSegs) periodic =
 
 -- Applies a column-major 4x4 affine transform matrix to a Geometry3D in the Rust backend.
 transformMesh :: [Double] -> Geometry3D -> Draw Geometry3D
-transformMesh mat16 g =
+transformMesh mat16 gRaw = do
+  g <- bakeTranslate gRaw
   let req = MpMap
         [ ("op", MpStr "TransformMesh")
         , ("target", encGeomInput g)
@@ -1413,7 +1438,7 @@ transformMesh mat16 g =
       parse kvs = do
         h <- lookupKey "handle" kvs >>= expectUInt
         Right (Geometry3D (GeomHandleRef h) (0.0, 0.0, 0.0) (geomSolver g))
-  in rpcDraw req parse
+  rpcDraw req parse
 
 rotateQuat :: Quat -> Geometry3D -> Draw Geometry3D
 rotateQuat q = transformMesh (quatToMat4Cols q)
@@ -1573,7 +1598,8 @@ unwrapUVWithPolys
   -> [Curve3D]
   -> [WrappedPoly3D]
   -> Draw Diagram2D
-unwrapUVWithPolys host (Viewport vw vh) curves polys =
+unwrapUVWithPolys hostRaw (Viewport vw vh) curves polys = do
+  host <- bakeTranslate hostRaw
   let req = MpMap
         [ ("op", MpStr "UnwrapUv")
         , ("host", encGeomInput host)
@@ -1587,7 +1613,7 @@ unwrapUVWithPolys host (Viewport vw vh) curves polys =
         w    <- lookupKey "width_pt" dMap >>= expectDouble
         h    <- lookupKey "height_pt" dMap >>= expectDouble
         Right (Panel2D pid w h)
-  in rpcDraw req parse
+  rpcDraw req parse
 
 intersectCurveSurface :: Curve3DData -> Geometry3D -> Draw [Pt3]
 intersectCurveSurface c gRaw = do
@@ -1614,10 +1640,11 @@ evalCurveAtArc frac c = case curveDataPts c of
         walk _ [p] = p
         walk remD (p:q:rest) =
           let d = dist3 p q
-          in if remD <= d || d < 1.0e-12
-             then let t = if d < 1.0e-12 then 0.0 else remD / d
-                  in lerp3 p q t
-             else walk (remD - d) (q:rest)
+          in if d < 1.0e-12
+             then walk remD (q:rest)
+             else if remD <= d
+               then lerp3 p q (remD / d)
+               else walk (remD - d) (q:rest)
         walk _ [] = (0.0, 0.0, 0.0)
     in walk target (curveDataPts c)
   where
@@ -2067,9 +2094,11 @@ evalCurveTangent frac c = case curveDataPts c of
         walk [p, q] _ = norm3 (sub3 q p)
         walk (p:q:rest) remD =
           let d = dist3 p q
-          in if remD <= d || d < 1.0e-12
-             then norm3 (sub3 q p)
-             else walk (q:rest) (remD - d)
+          in if d < 1.0e-12
+             then walk (q:rest) remD
+             else if remD <= d
+               then norm3 (sub3 q p)
+               else walk (q:rest) (remD - d)
         walk _ _ = (1.0, 0.0, 0.0)
     in walk pts target
   where
@@ -2085,8 +2114,10 @@ evalCurveFrame frac c =
       t = evalCurveTangent frac c
       tPrev = evalCurveTangent (max 0.0 (frac - 0.015)) c
       tNext = evalCurveTangent (min 1.0 (frac + 0.015)) c
-      dt = sub3 tNext tPrev
+      dtRaw = sub3 tNext tPrev
       (tx, ty, tz) = t
+      dtDot = dot3 dtRaw t
+      dt = sub3 dtRaw (tx * dtDot, ty * dtDot, tz * dtDot)
       dtLen = len3 dt
       n = if dtLen > 1.0e-8
           then norm3 dt
@@ -2095,6 +2126,7 @@ evalCurveFrame frac c =
       b = norm3 (cross3 t n)
   in (p, (tx, ty, tz), n, b)
   where
+    dot3 (ax, ay, az) (bx, by, bz) = ax * bx + ay * by + az * bz
     sub3 (x1, y1, z1) (x2, y2, z2) = (x1 - x2, y1 - y2, z1 - z2)
     len3 (x, y, z) = sqrt (x * x + y * y + z * z)
     norm3 v = let l = len3 v in if l > 1.0e-12 then (fst3 v / l, snd3 v / l, trd3 v / l) else (0.0, 0.0, 1.0)

@@ -1,7 +1,7 @@
+use crate::geometry::tolerance::{angular, ScreenTolerancePt};
 use glam::DVec2;
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
-use i_overlay::float::single::SingleFloatOverlay;
 
 use crate::scene::ProjectedTri2D;
 use crate::types::ColorRgba;
@@ -14,15 +14,15 @@ pub struct ClipContour2D {
     pub points: Vec<DVec2>,
 }
 
-fn ccw_tri_2d(p0: DVec2, p1: DVec2, p2: DVec2) -> Option<Vec<[f64; 2]>> {
+fn ccw_tri_2d(p0: DVec2, p1: DVec2, p2: DVec2) -> Option<[[f64; 2]; 3]> {
     let area2 = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x);
     if area2.abs() < 1e-8 {
         return None;
     }
     if area2 > 0.0 {
-        Some(vec![[p0.x, p0.y], [p1.x, p1.y], [p2.x, p2.y]])
+        Some([[p0.x, p0.y], [p1.x, p1.y], [p2.x, p2.y]])
     } else {
-        Some(vec![[p0.x, p0.y], [p2.x, p2.y], [p1.x, p1.y]])
+        Some([[p0.x, p0.y], [p2.x, p2.y], [p1.x, p1.y]])
     }
 }
 
@@ -30,7 +30,7 @@ fn clean_closed_ring(raw: &[[f64; 2]]) -> Vec<DVec2> {
     let mut pts: Vec<DVec2> = Vec::with_capacity(raw.len());
     for &[x, y] in raw {
         let p = DVec2::new(x, y);
-        if pts.last().map_or(true, |prev| prev.distance(p) > 0.03) {
+        if pts.last().is_none_or(|prev| prev.distance(p) > 0.03) {
             pts.push(p);
         }
     }
@@ -112,7 +112,7 @@ fn ring_outward_sign(ring: &[DVec2], tris: &[ProjectedTri2D]) -> f64 {
     let a = ring[best_i];
     let b = ring[(best_i + 1) % n];
     let d = b - a;
-    let len = d.length().max(1e-9);
+    let len = d.length().max(angular::PARALLEL_DOT_EPS);
     let mid = 0.5 * (a + b);
     let n_right = DVec2::new(d.y / len, -d.x / len);
     let eps = (len * 0.05).clamp(0.02, 0.25);
@@ -183,12 +183,12 @@ fn build_ring_bleed_skirt(ring: &[DVec2], orig_tris: &[ProjectedTri2D], out: &mu
     let mut edge_normals = Vec::with_capacity(n);
     for i in 0..n {
         let d = ring[(i + 1) % n] - ring[i];
-        let l = d.length().max(1e-9);
+        let l = d.length().max(angular::PARALLEL_DOT_EPS);
         edge_normals.push(DVec2::new(d.y / l, -d.x / l) * sign);
     }
 
     // Small 0.5pt outward bleed ensures AA edge pixels inside W* n always sample valid shading.
-    let bleed = 0.5_f64;
+    let bleed = ScreenTolerancePt::GOURAUD_BLEED_PT;
     let mut colors = Vec::with_capacity(n);
     let mut outer_pts = Vec::with_capacity(n);
     for i in 0..n {
@@ -208,7 +208,7 @@ fn build_ring_bleed_skirt(ring: &[DVec2], orig_tris: &[ProjectedTri2D], out: &mu
     }
 
     let base_depth = orig_tris.first().map_or(0.0, |t| t.depth + 1.0);
-    let front_facing = orig_tris.first().map_or(true, |t| t.front_facing);
+    let front_facing = orig_tris.first().is_none_or(|t| t.front_facing);
     for i in 0..n {
         let j = (i + 1) % n;
         let a = ring[i];
@@ -241,15 +241,15 @@ pub fn build_smooth_clip_and_skirt(tris: &mut Vec<ProjectedTri2D>) -> Vec<ClipCo
     if tris.is_empty() {
         return Vec::new();
     }
-    let subj: Vec<Vec<[f64; 2]>> = tris
+    let subj_tris: Vec<[[f64; 2]; 3]> = tris
         .iter()
         .filter_map(|t| ccw_tri_2d(t.p[0], t.p[1], t.p[2]))
         .collect();
-    if subj.is_empty() {
+    if subj_tris.is_empty() {
         return Vec::new();
     }
-    let empty: Vec<Vec<[f64; 2]>> = Vec::new();
-    let shapes = subj.overlay(&empty, OverlayRule::Union, FillRule::NonZero);
+    let subj_refs: Vec<&[[f64; 2]]> = subj_tris.iter().map(|t| t.as_slice()).collect();
+    let shapes = i_overlay::float::overlay::FloatOverlay::with_subj(&subj_refs).overlay(OverlayRule::Union, FillRule::NonZero);
 
     let mut clean_rings: Vec<Vec<DVec2>> = Vec::new();
     for shape in shapes {

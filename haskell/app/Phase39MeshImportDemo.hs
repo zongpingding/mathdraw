@@ -1,5 +1,6 @@
 module Main (main, renderPreview) where
 
+import System.Exit (exitFailure)
 import MathDraw.Core
 
 bboxWireframe :: (Pt3, Pt3) -> StrokeStyle -> Scene3D
@@ -33,7 +34,7 @@ buildDemo = do
       bbStroke = strokeDashed (rgb 0.46 0.54 0.64 |> withAlpha 0.48) 0.50 2.5 2.0
 
   -- Panel 1: External Wavefront .obj (Trefoil Torus Knot with explicit vn normals)
-  knotObj <- importObj "review/assets/trefoil_knot.obj"
+  knotObj <- importObj "assets/meshes/trefoil_knot.obj"
   knotBB  <- boundingBox knotObj
   t1      <- panelTitle "importObj (Wavefront .obj)" "trefoil_knot.obj + Gouraud + BBox"
   let knotMat = defaultMat
@@ -51,7 +52,7 @@ buildDemo = do
   p1 <- renderViewport vp sc1
 
   -- Panel 2: External Binary .stl (10-Tooth Spur Gear with crease-angle smooth normals)
-  gearStl <- importMesh3d "review/assets/bevel_gear.stl" (defaultMeshImportOpts { importCreaseAngleDeg = 35.0 })
+  gearStl <- importMesh3d "assets/meshes/bevel_gear.stl" (defaultMeshImportOpts { importCreaseAngleDeg = 35.0 })
   gearBB  <- boundingBox gearStl
   t2      <- panelTitle "importStl (Binary .stl)" "bevel_gear.stl + 35 deg crease normals"
   let gearMat = defaultMat
@@ -77,7 +78,9 @@ renderPreview = do
   res <- runMathDrawDefault buildDemo
   case res of
     Right () -> putStrLn "Rendered review/phase39_mesh_import_demo.pdf and .svg"
-    Left err -> putStrLn ("Phase39MeshImportDemo failed: " ++ show err)
+    Left err -> do
+      putStrLn ("Phase39MeshImportDemo failed: " ++ show err)
+      exitFailure
 
 main :: IO ()
 main = renderPreview

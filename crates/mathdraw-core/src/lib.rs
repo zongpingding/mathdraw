@@ -1,43 +1,51 @@
-pub mod asset;
-pub mod boolean;
-pub mod camera;
-pub mod clip_contour;
-pub mod expr;
-pub mod formula;
-pub mod hlr;
-pub mod lightcut;
-pub mod markers;
-pub mod mesh;
-pub mod mesh_io;
-pub mod newell;
-pub mod project;
-pub mod raster_proj;
+pub mod geometry;
+pub mod mapping;
+pub mod operations;
+pub mod primitives;
 pub mod scene;
-pub mod silhouette;
-pub mod ssi;
-pub mod path2d;
-pub mod solids;
-pub mod sweep;
-pub mod types;
-pub mod wrap;
+pub mod visibility;
+
+// Re-export module aliases so internal and downstream paths remain 100% compatible.
+pub use geometry::{mesh, mesh_io, tolerance, types};
+pub use mapping::{asset, formula, raster_proj, wrap};
+pub use operations::{boolean, lightcut, project, ssi};
+pub use primitives::{expr, markers, path2d, solids, sweep};
+pub use visibility::{camera, clip_contour, context, hlr, newell, silhouette};
 
 pub use asset::{
     extract_pdf_page, group_rings_with_holes, layout_plain_text, layout_plain_text_with_opts,
     load_asset_auto, load_pdf_doc, load_raster_image, load_svg_bytes, load_svg_bytes_with_opts,
     load_svg_file, PdfDocData,
 };
-pub use boolean::{boolean_meshes, boolean_meshes_with_crease, is_watertight_mesh, split_by_plane_manifold, BoolOp};
+pub use boolean::{
+    boolean_meshes, boolean_meshes_with_crease, is_watertight_mesh, split_by_plane_manifold,
+    BoolOp,
+};
 pub use camera::{CameraSpec, Projection};
+pub use context::VisibilityContext;
 pub use expr::{Expr, Jet3};
 pub use formula::{DvisvgmProvider, FormulaProvider, VectorLayout2D};
-pub use hlr::{clip_curve_hlr, clip_curve_hlr_colored, clip_curve_hlr_colored_with_tuning, CurveSegment2D, HlrCurveResult};
+pub use hlr::{
+    clip_curve_hlr, clip_curve_hlr_colored, clip_curve_hlr_colored_with_tuning,
+    clip_curve_hlr_with_ctx, CurveSegment2D, HlrCurveResult,
+};
 pub use lightcut::{cut_by_plane, CutOptions, CutResult};
+pub use markers::{eval_polyline_point_tangent, CurveMarker, Marker3D, MarkerKind};
 pub use mesh::{
     intersect_curve_surface, CylinderSpec, MeshVertex, ParamSurfaceGrid, SphereSpec, TriMesh3D,
 };
+pub use mesh_io::{load_mesh_file, parse_obj_bytes, parse_stl_bytes, MeshImportOpts};
 pub use newell::{sort_newell_scc, tarjan_scc, NewellTri};
+pub use path2d::{
+    build_path2d_asset, flatten_cmd_to_pdf_ops, parse_svg_path_asset,
+    parse_svg_path_asset_with_opts, path_cmds_to_svg_d, Overlay2DLayer, Path2DItem, PathCmd,
+    StampedAsset2D,
+};
 pub use project::{project_curve_onto_plane, project_mesh_onto_plane, unwrap_uv_scene};
-pub use raster_proj::{project_label_3d, project_wrapped_raster_2d, project_wrapped_raster_2d_with_max_px, Label3D, ProjectedRaster2D};
+pub use raster_proj::{
+    project_label_3d, project_wrapped_raster_2d, project_wrapped_raster_2d_with_max_px, Label3D,
+    ProjectedRaster2D,
+};
 pub use scene::{
     Curve3D, LightingSpec, ProjectedCurve2D, ProjectedPoly2D, ProjectedTri2D, RenderedScene2D,
     Scene3D, SceneMesh, SceneWrappedPoly,
@@ -46,8 +54,13 @@ pub use silhouette::{
     extract_crease_edges_hlr, extract_crease_edges_hlr_with_tuning, extract_smooth_silhouettes,
     extract_smooth_silhouettes_hlr, extract_smooth_silhouettes_hlr_with_tuning, CubicBezier2D,
 };
+pub use solids::{
+    build_cone, build_cone_with_apex_eps, build_extrude, build_instanced_mesh, build_loft,
+    build_polyhedron, build_revolve, build_revolve_with_opts, eval_colormap, Colormap,
+};
 pub use ssi::{gauss_newton_project, intersect_implicit_surfaces, SsiConfig};
 pub use sweep::{sweep_profile, Profile2D, SweepOptions};
+pub use tolerance::{angular, parametric, ScreenTolerancePt, WorldTolerance};
 pub use types::{
     Asset2D, AssetFlattenOpts, ColorRgba, GeomHandle, GeomInput, GeometrySolver, HostKind,
     MaterialSpec, ParametricHost, PeriodicRange, PrimitiveSpec, RasterImage2D, RevolveOptions,
@@ -57,16 +70,3 @@ pub use wrap::{
     wrap_asset_onto_host, wrap_onto_cylinder, wrap_onto_host, wrap_raster_onto_host, Polygon2D,
     WrapOptions, WrappedAsset3D, WrappedPolygon3D, WrappedRaster3D,
 };
-
-pub use path2d::{
-    build_path2d_asset, flatten_cmd_to_pdf_ops, parse_svg_path_asset,
-    parse_svg_path_asset_with_opts, path_cmds_to_svg_d, Overlay2DLayer, Path2DItem, PathCmd,
-    StampedAsset2D,
-};
-pub use solids::{
-    build_cone, build_cone_with_apex_eps, build_extrude, build_instanced_mesh, build_loft,
-    build_polyhedron, build_revolve, build_revolve_with_opts, eval_colormap, Colormap,
-};
-pub use markers::{eval_polyline_point_tangent, CurveMarker, Marker3D, MarkerKind};
-
-pub use mesh_io::{load_mesh_file, parse_obj_bytes, parse_stl_bytes, MeshImportOpts};

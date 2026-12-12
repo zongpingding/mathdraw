@@ -53,7 +53,8 @@ fn cache_mesh_with_key(
     }
     match build_fn() {
         Ok(mesh) => {
-            let h = cache.insert_mesh(mesh, params_hash, pins);
+            let content_hash = hash_serde(&(op_name, &key.input_hashes, params_hash));
+            let h = cache.insert_mesh(mesh, content_hash, pins);
             cache.insert_op_result(key, vec![h]);
             RpcResponse::Handle { handle: h }
         }

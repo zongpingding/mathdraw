@@ -64,7 +64,7 @@ pub fn is_watertight_mesh(mesh: &TriMesh3D) -> bool {
             *edge_counts.entry(key).or_insert(0) += 1;
         }
     }
-    !edge_counts.is_empty() && edge_counts.values().all(|&cnt| cnt >= 2 && cnt % 2 == 0)
+    !edge_counts.is_empty() && edge_counts.values().all(|&cnt| cnt >= 2 && cnt.is_multiple_of(2))
 }
 
 fn to_manifold(mesh: &TriMesh3D) -> Result<Manifold, String> {

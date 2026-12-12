@@ -158,7 +158,9 @@ renderPreview = do
   res <- runMathDrawDefault $
     buildPhase3Demo "../review/phase3_demo.pdf" "../review/phase3_demo.svg" "../review/phase3_demo.glb"
   case res of
-    Left err -> putStrLn ("MathDraw error: " ++ show err)
+    Left err -> do
+      putStrLn ("MathDraw error: " ++ show err)
+      exitFailure
     Right () -> putStrLn "Rendered ../review/phase3_demo.{pdf,svg,glb} via mathdraw-daemon"
 
 main :: IO ()

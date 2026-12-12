@@ -1,5 +1,6 @@
 module Main (main, renderPreview) where
 
+import System.Exit (exitFailure)
 import MathDraw.Core
 import MathDraw.Core.Dual (Dual, constD)
 
@@ -189,7 +190,9 @@ renderPreview = do
   res <- runMathDrawDefault buildDemo
   case res of
     Right () -> putStrLn "Rendered review/phase39_path_arrow_demo.pdf and .svg"
-    Left err -> putStrLn ("Phase39PathArrowDemo failed: " ++ show err)
+    Left err -> do
+      putStrLn ("Phase39PathArrowDemo failed: " ++ show err)
+      exitFailure
 
 main :: IO ()
 main = renderPreview

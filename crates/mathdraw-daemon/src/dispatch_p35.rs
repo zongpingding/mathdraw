@@ -334,6 +334,7 @@ pub fn handle_tex_asset(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn handle_wrap_asset_onto(
     host_in: &GeomInput,
     rect: UVRect,

@@ -419,6 +419,7 @@ impl DaemonCache {
         }
         self.entries.remove(&handle);
         self.handle_hashes.remove(&handle);
+        self.op_index.retain(|_, handles| !handles.contains(&handle));
     }
 }
 
