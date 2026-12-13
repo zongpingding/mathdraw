@@ -25,7 +25,7 @@ buildCsgPanel col geom =
        |> renderViewport (viewport 210.0 210.0)
 
 buildCsgDemo :: FilePath -> FilePath -> FilePath -> Draw ()
-buildCsgDemo outPdf outSvg outGltf = do
+buildCsgDemo outPdf outSvg outGlb = do
   let sph = sphere defaultSphere { sphRadius = 1.55, sphUSegs = 64, sphVSegs = 40 }
               |> withSolver SolverManifold
       cyl = cylinder defaultCyl
@@ -76,7 +76,7 @@ buildCsgDemo outPdf outSvg outGltf = do
   let page = pUnion ||| strutX 12.0 ||| pInter ||| strutX 12.0 ||| pCut
   outputPdf outPdf page
   outputSvg outSvg page
-  outputGltf outGltf cutScene
+  outputGlb outGlb cutScene
 
 renderPreview :: IO ()
 renderPreview = do
@@ -92,14 +92,14 @@ main :: IO ()
 main = do
   args <- getArgs
   defaultSocket <- maybe "/tmp/mathdraw-daemon.sock" id <$> lookupEnv "MATHDRAW_SOCKET"
-  let (sockPath, outPdf, outSvg, outGltf) = case args of
+  let (sockPath, outPdf, outSvg, outGlb) = case args of
         [s, p, g, b] -> (s, p, g, b)
         [s, p]       -> (s, p, "../review/phase3_csg_demo.svg", "../review/phase3_csg_demo.glb")
         _            -> (defaultSocket, "../review/phase3_csg_demo.pdf", "../review/phase3_csg_demo.svg", "../review/phase3_csg_demo.glb")
-  res <- runMathDraw sockPath (buildCsgDemo outPdf outSvg outGltf)
+  res <- runMathDraw sockPath (buildCsgDemo outPdf outSvg outGlb)
   case res of
     Left err -> do
       putStrLn ("MathDraw error: " ++ show err)
       exitFailure
     Right () ->
-      putStrLn ("Generated Phase 3 CSG deliverables: " ++ outPdf ++ ", " ++ outSvg ++ ", " ++ outGltf)
+      putStrLn ("Generated Phase 3 CSG deliverables: " ++ outPdf ++ ", " ++ outSvg ++ ", " ++ outGlb)

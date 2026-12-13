@@ -68,6 +68,11 @@ pub fn hash_bytes(bytes: &[u8]) -> u64 {
     hasher.finish()
 }
 
+pub(crate) fn hash_serde<T: serde::Serialize>(val: &T) -> u64 {
+    let bytes = rmp_serde::to_vec(val).unwrap_or_default();
+    hash_bytes(&bytes)
+}
+
 fn estimate_mesh_bytes(mesh: &TriMesh3D) -> usize {
     let v_bytes = mesh.vertices.len() * std::mem::size_of::<mathdraw_core::MeshVertex>();
     let i_bytes = mesh.indices.len() * std::mem::size_of::<[usize; 3]>();

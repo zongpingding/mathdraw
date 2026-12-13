@@ -1,24 +1,18 @@
+use crate::cache::{hash_bytes, hash_serde, DaemonCache, OpCacheKey};
+use crate::protocol::{AssetImportKind, EngineError, RpcResponse};
+use mathdraw_core::{
+    build_path2d_asset, layout_plain_text, layout_plain_text_with_opts, load_asset_auto, load_mesh_file, load_pdf_doc,
+    load_raster_image, load_svg_file, parse_svg_path_asset_with_opts, Asset2D, AssetFlattenOpts, ColorRgba,
+    DvisvgmProvider, FormulaProvider, GeomHandle, MeshImportOpts, Path2DItem, StrokeStyle,
+};
 use std::collections::HashSet;
+use std::fs;
 use std::path::Path;
 
-use glam::{DMat4, DVec3};
-use mathdraw_core::{
-    extract_pdf_page, intersect_curve_surface, layout_plain_text, layout_plain_text_with_opts, load_asset_auto,
-    load_pdf_doc, load_raster_image, load_svg_file, wrap_asset_onto_host, AssetFlattenOpts, ColorRgba, DvisvgmProvider,
-    GeomHandle, GeomInput, ParamSurfaceGrid, TriMesh3D, UVRect, WrapOptions,
-};
-
-use crate::cache::{hash_bytes, DaemonCache, OpCacheKey};
-use crate::dispatch::resolve_geom_input;
-use crate::protocol::{AssetImportKind, EngineError, RpcResponse, RpcWrapOptions};
-
-fn hash_serde<T: serde::Serialize>(val: &T) -> u64 {
-    let bytes = rmp_serde::to_vec(val).unwrap_or_default();
-    hash_bytes(&bytes)
-}
+use super::geometry::cache_mesh_with_key;
 
 fn file_mtime_hash(path: &Path) -> u64 {
-    let meta = std::fs::metadata(path).ok();
+    let meta = fs::metadata(path).ok();
     let len = meta.as_ref().map_or(0, |m| m.len());
     let secs = meta
         .and_then(|m| m.modified().ok())
@@ -27,80 +21,7 @@ fn file_mtime_hash(path: &Path) -> u64 {
     hash_serde(&(path.to_string_lossy().as_ref(), len, secs))
 }
 
-pub fn handle_register_param_surface(
-    grid: ParamSurfaceGrid,
-    cache: &mut DaemonCache,
-    pins: &mut HashSet<GeomHandle>,
-) -> RpcResponse {
-    let params_hash = hash_serde(&(
-        grid.u_count,
-        grid.v_count,
-        grid.u_range,
-        grid.v_range,
-        &grid.points,
-        &grid.normals,
-        grid.u_periodic,
-        grid.v_periodic,
-    ));
-    let key = OpCacheKey { op_name: "param_surface", input_hashes: Vec::new(), params_hash };
-    if let Some(cached) = cache.lookup_op(&key, pins) {
-        return RpcResponse::Handle { handle: cached[0] };
-    }
-    let mesh = TriMesh3D::from_param_grid(grid, params_hash);
-    let handle = cache.insert_mesh(mesh, params_hash, pins);
-    cache.insert_op_result(key, vec![handle]);
-    RpcResponse::Handle { handle }
-}
-
-pub fn handle_transform_mesh(
-    target: &GeomInput,
-    matrix: [f64; 16],
-    cache: &mut DaemonCache,
-    pins: &mut HashSet<GeomHandle>,
-) -> RpcResponse {
-    let (h, h_hash) = match resolve_geom_input(target, cache, pins) {
-        Ok(v) => v,
-        Err(error) => return RpcResponse::Err { error },
-    };
-    let key = OpCacheKey { op_name: "transform_mesh", input_hashes: vec![h_hash], params_hash: hash_serde(&matrix) };
-    if let Some(cached) = cache.lookup_op(&key, pins) {
-        return RpcResponse::Handle { handle: cached[0] };
-    }
-    let Some(base) = cache.get_mesh(h) else {
-        return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "missing target mesh for transform") };
-    };
-    let mat = DMat4::from_cols_array(&matrix);
-    if !mat.inverse().is_finite() || mat.row(3) != glam::DVec4::W {
-        return RpcResponse::Err {
-            error: EngineError::new("INVALID_TRANSFORM", "expected an invertible affine matrix"),
-        };
-    }
-    let transformed = base.transform_affine(mat);
-    let ch = hash_serde(&(h_hash, matrix));
-    let handle = cache.insert_mesh(transformed, ch, pins);
-    cache.insert_op_result(key, vec![handle]);
-    RpcResponse::Handle { handle }
-}
-
-pub fn handle_intersect_curve_surface(
-    curve: &[[f64; 3]],
-    target: &GeomInput,
-    cache: &mut DaemonCache,
-    pins: &mut HashSet<GeomHandle>,
-) -> RpcResponse {
-    let (h, _) = match resolve_geom_input(target, cache, pins) {
-        Ok(v) => v,
-        Err(error) => return RpcResponse::Err { error },
-    };
-    let Some(mesh) = cache.get_mesh(h) else {
-        return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "missing target mesh for intersection") };
-    };
-    let pts: Vec<DVec3> = curve.iter().map(|p| DVec3::from_array(*p)).collect();
-    let hits: Vec<[f64; 3]> = intersect_curve_surface(&pts, mesh).into_iter().map(|p| p.to_array()).collect();
-    RpcResponse::Points3D { points: hits }
-}
-
-pub fn handle_import_asset(
+pub(super) fn import_asset(
     path_str: &str,
     kind: &AssetImportKind,
     cache: &mut DaemonCache,
@@ -121,7 +42,7 @@ pub fn handle_import_asset(
         AssetImportKind::Svg => load_svg_file(path).map_err(|m| ("ASSET_PARSE_ERROR".to_string(), m)),
         AssetImportKind::Image => load_raster_image(path).map_err(|m| ("ASSET_PARSE_ERROR".to_string(), m)),
         AssetImportKind::PdfPage { page } => load_pdf_doc(path)
-            .and_then(|doc| extract_pdf_page(&doc, *page))
+            .and_then(|doc| mathdraw_core::extract_pdf_page(&doc, *page))
             .map_err(|m| ("ASSET_PARSE_ERROR".to_string(), m)),
     };
 
@@ -137,7 +58,7 @@ pub fn handle_import_asset(
     }
 }
 
-pub fn handle_import_pdf_doc(path_str: &str, cache: &mut DaemonCache, pins: &mut HashSet<GeomHandle>) -> RpcResponse {
+pub(super) fn import_pdf_doc(path_str: &str, cache: &mut DaemonCache, pins: &mut HashSet<GeomHandle>) -> RpcResponse {
     let path = Path::new(path_str);
     let mtime_h = file_mtime_hash(path);
     let key = OpCacheKey { op_name: "import_pdf_doc", input_hashes: vec![mtime_h], params_hash: 0 };
@@ -157,7 +78,7 @@ pub fn handle_import_pdf_doc(path_str: &str, cache: &mut DaemonCache, pins: &mut
     }
 }
 
-pub fn handle_extract_pdf_page(
+pub(super) fn extract_pdf_page(
     doc_handle: GeomHandle,
     page: usize,
     cache: &mut DaemonCache,
@@ -176,7 +97,7 @@ pub fn handle_extract_pdf_page(
     let Some(doc) = cache.get_pdf_doc(doc_handle).cloned() else {
         return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "handle is not a PdfDoc") };
     };
-    match extract_pdf_page(&doc, page) {
+    match mathdraw_core::extract_pdf_page(&doc, page) {
         Ok(asset) => {
             let (width_pt, height_pt) = asset.size_pt();
             let ch = key.params_hash ^ key.input_hashes.first().copied().unwrap_or(0);
@@ -189,7 +110,7 @@ pub fn handle_extract_pdf_page(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn handle_text_layout(
+pub(super) fn text_layout(
     text: &str,
     font_size_pt: f64,
     font_path: Option<&str>,
@@ -225,7 +146,7 @@ pub fn handle_text_layout(
     }
 }
 
-pub fn handle_tex_asset(source: &str, cache: &mut DaemonCache, pins: &mut HashSet<GeomHandle>) -> RpcResponse {
+pub(super) fn tex_asset(source: &str, cache: &mut DaemonCache, pins: &mut HashSet<GeomHandle>) -> RpcResponse {
     let key = OpCacheKey { op_name: "tex_asset", input_hashes: Vec::new(), params_hash: hash_serde(&source) };
     if let Some(cached) = cache.lookup_op(&key, pins) {
         if let Some(asset) = cache.get_asset(cached[0]) {
@@ -245,50 +166,112 @@ pub fn handle_tex_asset(source: &str, cache: &mut DaemonCache, pins: &mut HashSe
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn handle_wrap_asset_onto(
-    host_in: &GeomInput,
-    rect: UVRect,
-    opts: RpcWrapOptions,
-    asset_handle: GeomHandle,
-    fill_visible: Option<ColorRgba>,
-    fill_hidden: Option<ColorRgba>,
+pub(super) fn tex_layout(source: &str, cache: &mut DaemonCache, pins: &mut HashSet<GeomHandle>) -> RpcResponse {
+    let params_hash = hash_serde(&source);
+    let key = OpCacheKey { op_name: "tex_layout", input_hashes: Vec::new(), params_hash };
+    if let Some(cached) = cache.lookup_op(&key, pins) {
+        if let Some(hit) = cache.get_formula(cached[0]).cloned() {
+            return RpcResponse::FormulaLayout { width_pt: hit.width_pt, height_pt: hit.height_pt, paths: hit.paths };
+        }
+    }
+
+    let provider = DvisvgmProvider;
+    match provider.layout_tex(source) {
+        Ok(layout) => {
+            let resp = RpcResponse::FormulaLayout {
+                width_pt: layout.width_pt,
+                height_pt: layout.height_pt,
+                paths: layout.paths.clone(),
+            };
+            let handle = cache.insert_formula(layout, params_hash, pins);
+            cache.insert_op_result(key, vec![handle]);
+            resp
+        }
+        Err(msg) => RpcResponse::Err { error: EngineError::new("TEX_LAYOUT_ERROR", msg) },
+    }
+}
+
+fn asset_dims(asset: &Asset2D) -> (f64, f64) {
+    match asset {
+        Asset2D::Vector { width_pt, height_pt, .. } => (*width_pt, *height_pt),
+        Asset2D::Raster { width_pt, height_pt, .. } => (*width_pt, *height_pt),
+    }
+}
+
+fn cache_asset_with_key(
+    op_name: &'static str,
+    params_hash: u64,
+    build_fn: impl FnOnce() -> Result<Asset2D, String>,
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
-    let (h, h_hash) = match resolve_geom_input(host_in, cache, pins) {
-        Ok(v) => v,
-        Err(error) => return RpcResponse::Err { error },
-    };
-    let Some(a_hash) = cache.content_hash_of(asset_handle) else {
-        return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "missing Asset2D handle") };
-    };
-    let key = OpCacheKey {
-        op_name: "wrap_asset_onto",
-        input_hashes: vec![h_hash, a_hash],
-        params_hash: hash_serde(&(rect, opts, fill_visible, fill_hidden)),
-    };
-    if let Some(cached) = cache.lookup_op(&key, pins) {
-        return RpcResponse::Handle { handle: cached[0] };
+    let key = OpCacheKey { op_name, input_hashes: Vec::new(), params_hash };
+    if let Some(handles) = cache.lookup_op(&key, pins) {
+        if let Some(&h) = handles.first() {
+            if let Some(asset) = cache.get_asset(h) {
+                let (w, ht) = asset_dims(asset);
+                return RpcResponse::AssetInfo { handle: h, width_pt: w, height_pt: ht };
+            }
+        }
     }
-    let Some(host) = cache.get_mesh(h).and_then(|m| m.host.clone()) else {
-        return RpcResponse::Err {
-            error: EngineError::new("MISSING_HOST", "target mesh lacks ParametricHost metadata"),
-        };
-    };
-    let Some(asset) = cache.get_asset(asset_handle).cloned() else {
-        return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "handle is not an Asset2D") };
-    };
-    let wrapped = wrap_asset_onto_host(
-        &host,
-        rect,
-        WrapOptions { wrap_lift: opts.wrap_lift, max_subdiv_step: opts.max_subdiv_step },
-        &asset,
-        fill_visible,
-        fill_hidden,
-    );
-    let ch = key.params_hash ^ h_hash ^ a_hash;
-    let handle = cache.insert_wrapped_asset(wrapped, ch, pins);
-    cache.insert_op_result(key, vec![handle]);
-    RpcResponse::Handle { handle }
+    match build_fn() {
+        Ok(asset) => {
+            let (w, ht) = asset_dims(&asset);
+            let h = cache.insert_asset(asset, params_hash, pins);
+            cache.insert_op_result(key, vec![h]);
+            RpcResponse::AssetInfo { handle: h, width_pt: w, height_pt: ht }
+        }
+        Err(msg) => RpcResponse::Err { error: EngineError::new("PATH2D_ERROR", msg) },
+    }
+}
+
+pub(super) fn build_path2d(
+    items: &[Path2DItem],
+    cache: &mut DaemonCache,
+    pins: &mut HashSet<GeomHandle>,
+) -> RpcResponse {
+    let params_hash = hash_serde(&items);
+    cache_asset_with_key("BuildPath2D", params_hash, || build_path2d_asset(items), cache, pins)
+}
+
+pub(super) fn parse_svg_path(
+    d: &str,
+    fill: Option<ColorRgba>,
+    stroke: Option<StrokeStyle>,
+    flatten_opts: Option<AssetFlattenOpts>,
+    cache: &mut DaemonCache,
+    pins: &mut HashSet<GeomHandle>,
+) -> RpcResponse {
+    let opts = flatten_opts.unwrap_or_default();
+    let params_hash = hash_serde(&(d, fill, &stroke, opts));
+    cache_asset_with_key(
+        "ParseSvgPath",
+        params_hash,
+        || parse_svg_path_asset_with_opts(d, fill, stroke, &opts),
+        cache,
+        pins,
+    )
+}
+
+pub(super) fn import_mesh3d(
+    path: &str,
+    opts: MeshImportOpts,
+    cache: &mut DaemonCache,
+    pins: &mut HashSet<GeomHandle>,
+) -> RpcResponse {
+    let p_ref = Path::new(path);
+    let mtime_ns = fs::metadata(p_ref)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut buf = Vec::new();
+    buf.extend_from_slice(path.as_bytes());
+    buf.extend_from_slice(&mtime_ns.to_le_bytes());
+    buf.extend_from_slice(&opts.crease_angle_deg.to_le_bytes());
+    buf.push(u8::from(opts.recompute_normals));
+    buf.push(u8::from(opts.normalize_unit));
+    let params_hash = hash_bytes(&buf);
+    cache_mesh_with_key("ImportMesh3D", Vec::new(), params_hash, |_| load_mesh_file(p_ref, opts), cache, pins)
 }

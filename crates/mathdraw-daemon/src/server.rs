@@ -1,14 +1,14 @@
 use std::collections::HashSet;
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixListener;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use mathdraw_cas_worker::CasWorkerClient;
 use mathdraw_core::GeomHandle;
 
 use crate::cache::DaemonCache;
-use crate::dispatch::{dispatch_request, locate_cas_worker_binary};
+use crate::dispatch::dispatch_request;
 use crate::protocol::{EngineError, RpcRequest, RpcResponse};
 
 /// Reads a single 4-byte big-endian length-prefixed MessagePack frame.
@@ -50,6 +50,16 @@ fn handle_client(mut stream: impl Read + Write, cache: &mut DaemonCache, cas_cli
 
     // Always unpin handles when the socket disconnects to prevent cache leaks.
     cache.unpin_session(&mut session_pins);
+}
+
+fn locate_cas_worker_binary() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        let sibling = exe.with_file_name("mathdraw-cas-worker");
+        if sibling.exists() {
+            return sibling;
+        }
+    }
+    PathBuf::from("mathdraw-cas-worker")
 }
 
 /// Binds a local Unix Domain Socket and serves sequential MessagePack RPC sessions.

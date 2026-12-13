@@ -179,7 +179,7 @@ pub struct CameraRef {
     pub far: Option<f64>,
 }
 
-/// Wire 3D scene description sent to Render2D or ExportGltf.
+/// Wire 3D scene description sent to Render2D or ExportGlb.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Scene3DRef {
     pub meshes: Vec<SceneMeshRef>,
@@ -206,6 +206,36 @@ pub enum Diagram2DRef {
     VCat { items: Vec<Diagram2DRef> },
     StrutX { width_pt: f64 },
     StrutY { height_pt: f64 },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SurfaceIntersection {
+    pub eq1: String,
+    pub eq2: String,
+    pub bbox_min: [f64; 3],
+    pub bbox_max: [f64; 3],
+    pub grid_res: usize,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub max_newton_iters: Option<usize>,
+    #[serde(default)]
+    pub tol: Option<f64>,
+    #[serde(default)]
+    pub max_trace_steps: Option<usize>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ConeParams {
+    pub center: [f64; 3],
+    pub r_bottom: f64,
+    pub r_top: f64,
+    pub height: f64,
+    pub u_segs: usize,
+    pub v_segs: usize,
+    pub capped: bool,
+    #[serde(default)]
+    pub apex_eps_ratio: Option<f64>,
 }
 
 /// Immediate Unix Domain Socket RPC request (MessagePack).
@@ -307,21 +337,7 @@ pub enum RpcRequest {
         profile: Profile2D,
         opts: SweepOptions,
     },
-    IntersectSurfaces {
-        eq1: String,
-        eq2: String,
-        bbox_min: [f64; 3],
-        bbox_max: [f64; 3],
-        grid_res: usize,
-        #[serde(default)]
-        timeout_ms: Option<u64>,
-        #[serde(default)]
-        max_newton_iters: Option<usize>,
-        #[serde(default)]
-        tol: Option<f64>,
-        #[serde(default)]
-        max_trace_steps: Option<usize>,
-    },
+    IntersectSurfaces(SurfaceIntersection),
     IntersectCurveSurface {
         curve: Vec<[f64; 3]>,
         target: GeomInput,
@@ -338,17 +354,7 @@ pub enum RpcRequest {
         #[serde(default)]
         flatten_opts: Option<AssetFlattenOpts>,
     },
-    RegisterCone {
-        center: [f64; 3],
-        r_bottom: f64,
-        r_top: f64,
-        height: f64,
-        u_segs: usize,
-        v_segs: usize,
-        capped: bool,
-        #[serde(default)]
-        apex_eps_ratio: Option<f64>,
-    },
+    RegisterCone(ConeParams),
     RegisterLoft {
         sections: Vec<Vec<[f64; 3]>>,
         u_segs: usize,
@@ -418,7 +424,7 @@ pub enum RpcRequest {
         path: String,
         diagram: Diagram2DRef,
     },
-    ExportGltf {
+    ExportGlb {
         path: String,
         scene: Scene3DRef,
     },
@@ -444,7 +450,8 @@ pub enum RpcResponse {
 }
 
 #[cfg(test)]
-mod protocol_tuning_tests {
+mod tests {
+    use super::RpcRequest;
     use mathdraw_core::{MaterialSpec, RevolveOptions, SweepOptions, TuningSpec};
     use serde::Serialize;
 
@@ -460,6 +467,34 @@ mod protocol_tuning_tests {
     #[derive(Serialize)]
     struct LegacySweep {
         sweep_cap: bool,
+    }
+
+    #[test]
+    fn surface_intersection_accepts_flat_messagepack_fields() {
+        #[derive(Serialize)]
+        struct Request {
+            op: &'static str,
+            eq1: &'static str,
+            eq2: &'static str,
+            bbox_min: [f64; 3],
+            bbox_max: [f64; 3],
+            grid_res: usize,
+        }
+        let bytes = rmp_serde::to_vec_named(&Request {
+            op: "IntersectSurfaces",
+            eq1: "x*y==0",
+            eq2: "z==0",
+            bbox_min: [-1.; 3],
+            bbox_max: [1.; 3],
+            grid_res: 8,
+        })
+        .unwrap();
+        let RpcRequest::IntersectSurfaces(params) = rmp_serde::from_slice(&bytes).unwrap() else {
+            panic!("expected IntersectSurfaces");
+        };
+        assert_eq!(params.grid_res, 8);
+        assert_eq!(params.timeout_ms, None);
+        assert_eq!(params.tol, None);
     }
 
     #[test]

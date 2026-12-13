@@ -1,6 +1,34 @@
 # Phase 4 前的原语层重构与诊断
 
-本记录以 `13c4e6a` 为对照，覆盖 Rust 内核、导出、守护进程、Haskell 客户端和示例工具。复核依据为 [AGENTS.md](../AGENTS.md)、[ARCHITECTURE.md](../ARCHITECTURE.md) 和[原语手册](PRIMITIVES.md)。本次没有启动 Phase 4，也没有改动架构文档。
+原语稳定性重构以 `13c4e6a` 为对照。随后在 `f2f9ae6` 基础上整理了守护进程和导出后端，并统一了 GLB 接口名称。两轮工作均在 Phase 4 之前完成。复核依据为 [AGENTS.md](../AGENTS.md)、[ARCHITECTURE.md](../ARCHITECTURE.md) 和[原语手册](PRIMITIVES.md)。
+
+## 守护进程和导出后端重构
+
+### GLB 接口迁移
+
+本轮包含不向后兼容的改名。升级时请同步重建 Haskell 客户端和 Rust 守护进程，并重启已有的常驻进程。旧名称没有兼容别名。
+
+| 调用层 | 旧名称 | 当前名称 |
+| --- | --- | --- |
+| Haskell | `outputGltf` | `outputGlb :: FilePath -> Scene3D -> Draw ()` |
+| MessagePack 的 `op` 字段 | `ExportGltf` | `ExportGlb`，保留 `path` 和 `scene` 字段 |
+| Rust 模块 | `mathdraw_export::gltf_export` | `mathdraw_export::glb` |
+
+Rust 调用方仍可直接使用 `mathdraw_export::write_scene_glb`。文件格式仍为单文件二进制 glTF 2.0，扩展名为 `.glb`，文件头保留标准的 `glTF` 标识。两个使用 GLB 的 Haskell 示例已更新。架构文档只替换了上述 Haskell 和 RPC 名称。
+
+### 模块职责
+
+- [统一分发入口](../crates/mathdraw-daemon/src/dispatch/mod.rs) 用一个穷尽匹配处理 37 种请求，移除了按开发阶段串联的三段分发和末尾的 `unreachable!()`。新增请求漏接时会编译失败。圆锥和曲面求交参数分别封装为 `ConeParams` 和 `SurfaceIntersection`，MessagePack 仍在顶层传递各字段。
+- `dispatch/` 下的 `geometry`、`operations`、`assets` 分别处理几何注册与变换、几何运算、资产与文字。`scene` 负责组装场景并统一相机解析，`render` 和 `export` 分别处理渲染与文件输出。处理函数的可见性限制在分发模块内。三份 `hash_serde` 合并到 [cache.rs](../crates/mathdraw-daemon/src/cache.rs)，CAS 进程路径由服务启动代码解析。
+- [导出库入口](../crates/mathdraw-export/src/lib.rs) 保留公共面板类型和三个导出函数的重导出。PDF 和 SVG 共用的排版逻辑直接构建 `ViewportPanel` 列表，省去中间元组列表和第二次收集。GLB 直接使用三维场景。
+- [PDF 后端](../crates/mathdraw-export/src/pdf/mod.rs) 负责页面与绘制顺序，`drawing.rs` 处理绘图和裁剪，`resources.rs` 管理透明度、图像、XObject、着色对象和压缩。[mesh_shading.rs](../crates/mathdraw-export/src/pdf/mesh_shading.rs) 统一编码 Gouraud 顶点色和分面抗接缝底色使用的 Type 4 数据流。PDF 与 [SVG](../crates/mathdraw-export/src/svg/mod.rs) 各自维护 `overlay.rs`。
+- [项目规范](../AGENTS.md) 补充根目录职责和生产源码命名规则。[原语手册](PRIMITIVES.md) 同步了模块路径、接口及调用示例。
+
+### 本轮验证
+
+守护进程 6 项单元测试和导出库 1 项单元测试通过，包括曲面求交的扁平 MessagePack 请求、超时重试和 GLB 头部与 JSON 块检查。Haskell 库构建通过。[SessionSpec](../haskell/test/SessionSpec.hs) 通过独立 Unix 套接字验证了原有会话行为，并在临时目录验证了从 `cone`、`outputGlb` 到实际 GLB 文件的调用链。
+
+工作区格式检查、守护进程与导出库的 Clippy 检查、源码规范检查均通过。规范检查覆盖 66 个 Rust 文件。用户运行 `python3 scripts/build_all_demos.py --test` 后，人工审阅了全部 19 份生成的 PDF，审阅通过。本轮的审阅产物随重构提交。下文的性能数字与像素断言结果来自原语稳定性重构。
 
 ## 如何验收
 
@@ -48,7 +76,7 @@ python3 scripts/check_boundary_demo.py
 - [Core.hs](../haskell/src/MathDraw/Core.hs) 的 `curve3dNum` 严格计算数值导数。10 步得到 11 个切向量。`Sweep` 将导数交给 `primitives/sweep.rs` 的最小旋转标架，方向与采样行进方向对齐。缺失或退化时回退到弦方向。闭合路径首尾使用一致的切向。
 - [守护进程](../crates/mathdraw-daemon/src) 在构造场景或复制原型前查询缓存，命中后更新使用状态与会话引用。实例直接写入最终网格。排版导出借用缓存面板。面板估算计入曲线、轮廓、贴图、透明通道和覆盖层。批量逐出完成后只扫描一次操作索引。超时降级的 SSI 结果不写缓存，后续请求可以重新获得奇点。
 - Haskell 建连失败时关闭套接字，结束会话抛错时也执行关闭。守护进程在读到 EOF 时释放会话引用。示例脚本使用独立的临时套接字，显式路径已存在时拒绝启动。清理前检查套接字身份。手动启动守护进程遇到遗留路径时，请确认旧会话状态或选择新路径。
-- [导出器](../crates/mathdraw-export/src/lib.rs) 保留第十二节规定的默认 `PerSheetGroup`。显式选择 `WholeObjectGroup` 时将两侧着色资源和裁剪置于同一隔离组。半透明 Gouraud 球在两种模式下均有 2 个 Type 4 着色对象。
+- [PDF 绘制实现](../crates/mathdraw-export/src/pdf/drawing.rs) 保留第十二节规定的默认 `PerSheetGroup`。显式选择 `WholeObjectGroup` 时将两侧着色资源和裁剪置于同一隔离组。半透明 Gouraud 球在两种模式下均有 2 个 Type 4 着色对象。
 
 ## PDF 人工审阅后的修复
 
@@ -95,9 +123,9 @@ cp crates/mathdraw-core/examples/primitive_bench.rs "$base/crates/mathdraw-core/
 cargo run --release --locked --manifest-path "$base/Cargo.toml" -p mathdraw-core --example primitive_bench
 ```
 
-## 回归与项目规范
+## 原语稳定性重构的回归与项目规范
 
-| 检查 | 本轮结果 |
+| 检查 | 截至 `f2f9ae6` 的结果 |
 | --- | --- |
 | Rust 工作区，全特性 | 53 项通过，基线为 35 项 |
 | Haskell，GHC 9.6.7 | DualSpec 通过，覆盖导数、重复点、场景单位元和 UTF-8。SessionSpec 连续运行两个会话，检查平移、投影及不同原型的实例缓存 |
@@ -128,7 +156,7 @@ git diff --check -- . ':(exclude)*.pdf'
 
 ## 兼容性和交付范围
 
-1. Haskell 原语调用签名保持不变。`Sweep` 消息新增可选的 `tangents`，旧请求缺省为空。导数现在会改变部分曲线端部或闭合处的截面方向。动态切换版本时建议同步重建客户端与守护进程。
+1. 除上文的 GLB 接口改名外，Haskell 原语调用签名保持不变。`Sweep` 消息新增可选的 `tangents`，旧请求缺省为空。导数现在会改变部分曲线端部或闭合处的截面方向。动态切换版本时建议同步重建客户端与守护进程。
 2. 直接构造 Rust 枚举或结构体时，`HostKind::ParamGrid` 增加 `index: Default::default()`（不序列化），`WrappedRaster3D` 增加 `host_id`，无宿主可传 `None`。`ProjectedRaster2D` 需要与像素一一对应的 `alpha`，全不透明填 255。`ProjectedCurve2D` 增加 `visible_clip`，不需要局部裁剪时可传空向量。建议使用构造器。建立索引后若直接修改公开网格点或其维度，请同时重建宿主或重置索引。
 3. 守护进程拒绝奇异变换及无效切割平面。Rust 的 `transform_affine` 保留退化几何并移除不可逆宿主。直接调用无错误返回值的 `cut_by_plane` 时，无效平面会返回原网格作为下半、上半为空。需要严格报错的调用方应先校验平面。
 4. 运行时只需按用途构建守护进程、CAS worker 与 Haskell 库，外部工具需求见 [README](../README.md)。示例源码保留在仓库，边界示例可独立分发用于检查几何与导出。它不会验证 Haskell、Giac 或 TeX 安装。全套测试和性能基准适合发布前执行。

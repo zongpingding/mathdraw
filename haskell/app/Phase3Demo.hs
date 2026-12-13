@@ -127,7 +127,7 @@ buildTopDownOrthoPanel drilled branches = do
     |> renderViewport (viewport 230.0 205.0)
 
 buildPhase3Demo :: FilePath -> FilePath -> FilePath -> Draw ()
-buildPhase3Demo outPdf outSvg outGltf = do
+buildPhase3Demo outPdf outSvg outGlb = do
   (drilled, boolScene) <- buildBooleanAndShadowScene
   branches <- intersectSurfacesWithTimeout
     3000
@@ -150,7 +150,7 @@ buildPhase3Demo outPdf outSvg outGltf = do
       page = row1 === strutY 12.0 === row2
   outputPdf outPdf page
   outputSvg outSvg page
-  outputGltf outGltf boolScene
+  outputGlb outGlb boolScene
 
 -- Zero-argument entry point for ghcid hot-reload: ghcid --test=renderPreview
 renderPreview :: IO ()
@@ -167,14 +167,14 @@ main :: IO ()
 main = do
   args <- getArgs
   defaultSocket <- maybe "/tmp/mathdraw-daemon.sock" id <$> lookupEnv "MATHDRAW_SOCKET"
-  let (sockPath, outPdf, outSvg, outGltf) = case args of
+  let (sockPath, outPdf, outSvg, outGlb) = case args of
         [s, p, g, b] -> (s, p, g, b)
         [s, p]       -> (s, p, "../review/phase3_demo.svg", "../review/phase3_demo.glb")
         _            -> (defaultSocket, "../review/phase3_demo.pdf", "../review/phase3_demo.svg", "../review/phase3_demo.glb")
-  res <- runMathDraw sockPath (buildPhase3Demo outPdf outSvg outGltf)
+  res <- runMathDraw sockPath (buildPhase3Demo outPdf outSvg outGlb)
   case res of
     Left err -> do
       putStrLn ("MathDraw error: " ++ show err)
       exitFailure
     Right () ->
-      putStrLn ("Generated Phase 3 EDSL deliverables: " ++ outPdf ++ ", " ++ outSvg ++ ", " ++ outGltf)
+      putStrLn ("Generated Phase 3 EDSL deliverables: " ++ outPdf ++ ", " ++ outSvg ++ ", " ++ outGlb)

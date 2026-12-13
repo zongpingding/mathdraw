@@ -1,0 +1,97 @@
+mod assets;
+mod export;
+mod geometry;
+mod operations;
+mod render;
+mod scene;
+
+use mathdraw_cas_worker::CasWorkerClient;
+use mathdraw_core::{GeomHandle, ParamSurfaceGrid};
+use std::collections::HashSet;
+
+use crate::cache::DaemonCache;
+use crate::protocol::{RpcRequest, RpcResponse};
+
+/// Dispatches a single RPC request against the shared DaemonCache and active session pins.
+pub(super) fn dispatch_request(
+    req: RpcRequest,
+    cache: &mut DaemonCache,
+    pins: &mut HashSet<GeomHandle>,
+    cas_client: &mut CasWorkerClient,
+) -> RpcResponse {
+    use RpcRequest::*;
+    match req {
+        RegisterPrimitive { spec } => geometry::register_primitive(spec, cache, pins),
+        RegisterParamSurface { u_count, v_count, u_range, v_range, points, normals, u_periodic, v_periodic } => {
+            geometry::register_param_surface(
+                ParamSurfaceGrid { u_count, v_count, u_range, v_range, points, normals, u_periodic, v_periodic },
+                cache,
+                pins,
+            )
+        }
+        TransformMesh { target, matrix } => geometry::transform_mesh(&target, matrix, cache, pins),
+        RegisterCone(params) => geometry::register_cone(params, cache, pins),
+        RegisterLoft { sections, u_segs, v_subdivs, closed_u, smooth_v } => {
+            geometry::register_loft(&sections, u_segs, v_subdivs, closed_u, smooth_v, cache, pins)
+        }
+        RegisterPolyhedron { vertices, faces } => geometry::register_polyhedron(&vertices, &faces, cache, pins),
+        RegisterRevolve { profile_rz, angle_range, u_segs, opts } => {
+            geometry::register_revolve(&profile_rz, angle_range, u_segs, opts, cache, pins)
+        }
+        RegisterExtrude { profile_xy, height, v_segs, capped } => {
+            geometry::register_extrude(&profile_xy, height, v_segs, capped, cache, pins)
+        }
+        BuildInstancedMesh { target, instances } => geometry::build_instanced_mesh(&target, &instances, cache, pins),
+        ApplyScalarColormap { target, scalars, palette, range } => {
+            geometry::apply_scalar_colormap(&target, &scalars, palette, range, cache, pins)
+        }
+        SetVertexColors { target, colors } => geometry::set_vertex_colors(&target, &colors, cache, pins),
+        BoundingBox { target } => geometry::bounding_box(&target, cache, pins),
+
+        CutByPlane { target, plane, solver, opts } => {
+            operations::cut_by_plane(&target, plane, solver, opts, cache, pins)
+        }
+        BoolOp { bool_op, a, b, solver, crease_angle_deg } => {
+            operations::bool_op(bool_op, &a, &b, solver, crease_angle_deg, cache, pins)
+        }
+        ProjectMesh { target, plane, dir } => operations::project_mesh(&target, plane, dir, cache, pins),
+        UnwrapUv { host, curves, wrapped_polys, viewport_pt } => {
+            operations::unwrap_uv(&host, &curves, &wrapped_polys, viewport_pt, cache, pins)
+        }
+        WrapAssetOnto { host, rect, opts, asset, fill_visible, fill_hidden } => {
+            operations::wrap_asset_onto(&host, rect, opts, asset, fill_visible, fill_hidden, cache, pins)
+        }
+        IntersectCurveSurface { curve, target } => operations::intersect_curve_surface(&curve, &target, cache, pins),
+        WrapOnto { host, rect, opts, path, fill_visible, fill_hidden } => {
+            operations::wrap_onto(&host, rect, opts, &path, fill_visible, fill_hidden, cache, pins)
+        }
+        Sweep { spine, tangents, profile, opts } => operations::sweep(&spine, &tangents, &profile, opts, cache, pins),
+        IntersectSurfaces(params) => operations::intersect_surfaces(params, cache, pins, cas_client),
+
+        TexLayout { source } => assets::tex_layout(&source, cache, pins),
+        TexAsset { source } => assets::tex_asset(&source, cache, pins),
+        TextLayout { text, font_size_pt, font_path, color, flatten_opts } => {
+            assets::text_layout(&text, font_size_pt, font_path.as_deref(), color, flatten_opts, cache, pins)
+        }
+        ImportAsset { path, kind } => assets::import_asset(&path, &kind, cache, pins),
+        ImportPdfDoc { path } => assets::import_pdf_doc(&path, cache, pins),
+        ExtractPdfPage { doc, page } => assets::extract_pdf_page(doc, page, cache, pins),
+        BuildPath2D { items } => assets::build_path2d(&items, cache, pins),
+        ParseSvgPath { d, fill, stroke, flatten_opts } => {
+            assets::parse_svg_path(&d, fill, stroke, flatten_opts, cache, pins)
+        }
+        ImportMesh3D { path, opts } => assets::import_mesh3d(&path, opts, cache, pins),
+
+        ProjectPoint { camera, viewport_pt, point } => render::project_point(camera, viewport_pt, point),
+        Render2DOverlay { viewport_pt, layer } => render::render_2d_overlay(viewport_pt, &layer, cache, pins),
+        Render2D { viewport_pt, scene } => render::render_2d(viewport_pt, &scene, cache, pins),
+
+        ExportPdf { path, diagram, .. } => export::pdf(&path, &diagram, cache),
+        ExportSvg { path, diagram } => export::svg(&path, &diagram, cache),
+        ExportGlb { path, scene } => export::glb(&path, &scene, cache, pins),
+        EndSession => {
+            cache.unpin_session(pins);
+            RpcResponse::Ok
+        }
+    }
+}

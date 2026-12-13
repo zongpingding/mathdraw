@@ -128,7 +128,7 @@ flowchart LR
 
   * 曲线查询、普通文本与悬浮标注：`segment3d :: Pt3 -> Pt3 -> Curve3D`、`evalCurveAtArc :: Curve3D -> Double -> Pt3`、`textLayout :: String -> Draw Asset2D`（纯 Rust `ttf-parser` 将普通文本转为纯矢量轮廓，离线零 TeX 依赖）、`texLabel3d :: Pt3 -> String -> Draw SceneElement` 与 `textLabel3d :: Pt3 -> String -> Draw SceneElement`（均为 3D 锚点屏幕对齐 Billboard 标注，始终正对相机保持 1:1 物理 `pt` 字号）；
 
-  * 公式与渲染：`texLayout :: String -> Draw VectorLayout2D`、`render2d :: Viewport -> Scene3D -> Draw Diagram2D`、`outputPdf` / `outputSvg` / `outputGltf`。
+  * 公式与渲染：`texLayout :: String -> Draw VectorLayout2D`、`render2d :: Viewport -> Scene3D -> Draw Diagram2D`、`outputPdf` / `outputSvg` / `outputGlb`。
 
 #### B. 独立上层用户库（`MathDraw.Std.*`）
 
@@ -268,7 +268,7 @@ evalSurfaceWithNormal f u v =
 
    * **保留并独立成层**：`lighting`（平行光、环境光、漫反射、多光源）与纯矢量友好 `material`（`baseColor`、`opacity`、`specular`、`celBands` 分层色带、`meshEdge`、`transparency`、`shading`）。
 
-   * **纯矢量 PDF 下放弃物理 PBR 金属度（如 `metallic = 0.8`）**：真实金属反射与尖锐菲涅尔高光超出 PDF Type 4 顶点级 Gouraud 插值物理极限；若需 PBR，应通过 `outputGltf` 交由外部光栅/光追引擎。
+   * **纯矢量 PDF 下放弃物理 PBR 金属度（如 `metallic = 0.8`）**：真实金属反射与尖锐菲涅尔高光超出 PDF Type 4 顶点级 Gouraud 插值物理极限；若需 PBR，应通过 `outputGlb` 交由外部光栅/光追引擎。
 
 ### 3.4 零 `LANGUAGE` 扩展完整样例 `VivianiDemo`（纯 Haskell2010）
 
@@ -638,7 +638,7 @@ pub enum RpcRequest {
     Render2D { viewport_pt: (f64, f64), scene: Scene3DRef },
     ExportPdf { path: String, diagram: Diagram2DRef, emit_pdf_tex: bool },
     ExportSvg { path: String, diagram: Diagram2DRef },
-    ExportGltf { path: String, scene: Scene3DRef },
+    ExportGlb { path: String, scene: Scene3DRef },
     EndSession, // 解除本次会话句柄 Pin 标记并触发字节预算 LRU 回收
 }
 
@@ -770,7 +770,7 @@ pub enum RpcResponse {
 
    * 落地三层正交投影与 UV 体系：Camera 层新增正交投影 `orthoCamera`（配合 `render2d` 出三视图/轴测图）；单对象平面投影层新增任意 `Plane3D` 构造及正交/斜投影（`projectCurveOntoPlane`/`projectCurveAlong`、`projectMeshOntoPlane`/`projectMeshAlong`，网格经 `i_overlay` 布尔并集去重叠，平行退化报 `DEGENERATE_PROJECTION`、零面积返空网格）；UV 层完善 `unwrapUV` 跨周期自动切缝。
 
-   * 落地可插拔 `FormulaProvider`（Phase 3 首选轻量按需 `latex`+`dvisvgm --no-fonts` 进 `DaemonCache`，零常驻 400 MB 内存；预留 `rtex serve` / Typst 扩展槽）；补齐 `outputPdf` 无损 `FlateDecode` 流压缩、`outputSvg`（纯 `<path>` 轮廓不嵌字体）、`outputGltf`（单文件二进制 `.glb`），以及 CAS 超时双层配置（`mathdraw-daemon --cas-timeout-ms` 与 EDSL 单次算子覆盖）。
+   * 落地可插拔 `FormulaProvider`（Phase 3 首选轻量按需 `latex`+`dvisvgm --no-fonts` 进 `DaemonCache`，零常驻 400 MB 内存；预留 `rtex serve` / Typst 扩展槽）；补齐 `outputPdf` 无损 `FlateDecode` 流压缩、`outputSvg`（纯 `<path>` 轮廓不嵌字体）、`outputGlb`（单文件二进制 `.glb`），以及 CAS 超时双层配置（`mathdraw-daemon --cas-timeout-ms` 与 EDSL 单次算子覆盖）。
 
 6. **Phase 3.5：核心原语收口、纯 Rust `input` 资产导入与接口冻结（Phase 4 前置基线）**
 

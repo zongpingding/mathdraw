@@ -1,3 +1,5 @@
+mod overlay;
+
 use std::io::Cursor;
 
 use base64::Engine;
@@ -458,7 +460,7 @@ fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_
     emit_svg_curves(out, idx, panel, ox, oy, page_h_pt, true);
     emit_svg_wrapped_polys(out, &panel.scene.labels, true, ox, oy, page_h_pt, bevel_pt);
     for (li, layer) in panel.scene.overlays_2d.iter().enumerate() {
-        crate::overlay::emit_svg_overlay_layer(out, idx, li, layer, ox, oy, page_h_pt);
+        overlay::emit_layer(out, idx, li, layer, ox, oy, page_h_pt);
     }
     let _ = writeln!(out, "</g>");
 }

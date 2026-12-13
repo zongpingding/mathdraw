@@ -107,7 +107,7 @@ impl GlbBuilder {
             "doubleSided": true
         }));
 
-        let gltf_mesh_id = self.meshes.len();
+        let mesh_id = self.meshes.len();
         self.meshes.push(json!({
             "name": format!("mesh_{}", mesh_idx),
             "primitives": [{
@@ -116,7 +116,7 @@ impl GlbBuilder {
                 "material": mat_id
             }]
         }));
-        self.nodes.push(json!({ "mesh": gltf_mesh_id }));
+        self.nodes.push(json!({ "mesh": mesh_id }));
     }
 
     fn finish(mut self) -> Vec<u8> {

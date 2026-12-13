@@ -26,7 +26,7 @@
 ## 1. 运行时会话、管道运算符与自动微分
 
 ### 1.1 `runMathDraw` / `runMathDrawDefault`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；对应守护进程 `crates/mathdraw-daemon/src/server.rs`（`RpcRequest::EndSession`）。
+- **声明位置**：`haskell/src/MathDraw/Core.hs`；守护进程在 `crates/mathdraw-daemon/src/dispatch/mod.rs` 处理 `EndSession`，断连清理由 `crates/mathdraw-daemon/src/server.rs` 负责。
 - **作用简介**：建立与常驻 `mathdraw-daemon` 的 Unix Domain Socket 会话，执行 `Draw a` 计算并在退出（含异常/报错）时自动发送 `EndSession` 解除句柄 Pin 标记。
 - **参数格式**：
   ```haskell
@@ -408,7 +408,7 @@
   - 若投影面与底座平面重合，建议沿法向微移 `0.002` 或调整深度以避免与底座 Z-fighting。
 
 ### 4.5 `boundingBox` / `projectPoint`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-daemon/src/dispatch.rs`，RPC：`BoundingBox` / `ProjectPoint`。
+- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-daemon/src/dispatch/{geometry,render}.rs`，RPC：`BoundingBox` / `ProjectPoint`。
 - **作用简介**：`boundingBox` 返回几何体世界坐标轴对齐包围盒 `(pMin, pMax)`；`projectPoint` 将 3D 世界点反查为指定相机与视口下的 2D 物理 `pt` 坐标（用于 `overlay2d` 精准引线标注）。
 - **参数格式**：
   ```haskell
@@ -446,7 +446,7 @@
   - 实例颜色通道范围是 `[0.0, 1.0]`，设置后会自动填充网格的 `vertex_colors`，渲染时应将材质底色设为 `white`（`rgb 1 1 1`）以免底色乘算变暗。
 
 ### 5.2 曲面逐顶点标量/RGB 着色：`Colormap` / `applyScalarColormap` / `applyScalarColormapRange` / `setVertexColors` / `paramSurfaceWithScalar` / `paramSurfaceWithScalarRange`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`（`Colormap`, `applyScalarColormap`, `applyScalarColormapRange`, `setVertexColors`, `paramSurfaceWithScalar`, `paramSurfaceWithScalarRange`）；Rust：`crates/mathdraw-core/src/primitives/solids.rs` + `crates/mathdraw-export/src/gouraud.rs`，RPC：`ApplyScalarColormap` / `SetVertexColors`。
+- **声明位置**：`haskell/src/MathDraw/Core.hs`（`Colormap`, `applyScalarColormap`, `applyScalarColormapRange`, `setVertexColors`, `paramSurfaceWithScalar`, `paramSurfaceWithScalarRange`）；Rust：`crates/mathdraw-core/src/primitives/solids.rs` + `crates/mathdraw-export/src/pdf/mesh_shading.rs`，RPC：`ApplyScalarColormap` / `SetVertexColors`。
 - **作用简介**：为任意网格写入逐顶点标量色带映射或自定义 RGB 颜色，直接对接 PDF Shading Type 4 原生 Gouraud 逐顶点插值。`applyScalarColormapRange` 与 `paramSurfaceWithScalarRange` 支持传入显式固定值域 `Just (vMin, vMax)`，便于多子图/多曲面共用同一物理标尺。
 - **参数格式**：
   ```haskell
@@ -474,7 +474,7 @@
   - 渲染逐顶点着色网格时，务必使用 `matShading = Gouraud` 且 `matBaseColor = rgb 1 1 1 |> withAlpha ...`（因为光照乘算会将顶点色与 `matBaseColor` 相乘）。
 
 ### 5.3 曲线逐顶点渐变着色：`stroke3dColored` / `colorFunctionCurve` / `evalColormapHs`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-core/src/visibility/hlr.rs`（`clip_curve_hlr_colored`）与 `crates/mathdraw-export/src/{lib,svg}.rs`。
+- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-core/src/visibility/hlr.rs`（`clip_curve_hlr_colored`）与 `crates/mathdraw-export/src/pdf/drawing.rs` 和 `crates/mathdraw-export/src/svg/mod.rs`。
 - **作用简介**：对等 Mathematica `ColorFunction` 的 3D 曲线逐顶点渐变原语。曲线经 3D HLR 消隐打断时自动按切分参数线性插值端点色，可见实线段与隐藏虚线段共享连续渐变色。
 - **参数格式**：
   ```haskell
@@ -599,7 +599,7 @@
   - `svgPath` 支持闭合路径的外扩描边（带 miter 钳位）及多子路径孔洞；若路径包含描边，包围盒会自动按半线宽外扩防止边缘被裁切。
 
 ### 7.2 `overlay2d` / `clipBy2d` / `stampAsset2d` / `render2dOverlay`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-export/src/overlay.rs`，RPC：`Render2DOverlay` / 嵌入 `Render2D`。
+- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-export/src/{pdf,svg}/overlay.rs`，RPC：`Render2DOverlay` / 嵌入 `Render2D`。
 - **作用简介**：在 3D 视口最上层叠加 2D 物理 `pt` 矢量层（图例、色条、引线框、裁剪窗），或使用 `render2dOverlay` 直接生成纯 2D 矢量面板（无需 3D 场景）。
 - **参数格式**：
   ```haskell
@@ -759,7 +759,7 @@
   - **`Gouraud` Type 4 抗锯齿外轮廓裁剪与细分建议**：`Gouraud` 模式下（`crates/mathdraw-core/src/visibility/clip_contour.rs`），内核会自动对每个网格的背面/正面三角流通过 `i_overlay` 精确溶解出闭合 2D 外轮廓与孔洞环，在底层垫入 `0.5 pt` 外扩同色 Type 4 微裙边后套用 PDF `W* n` / SVG `<clipPath clip-rule="evenodd">` 裁剪，彻底消除无描边 Type 4 网格的 1px 阶梯锯齿与半透明缝隙。由于裁剪严格贴合真实几何外轮廓而不做启发式弯曲，曲面轮廓本身的圆润度仍取决于网格细分，建议无描边 Gouraud 曲面保持足够分段（例如 `cone` 取 `uSegs >= 28`、`sphere` 取 `48×32`、环面取 `64×32`）。
 
 ### 9.4 场景级底层数值与导出调优：`TuningSpec` / `defaultTuning` / `tuning`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`（`TuningSpec`, `defaultTuning`, `tuning`）；Rust：`crates/mathdraw-core/src/geometry/types.rs`（`TuningSpec`），经 `hlr.rs`、`silhouette.rs`、`raster_proj.rs`、`mathdraw-export/{lib,svg}.rs` 透传。
+- **声明位置**：`haskell/src/MathDraw/Core.hs`（`TuningSpec`, `defaultTuning`, `tuning`）；Rust：`crates/mathdraw-core/src/geometry/types.rs`（`TuningSpec`），经 `hlr.rs`、`silhouette.rs`、`raster_proj.rs`、`mathdraw-export/src/{pdf,svg}/mod.rs` 透传。
 - **作用简介**：第 2 层（专家/调试）场景级数值容差、轮廓拟合与导出微调参数包。所有字段均在 Rust/MessagePack 侧标注 `#[serde(default)]`，保持默认零侵入，仅在极端尺度场景、特写放大或特殊出版排版需求时按需覆写。
 - **参数格式**：
   ```haskell
@@ -816,24 +816,24 @@
 - **注意事项**：
   - `(|||)` 优先级（`6`）高于 `(===)`（`5`），因此水平并排默认比垂直堆叠结合更紧。
 
-### 10.2 `renderViewport` / `render2d` / `outputPdf` / `outputSvg` / `outputGltf`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-export/src/{lib,svg,gltf_export}.rs`，RPC：`Render2D` / `ExportPdf` / `ExportSvg` / `ExportGltf`。
-- **作用简介**：将 `Scene3D` 降维消隐并投影渲染为固定物理宽高的 `Diagram2D` 面板，再导出为无损压缩纯矢量 PDF、纯 `<path>` 零字体依赖 SVG 或单文件二进制 glTF 2.0（`.glb`）。
+### 10.2 `renderViewport` / `render2d` / `outputPdf` / `outputSvg` / `outputGlb`
+- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-daemon/src/dispatch/{render,export}.rs`、`crates/mathdraw-export/src/{pdf,svg}/mod.rs` 和 `crates/mathdraw-export/src/glb.rs`，RPC：`Render2D` / `ExportPdf` / `ExportSvg` / `ExportGlb`。
+- **作用简介**：`renderViewport` 和 `render2d` 将 `Scene3D` 投影并消隐，生成固定物理宽高的 `Diagram2D` 面板，供 PDF 和 SVG 导出。`outputGlb` 直接将三维场景中的网格写成单文件二进制 glTF 2.0（`.glb`）。
 - **参数格式**：
   ```haskell
   renderViewport :: Viewport -> Scene3D -> Draw Diagram2D
   render2d       :: (Double, Double) -> Scene3D -> Draw Diagram2D
   outputPdf      :: FilePath -> Diagram2D -> Draw ()
   outputSvg      :: FilePath -> Diagram2D -> Draw ()
-  outputGltf     :: FilePath -> Scene3D   -> Draw ()
+  outputGlb      :: FilePath -> Scene3D   -> Draw ()
   ```
 - **示例用法**：
   ```haskell
   p1 <- renderViewport (viewport 220 195) scene
   outputPdf  "review/demo.pdf" p1
   outputSvg  "review/demo.svg" p1
-  outputGltf "review/demo.glb" scene
+  outputGlb  "review/demo.glb" scene
   ```
 - **注意事项**：
-  - `outputPdf` 与 `outputSvg` 接收**排版后的 `Diagram2D`**，而 `outputGltf` 直接接收**原始 3D `Scene3D`**（保留真实 3D 顶点、法向与 PBR 透明材质）。
+  - `outputPdf` 与 `outputSvg` 接收**排版后的 `Diagram2D`**，而 `outputGlb` 直接接收**原始 3D `Scene3D`**（保留真实 3D 顶点、法向与 PBR 透明材质）。
   - 同一脚本中可对同一 `Diagram2D` 连续调用 `outputPdf` 与 `outputSvg`，不会重复触发 3D 消隐计算。

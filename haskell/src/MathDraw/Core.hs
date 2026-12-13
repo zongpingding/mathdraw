@@ -112,7 +112,7 @@ module MathDraw.Core
   , intersectSurfacesWithTimeout
   , outputPdf
   , outputSvg
-  , outputGltf
+  , outputGlb
   , viewport
   , mm
   , cm
@@ -1230,11 +1230,11 @@ outputSvg path diag = Draw $ \conn -> do
         ]
   unDraw (rpcDraw req (\_ -> Right ())) conn
 
-outputGltf :: FilePath -> Scene3D -> Draw ()
-outputGltf path scene = Draw $ \conn -> do
+outputGlb :: FilePath -> Scene3D -> Draw ()
+outputGlb path scene = Draw $ \conn -> do
   absPath <- makeAbsolute path
   let req = MpMap
-        [ ("op", MpStr "ExportGltf")
+        [ ("op", MpStr "ExportGlb")
         , ("path", MpStr absPath)
         , ("scene", encScene3D scene)
         ]

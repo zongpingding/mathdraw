@@ -1,7 +1,5 @@
 mod cache;
 mod dispatch;
-mod dispatch_p35;
-mod dispatch_p39;
 mod layout;
 mod protocol;
 mod server;
