@@ -50,9 +50,16 @@ python3 scripts/check_boundary_demo.py
 - Haskell 建连失败时关闭套接字，结束会话抛错时也执行关闭。守护进程在读到 EOF 时释放会话引用。示例脚本使用独立的临时套接字，显式路径已存在时拒绝启动。清理前检查套接字身份。手动启动守护进程遇到遗留路径时，请确认旧会话状态或选择新路径。
 - [导出器](../crates/mathdraw-export/src/lib.rs) 保留第十二节规定的默认 `PerSheetGroup`。显式选择 `WholeObjectGroup` 时将两侧着色资源和裁剪置于同一隔离组。半透明 Gouraud 球在两种模式下均有 2 个 Type 4 着色对象。
 
+## PDF 人工审阅后的修复
+
+- 交叉平面和循环遮挡中的异色细线来自局部切分后几乎共线的三角形。其面积很小，但防白缝描边仍有固定物理宽度。`scene/order.rs` 依据最长边所对应的高和屏幕空间容差过滤这些三角形。
+- 圆柱斜切示例在 MuPDF 的某些缩放比例下会显示三角网格纹路。PDF 导出在启用防白缝描边的面片下绘制一张 Type 4 网格，每个三角形的三个顶点取相同面色。透明分组仍在组外合成 alpha。
+- `phase39-tuning-demo` 为环面显式配置隐藏轮廓虚线，同时将圆锥不透明度由 0.95 调至 0.65，使被遮挡部分的虚线可以透出来。
+- `luadraw-villarceau-demo` 中轴线的圆形线帽会延伸至不透明锥头轮廓内。`scene/cone_clip.rs` 根据投影边界和轮廓线宽生成局部裁剪区，PDF 和 SVG 在绘制可见线段时共用该裁剪区。三个轴的锥头轮廓和 x 轴附近从锥头后方通过的红色圆弧均已放大核对。
+
 ## 同机性能对照
 
-在 x86_64 Linux、Rust 1.100.1 的 release 构建上，将[同一个基准文件](../crates/mathdraw-core/examples/primitive_bench.rs)分别链接到 `13c4e6a` 与本轮内核。每项先预热一次，再取五次中位数。两版交替运行五轮，再对各轮中位数取中位数。耗时单位为毫秒。场景使用 200 × 200 pt 视口和 48 × 24 球网格，共 2208 片。除独立构建一项外，场景测试包含整个 `render_2d`。不含 RPC、排版和文件写入。
+在 x86_64 Linux、Rust 1.100.1 的 release 构建上，将[同一个基准文件](../crates/mathdraw-core/examples/primitive_bench.rs)分别链接到 `13c4e6a` 与初次完成原语层重构的内核。这组数据采集于 PDF 人工审阅修复之前。每项先预热一次，再取五次中位数。两版交替运行五轮，再对各轮中位数取中位数。耗时单位为毫秒。场景使用 200 × 200 pt 视口和 48 × 24 球网格，共 2208 片。除独立构建一项外，场景测试包含整个 `render_2d`。不含 RPC、排版和文件写入。
 
 | 操作 | 基线 | 重构后 | 基线耗时 / 当前耗时 |
 | --- | ---: | ---: | ---: |
@@ -96,8 +103,10 @@ cargo run --release --locked --manifest-path "$base/Cargo.toml" -p mathdraw-core
 | Haskell，GHC 9.6.7 | DualSpec 通过，覆盖导数、重复点、场景单位元和 UTF-8。SessionSpec 连续运行两个会话，检查平移、投影及不同原型的实例缓存 |
 | 全量示例 | 3 个 Rust 和 16 个 Haskell 全部通过。独立目录使用自定义 socket 并验证输出已刷新，结束后清理该 socket |
 | 产物结构 | 19 个 PDF 可由 pdfinfo 读取，14 个 SVG 的 XML 和根节点正确，2 个 GLB 的头、长度与 JSON 块通过检查 |
-| 视觉抽查 | 已查看四联图，PDF、SVG 各 6 个像素断言通过。另用正视交叉平面 PDF 检查两种输入顺序，结果均为左蓝右红 |
+| 视觉验收 | 用户在最终修复后重新生成并审阅了全部 19 份 PDF。四联图的 PDF 和 SVG 此前各通过了 6 个像素断言。另用正视交叉平面 PDF 检查两种输入顺序，结果均为左蓝右红 |
 | 代码质量 | 工作区 rustfmt、Clippy 全目标全特性并拒绝警告、git diff 空白检查、源码规范检查均通过 |
+
+最终提交前，用户在工作区运行 `python3 scripts/build_all_demos.py --test` 和 `cargo clippy --workspace --all-targets -- -D warnings`，两项均通过。
 
 关键回归可直接查看 [边界测试](../crates/mathdraw-core/tests/boundaries.rs)、[导出测试](../crates/mathdraw-export/tests/export_regression.rs)、[Haskell 单元测试](../haskell/test/DualSpec.hs) 和 [RPC 会话测试](../haskell/test/SessionSpec.hs)。HLR 穿透、扫掠、UV 断链、缓存逐出、CAS 失败重试和断连回收放在对应模块的单元测试里。超时测试使用受控延迟的独立 worker，验证首次超时、再次成功、第三次命中的顺序。
 
@@ -112,7 +121,7 @@ cargo test --locked --workspace --all-features
 python3 scripts/build_all_demos.py --test
 python3 scripts/check_demo_outputs.py
 python3 scripts/check_boundary_demo.py
-git diff --check
+git diff --check -- . ':(exclude)*.pdf'
 ```
 
 规范脚本通过 Git 文件列表选择跟踪文件和未忽略的新源码，排除 Cabal 自动生成目录。独立的 [Rust 检查器](../scripts/hygiene/src/main.rs) 解析语法树，检查函数体跨度不超过 100 行，控制流嵌套不超过 3 层，连续 `else if` 视为同层。它不展开宏，也不解析 Haskell 控制流。注释检查只能发现非 ASCII 文本，英语表达仍需代码审阅。Rust 格式规则统一见 [rustfmt.toml](../rustfmt.toml)。检查器单独锁定依赖，运行时组件不需要它。
@@ -120,13 +129,13 @@ git diff --check
 ## 兼容性和交付范围
 
 1. Haskell 原语调用签名保持不变。`Sweep` 消息新增可选的 `tangents`，旧请求缺省为空。导数现在会改变部分曲线端部或闭合处的截面方向。动态切换版本时建议同步重建客户端与守护进程。
-2. 直接构造 Rust 枚举或结构体时，`HostKind::ParamGrid` 增加 `index: Default::default()`（不序列化），`WrappedRaster3D` 增加 `host_id`，无宿主可传 `None`。`ProjectedRaster2D` 需要与像素一一对应的 `alpha`，全不透明填 255。建议使用构造器。建立索引后若直接修改公开网格点或其维度，请同时重建宿主或重置索引。
+2. 直接构造 Rust 枚举或结构体时，`HostKind::ParamGrid` 增加 `index: Default::default()`（不序列化），`WrappedRaster3D` 增加 `host_id`，无宿主可传 `None`。`ProjectedRaster2D` 需要与像素一一对应的 `alpha`，全不透明填 255。`ProjectedCurve2D` 增加 `visible_clip`，不需要局部裁剪时可传空向量。建议使用构造器。建立索引后若直接修改公开网格点或其维度，请同时重建宿主或重置索引。
 3. 守护进程拒绝奇异变换及无效切割平面。Rust 的 `transform_affine` 保留退化几何并移除不可逆宿主。直接调用无错误返回值的 `cut_by_plane` 时，无效平面会返回原网格作为下半、上半为空。需要严格报错的调用方应先校验平面。
 4. 运行时只需按用途构建守护进程、CAS worker 与 Haskell 库，外部工具需求见 [README](../README.md)。示例源码保留在仓库，边界示例可独立分发用于检查几何与导出。它不会验证 Haskell、Giac 或 TeX 安装。全套测试和性能基准适合发布前执行。
 
 ## 仍需注意的边界
 
-- 当前局部切分解决不同网格的循环遮挡。同一网格内部仍按面片深度排序。自交透明壳、多个交叠的前后壁、共面重合、跨切分边界的网格线和轮廓仍需专项验证。独立的 `visibility/newell.rs::sort_newell_scc` 只返回索引，超过 600 片仍有深度回退，主场景走 `scene/order.rs`。部分 PDF 阅读器可能在带子接缝显示细线。
+- 当前局部切分解决不同网格的循环遮挡。同一网格内部仍按面片深度排序。自交透明壳、多个交叠的前后壁、共面重合、跨切分边界的网格线和轮廓仍需专项验证。独立的 `visibility/newell.rs::sort_newell_scc` 只返回索引，超过 600 片仍有深度回退，主场景走 `scene/order.rs`。
 - 每条边恰有两面只能检查边关联数，不能证明无自交、顶点流形或全局朝向一致。Manifold 输出的网格顶点 UV 仍置零，单宿主反查依赖保留的参数域。多来源布尔没有统一 UV 图集。颜色不连续的重合顶点在焊接时可能只保留一个来源。
 - SSI 依赖体素采样和局部迭代，极小闭环、纯相切或高阶奇点可能漏检。容差是方程残差阈值，不能直接当作空间距离误差。参数反查在折叠面上也可能存在多个有效解。
-- 会话引用可暂时使缓存超出预算，内存估计不等于实际驻留内存。当前性能表不覆盖冷建索引、极密集循环、RPC 长时间压力或全部字体和 PDF 阅读器。本次其余示例做了生成与结构检查，未逐页执行视觉验收。
+- 会话引用可暂时使缓存超出预算，内存估计不等于实际驻留内存。当前性能表不覆盖冷建索引、极密集循环、RPC 长时间压力或全部字体和 PDF 阅读器。

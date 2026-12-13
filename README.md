@@ -142,7 +142,7 @@ cd haskell && cabal test
 
 ## 当前进度与下一步
 
-- **Phase 4 前的底层原语**已完成本轮重构和回归。测试范围、性能数据与尚未覆盖的场景见[诊断记录](docs/PRIMITIVE_REFACTOR.md)。
+- **Phase 4 前的底层原语**已完成本轮重构和回归，19 份示例 PDF 均已通过人工审阅。测试范围、性能数据和边界修复见[诊断记录](docs/PRIMITIVE_REFACTOR.md)。
 - **Phase 4 规划**将基于冻结后的 `MathDraw.Core` 构建上层纯 Haskell 生态库 `MathDraw.Std.{Color, Surfaces, Plot, Fields, Decorations, Spherical, Hyperbolic, Mol}` 及 LaTeX `.pdf_tex` 双文件出版工作流。
 
 ### Hygiene & Regression Checks

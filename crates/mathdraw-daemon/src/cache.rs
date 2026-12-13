@@ -141,7 +141,9 @@ fn estimate_panel_bytes(p: &RenderedScene2D) -> usize {
         }
     }
     for c in &p.curves {
-        size += bytes(&c.segments);
+        size += bytes(&c.segments)
+            + bytes(&c.visible_clip)
+            + c.visible_clip.iter().map(|r| bytes(&r.points)).sum::<usize>();
         for seg in &c.segments {
             size += bytes(&seg.points) + seg.colors.as_ref().map_or(0, bytes);
         }

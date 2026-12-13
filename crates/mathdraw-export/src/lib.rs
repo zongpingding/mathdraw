@@ -110,7 +110,24 @@ impl PdfRenderCtx {
     }
 }
 
-fn draw_triangles_stream(content: &mut Content, tris: &[ProjectedTri2D], ox: f32, oy: f32, bevel_pt: f32) {
+/// Underpaint adjacent facets in a single mesh so subpixel antialiasing
+/// blends with the local surface color. Apply transparency only outside the form.
+fn draw_triangles_stream(
+    content: &mut Content,
+    tris: &[ProjectedTri2D],
+    offset: (f32, f32),
+    bevel_pt: f32,
+    ctx: &mut PdfRenderCtx,
+    form: Option<&mut Vec<(String, Ref)>>,
+) {
+    let (ox, oy) = offset;
+    if bevel_pt > 0. && tris.len() > 1 {
+        let sh = ctx.register_shading(gouraud::encode_flat_stream(tris, ox, oy), form.is_none());
+        content.shading(Name(sh.0.as_bytes()));
+        if let Some(refs) = form {
+            refs.push(sh);
+        }
+    }
     let use_bevel = bevel_pt > 0.0;
     if use_bevel {
         content.set_line_width(bevel_pt);
@@ -369,8 +386,8 @@ fn emit_gouraud_sheet(
 
 /// Emits one mesh sheet (back or front) honoring ARCHITECTURE.md section 4.4:
 /// - Gouraud: single PDF Shading Type 4 stream (Isolated XObject if semi-transparent).
-/// - Faceted PerSheetGroup (semi-transparent): Isolated Form XObject + 0.12pt bevel.
-/// - Faceted PerFacet / opaque: direct stream; 0.12pt bevel only when opaque without meshEdge.
+/// - Faceted PerSheetGroup (semi-transparent): Isolated Form XObject + 0.18pt bevel.
+/// - Faceted PerFacet / opaque: direct stream; 0.18pt bevel only when opaque without meshEdge.
 #[allow(clippy::too_many_arguments)]
 fn emit_sheet_tris(
     page_content: &mut Content,
@@ -397,9 +414,10 @@ fn emit_sheet_tris(
     if mat.transparency == TransparencyMode::PerSheetGroup && !is_opaque {
         let mut x_content = Content::new();
         let bevel = if mat.mesh_edge.is_none() { ctx.anti_seam_bevel_pt } else { 0.0 };
-        draw_triangles_stream(&mut x_content, tris, 0.0, 0.0, bevel);
+        let mut refs = Vec::new();
+        draw_triangles_stream(&mut x_content, tris, (0., 0.), bevel, ctx, Some(&mut refs));
         let bbox = Rect::new(0.0, 0.0, vp.0, vp.1);
-        let x_name = ctx.register_xobject(bbox, x_content.finish(), Vec::new());
+        let x_name = ctx.register_xobject(bbox, x_content.finish(), refs);
 
         page_content.save_state();
         page_content.set_parameters(Name(gs.as_bytes()));
@@ -412,7 +430,7 @@ fn emit_sheet_tris(
     let bevel = if is_opaque && mat.mesh_edge.is_none() { ctx.anti_seam_bevel_pt } else { 0.0 };
     page_content.save_state();
     page_content.set_parameters(Name(gs.as_bytes()));
-    draw_triangles_stream(page_content, tris, ox, oy, bevel);
+    draw_triangles_stream(page_content, tris, (ox, oy), bevel, ctx, None);
     page_content.restore_state();
 }
 
@@ -523,7 +541,7 @@ fn whole_object(mesh: &ProjectedMesh2D, vp: (f32, f32), ctx: &mut PdfRenderCtx) 
             refs.push(sh);
         } else {
             let bevel = if mesh.material.mesh_edge.is_none() { ctx.anti_seam_bevel_pt } else { 0. };
-            draw_triangles_stream(&mut content, tris, 0., 0., bevel);
+            draw_triangles_stream(&mut content, tris, (0., 0.), bevel, ctx, Some(&mut refs));
         }
     }
     ctx.register_xobject(Rect::new(0., 0., vp.0, vp.1), content.finish(), refs)
@@ -606,6 +624,10 @@ fn draw_panel_visible_pass(
         }
     }
     for curve in &scene.curves {
+        if !curve.visible_clip.is_empty() {
+            content.save_state();
+            emit_clip_contours_pdf(content, &curve.visible_clip, ox, oy);
+        }
         let mut plain_lines: Vec<&[DVec2]> = Vec::new();
         for seg in curve.segments.iter().filter(|s| s.visible) {
             if let Some(ref cols) = seg.colors {
@@ -615,6 +637,9 @@ fn draw_panel_visible_pass(
             }
         }
         draw_polylines_stream(content, &plain_lines, &curve.visible_stroke, ox, oy, ctx);
+        if !curve.visible_clip.is_empty() {
+            content.restore_state();
+        }
     }
     for lbl in &scene.labels {
         draw_filled_poly_stream(content, lbl, ox, oy, vp, ctx);

@@ -259,6 +259,7 @@ pub fn unwrap_uv_scene(
         for valid_pts in clip_polyline_to_host_planes(host, &c.points) {
             for piece in uv_chains(host, &valid_pts) {
                 out_curves.push(ProjectedCurve2D {
+                    visible_clip: Vec::new(),
                     segments: vec![CurveSegment2D {
                         colors: None,
                         points: piece.into_iter().map(to_screen).collect(),

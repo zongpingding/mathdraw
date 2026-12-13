@@ -696,6 +696,7 @@
   ```
 - **注意事项**：
   - `startMarker` / `endMarker` / `midMarkers` 仅作用于当前 `Scene3D` 中已有的曲线节点；若对合并后的整个场景调用，会同时给所有曲线加上箭头，建议仅管道作用于单条曲线节点。
+  - PDF 和 SVG 会在不透明锥头的遮挡交界处局部裁剪可见曲线的笔画，避免圆形线帽盖住锥头轮廓。裁剪使用锥头投影边界和轮廓线宽，也适用于从锥头后方经过的曲线。
   - `marker3d` 的最后一个 `Bool` 参数为 `True` 时参与真实 3D BVH 遮挡测试（被前面曲面挡住时不显示），`False` 时始终悬浮于最前。
   - **三维锥体箭头自动截断与双对齐模式**：在曲线端点附加 `ConeMarker3D` / `ConeMarker3DAligned`（`startMarker` / `endMarker`）时，内核（`crates/mathdraw-core/src/primitives/markers.rs`）会在 HLR 消隐前自动按锥体 `length` 沿弧长裁切端点线段，并由 `ConeAlign` 控制弯曲路径上的锥体朝向：`ConeAlignChord`（默认）保持锥尖精确落在原端点、锥底居中于截断处；`ConeAlignBaseTangent` 使锥底严格垂直于截断处的曲线切线方向。
 
@@ -751,7 +752,7 @@
   ```
 - **注意事项**：
   - **`PerSheetGroup` vs `PerFacet` 防白缝规范**：`defaultMat` 已默认使用 `PerSheetGroup`。若对**无网格线（`matMeshEdge = Nothing`）的半透明 `Faceted` 平面/网格**显式设为 `PerFacet`，PDF 抗锯齿合成会在相邻三角公共边处产生白色细缝；此时务必保持 `PerSheetGroup` 或改用 `Gouraud`。
-  - 在 PDF 中，两种分组方式都会保留 Gouraud 正反面的 Type 4 着色流和轮廓裁剪。
+  - PDF 的 `Faceted` 面片在启用防白缝描边时使用等色顶点的 Type 4 网格打底，让抗锯齿边缘与局部面色混合。两种透明分组方式都会保留 `Gouraud` 正反面的 Type 4 着色流和轮廓裁剪。
   - **`WholeObjectGroup`**：将整物体前后壁合入同一独立透明组（PDF Isolated Form XObject / SVG `<g opacity>`），默认禁用，仅在刻意需要剪影效果或不需透视后壁的实心装配体时显式开启。
   - **隐藏轮廓层级与半透明遮挡**：`hiddenSilhouette` 绘制于背面与正面之间——正面完全不透明时会自然遮挡，半透明时按真实 alpha 透出。网格可见轮廓的 HLR 射线仅由**不透明网格**遮挡（半透明网格仅额外叠加自身做自遮挡），因此位于半透明平面/箱壁后方的不透明物体轮廓线会完整保留并在 PDF/SVG 逐网格绘制阶段被前壁自然叠色；同时 `order_meshes_newell`（`crates/mathdraw-core/src/scene/mod.rs`）对平面网格自动执行精确 3D 半空间分离判定，整块大平板无需手动切片即可正确排序。
   - **`Gouraud` vs `Faceted` 轮廓模式**：完整的 HLR 可见实线 + 隐藏虚线拆分（`silhouetteBoth` / `hiddenSilhouette`）在 `Gouraud` 模式下执行（按 `creaseAngle` 自动提取多面体/棱柱锐边与光滑轮廓）；`Faceted` 模式仅提取轻量可见折痕边，不生成隐藏虚线。如 `extrude` / `polyhedron` 需要自动隐藏虚线，请显式选择 `Gouraud` 并传入 `silhouetteBoth`。`defaultMat` 默认使用 `Faceted`。

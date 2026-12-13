@@ -271,8 +271,16 @@ fn emit_svg_polyline(out: &mut String, points: &[glam::DVec2], attrs: &str, ox: 
     let _ = writeln!(out, "<path d=\"{}\" {}/>", d, attrs);
 }
 
-fn emit_svg_curves(out: &mut String, panel: &ViewportPanel<'_>, ox: f32, oy: f32, page_h: f32, visible_only: bool) {
-    for curve in &panel.scene.curves {
+fn emit_svg_curves(
+    out: &mut String,
+    idx: usize,
+    panel: &ViewportPanel<'_>,
+    ox: f32,
+    oy: f32,
+    page_h: f32,
+    visible_only: bool,
+) {
+    for (ci, curve) in panel.scene.curves.iter().enumerate() {
         let style = if visible_only {
             &curve.visible_stroke
         } else if let Some(ref h) = curve.hidden_stroke {
@@ -280,6 +288,12 @@ fn emit_svg_curves(out: &mut String, panel: &ViewportPanel<'_>, ox: f32, oy: f32
         } else {
             continue;
         };
+        let clipped = visible_only && !curve.visible_clip.is_empty();
+        if clipped {
+            let id = format!("curve_{idx}_{ci}");
+            emit_svg_clip_contours(out, &id, &curve.visible_clip, ox, oy, page_h);
+            let _ = writeln!(out, r#"<g clip-path="url(#{id})">"#);
+        }
         let attrs = stroke_attrs(style);
         for seg in curve.segments.iter().filter(|s| s.visible == visible_only) {
             let Some(cols) = &seg.colors else {
@@ -296,6 +310,9 @@ fn emit_svg_curves(out: &mut String, panel: &ViewportPanel<'_>, ox: f32, oy: f32
                 let seg_attrs = stroke_attrs(&seg_st);
                 emit_svg_polyline(out, &seg.points[i..=i + 1], &seg_attrs, ox, oy, page_h);
             }
+        }
+        if clipped {
+            let _ = writeln!(out, "</g>");
         }
     }
 }
@@ -382,7 +399,7 @@ fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_
     }
     emit_svg_wrapped_polys(out, &panel.scene.wrapped_polys, false, ox, oy, page_h_pt, bevel_pt);
     emit_svg_wrapped_polys(out, &panel.scene.hidden_markers, false, ox, oy, page_h_pt, bevel_pt);
-    emit_svg_curves(out, panel, ox, oy, page_h_pt, false);
+    emit_svg_curves(out, idx, panel, ox, oy, page_h_pt, false);
     for (mi, mesh) in panel.scene.meshes.iter().enumerate() {
         let whole_obj =
             mesh.material.transparency == TransparencyMode::WholeObjectGroup && mesh.material.base_color.a < 0.999;
@@ -438,7 +455,7 @@ fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_
     }
     emit_svg_wrapped_rasters(out, idx, &panel.scene.wrapped_rasters, ox, oy, page_h_pt);
     emit_svg_wrapped_polys(out, &panel.scene.wrapped_polys, true, ox, oy, page_h_pt, bevel_pt);
-    emit_svg_curves(out, panel, ox, oy, page_h_pt, true);
+    emit_svg_curves(out, idx, panel, ox, oy, page_h_pt, true);
     emit_svg_wrapped_polys(out, &panel.scene.labels, true, ox, oy, page_h_pt, bevel_pt);
     for (li, layer) in panel.scene.overlays_2d.iter().enumerate() {
         crate::overlay::emit_svg_overlay_layer(out, idx, li, layer, ox, oy, page_h_pt);

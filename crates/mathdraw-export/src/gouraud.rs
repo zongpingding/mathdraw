@@ -48,6 +48,20 @@ fn quantize_color(c: f32) -> u8 {
 
 /// Packs all triangles of one visible sheet into a single Type 4 Gouraud stream.
 pub fn encode_gouraud_stream(tris: &[ProjectedTri2D], ox: f32, oy: f32) -> GouraudShadingStream {
+    encode_mesh(tris, ox, oy, |tri, i| tri.vertex_colors[i])
+}
+
+/// A flat mesh keeps the same color at all three corners of each facet.
+pub fn encode_flat_stream(tris: &[ProjectedTri2D], ox: f32, oy: f32) -> GouraudShadingStream {
+    encode_mesh(tris, ox, oy, |tri, _| tri.color)
+}
+
+fn encode_mesh(
+    tris: &[ProjectedTri2D],
+    ox: f32,
+    oy: f32,
+    color: impl Fn(&ProjectedTri2D, usize) -> mathdraw_core::ColorRgba,
+) -> GouraudShadingStream {
     let bounds = compute_bounds(tris, ox, oy);
     let [xmin, xmax, ymin, ymax] = bounds;
     let mut bytes = Vec::with_capacity(tris.len() * 24);
@@ -56,7 +70,7 @@ pub fn encode_gouraud_stream(tris: &[ProjectedTri2D], ox: f32, oy: f32) -> Goura
         for i in 0..3 {
             let x = quantize_coord(ox + tri.p[i].x as f32, xmin, xmax);
             let y = quantize_coord(oy + tri.p[i].y as f32, ymin, ymax);
-            let c = tri.vertex_colors[i];
+            let c = color(tri, i);
             // Edge flag 0 starts a free-form 3-vertex triangle (ISO 32000-1 8.7.4.5.5).
             bytes.push(0u8);
             bytes.extend_from_slice(&x.to_be_bytes());

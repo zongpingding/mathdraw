@@ -30,7 +30,7 @@ buildRevolveGlossPanel = do
         |> shininess 96.0
         |> creaseAngle 55.0
       coneMat = defaultMat
-        { matBaseColor = Color 0.92 0.64 0.16 0.95
+        { matBaseColor = Color 0.92 0.64 0.16 0.65
         , matSpecular  = 0.35
         }
         |> shininess 48.0
@@ -39,7 +39,9 @@ buildRevolveGlossPanel = do
         material glossyMat
           >>> transparency PerSheetGroup
           >>> shading Gouraud
-          >>> silhouette (stroke (rgb 0.07 0.14 0.28) |> strokeWidthPt 0.78)
+          >>> silhouetteBoth
+                (stroke (rgb 0.07 0.14 0.28) |> strokeWidthPt 0.78)
+                (strokeDashed (rgb 0.82 0.93 1.00) 0.85 2.1 1.9)
       coneStyle =
         material coneMat
           >>> transparency PerSheetGroup

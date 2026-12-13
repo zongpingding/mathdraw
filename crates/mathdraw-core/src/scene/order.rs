@@ -179,6 +179,14 @@ fn append_region(out: &mut Vec<ProjectedTri2D>, src: &ProjectedTri2D, f: &Face, 
     let Ok(ids) = earcutr::earcut(&coords, &holes, 2) else { return };
     for tri in ids.as_chunks::<3>().0 {
         let p = tri.map(|i| DVec2::new(coords[2 * i], coords[2 * i + 1]));
+        // Overlay quantization can leave long, almost collinear ears. A bevel
+        // would promote them to visible strokes across the occluding surface.
+        let [a, b, c] = p;
+        let longest = a.distance_squared(b).max(a.distance_squared(c)).max(b.distance_squared(c));
+        let twice_area = (b - a).perp_dot(c - a);
+        if twice_area.abs() <= crate::ScreenTolerancePt::CONTOUR_SNAP_PT * longest.sqrt() {
+            continue;
+        }
         let vertex_colors = p.map(|q| {
             let w = f.bary(q);
             let [a, b, c] = src.vertex_colors;

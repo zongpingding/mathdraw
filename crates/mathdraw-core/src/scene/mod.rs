@@ -1,4 +1,5 @@
 mod clip;
+mod cone_clip;
 pub(crate) mod order;
 use std::collections::{HashMap, HashSet};
 
@@ -108,6 +109,8 @@ pub struct ProjectedMesh2D {
 
 #[derive(Clone, Debug)]
 pub struct ProjectedCurve2D {
+    /// Even-odd clip for visible ink at arrowhead joins. Empty leaves the viewport unchanged.
+    pub visible_clip: Vec<ClipContour2D>,
     pub segments: Vec<CurveSegment2D>,
     pub visible_stroke: StrokeStyle,
     pub hidden_stroke: Option<StrokeStyle>,
@@ -725,22 +728,25 @@ impl Scene3D {
         let occluders: Vec<_> = all_meshes.iter().map(|sm| &sm.mesh).collect();
         let meshes = self.project_meshes(&all_meshes, viewport_pt);
         let vis_ctx = crate::VisibilityContext::for_scene(self, &occluders, viewport_pt);
+        let heads = cone_clip::project(&all_meshes[self.meshes.len()..], &self.camera, viewport_pt);
         let curves = self
             .curves
             .iter()
             .map(|c| {
                 let (pts, cols) = trim_polyline_for_cone_markers(&c.points, c.vertex_colors.as_deref(), &c.markers);
+                let segments = crate::hlr::clip_curve_hlr_with_ctx(
+                    &pts,
+                    cols.as_deref(),
+                    vis_ctx.all_bvh.as_ref(),
+                    &vis_ctx.all_grid,
+                    &self.camera,
+                    viewport_pt,
+                    &self.tuning,
+                )
+                .polylines;
                 ProjectedCurve2D {
-                    segments: crate::hlr::clip_curve_hlr_with_ctx(
-                        &pts,
-                        cols.as_deref(),
-                        vis_ctx.all_bvh.as_ref(),
-                        &vis_ctx.all_grid,
-                        &self.camera,
-                        viewport_pt,
-                        &self.tuning,
-                    )
-                    .polylines,
+                    visible_clip: cone_clip::stroke_clip(&heads, c, &segments, viewport_pt),
+                    segments,
                     visible_stroke: c.visible_stroke.clone(),
                     hidden_stroke: c.hidden_stroke.clone(),
                 }
