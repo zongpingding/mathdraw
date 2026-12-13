@@ -1,35 +1,36 @@
-use std::io::{self, BufRead, Write};
+use mathdraw_cas_worker::{
+    protocol::{serve, Request, LIMIT, VERSION},
+    GiacCliBackend,
+};
+use serde_json::{json, Value};
+use std::io::{self, BufRead, Read, Write};
 
-use mathdraw_cas_worker::{CasRequest, CasResponse, GiacCliBackend, SymbolicBackend};
-
-fn handle_request(req: CasRequest, backend: &dyn SymbolicBackend) -> CasResponse {
-    let CasRequest::FindSsiSingularities { eq1, eq2 } = req;
-    match backend.find_ssi_singularities(&eq1, &eq2) {
-        Ok(points) => CasResponse::Points { points },
-        Err(message) => CasResponse::Err { message },
+fn answer(line: &str, backend: &GiacCliBackend) -> Value {
+    let req = match serde_json::from_str::<Request>(line) {
+        Ok(r) => r,
+        Err(e) => return json!({"v":VERSION,"id":"","ok":false,"error":{"code":"INPUT","message":e.to_string()}}),
+    };
+    match serve(&req, backend) {
+        Ok(result) => json!({"v":VERSION,"id":req.id,"ok":true,"result":result}),
+        Err((code, message)) => json!({"v":VERSION,"id":req.id,"ok":false,"error":{"code":code,"message":message}}),
     }
 }
 
-fn handle_line(line: &str, backend: &dyn SymbolicBackend) -> CasResponse {
-    match serde_json::from_str::<CasRequest>(line.trim()) {
-        Ok(req) => handle_request(req, backend),
-        Err(e) => CasResponse::Err { message: e.to_string() },
+fn main() -> io::Result<()> {
+    if std::env::args().skip(1).eq(["--version"]) {
+        println!("mathdraw-cas-worker {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
     }
-}
-
-fn main() {
     let backend = GiacCliBackend::new();
-    let stdin = io::stdin();
-    let mut stdout = io::stdout();
-
-    for line in stdin.lock().lines().map_while(Result::ok) {
-        if line.trim().is_empty() {
-            continue;
+    let mut input = io::stdin().lock();
+    let mut output = io::stdout().lock();
+    loop {
+        let mut line = String::new();
+        input.by_ref().take(LIMIT as u64).read_line(&mut line)?;
+        if !line.ends_with('\n') {
+            return Ok(());
         }
-        let resp = handle_line(&line, &backend);
-        if let Ok(encoded) = serde_json::to_string(&resp) {
-            let _ = writeln!(stdout, "{}", encoded);
-            let _ = stdout.flush();
-        }
+        writeln!(output, "{}", answer(&line, &backend))?;
+        output.flush()?;
     }
 }

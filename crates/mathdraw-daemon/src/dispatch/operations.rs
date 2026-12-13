@@ -3,7 +3,7 @@ use crate::protocol::{
     Curve3DRef, Diagram2DRef, EngineError, RpcCutOptions, RpcResponse, RpcWrapOptions, SurfaceIntersection,
 };
 use glam::{DVec2, DVec3};
-use mathdraw_cas_worker::{CasRequest, CasResponse, CasWorkerClient};
+use mathdraw_cas_worker::{protocol::expression, CasWorkerClient};
 use mathdraw_core::{
     boolean_meshes_with_crease, intersect_implicit_surfaces, project_mesh_onto_plane, split_by_plane_manifold,
     sweep_profile_with_tangents, unwrap_uv_scene, wrap_asset_onto_host, wrap_onto_cylinder, BoolOp, ColorRgba, Curve3D,
@@ -362,28 +362,12 @@ pub(super) fn intersect_surfaces(
         tol,
         max_trace_steps,
     } = params;
-    let params_hash = hash_serde(&(&eq1, &eq2, bbox_min, bbox_max, grid_res, max_newton_iters, tol, max_trace_steps));
-    let key = OpCacheKey { op_name: "intersect_surfaces", input_hashes: Vec::new(), params_hash };
-    if let Some(cached) = cache.lookup_op(&key, pins) {
-        if let Some(hit) = cache.get_curve_branches(cached[0]).cloned() {
-            return RpcResponse::CurveBranches { branches: hit.branches, singularities: hit.singularities };
-        }
-    }
-
-    let cas_req = CasRequest::FindSsiSingularities { eq1: eq1.clone(), eq2: eq2.clone() };
-    let custom_timeout = timeout_ms.map(|ms| Duration::from_millis(ms.max(100)));
-    let (singularities, cacheable) = match cas_client.query_with_custom_timeout(&cas_req, custom_timeout) {
-        Ok(CasResponse::Points { points }) => (
-            points
-                .into_iter()
-                .filter(|p| (0..3).all(|i| p[i] >= bbox_min[i] && p[i] <= bbox_max[i]))
-                .collect::<Vec<_>>(),
-            true,
-        ),
-        _ => (Vec::new(), false),
+    let expr = match expression(&eq1).and_then(|a| expression(&eq2).map(|b| [a, b])) {
+        Ok(pair) => pair,
+        Err(msg) => return RpcResponse::Err { error: EngineError::new("SSI_ERROR", msg) },
     };
-
-    let sing_vecs: Vec<DVec3> = singularities.iter().map(|p| DVec3::from_array(*p)).collect();
+    let eq1 = mathdraw_cas_worker::protocol::canonical(&expr[0]).unwrap();
+    let eq2 = mathdraw_cas_worker::protocol::canonical(&expr[1]).unwrap();
     let def = SsiConfig::default();
     let cfg = SsiConfig {
         bbox_min: DVec3::from_array(bbox_min),
@@ -393,14 +377,48 @@ pub(super) fn intersect_surfaces(
         tol: tol.unwrap_or(def.tol),
         max_trace_steps: max_trace_steps.unwrap_or(def.max_trace_steps),
     };
+    if !cfg.bbox_min.is_finite()
+        || !cfg.bbox_max.is_finite()
+        || !cfg.bbox_min.cmplt(cfg.bbox_max).all()
+        || !cfg.tol.is_finite()
+        || cfg.tol <= 0.
+    {
+        return RpcResponse::Err { error: EngineError::new("SSI_ERROR", "invalid bounds or tolerance") };
+    }
+    let inputs =
+        hash_serde(&(&eq1, &eq2, bbox_min, bbox_max, cfg.grid_res, cfg.max_newton_iters, cfg.tol, cfg.max_trace_steps));
+    let cache_key = |client: &CasWorkerClient| OpCacheKey {
+        op_name: "intersect_surfaces",
+        input_hashes: Vec::new(),
+        params_hash: hash_serde(&(inputs, client.identity())),
+    };
+    let key = cache_key(cas_client);
+    if let Some(cached) = cache.lookup_op(&key, pins) {
+        if let Some(hit) = cache.get_curve_branches(cached[0]).cloned() {
+            eprintln!("[CAS] ssi.singularities cache hit");
+            return RpcResponse::CurveBranches { branches: hit.branches, singularities: hit.singularities };
+        }
+    }
 
+    let custom_timeout = timeout_ms.map(|ms| Duration::from_millis(ms.max(100)));
+    let (mut singularities, cacheable) = match cas_client.solve(&expr, custom_timeout, cfg.tol) {
+        Ok(result) => result,
+        Err(e) => {
+            eprintln!("[CAS] Giac failed ({e}), using numerical SSI without anchors");
+            (Vec::new(), false)
+        }
+    };
+    singularities.retain(|p| (0..3).all(|i| p[i] >= bbox_min[i] && p[i] <= bbox_max[i]));
+    let sing_vecs: Vec<DVec3> = singularities.iter().map(|p| DVec3::from_array(*p)).collect();
     match intersect_implicit_surfaces(&eq1, &eq2, &sing_vecs, cfg) {
         Ok(branches) => {
             let wire: Vec<Vec<[f64; 3]>> =
                 branches.into_iter().map(|b| b.into_iter().map(|p| p.to_array()).collect()).collect();
             if cacheable {
                 let stored = CachedCurveBranches { branches: wire.clone(), singularities: singularities.clone() };
-                let handle = cache.insert_curve_branches(stored, params_hash, pins);
+                // A reconnect can report a different solver version.
+                let key = cache_key(cas_client);
+                let handle = cache.insert_curve_branches(stored, key.params_hash, pins);
                 cache.insert_op_result(key, vec![handle]);
             }
             RpcResponse::CurveBranches { branches: wire, singularities }

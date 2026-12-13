@@ -220,6 +220,7 @@ fn build_ring_bleed_skirt(ring: &[DVec2], orig_tris: &[ProjectedTri2D], out: &mu
         out.push(ProjectedTri2D {
             p: [a, b, bo],
             depth: base_depth,
+            depth_key: glam::DVec3::ZERO,
             color: ca,
             vertex_colors: [ca, cb, cb],
             front_facing,
@@ -227,6 +228,7 @@ fn build_ring_bleed_skirt(ring: &[DVec2], orig_tris: &[ProjectedTri2D], out: &mu
         out.push(ProjectedTri2D {
             p: [a, bo, ao],
             depth: base_depth,
+            depth_key: glam::DVec3::ZERO,
             color: ca,
             vertex_colors: [ca, cb, ca],
             front_facing,
@@ -293,6 +295,7 @@ mod tests {
             tris.push(ProjectedTri2D {
                 p: [DVec2::ZERO, DVec2::new(r * a0.cos(), r * a0.sin()), DVec2::new(r * a1.cos(), r * a1.sin())],
                 depth: 1.0,
+                depth_key: glam::DVec3::splat(-1.),
                 color: c,
                 vertex_colors: [c, c, c],
                 front_facing: true,
@@ -315,6 +318,7 @@ mod tests {
             ProjectedTri2D {
                 p: [DVec2::new(0.0, 0.0), DVec2::new(10.0, 0.0), DVec2::new(10.0, 10.0)],
                 depth: 1.0,
+                depth_key: glam::DVec3::splat(-1.),
                 color: c,
                 vertex_colors: [c, c, c],
                 front_facing: true,
@@ -322,6 +326,7 @@ mod tests {
             ProjectedTri2D {
                 p: [DVec2::new(0.0, 0.0), DVec2::new(10.0, 10.0), DVec2::new(0.0, 10.0)],
                 depth: 1.0,
+                depth_key: glam::DVec3::splat(-1.),
                 color: c,
                 vertex_colors: [c, c, c],
                 front_facing: true,

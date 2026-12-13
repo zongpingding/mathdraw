@@ -80,6 +80,9 @@ fn draw_panel_front_pass(
     ctx: &mut PdfRenderCtx,
 ) {
     for mesh in &scene.meshes {
+        for poly in &mesh.underlays {
+            draw_filled_poly_stream(content, poly, ox, oy, vp, ctx);
+        }
         if mesh.material.transparency == TransparencyMode::WholeObjectGroup && mesh.material.base_color.a < 0.999 {
             if !mesh.front_tris.is_empty() || !mesh.back_tris.is_empty() {
                 let x_name = whole_object(mesh, vp, ctx);

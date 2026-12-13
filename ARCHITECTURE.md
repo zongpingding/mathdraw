@@ -34,7 +34,7 @@
 
 2. **微核 + 独立上层库分层（Minimal Core + External Stdlib）**：Rust 内核只暴露极简、正交的底层几何/渲染原语与句柄管理；面向数学/物理/几何用户的上层高频接口全部拆分为独立的纯 Haskell 模块（`MathDraw.Std.*`），按需导入。
 
-3. **接口抽象优先于具体引擎绑定**：公式排版引擎（`FormulaProvider`，预留 `realtime-tex`、`dvisvgm`、Typst 等）、符号后端（`SymbolicBackend`，默认 Giac）与几何求解器（`LightCut` / `Manifold` / `CGAL`）均通过抽象 Trait 接入，不把渲染管线写死在任何单一外部实现上。
+3. **接口抽象优先于具体引擎绑定**：公式排版引擎（`FormulaProvider`，已接入 LaTeX 与 Typst，预留 `realtime-tex`）、符号后端（`SymbolicBackend`，强制 Giac 兜底）与几何求解器（`LightCut` / `Manifold` / `CGAL`）均通过抽象 Trait 接入，不把渲染管线写死在任何单一外部实现上。
 
 4. **克制 Haskell 语言特性（Keep Haskell Simple）**：零 GHC 扩展（不使用 `FlexibleContexts`、`TypeFamilies`、`QuasiQuotes`、`OverloadedRecordDot`、`OverloadedStrings`、`DuplicateRecordFields`），公开 API 固定为单态 `Double` 坐标，杜绝高阶类型类报错污染与偏函数崩溃。
 
@@ -54,8 +54,9 @@ flowchart LR
     STD["Haskell 上层库 MathDraw.Std.*"] --> A
     A["纯核心 Haskell2010 EDSL 源码 .hs"] --> B["GHCi / ghcid 热执行 + Dual 严格采样"]
     B -->|"本地 Unix Socket MessagePack 即时 RPC + 轻量句柄"| C["常驻 Rust 核心守护进程 mathdraw-daemon (512MB LRU + Session Pinning)"]
-    C <-->|"独立子进程管道 + 1.5s 超时熔断"| D["符号计算 Worker mathdraw-cas-worker (Giac / 可插拔)"]
-    C --> E["公式排版 Trait FormulaProvider (预留 realtime-tex 等)"]
+    C <-->|"独立子进程管道 + 1.5s 超时熔断"| D["必需的 mathdraw-cas-worker 与 Giac"]
+    C <-->|"JSON Lines v1"| CAS["可选的外部 CAS 适配器"]
+    C --> E["公式排版 FormulaProvider (LaTeX / Typst)"]
     D --> F["3D 几何切分与 2.5D 矢量消隐桥 (LightCut / Manifold + parry3d + i_overlay)"]
     E --> F
     F --> G["独立渲染层 (Lighting + Material) & 统一导出层 crates/mathdraw-export (PDF / SVG / glTF)"]
@@ -77,7 +78,7 @@ flowchart LR
 
    * **有界内存管理（默认 `512 MB` LRU + 会话钉住）**：为防止一天保存数百次微调参数导致内存无界膨胀，守护进程按三角网格顶点/索引与 BVH 的估算字节数统计缓存占用；同时每个 Socket 连接维护活跃集 `session_pins: HashSet<GeomHandle>`，**当前 `runMathDraw` 会话未结束前产出的句柄一律 Pin 住不参与淘汰**（杜绝长脚本中途报 `InvalidHandle`）。在收到 `EndSession` 或连接断开后统一 Unpin 转入温缓存池，超预算时优先淘汰旧会话冷网格。
 
-4. **CAS 进程级超时熔断与 GPLv3 隔离**：用户在 `ghcid` 编辑到一半的高次隐式方程极易引发 Gröbner 基计算卡死或 OOM。将 `libgiac` 隔离在 `mathdraw-cas-worker` 子进程后，主守护进程默认设定 `1.5 s` 超时硬杀并自动拉起新 Worker，预览不死锁；同时支持全局配置（`mathdraw-daemon --cas-timeout-ms`）与 EDSL 单次算子超时覆盖（面向高次复杂符号计算任务）；同时 Giac 成为真正可选的外部组件，GPLv3 传染边界清晰可控。
+4. **CAS 隔离与就绪检查**。所有模式强制依赖 Giac。通过独立的 `mathdraw-cas-worker` 托管 Giac CLI。自定义模式还需单独验证选定适配器，任一必需后端失败即阻止启动。运行中 SSI 请求按自定义后端、Giac、数值追踪顺序回退。每个后端调用默认限时 1.5 s，允许全局和单次覆盖，超时回收进程组，下一次调用重新握手。降级结果不写成功缓存。
 
 ### 2.2 各层成熟库与抽象接口选型矩阵
 
@@ -85,8 +86,8 @@ flowchart LR
 | ----- | ----- | ----- | ----- | 
 | **前端 EDSL** | **纯核心 Haskell2010 EDSL**（零扩展，配合 `ghcid`） | 未来可基于同一 Socket 协议另挂轻量前端 | 零编译器维护成本，自带模式匹配、HM 类型推导、`Draw` Monad 与清晰报错 | 
 | **进程通信协议** | **本地 Unix Domain Socket + MessagePack**（配 CLI 自动拉起守护进程） | 仅纯单次渲染模式复用同一守护进程二进制 | 20 μs 级低延迟即时 RPC，重数据（三角网格、BVH）留驻 Rust 内存不跨进程拷贝 | 
-| **符号计算层** | `trait SymbolicBackend`：子进程隔离 [Giac / Xcas](https://www.google.com/search?q=https%3A%2F%2Fwww-fourier.univ-grenoble-alpes.fr%2F%7Eparisse%2Fenglish.html)（GPLv3） | `SymEngine` / [Woxi](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Fad-si%2FWoxi) / 外部 Wolfram 插件 | GeoGebra 底层内核；强于多元多项式、Gröbner 基、孤立奇点求解与微积分 | 
-| **公式排版层** | **`trait FormulaProvider`**（Phase 3 主力按需 `latex`+`dvisvgm --no-fonts`，0 常驻内存） | 后续可插拔挂载 [realtime-tex](https://github.com/HenryXiaoYang/realtime-tex)（`rtex serve`）/ Typst | 输出纯矢量 2D 字形贝塞尔轮廓与规则线（`VectorLayout2D`），进 `DaemonCache` 缓存并无缝对接 `wrapOnto` | 
+| **符号计算层** | 独立 Worker 托管 [Giac / Xcas](https://www-fourier.univ-grenoble-alpes.fr/~parisse/giac.html)，所有模式必需 | [外部 CAS 协议 v1](docs/CAS_ADAPTER.md) | SSI 孤立奇点候选，结果经几何验证 |
+| **公式排版层** | `FormulaProvider` 按公式选择 LaTeX + dvisvgm 或 Typst | 可扩展其他后端 | 共享同一次编译的 `VectorLayout2D` 和 `Asset2D` |
 | **3D 切分与布尔** | **默认自动路由 + 用户可显式 `withSolver`**：`LightCut` / [Manifold](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Felalish%2Fmanifold) | **CGAL**（GPLv3，保留候选）/ [OCCT HLRBRep](https://www.google.com/search?q=https%3A%2F%2Focct3d.com%2Fdev%2Fdoc%2Frefman%2Fhtml%2Fannotated.html) | 兼顾毫秒级开放曲面切分、复杂闭合实体水密布尔与后端完全透明可控 | 
 | **可见性与 2D 裁剪** | Rust `parry3d`（BVH/射线）+ `i_overlay`（2D 精确布尔） | 参考 Blender Grease Pencil `Line Art` 屏幕空间 Tile 与 Occlusion 架构 | 工业级 BVH 加速遮挡判定与整数精度 2D 矢量裁剪，精确分离 `visible`/`hidden` 路径 | 
 | **矢量 PDF 输出** | **纯 Rust [pdf-writer](https://www.google.com/search?q=https%3A%2F%2Fdocs.rs%2Fpdf-writer%2Flatest%2Fpdf_writer%2Ftypes%2Findex.html)（+ [krilla](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FLaurenzV%2Fkrilla)）** | [Cairo](https://www.google.com/search?q=https%3A%2F%2Fwww.cairographics.org%2Fmanual%2Fcairo-cairo-pattern-t.html)（`cairo-rs`） | Typst 生产验证；同一管线支持「网格片轮廓 + 半透明」、Type 4/6 渐变与 `.pdf_tex` 分离覆盖 | 
@@ -420,7 +421,9 @@ main = runMathDrawWithDefaultDaemon $ do
 ### 4.1 解耦公式接口（`FormulaProvider`）、曲面映射与 `.pdf_tex` 双轨文字
 
 * **抽象公式排版接口（不强绑 `realtime-tex`）**：
-  Rust 内核定义 `trait FormulaProvider { fn layout_tex(&self, source: &str) -> Result<VectorLayout2D, EngineError>; }`。为避免常驻完整 LuaTeX 进程带来约 400 MB 内存开销，Phase 3 默认落地轻量按需实现的 `DvisvgmProvider`（按需调用 `latex`/`lualatex` + `dvisvgm --no-fonts` 提取纯矢量贝塞尔轮廓并写入 `DaemonCache`，常驻内存 0 MB、热重载 0 ms 命中）；同时保持 `FormulaProvider` 完全开放，后续可自由挂载 `realtime-tex`（`rtex serve` JSON-lines）或 Typst 等后端。导出 SVG 时统一输出纯矢量 `<path>` 轮廓、不嵌入字体文件，确保跨平台零缺字。
+  发布版通过 `FormulaProvider` 统一编译为布局与矢量资产。LaTeX 走 dvisvgm，Typst 走单页透明 SVG，按公式选择后端，布局与资产共享编译结果。
+
+  `DvisvgmProvider` 按需执行 `latex` 和 `dvisvgm --no-fonts`，`TypstProvider` 按需执行 `typst compile --format svg`。两套工具分别可选。守护进程按后端、模板、工具指纹、字体环境和公式源缓存编译结果。旧 TeX 请求走 LaTeX 分支，语法错误直接返回所选后端的诊断。
 
 * **几何映射与 2D 复杂效果延迟采样分流**：
 
@@ -481,7 +484,7 @@ main = runMathDrawWithDefaultDaemon $ do
 
    * **放弃纯符号消元 + 梯度叉积** $\nabla F_1 \times \nabla F_2$ **追踪器**（一般二次曲面交线为亏格 1 椭圆曲线无初等参数解；且即便维维安尼曲线在自交点 $(2, 0, 0)$ 处也存在 $\nabla F_1 \times \nabla F_2 \equiv \mathbf{0}$ 导致追踪卡死）。
 
-   * **混合鲁棒管线**：双曲面三角网格经 `parry3d` BVH 求交天然获得所有连通分支的拓扑种子折线 $\to$ 对交点执行 4\~5 步 **Gauss-Newton 雅可比伪逆法向投影**（$\mathbf{x}_{k+1} = \mathbf{x}_k - J^\dagger [F_1(\mathbf{x}_k), F_2(\mathbf{x}_k)]^T$）瞬间收敛至 $10^{-12}$ 精度 $\to$ 可选调用 `cas-worker`（Giac Gröbner 基）单独求出 $\nabla F_1 \times \nabla F_2 = \mathbf{0}$ 的孤立奇点并将各分支精确锚定缝合。
+   * **混合鲁棒管线**。对隐式表达式进行体素播种、梯度叉积追踪和 Gauss-Newton 校正。CAS 提供满足两个零水平集且梯度叉积为零的孤立候选点。验证后将候选点用于奇点锚定。符号辅助失败时保留数值交线并报告降级。
 
 ### 4.4 独立渲染层、PDF 抗锯齿白缝根治与三种透明度模式
 
@@ -612,9 +615,12 @@ pub struct TuningSpec {
     pub panel_border_width_pt: f64,   // 默认 0.5 pt（<= 0 关闭外框）
 }
 
-/// 抽象公式排版接口：解耦 realtime-tex 与其他 TeX/Typst 引擎
+/// Shared vector layout and asset compilation.
 pub trait FormulaProvider: Send + Sync {
-    fn layout_tex(&self, source: &str) -> Result<VectorLayout2D, EngineError>;
+    fn compile(&self, source: &str) -> Result<CompiledFormula, String>;
+    fn layout_tex(&self, source: &str) -> Result<VectorLayout2D, String> {
+        self.compile(source).map(|result| result.layout)
+    }
 }
 
 /// 即时 Unix Socket 请求协议（MessagePack）
@@ -625,6 +631,9 @@ pub enum RpcRequest {
     IntersectSurfaces { eq1: String, eq2: String },
     IntersectCurveSurface { curve: Curve3DData, surface: GeomInput },
     TexLayout { source: String },
+    TexAsset { source: String },
+    FormulaLayout { backend: FormulaBackend, source: String },
+    FormulaAsset { backend: FormulaBackend, source: String },
     RegisterParamSurface { u_range: (f64, f64), v_range: (f64, f64), samples: Vec<[f64; 6]>, u_periodic: Option<PeriodicRange>, v_periodic: Option<PeriodicRange> },
     TransformMesh { target: GeomInput, matrix_4x4: [f64; 16] },
     ImportAsset2D { path: String, page: Option<u32> },
@@ -860,7 +869,11 @@ pub enum RpcResponse {
 
    * **终版冻结验收基准（已完成）**：新增 6 个 Phase 3.9 专项演示、2 个 `luadraw` 经典复刻演示（`luadraw-sugar-box-demo`、`luadraw-villarceau-demo`）与 1 个 Type 4 边界抗锯齿压力测试演示（`type4-clip-stress-demo`），配套一键构建与运行脚本 `scripts/build_all_demos.py`（自动优先使用 `cabal` 并行编译），全量 18 个演示、31 项 Rust 单元测试与 Haskell `DualSpec` 全部通过；全量底层原语接口冻结并归档于 `docs/PRIMITIVES.md`，正式进入 Phase 4。
 
-8. **Phase 4：上层生态库与 LaTeX `.pdf_tex` 出版工作流**
+8. **原语发布收口（已批准）**。以[推进计划](docs/PRIMITIVE_RELEASE_PLAN.md)为准。统一 CLI `mathdraw` 负责启动配套 daemon 和隔离的 `--check` 自检。首发 Linux x86-64，配套 Cabal 源码包、安装回滚与离线自检。Giac 必需，LaTeX 和 Typst 分别可选，严格自检要求二者成功。
+   * CAS 适配器使用独立版本的 JSON Lines 协议 v1，先握手再执行 `ssi.singularities`，所有结果经结构与数学验证。Haskell 的 `sym`、`intersectSurfaces*` 继续使用类型化 Core 请求。未来 `MathDraw.Symbolic` 按实际需要增加注册操作。
+   * 扩展 `MathDraw.Core` 的 `typstLayout`、`typstAsset`、`typstLabel3d`。新 RPC 明确区分后端和源，保留原 TeX 请求。两种后端独立缓存和诊断。
+
+9. **Phase 4：上层生态库与 LaTeX `.pdf_tex` 出版工作流**
 
    * 完善 `MathDraw.Std.{Color, Surfaces, Plot, Fields, Decorations, Spherical, Hyperbolic, Mol}`。
 

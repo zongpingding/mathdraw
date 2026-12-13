@@ -13,19 +13,20 @@ struct Face {
     front: bool,
 }
 
+pub(super) fn depth_key(depths: [f64; 3], perspective: bool) -> DVec3 {
+    let z = DVec3::from_array(depths);
+    if perspective {
+        z.recip()
+    } else {
+        -z
+    }
+}
+
 impl Face {
-    fn new(p: [DVec2; 3], depths: [f64; 3], perspective: bool, front: bool) -> Self {
+    fn new(p: [DVec2; 3], z: DVec3, front: bool) -> Self {
         let (lo, hi) = tri_bbox_2d(&p);
-        let z = DVec3::from_array(depths);
         // Larger values are nearer. In perspective, reciprocal depth is affine.
-        Self {
-            p,
-            z: if perspective { z.recip() } else { -z },
-            lo,
-            hi,
-            area: (p[1] - p[0]).perp_dot(p[2] - p[0]),
-            front,
-        }
+        Self { p, z, lo, hi, area: (p[1] - p[0]).perp_dot(p[2] - p[0]), front }
     }
     fn bary(&self, q: DVec2) -> DVec3 {
         let v = q - self.p[0];
@@ -193,7 +194,8 @@ fn append_region(out: &mut Vec<ProjectedTri2D>, src: &ProjectedTri2D, f: &Face, 
             let channel = |x: f32, y: f32, z: f32| w.as_vec3().dot(glam::Vec3::new(x, y, z)).clamp(0., 1.);
             ColorRgba::new(channel(a.r, b.r, c.r), channel(a.g, b.g, c.g), channel(a.b, b.b, c.b), a.a)
         });
-        out.push(ProjectedTri2D { p, vertex_colors, ..src.clone() });
+        let depth_key = DVec3::from_array(p.map(|q| f.bary(q).dot(f.z)));
+        out.push(ProjectedTri2D { p, depth_key, vertex_colors, ..src.clone() });
     }
 }
 
@@ -261,7 +263,7 @@ fn split_component(group: &[usize], slots: &mut [Option<ProjectedMesh2D>], index
     layers.into_iter().map(|x| x.2).collect()
 }
 
-fn finish(m: &mut ProjectedMesh2D) {
+pub(super) fn finish(m: &mut ProjectedMesh2D) {
     m.back_tris.sort_by(|a, b| b.depth.total_cmp(&a.depth));
     m.front_tris.sort_by(|a, b| b.depth.total_cmp(&a.depth));
     if m.material.shading == ShadingMode::Gouraud {
@@ -279,23 +281,14 @@ fn separated(i: usize, j: usize, planes: &[Option<(DVec3, DVec3)>], raw: &[&Scen
     planes[i].and_then(|(p, n)| classify_mesh_vs_plane(&raw[j].mesh, p, n)).map(|r| !r)
 }
 
-pub(super) fn order(
-    projected: Vec<(ProjectedMesh2D, Vec<[f64; 3]>)>,
-    raw: &[&SceneMesh],
-    cam: &CameraSpec,
-) -> Vec<ProjectedMesh2D> {
+pub(super) fn order(projected: Vec<ProjectedMesh2D>, raw: &[&SceneMesh], cam: &CameraSpec) -> Vec<ProjectedMesh2D> {
     let n = projected.len();
     let mut indexes = Vec::new();
     let mut slots = Vec::new();
-    for (m, depths) in projected {
+    for m in projected {
         if n > 1 {
-            let faces = m
-                .front_tris
-                .iter()
-                .chain(&m.back_tris)
-                .zip(depths)
-                .map(|(t, z)| Face::new(t.p, z, !cam.is_orthographic(), t.front_facing))
-                .collect();
+            let faces =
+                m.front_tris.iter().chain(&m.back_tris).map(|t| Face::new(t.p, t.depth_key, t.front_facing)).collect();
             indexes.push(Index::new(faces));
         }
         slots.push(Some(m));
@@ -329,57 +322,102 @@ pub(super) fn order(
             result.extend(split_component(&group, &mut slots, &indexes));
         }
     }
-    result.iter_mut().for_each(finish);
     result
 }
 
-/// Reuse the same depth tests and projected intersection lines for decals.
+struct Blocker {
+    host: Option<u64>,
+    index: Index,
+    before: Option<usize>,
+}
+
+/// Use the resolved mesh layers, before any anti-aliasing skirts are added.
 pub(crate) struct Cover {
-    indexes: Vec<(Option<u64>, Index)>,
+    blockers: Vec<Blocker>,
     perspective: bool,
 }
 
+fn contours(region: Region) -> Vec<Vec<DVec2>> {
+    region.into_iter().map(|r| r.into_iter().map(DVec2::from_array).collect()).collect()
+}
+
 impl Cover {
-    pub(super) fn new(meshes: &[&SceneMesh], camera: &CameraSpec, vp: (f64, f64)) -> Self {
-        let perspective = !camera.is_orthographic();
-        let mut indexes = Vec::new();
-        for sm in meshes.iter().filter(|s| s.material.base_color.a >= 0.999) {
-            let mut faces = Vec::new();
-            for ids in &sm.mesh.indices {
-                let [Some(a), Some(b), Some(c)] = ids.map(|i| camera.project_point(sm.mesh.vertices[i].pos, vp)) else {
-                    continue;
-                };
-                let face = Face::new([a.0, b.0, c.0], [a.1, b.1, c.1], perspective, true);
-                if face.area > 1e-12 {
-                    faces.push(face);
-                }
+    pub(super) fn new(meshes: &[ProjectedMesh2D], camera: &CameraSpec, include_translucent: bool) -> Self {
+        let mut blockers = Vec::new();
+        for (i, sm) in meshes.iter().enumerate() {
+            let alpha = sm.material.base_color.a;
+            let before = (alpha < 0.999).then_some(i);
+            if alpha <= 0. || (before.is_some() && !include_translucent) || sm.front_tris.is_empty() {
+                continue;
             }
-            if !faces.is_empty() {
-                indexes.push((sm.mesh.host.as_ref().map(|h| h.host_id), Index::new(faces)));
-            }
+            let faces = sm.front_tris.iter().map(|t| Face::new(t.p, t.depth_key, true)).collect();
+            blockers.push(Blocker { host: sm.host_id, index: Index::new(faces), before });
         }
-        Self { indexes, perspective }
+        Self { blockers, perspective: !camera.is_orthographic() }
     }
 
-    pub(crate) fn visible(&self, tris: impl Iterator<Item = WrappedTriDepth>, host: Option<u64>) -> Vec<Vec<DVec2>> {
+    fn regions(
+        &self,
+        tris: impl Iterator<Item = WrappedTriDepth>,
+        host: Option<u64>,
+        translucent: bool,
+    ) -> (Region, BTreeMap<usize, Region>) {
         let mut subject = Vec::new();
-        let mut masks = Vec::new();
+        let mut opaque = Vec::new();
+        let mut layers = BTreeMap::<usize, Region>::new();
         for (p, z) in tris {
             let Some(t) = ccw_tri_2d(p[0], p[1], p[2]) else { continue };
             subject.push(t);
-            let face = Face::new(p, z, self.perspective, true);
-            for (id, index) in &self.indexes {
-                if host.is_some() && *id == host {
+            let face = Face::new(p, depth_key(z, self.perspective), true);
+            for b in &self.blockers {
+                if (host.is_some() && b.host == host) || (!translucent && b.before.is_some()) {
                     continue;
                 }
-                masks.extend(mask(&face, index, true));
+                let covered = mask(&face, &b.index, true);
+                if covered.is_empty() {
+                    continue;
+                }
+                match b.before {
+                    Some(i) => layers.entry(i).or_default().extend(covered),
+                    None => opaque.extend(covered),
+                }
             }
         }
-        if subject.is_empty() {
-            return Vec::new();
-        }
         let refs: Vec<_> = subject.iter().map(|t| t.as_slice()).collect();
-        let shapes = refs.overlay(&masks, OverlayRule::Difference, FillRule::NonZero);
-        shapes.into_iter().flatten().map(|ring| ring.into_iter().map(DVec2::from_array).collect()).collect()
+        let visible = refs.overlay(&opaque, OverlayRule::Difference, FillRule::NonZero);
+        (visible.into_iter().flatten().collect(), layers)
+    }
+
+    pub(crate) fn visible(&self, tris: impl Iterator<Item = WrappedTriDepth>, host: Option<u64>) -> Vec<Vec<DVec2>> {
+        contours(self.regions(tris, host, false).0)
+    }
+
+    pub(super) fn place(
+        &self,
+        tris: &[WrappedTriDepth],
+        host: Option<u64>,
+        color: ColorRgba,
+        meshes: &mut [ProjectedMesh2D],
+    ) -> Vec<Vec<DVec2>> {
+        let (mut remaining, layers) = self.regions(tris.iter().copied(), host, true);
+        // Paint each piece once, before its farthest covering transparent layer.
+        for (i, mask) in layers {
+            if remaining.is_empty() {
+                break;
+            }
+            let behind = remaining.overlay(&mask, OverlayRule::Intersect, FillRule::NonZero);
+            if behind.is_empty() {
+                continue;
+            }
+            meshes[i].underlays.push(ProjectedPoly2D {
+                tris: Vec::new(),
+                contours: contours(behind.into_iter().flatten().collect()),
+                color,
+                front_facing: true,
+            });
+            remaining =
+                remaining.overlay(&mask, OverlayRule::Difference, FillRule::NonZero).into_iter().flatten().collect();
+        }
+        contours(remaining)
     }
 }

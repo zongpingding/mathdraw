@@ -1,297 +1,228 @@
-use std::io::{self, BufRead, BufReader, Write};
-use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::{mpsc, Mutex};
+mod giac;
+pub mod protocol;
+
+pub use giac::GiacCliBackend;
+use mathdraw_core::process::{kill_group, Diagnostics};
+use mathdraw_core::Expr;
+use protocol::{Arguments, Hello, Request, Response, LIMIT, OP, VERSION};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
-
-const GIAC_SENTINEL_CMD: &str = "cat(\"__MD_\", \"DONE__\");";
-const GIAC_SENTINEL_OUT: &str = "__MD_DONE__";
-
-/// Abstract symbolic computation trait decoupling the engine from Giac/SymEngine/Woxi.
 pub trait SymbolicBackend: Send + Sync {
+    fn version(&self) -> Result<String, String>;
     fn find_ssi_singularities(&self, eq1: &str, eq2: &str) -> Result<Vec<[f64; 3]>, String>;
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "op")]
 pub enum CasRequest {
     FindSsiSingularities { eq1: String, eq2: String },
 }
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "status")]
 pub enum CasResponse {
     Points { points: Vec<[f64; 3]> },
-    Err { message: String },
 }
 
-struct GiacSession {
+struct Worker {
     child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    tx: Option<mpsc::Sender<String>>,
+    rx: mpsc::Receiver<Result<Response, String>>,
+    diagnostics: Diagnostics,
 }
 
-impl GiacSession {
-    fn spawn() -> Result<Self, String> {
-        let mut child = Command::new("giac")
+impl Worker {
+    fn spawn(path: &Path) -> Result<Self, String> {
+        let mut child = Command::new(path)
+            .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("failed to spawn giac: {}", e))?;
-        let stdin = child.stdin.take().ok_or_else(|| "giac stdin unavailable".to_string())?;
-        let stdout = child.stdout.take().ok_or_else(|| "giac stdout unavailable".to_string())?;
-        Ok(Self { child, stdin, stdout: BufReader::new(stdout) })
-    }
-
-    fn eval_script(&mut self, script: &str) -> Result<String, String> {
-        writeln!(self.stdin, "{};", script).map_err(|e| e.to_string())?;
-        writeln!(self.stdin, "{}", GIAC_SENTINEL_CMD).map_err(|e| e.to_string())?;
-        self.stdin.flush().map_err(|e| e.to_string())?;
-
-        let mut collected = String::new();
-        let mut line = String::new();
-        loop {
-            line.clear();
-            let n = self.stdout.read_line(&mut line).map_err(|e| e.to_string())?;
-            if n == 0 {
-                return Err("giac process exited unexpectedly".to_string());
-            }
-            if line.contains(GIAC_SENTINEL_OUT) {
-                break;
-            }
-            collected.push_str(&line);
-        }
-        Ok(collected)
-    }
-}
-
-impl Drop for GiacSession {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-/// Process-isolated resident Giac interactive backend used inside mathdraw-cas-worker.
-pub struct GiacCliBackend {
-    session: Mutex<Option<GiacSession>>,
-}
-
-impl Default for GiacCliBackend {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl GiacCliBackend {
-    pub fn new() -> Self {
-        Self { session: Mutex::new(None) }
-    }
-}
-
-fn normalize_equation_to_expr(eq: &str) -> String {
-    let norm = eq.replace("==", "=");
-    if let Some((lhs, rhs)) = norm.split_once('=') {
-        format!("({})-({})", lhs.trim(), rhs.trim())
-    } else {
-        norm.trim().to_string()
-    }
-}
-
-fn parse_giac_point_list(output: &str) -> Vec<[f64; 3]> {
-    let mut points = Vec::new();
-    let Some(list_line) = output.lines().rev().find(|l| l.contains("list[") || l.trim_start().starts_with('[')) else {
-        return points;
-    };
-    let tail = list_line.find("list[").map(|idx| &list_line[idx..]).unwrap_or(list_line);
-    let cleaned = tail.trim().trim_start_matches("list").trim_start_matches('[').trim_end_matches(']');
-
-    for chunk in cleaned.split("],[") {
-        let trimmed = chunk.trim_matches(|c| c == '[' || c == ']' || c == ' ');
-        let nums: Vec<f64> = trimmed.split(',').filter_map(|s| s.trim().parse::<f64>().ok()).collect();
-        if nums.len() == 3 && nums.iter().all(|v| v.is_finite()) {
-            points.push([nums[0], nums[1], nums[2]]);
-        }
-    }
-    points
-}
-
-impl SymbolicBackend for GiacCliBackend {
-    fn find_ssi_singularities(&self, eq1: &str, eq2: &str) -> Result<Vec<[f64; 3]>, String> {
-        let f1 = normalize_equation_to_expr(eq1);
-        let f2 = normalize_equation_to_expr(eq2);
-        let script = format!(
-            "f1:={f1}; f2:={f2}; g1:=grad(f1,[x,y,z]); g2:=grad(f2,[x,y,z]); cr:=cross(g1,g2); evalf(solve([f1=0,f2=0,cr[0]=0,cr[1]=0,cr[2]=0],[x,y,z]))"
-        );
-
-        let mut guard = self.session.lock().map_err(|_| "giac session mutex poisoned".to_string())?;
-        if guard.is_none() {
-            *guard = Some(GiacSession::spawn()?);
-        }
-        let res = match guard.as_mut() {
-            Some(sess) => sess.eval_script(&script),
-            None => Err("giac session unavailable".to_string()),
-        };
-        match res {
-            Ok(stdout) => Ok(parse_giac_point_list(&stdout)),
-            Err(err) => {
-                *guard = None;
-                Err(err)
-            }
-        }
-    }
-}
-
-struct WorkerHandle {
-    child: Child,
-    stdin: Option<ChildStdin>,
-    rx: mpsc::Receiver<io::Result<String>>,
-}
-
-impl WorkerHandle {
-    fn spawn(worker_bin: &PathBuf) -> Result<Self, String> {
-        let mut child = Command::new(worker_bin)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("failed to spawn cas-worker: {}", e))?;
-        let stdin = child.stdin.take().ok_or_else(|| "cas-worker stdin unavailable".to_string())?;
-        let stdout = child.stdout.take().ok_or_else(|| "cas-worker stdout unavailable".to_string())?;
-
-        let (tx, rx) = mpsc::channel();
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut input = child.stdin.take().unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let diagnostics = Diagnostics::drain(child.stderr.take().unwrap());
+        let (tx, requests) = mpsc::channel::<String>();
+        let (responses, rx) = mpsc::channel();
+        // The coordinator bounds both a blocked write and a stalled response.
         thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            loop {
-                let mut resp_line = String::new();
-                match reader.read_line(&mut resp_line) {
-                    Ok(0) => break,
-                    Ok(_) => {
-                        if tx.send(Ok(resp_line)).is_err() {
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        let _ = tx.send(Err(e));
-                        break;
-                    }
+            for request in requests {
+                let result = exchange(&mut input, &mut output, &request);
+                let failed = result.is_err();
+                if responses.send(result).is_err() || failed {
+                    break;
                 }
             }
         });
-
-        Ok(Self { child, stdin: Some(stdin), rx })
+        Ok(Self { child, tx: Some(tx), rx, diagnostics })
     }
 
-    fn shutdown(mut self, hard_kill: bool) {
-        // Close stdin first so a healthy worker exits cleanly and drops its Giac child.
-        drop(self.stdin.take());
-        if hard_kill {
-            let _ = self.child.kill();
+    fn call(&self, request: &Request, deadline: Instant) -> Result<serde_json::Value, String> {
+        let line = serde_json::to_string(request).map_err(|e| e.to_string())?;
+        self.tx.as_ref().unwrap().send(line).map_err(|_| "worker disconnected")?;
+        let reply = self
+            .rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|e| format!("CAS response {e}: {}", self.diagnostics.message()))?
+            .map_err(|e| format!("{e} {}", self.diagnostics.message()))?;
+        if reply.v != VERSION || reply.id != request.id {
+            return Err("CAS version or ID mismatch".into());
         }
-        let _ = self.child.wait();
+        match (reply.ok, reply.result, reply.error) {
+            (true, Some(data), None) => Ok(data),
+            (false, None, Some(error)) => Err(format!("{}: {}", error.code, error.message)),
+            _ => Err("invalid CAS response envelope".into()),
+        }
+    }
+
+    fn stop(&mut self) {
+        self.tx.take();
+        kill_group(&mut self.child);
     }
 }
 
-/// Supervises a resident isolated mathdraw-cas-worker child process with 1.5s hard timeout kill.
+fn exchange(input: &mut impl Write, output: &mut impl BufRead, line: &str) -> Result<Response, String> {
+    writeln!(input, "{line}").and_then(|_| input.flush()).map_err(|e| e.to_string())?;
+    let mut reply = String::new();
+    output.take(LIMIT as u64).read_line(&mut reply).map_err(|e| e.to_string())?;
+    if !reply.ends_with('\n') {
+        return Err("CAS truncated or oversized response".into());
+    }
+    serde_json::from_str(&reply).map_err(|e| format!("CAS invalid JSON: {e}"))
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        if self.tx.take().is_none() {
+            return;
+        }
+        for _ in 0..20 {
+            if let Ok(Some(_)) = self.child.try_wait() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        self.stop();
+    }
+}
+
 pub struct CasWorkerClient {
-    worker_bin: PathBuf,
+    path: PathBuf,
     timeout: Duration,
-    worker: Option<WorkerHandle>,
+    worker: Option<Worker>,
+    next_id: u64,
+    identity: String,
+    custom: Option<Box<CasWorkerClient>>,
 }
 
 impl CasWorkerClient {
-    pub fn new(worker_bin: PathBuf) -> Self {
-        Self::with_timeout(worker_bin, Duration::from_millis(1500))
+    pub fn new(path: PathBuf) -> Self {
+        Self::with_timeout(path, Duration::from_millis(1500))
+    }
+    pub fn with_timeout(path: PathBuf, timeout: Duration) -> Self {
+        Self { path, timeout, worker: None, next_id: 0, identity: String::new(), custom: None }
+    }
+    pub fn attach(&mut self, custom: Self) {
+        self.custom = Some(Box::new(custom))
+    }
+    pub fn identity(&self) -> (&Path, &str, Option<(&Path, &str)>) {
+        (&self.path, &self.identity, self.custom.as_deref().map(|c| (c.path.as_path(), c.identity.as_str())))
     }
 
-    pub fn with_timeout(worker_bin: PathBuf, timeout: Duration) -> Self {
-        Self { worker_bin, timeout, worker: None }
+    fn call(&mut self, args: Option<Arguments>, deadline: Instant) -> Result<serde_json::Value, String> {
+        self.next_id += 1;
+        let op = if args.is_some() { OP } else { "hello" };
+        let timeout_ms =
+            args.as_ref().map(|_| deadline.saturating_duration_since(Instant::now()).as_millis().max(1) as u64);
+        let req = Request { v: VERSION, id: self.next_id.to_string(), op: op.into(), args, timeout_ms };
+        self.worker.as_ref().unwrap().call(&req, deadline)
     }
 
-    fn ensure_worker(&mut self) -> Result<&mut WorkerHandle, String> {
-        if self.worker.is_none() {
-            self.worker = Some(WorkerHandle::spawn(&self.worker_bin)?);
+    fn connect(&mut self, deadline: Instant) -> Result<(), String> {
+        if self.worker.is_some() {
+            return Ok(());
         }
-        self.worker.as_mut().ok_or_else(|| "cas-worker handle unavailable".to_string())
-    }
-
-    fn reset_worker(&mut self, hard_kill: bool) {
-        if let Some(handle) = self.worker.take() {
-            handle.shutdown(hard_kill);
+        self.worker = Some(Worker::spawn(&self.path)?);
+        let hello: Hello =
+            serde_json::from_value(self.call(None, deadline)?).map_err(|e| format!("CAS handshake: {e}"))?;
+        if !hello.ops.iter().any(|op| op == OP) || hello.backend.trim().is_empty() || hello.version.trim().is_empty() {
+            return Err("incomplete CAS handshake or missing ssi.singularities".into());
         }
+        self.identity = format!("{} {}", hello.backend, hello.version);
+        Ok(())
     }
 
-    /// Executes one CAS request on the resident worker using the configured default timeout.
-    pub fn query_with_timeout(&mut self, req: &CasRequest) -> Result<CasResponse, String> {
-        self.query_with_custom_timeout(req, None)
+    fn query(&mut self, expr: &[Expr; 2], timeout: Duration, tol: f64) -> Result<Vec<[f64; 3]>, String> {
+        let start = Instant::now();
+        let deadline = start.checked_add(timeout).ok_or("CAS timeout out of range")?;
+        let args = Arguments {
+            variables: ["x", "y", "z"].map(String::from),
+            equations: [protocol::canonical(&expr[0])?, protocol::canonical(&expr[1])?],
+        };
+        let result = self
+            .connect(deadline)
+            .and_then(|_| self.call(Some(args), deadline))
+            .and_then(|data| serde_json::from_value(data["points"].clone()).map_err(|e| format!("CAS point list: {e}")))
+            .and_then(|p| protocol::validate(p, expr, tol));
+        eprintln!(
+            "[CAS] {:?} {} id={} {} {:?} {:?}",
+            self.path,
+            self.identity,
+            self.next_id,
+            OP,
+            start.elapsed(),
+            result.as_ref().map(Vec::len)
+        );
+        if result.is_err() {
+            self.identity.clear();
+            if let Some(mut worker) = self.worker.take() {
+                worker.stop()
+            }
+        }
+        result
     }
 
-    /// Executes one CAS request with an optional per-operator timeout override.
-    pub fn query_with_custom_timeout(
+    pub fn solve(
         &mut self,
-        req: &CasRequest,
-        override_timeout: Option<Duration>,
-    ) -> Result<CasResponse, String> {
-        let line = serde_json::to_string(req).map_err(|e| e.to_string())?;
-        let timeout = override_timeout.unwrap_or(self.timeout);
-        let write_res = {
-            let worker = self.ensure_worker()?;
-            match worker.stdin.as_mut() {
-                Some(stdin) => writeln!(stdin, "{}", line).and_then(|_| stdin.flush()),
-                None => Err(io::Error::new(io::ErrorKind::BrokenPipe, "stdin closed")),
-            }
-        };
-        if let Err(e) = write_res {
-            self.reset_worker(true);
-            return Err(format!("cas-worker write error: {}", e));
-        }
-
-        let recv_res = match self.worker.as_ref() {
-            Some(worker) => worker.rx.recv_timeout(timeout),
-            None => return Err("cas-worker unavailable".to_string()),
-        };
-
-        match recv_res {
-            Ok(Ok(resp_str)) => serde_json::from_str::<CasResponse>(resp_str.trim())
-                .map_err(|e| format!("invalid cas-worker response: {}", e)),
-            Ok(Err(e)) => {
-                self.reset_worker(true);
-                Err(format!("cas-worker io error: {}", e))
-            }
-            Err(_) => {
-                // Hard kill on 1.5s timeout so pathological Groebner bases never freeze preview.
-                self.reset_worker(true);
-                Err(format!("cas-worker timed out after {}ms and was killed", timeout.as_millis()))
+        expr: &[Expr; 2],
+        timeout: Option<Duration>,
+        tol: f64,
+    ) -> Result<(Vec<[f64; 3]>, bool), String> {
+        let timeout = timeout.unwrap_or(self.timeout);
+        if let Some(custom) = self.custom.as_mut() {
+            match custom.query(expr, timeout, tol) {
+                Ok(points) => return Ok((points, true)),
+                Err(e) => eprintln!("[CAS] adapter failed ({e}), retrying with Giac"),
             }
         }
-    }
-}
-
-impl Drop for CasWorkerClient {
-    fn drop(&mut self) {
-        self.reset_worker(false);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_giac_viviani_singularity_output() {
-        let sample = "// Time 0\nlist[[2,0,0]]\n";
-        let pts = parse_giac_point_list(sample);
-        assert_eq!(pts, vec![[2.0, 0.0, 0.0]]);
+        self.query(expr, timeout, tol).map(|points| (points, self.custom.is_none()))
     }
 
-    #[test]
-    fn parses_resident_giac_multi_statement_output() {
-        let sample = "0>> f1:=...;\nx^2+y^2+z^2-4,list[[2.0,0.0,0.0]]\n";
-        let pts = parse_giac_point_list(sample);
-        assert_eq!(pts, vec![[2.0, 0.0, 0.0]]);
+    pub fn query_with_timeout(&mut self, req: &CasRequest) -> Result<CasResponse, String> {
+        let CasRequest::FindSsiSingularities { eq1, eq2 } = req;
+        let expr = [protocol::expression(eq1)?, protocol::expression(eq2)?];
+        self.solve(&expr, None, 1e-9).map(|(points, _)| CasResponse::Points { points })
+    }
+
+    pub fn check(&mut self, full: bool) -> Result<&str, String> {
+        let cases = [
+            ("x^2+y^2+z^2=4", "(x-1)^2+y^2=1", vec![2.]),
+            ("z", "(x^2-1)^2-y^2", vec![-1., 1.]),
+            ("z", "x^2+y^2=1", vec![]),
+            ("x^2+y^2+z^2=4", "(x-1)^2+y^2=1", vec![2.]),
+        ];
+        for (a, b, expected) in cases.into_iter().take(if full { 4 } else { 1 }) {
+            let pts = self.query(&[protocol::expression(a)?, protocol::expression(b)?], self.timeout, 1e-8)?;
+            if pts.len() != expected.len()
+                || !expected
+                    .iter()
+                    .all(|x| pts.iter().any(|p| (p[0] - x).abs() < 1e-7 && p[1].abs() + p[2].abs() < 1e-7))
+            {
+                return Err(format!("CAS self-test failed for {a}, {b}: {pts:?}"));
+            }
+        }
+        Ok(&self.identity)
     }
 }

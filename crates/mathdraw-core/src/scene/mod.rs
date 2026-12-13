@@ -78,6 +78,8 @@ pub struct Scene3D {
 pub struct ProjectedTri2D {
     pub p: [DVec2; 3],
     pub depth: f64,
+    /// Affine screen-space depth, increasing towards the eye.
+    pub depth_key: DVec3,
     pub color: ColorRgba,
     pub vertex_colors: [ColorRgba; 3],
     pub front_facing: bool,
@@ -92,6 +94,9 @@ pub struct ProjectedEdge2D {
 
 #[derive(Clone, Debug)]
 pub struct ProjectedMesh2D {
+    pub host_id: Option<u64>,
+    /// Visible decal fragments drawn just before this translucent surface.
+    pub underlays: Vec<ProjectedPoly2D>,
     pub material: MaterialSpec,
     pub back_tris: Vec<ProjectedTri2D>,
     pub front_tris: Vec<ProjectedTri2D>,
@@ -144,8 +149,6 @@ type EdgeAdjEntry = (bool, DVec3, DVec2, DVec2, f64);
 struct MeshProjectionAcc {
     grid: Option<crate::tolerance::PositionGrid>,
     collect_adj: bool,
-    front_z: Vec<[f64; 3]>,
-    back_z: Vec<[f64; 3]>,
     back_tris: Vec<ProjectedTri2D>,
     front_tris: Vec<ProjectedTri2D>,
     back_edge_set: HashSet<EdgeKey>,
@@ -165,8 +168,6 @@ impl MeshProjectionAcc {
         Self {
             grid,
             collect_adj,
-            front_z: Vec::new(),
-            back_z: Vec::new(),
             back_tris: Vec::new(),
             front_tris: Vec::new(),
             back_edge_set: HashSet::new(),
@@ -365,12 +366,11 @@ fn process_mesh_triangle(
         shade_vertex(v2, b2, geo_normal, &sm.material, camera, lighting),
     ];
 
-    let tri = ProjectedTri2D { p: [s0, s1, s2], depth, color, vertex_colors, front_facing };
+    let depth_key = order::depth_key([z0, z1, z2], !camera.is_orthographic());
+    let tri = ProjectedTri2D { p: [s0, s1, s2], depth, depth_key, color, vertex_colors, front_facing };
     if front_facing {
-        acc.front_z.push([z0, z1, z2]);
         acc.front_tris.push(tri);
     } else {
-        acc.back_z.push([z0, z1, z2]);
         acc.back_tris.push(tri);
     }
 
@@ -395,7 +395,7 @@ fn project_mesh_2d(
     lighting: LightingSpec,
     viewport_pt: (f64, f64),
     tuning: &TuningSpec,
-) -> (ProjectedMesh2D, Vec<[f64; 3]>) {
+) -> ProjectedMesh2D {
     let mut acc = MeshProjectionAcc::new(sm);
     for &tri_idx in &sm.mesh.indices {
         process_mesh_triangle(sm, tri_idx, camera, lighting, viewport_pt, &mut acc);
@@ -429,25 +429,23 @@ fn project_mesh_2d(
     };
     let avg_depth = if acc.depth_cnt > 0 { acc.depth_sum / acc.depth_cnt as f64 } else { 0.0 };
 
-    acc.front_z.extend(acc.back_z);
-    (
-        ProjectedMesh2D {
-            material: sm.material.clone(),
-            back_tris: acc.back_tris,
-            front_tris: acc.front_tris,
-            back_clip_contours: vec![],
-            front_clip_contours: vec![],
-            back_mesh_edges: acc.back_mesh_edges,
-            front_mesh_edges: acc.front_mesh_edges,
-            silhouette_edges,
-            smooth_silhouettes,
-            hidden_smooth_silhouettes,
-            silhouette_stroke: sm.silhouette_stroke.clone(),
-            hidden_silhouette_stroke: sm.hidden_silhouette_stroke.clone(),
-            avg_depth,
-        },
-        acc.front_z,
-    )
+    ProjectedMesh2D {
+        host_id: sm.mesh.host.as_ref().map(|h| h.host_id),
+        underlays: Vec::new(),
+        material: sm.material.clone(),
+        back_tris: acc.back_tris,
+        front_tris: acc.front_tris,
+        back_clip_contours: vec![],
+        front_clip_contours: vec![],
+        back_mesh_edges: acc.back_mesh_edges,
+        front_mesh_edges: acc.front_mesh_edges,
+        silhouette_edges,
+        smooth_silhouettes,
+        hidden_smooth_silhouettes,
+        silhouette_stroke: sm.silhouette_stroke.clone(),
+        hidden_silhouette_stroke: sm.hidden_silhouette_stroke.clone(),
+        avg_depth,
+    }
 }
 
 type WrappedTriDepth = ([DVec2; 3], [f64; 3]);
@@ -623,7 +621,12 @@ fn classify_mesh_vs_plane(other: &TriMesh3D, p0: DVec3, n: DVec3) -> Option<bool
 }
 
 impl Scene3D {
-    fn project_all_wrapped_polys(&self, cover: &order::Cover, viewport_pt: (f64, f64)) -> Vec<ProjectedPoly2D> {
+    fn project_all_wrapped_polys(
+        &self,
+        cover: &order::Cover,
+        meshes: &mut [ProjectedMesh2D],
+        viewport_pt: (f64, f64),
+    ) -> Vec<ProjectedPoly2D> {
         let mut wrapped_polys = Vec::new();
         for wp in &self.wrapped_polys {
             let start = wrapped_polys.len();
@@ -631,7 +634,7 @@ impl Scene3D {
             for poly in &mut wrapped_polys[start..] {
                 let tris = std::mem::take(&mut poly.tris);
                 poly.contours = if poly.front_facing {
-                    cover.visible(wp_front_tris.iter().copied(), wp.poly.host_id)
+                    cover.place(&wp_front_tris, wp.poly.host_id, poly.color, meshes)
                 } else {
                     dissolve_tris_to_contours(&tris)
                 };
@@ -726,7 +729,7 @@ impl Scene3D {
             self.meshes.iter().chain(&cone_meshes).map(|sm| clip::clipped(sm, &self.camera)).collect();
         let all_meshes: Vec<_> = clipped.iter().map(|sm| sm.as_ref()).collect();
         let occluders: Vec<_> = all_meshes.iter().map(|sm| &sm.mesh).collect();
-        let meshes = self.project_meshes(&all_meshes, viewport_pt);
+        let mut meshes = self.project_meshes(&all_meshes, viewport_pt);
         let vis_ctx = crate::VisibilityContext::for_scene(self, &occluders, viewport_pt);
         let heads = cone_clip::project(&all_meshes[self.meshes.len()..], &self.camera, viewport_pt);
         let curves = self
@@ -754,11 +757,12 @@ impl Scene3D {
             .collect();
 
         let cover = order::Cover::new(
-            if self.wrapped_polys.is_empty() && self.wrapped_rasters.is_empty() { &[] } else { &all_meshes },
+            if self.wrapped_polys.is_empty() && self.wrapped_rasters.is_empty() { &[] } else { &meshes },
             &self.camera,
-            viewport_pt,
+            !self.wrapped_polys.is_empty(),
         );
-        let wrapped_polys = self.project_all_wrapped_polys(&cover, viewport_pt);
+        let wrapped_polys = self.project_all_wrapped_polys(&cover, &mut meshes, viewport_pt);
+        meshes.iter_mut().for_each(order::finish);
         let wrapped_rasters: Vec<ProjectedRaster2D> = self
             .wrapped_rasters
             .iter()

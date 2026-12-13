@@ -2,6 +2,7 @@ pub mod geometry;
 pub mod mapping;
 pub mod operations;
 pub mod primitives;
+pub mod process;
 pub mod scene;
 pub mod visibility;
 
@@ -20,7 +21,7 @@ pub use boolean::{boolean_meshes, boolean_meshes_with_crease, is_watertight_mesh
 pub use camera::{CameraSpec, Projection};
 pub use context::VisibilityContext;
 pub use expr::{Expr, Jet3};
-pub use formula::{DvisvgmProvider, FormulaProvider, VectorLayout2D};
+pub use formula::{CompiledFormula, DvisvgmProvider, FormulaBackend, FormulaProvider, TypstProvider, VectorLayout2D};
 pub use hlr::{
     clip_curve_hlr, clip_curve_hlr_colored, clip_curve_hlr_colored_with_tuning, clip_curve_hlr_with_ctx,
     CurveSegment2D, HlrCurveResult,

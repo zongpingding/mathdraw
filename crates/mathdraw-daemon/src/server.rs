@@ -1,7 +1,15 @@
+use signal_hook::{
+    consts::{SIGINT, SIGTERM},
+    iterator::Signals,
+};
 use std::collections::HashSet;
 use std::io::{self, Read, Write};
-use std::os::unix::net::UnixListener;
+use std::os::unix::{
+    fs::MetadataExt,
+    net::{UnixListener, UnixStream},
+};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mathdraw_cas_worker::CasWorkerClient;
@@ -52,28 +60,74 @@ fn handle_client(mut stream: impl Read + Write, cache: &mut DaemonCache, cas_cli
     cache.unpin_session(&mut session_pins);
 }
 
-fn locate_cas_worker_binary() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        let sibling = exe.with_file_name("mathdraw-cas-worker");
-        if sibling.exists() {
-            return sibling;
+#[derive(Default)]
+struct Shutdown {
+    requested: bool,
+    active: Option<UnixStream>,
+}
+
+fn shutdown_handler(path: &Path) -> io::Result<Arc<Mutex<Shutdown>>> {
+    let state = Arc::new(Mutex::new(Shutdown::default()));
+    let shared = state.clone();
+    let wake = path.to_owned();
+    let mut signals = Signals::new([SIGINT, SIGTERM])?;
+    std::thread::spawn(move || {
+        if signals.forever().next().is_none() {
+            return;
         }
-    }
-    PathBuf::from("mathdraw-cas-worker")
+        let mut guard = shared.lock().unwrap();
+        guard.requested = true;
+        if let Some(stream) = guard.active.take() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+        drop(guard);
+        let _ = UnixStream::connect(wake);
+    });
+    Ok(state)
 }
 
 /// Binds a local Unix Domain Socket and serves sequential MessagePack RPC sessions.
-pub fn serve_unix_socket(socket_path: &Path, cache: &mut DaemonCache, cas_timeout: Duration) -> io::Result<()> {
+pub fn serve_unix_socket(
+    socket_path: &Path,
+    cache: &mut DaemonCache,
+    cas_timeout: Duration,
+    adapter: Option<PathBuf>,
+) -> io::Result<()> {
+    let worker = std::env::current_exe()?.with_file_name("mathdraw-cas-worker");
+    let mut cas_client = CasWorkerClient::with_timeout(worker, cas_timeout);
+    let giac = cas_client.check(false).map(str::to_owned);
+    let mut custom = adapter.map(|p| CasWorkerClient::with_timeout(p, cas_timeout));
+    let selected = custom.as_mut().map(|client| client.check(false).map(str::to_owned)).transpose();
+    if giac.is_err() || selected.is_err() {
+        return Err(io::Error::other(format!("CAS startup: Giac {giac:?}, adapter {selected:?}")));
+    }
+    if let Some(client) = custom {
+        cas_client.attach(client)
+    }
     // Binding must never replace a live listener or an unrelated file.
+    let shutdown = shutdown_handler(socket_path)?;
     let listener = UnixListener::bind(socket_path)?;
+    let inode = socket_path.symlink_metadata()?.ino();
     eprintln!("mathdraw-daemon listening on {}", socket_path.display());
-
-    let mut cas_client = CasWorkerClient::with_timeout(locate_cas_worker_binary(), cas_timeout);
     for incoming in listener.incoming() {
-        match incoming {
-            Ok(stream) => handle_client(stream, cache, &mut cas_client),
-            Err(e) => eprintln!("accept error: {}", e),
+        let stream = match incoming {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("accept error: {e}");
+                continue;
+            }
+        };
+        let mut guard = shutdown.lock().unwrap();
+        if guard.requested {
+            break;
         }
+        guard.active = stream.try_clone().ok();
+        drop(guard);
+        handle_client(stream, cache, &mut cas_client);
+        shutdown.lock().unwrap().active = None;
+    }
+    if socket_path.symlink_metadata().is_ok_and(|m| m.ino() == inode) {
+        std::fs::remove_file(socket_path)?;
     }
     Ok(())
 }
@@ -94,7 +148,7 @@ mod tests {
         let request_size = frames.len() as u64;
         let mut stream = io::Cursor::new(frames);
         let mut cache = DaemonCache::new(DaemonCacheConfig { max_bytes: 1 });
-        let mut cas = CasWorkerClient::new(locate_cas_worker_binary());
+        let mut cas = CasWorkerClient::new("unused".into());
         handle_client(&mut stream, &mut cache, &mut cas);
         stream.set_position(request_size);
         let response = read_frame(&mut stream).unwrap().unwrap();

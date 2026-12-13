@@ -286,6 +286,14 @@ pub enum RpcRequest {
         wrapped_polys: Vec<GeomHandle>,
         viewport_pt: [f64; 2],
     },
+    FormulaLayout {
+        backend: mathdraw_core::FormulaBackend,
+        source: String,
+    },
+    FormulaAsset {
+        backend: mathdraw_core::FormulaBackend,
+        source: String,
+    },
     TexLayout {
         source: String,
     },

@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Exercise the actual distribution in a disposable prefix, outside the checkout."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import pty
+import sys
+import tempfile
+import time
+
+
+def run(*cmd, code=0, env=None):
+    result = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=180)
+    if result.returncode != code:
+        raise RuntimeError(f"{cmd} returned {result.returncode}\n{result.stdout}\n{result.stderr}")
+    return result.stdout
+
+
+def check_required_giac(cli, root):
+    # Restore the genuine solver path solely inside the selected adapter.
+    proxy = root / "working-adapter"
+    proxy.write_text('#!/bin/sh\nexport PATH="$REAL_PATH"\nexec "$WORKER"\n')
+    proxy.chmod(0o700)
+    env = dict(os.environ, PATH=str(root), REAL_PATH=os.environ["PATH"], TERM="xterm",
+               WORKER=str(cli.resolve().with_name("mathdraw-cas-worker")))
+    env.pop("NO_COLOR", None)
+    log = run(cli, "--check", "--cas-adapter", proxy, env=env, code=1)
+    assert "[PASS] Symbolic / Adapter" in log and "[FAIL] Symbolic / Giac" in log
+    assert "\x1b[" not in log
+    path = root / "no-giac.sock"
+    run(cli, "daemon", "--socket", path, "--cas-adapter", proxy, env=env, code=1)
+    assert not path.exists()
+    for no_color in [False, True]:
+        if no_color:
+            env["NO_COLOR"] = "1"
+        master, slave = pty.openpty()
+        try:
+            result = subprocess.run([cli, "--check"], env=env, stdout=slave,
+                                    stderr=subprocess.DEVNULL, timeout=20)
+            assert result.returncode == 1
+            assert (b"\x1b[" in os.read(master, 4096)) != no_color
+        finally:
+            os.close(master)
+            os.close(slave)
+
+
+def check_runtime(cli, share, root):
+    socket = root / "old.sock"
+    daemon = subprocess.Popen([cli, "daemon", "--socket", socket])
+    try:
+        for _ in range(100):
+            if socket.exists():
+                break
+            time.sleep(0.05)
+        assert socket.is_socket()
+        env = dict(os.environ, MATHDRAW_SOCKET=str(socket), NO_COLOR="1",
+                   MATHDRAW_CAS_WORKER=str(cli.resolve().with_name("mathdraw-cas-worker")))
+        log = run(cli, "--check", "--strict", "--cas-adapter", share / "cas_adapter.py", env=env)
+        print(log)
+        assert "10 passed" in log and "\x1b[" not in log and daemon.poll() is None
+        run(cli, "daemon", "--socket", socket, env=env, code=1)
+        run(cli, "--check", "--color", "invalid", code=2)
+        run(cli, "daemon", "--check", code=2)
+        run(cli, "daemon", "--socket", root / "bad.sock", "--cas-adapter", "/bin/false", code=1)
+        assert not (root / "bad.sock").exists()
+        broken = root / "typst"
+        broken.symlink_to("/bin/false")
+        missing = dict(env, PATH=str(root) + os.pathsep + env["PATH"])
+        assert "[WARN] Typesetting / Typst" in run(cli, "--check", env=missing)
+        assert "[FAIL] Typesetting / Typst" in run(cli, "--check", "--strict", env=missing, code=1)
+        broken.unlink()
+        log = run(cli, "--check", "--cas-adapter", "/bin/false", "--color", "always", env=env, code=1)
+        assert "\x1b[31m[FAIL]" in log and "\x1b[32m[PASS]" in log
+        log = run(cli, "--check", "--color", "always", env=dict(env, PATH=str(root)), code=1)
+        assert "\x1b[33m[WARN]" in log and "[FAIL]" in log and "[SKIP]" in log
+    finally:
+        daemon.terminate()
+        daemon.wait(timeout=5)
+    assert not socket.exists()
+
+
+def check_package(root, folder):
+    prefix = root / "my prefix"
+    cmd = ["python3", folder / "install.py", "--prefix", prefix]
+    version = json.loads((folder / "share/manifest.json").read_text())["version"]
+    share = prefix / "share/mathdraw" / version
+    cli = prefix / "bin/mathdraw"
+    print(run(*cmd, "--strict"))
+    check_runtime(cli, share, root)
+    check_required_giac(cli, root)
+    manifest = share / "manifest.json"
+    original = manifest.read_bytes()
+    manifest.write_text(json.dumps(dict(json.loads(original), cas=2)))
+    assert "incompatible manifest" in run(cli, "--check", code=1)
+    run(*cmd, "--activate", version, code=1)
+    manifest.write_bytes(original)
+    previous = cli.readlink()
+    cli.unlink()
+    cli.symlink_to("../libexec/mathdraw/0.0.0/mathdraw")
+    run(*cmd, "--activate", version)
+    assert cli.readlink() == previous
+    user_file = share / "my-drawing.hs"
+    user_file.write_text("keep")
+    run(*cmd, "--uninstall", version)
+    assert not cli.is_symlink() and user_file.read_text() == "keep"
+    user_file.unlink()
+    share.rmdir()
+    empty = root / "empty"
+    empty.mkdir()
+    run(sys.executable, *cmd[1:], env=dict(os.environ, PATH=str(empty)), code=1)
+    assert not cli.is_symlink() and not (prefix / "libexec/mathdraw" / version).exists()
+
+
+def main():
+    dist = Path(__file__).resolve().parents[1] / "target/dist"
+    subprocess.run(["sha256sum", "-c", "SHA256SUMS"], check=True, cwd=dist)
+    archive = next(dist.glob("mathdraw-*-linux-x86_64.tar.gz"))
+    with tempfile.TemporaryDirectory(prefix="md-") as temp:
+        root = Path(temp)
+        os.chdir(root)
+        run("tar", "-xzf", archive)
+        check_package(root, root / archive.name.removesuffix(".tar.gz"))
+    print("Release checks passed")
+
+
+if __name__ == "__main__":
+    main()

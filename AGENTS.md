@@ -15,8 +15,9 @@
 | `crates/` | Rust 工作区源码与测试，按几何渲染内核、守护进程、导出后端和独立 CAS 进程分为四个 crate |
 | `docs/` | 原语接口手册、重构记录、性能基准与诊断结果。架构与开发路线以根目录的 `ARCHITECTURE.md` 为准 |
 | `haskell/` | `src/` 存放 Haskell EDSL、标准库和 RPC 客户端，`app/` 存放示例，`test/` 存放测试 |
+| `packaging/` | 发布安装器、许可文本和最小 Cabal 工程模板。压缩包和校验和输出到 `target/dist/` |
 | `review/` | 供人工核验的 PDF 及对应的 SVG、GLB 示例输出 |
-| `scripts/` | 示例构建、产物检查、边界回归和源码规范检查工具 |
+| `scripts/` | 示例构建与产物检查、源码规范、打包及安装验收脚本。外部 CAS 接入示例位于 `examples/` |
 | `target/`、`.build_demos_cache/` | Cargo 构建产物、示例编译缓存和临时守护进程日志，均由工具生成 |
 
 项目开发硬规范:

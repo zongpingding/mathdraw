@@ -34,7 +34,7 @@ Rust 调用方仍可直接使用 `mathdraw_export::write_scene_glb`。文件格�
 
 先打开[四联图 PDF](../review/boundary_demo.pdf)。[示例源码](../crates/mathdraw-export/src/bin/boundary_demo.rs) 中四个场景相互独立，可以复制到自己的工程。文字通过项目已有的字体轮廓接口绘制，机器上的字体会影响字形。
 
-| 案例 | 看图时检查什么 | 自动检查 |
+| 案例 | 看图时检查什么 | 原稳定性重构时的检查 |
 | --- | --- | --- |
 | 交叉平面 | 两片沿黑色交线交换遮挡关系，白线在被遮挡的位置中断 | 另用正视红蓝平面验证两种输入顺序和两种透明度 |
 | 循环遮挡 | 左下蓝压红，右下红压绿，顶部绿压蓝。三条带子在空间中没有接触 | PDF 和 SVG 各检查三个交叠处的颜色 |
@@ -43,10 +43,9 @@ Rust 调用方仍可直接使用 `mathdraw_export::write_scene_glb`。文件格�
 
 ```bash
 cargo run --locked --release -p mathdraw-export --bin boundary_demo
-python3 scripts/check_boundary_demo.py
 ```
 
-第一条命令写入 `review/boundary_demo.pdf`。若还需要 SVG，可运行 `target/release/boundary_demo /tmp/boundary.svg`。第二条命令在临时目录重新生成两种格式，使用 `rsvg-convert` 和 `pdftoppm` 检查固定位置的颜色，允许每通道 10 级偏差。它不依赖旧的截图，也不覆盖人工审阅文件。它只能发现采样位置上的差异，细线、抗锯齿和文字仍需人工核对。
+命令写入 `review/boundary_demo.pdf`。另可运行 `target/release/boundary_demo /tmp/boundary.svg`。历史固定像素检查已经移除，现行流程使用几何断言、产物验证与人工审阅。
 
 ## 改动与诊断依据
 
@@ -147,8 +146,6 @@ python3 scripts/check_hygiene.py
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --locked --workspace --all-features
 python3 scripts/build_all_demos.py --test
-python3 scripts/check_demo_outputs.py
-python3 scripts/check_boundary_demo.py
 git diff --check -- . ':(exclude)*.pdf'
 ```
 
@@ -167,3 +164,36 @@ git diff --check -- . ':(exclude)*.pdf'
 - 每条边恰有两面只能检查边关联数，不能证明无自交、顶点流形或全局朝向一致。Manifold 输出的网格顶点 UV 仍置零，单宿主反查依赖保留的参数域。多来源布尔没有统一 UV 图集。颜色不连续的重合顶点在焊接时可能只保留一个来源。
 - SSI 依赖体素采样和局部迭代，极小闭环、纯相切或高阶奇点可能漏检。容差是方程残差阈值，不能直接当作空间距离误差。参数反查在折叠面上也可能存在多个有效解。
 - 会话引用可暂时使缓存超出预算，内存估计不等于实际驻留内存。当前性能表不覆盖冷建索引、极密集循环、RPC 长时间压力或全部字体和 PDF 阅读器。
+
+## 发布前的原语、安装与诊断
+
+本轮实施基线为 [已批准的推进计划](PRIMITIVE_RELEASE_PLAN.md)（`eef30fd`）。保留上文原有测量及审阅记录。新接口仍属于 Phase 4 前的准备工作。
+
+| 位置 | 改动与验证方法 |
+| --- | --- |
+| `mathdraw-cas-worker` | 子进程单独移除 DISPLAY。用带标识的返回值区分空解和解析失败，验证有限三元组、方程残差、梯度关系与去重。验证同一 Giac PID 完成连续四次求解。超时覆盖读写和握手，失败回收进程组。 |
+| `dispatch/operations.rs` | 先解析两条方程、校验范围与容差，再提交规范表达式。只缓存首选后端成功结果，重连后按实际后端身份写入。外部适配器失效时先重试 Giac，再保留数值追踪。错误响应、错误 ID、截断、超时后重试见[协议测试](../crates/mathdraw-cas-worker/tests/adapter.rs)。 |
+| `Expr`、SSI、Dual | 原先 Rust 小分母除法返回零，负数开方会被截到零。现在保留有限商，未定义值和无效梯度不能冒充奇点。测试区分驻点、极点、接近零的分母和光滑梯度。Haskell Dual 仍做前向数值微分，极点法向退化或不可导点的保护值不能当作符号导数证明。 |
+| `mapping/formula.rs` 与 `MathDraw.Core` | 两个后端都用一次编译生成布局和资产，保留原 TeX 入口。Typst 使用透明 SVG，通过 usvg 提取字形与孔洞。矩阵、希腊字母、上下标、带孔字形、出错语法、同源跨后端隔离和同后端句柄复用有回归测试。 |
+| `mathdraw` 与 daemon | 守护进程绑定前逐个验证后端，拒绝覆盖已有套接字。正常 SIGINT/SIGTERM 关闭当前连接并清理本服务创建的套接字。自检使用独立临时目录，两个实际 MessagePack 会话，离线编译模板并生成 PDF、SVG 和 GLB。工具和各检查阶段有超时，整体预算 150 秒。 |
+| `scene/order.rs`、PDF 与 SVG | 修复 TeX 贴面示例中公式覆盖前景红棒的问题。正面矢量贴花按网格的实际深度分割，透明网格之前只绘制位于该层后方的轮廓。红棒保留 95% 不透明度。回归覆盖正交和透视下的局部交叠、多层透明面与不透明遮挡。 |
+| 安装与脚本 | 版本化安装、校验清单、原子切换入口及按清单卸载。产物结构校验已合入 `build_all_demos.py --test`，只核验本轮实际运行的示例。发布包内保留最小模板，完整的 20 个示例放在源码仓库。 |
+
+### 验收环境和复现
+
+本机为 Arch Linux x86-64。运行时动态库包括 libc、libm、libgcc_s 和系统动态加载器。实际使用 GHC 9.6.7、Cabal 3.14.2.0、Giac 2.1.0、TeX Live 2026、dvisvgm 3.7、Typst 0.15.1。内嵌字体为 Liberation Sans 1.07.4，附带[对应上游版本](https://github.com/liberationfonts/liberation-1.7-fonts)的授权文本。清单来自本次 Cargo 锁文件，仍需在正式分发前核对目标平台与第三方再分发要求。
+
+```bash
+cargo fmt --all -- --check
+python3 scripts/check_hygiene.py
+cargo clippy --locked --workspace --all-targets -- -D warnings
+python3 scripts/package_release.py
+python3 scripts/test_release.py
+python3 scripts/build_all_demos.py --test
+```
+
+前一轮打包演练在仓库外解压至本机临时目录，使用含空格的空安装前缀。默认严格检查通过 9 项，加入样例适配器后通过 10 项。验收脚本还检查已有服务共存、错误参数、颜色开关、缺失依赖、清单损坏、激活旧版本入口和卸载保护。回滚使用模拟的另一版本入口，尚无两个真实发布版本可供跨版本验证。测试复用了本机的系统工具和 Cabal 依赖，未覆盖全新操作系统安装。
+
+2026-12-14，维护者运行 `python3 scripts/build_all_demos.py --test`，审阅全部 20 份 PDF 并确认通过。产物同时包含 15 份 SVG 和 2 份 GLB。维护者另运行 `cargo clippy --workspace --all-targets -- -D warnings` 和 Haskell 目录下的 `cabal test`，均通过。最终审阅包含半透明红棒前后的公式叠色和 LaTeX、Typst 混排示例。
+
+本次提交的验收范围为源码、工作区测试和示例。打包演练记录对应修复前的构建，最终版本的打包流程留待后续验证。

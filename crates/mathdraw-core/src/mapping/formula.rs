@@ -1,12 +1,7 @@
-use std::fs;
-use std::path::PathBuf;
-use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
-
+use crate::{process::run_tool, Asset2D};
 use glam::DVec2;
 use serde::{Deserialize, Serialize};
-
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+use std::{fs, path::Path, process::Command, time::Duration};
 
 /// Pure-vector 2D formula glyph contours and rules in physical PostScript pt.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -14,21 +9,6 @@ pub struct VectorLayout2D {
     pub width_pt: f64,
     pub height_pt: f64,
     pub paths: Vec<Vec<[f64; 2]>>,
-}
-
-/// Pluggable formula typesetting trait (supports dvisvgm, realtime-tex rtex, Typst, etc.).
-pub trait FormulaProvider: Send + Sync {
-    fn layout_tex(&self, source: &str) -> Result<VectorLayout2D, String>;
-}
-
-/// On-demand zero-resident-memory LaTeX + dvisvgm (--no-fonts) provider.
-pub struct DvisvgmProvider;
-
-fn make_temp_work_dir() -> Result<PathBuf, String> {
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("mathdraw_tex_{}_{}", std::process::id(), seq));
-    fs::create_dir_all(&dir).map_err(|e| format!("failed to create tex temp dir: {}", e))?;
-    Ok(dir)
 }
 
 fn eval_cubic(p0: DVec2, p1: DVec2, p2: DVec2, p3: DVec2, steps: usize, out: &mut Vec<[f64; 2]>) {
@@ -366,89 +346,191 @@ fn extract_svg_paths(svg: &str) -> VectorLayout2D {
     VectorLayout2D { width_pt, height_pt, paths: normalized }
 }
 
-impl FormulaProvider for DvisvgmProvider {
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum FormulaBackend {
+    LaTeX,
+    Typst,
+}
+
+pub struct CompiledFormula {
+    pub layout: VectorLayout2D,
+    pub asset: Asset2D,
+}
+
+pub trait FormulaProvider: Send + Sync {
+    fn compile(&self, source: &str) -> Result<CompiledFormula, String>;
     fn layout_tex(&self, source: &str) -> Result<VectorLayout2D, String> {
-        let dir = make_temp_work_dir()?;
-        let tex_path = dir.join("formula.tex");
-        let dvi_path = dir.join("formula.dvi");
-        let svg_path = dir.join("formula.svg");
+        self.compile(source).map(|result| result.layout)
+    }
+}
 
-        let tex_doc = format!(
-            "\\documentclass[10pt]{{article}}\n\\usepackage{{amsmath,amssymb}}\n\\pagestyle{{empty}}\n\\begin{{document}}\n${}$\n\\end{{document}}\n",
-            source.trim().trim_matches('$')
-        );
-        fs::write(&tex_path, tex_doc).map_err(|e| e.to_string())?;
+pub struct DvisvgmProvider;
+pub struct TypstProvider;
 
-        let latex_status = Command::new("latex")
-            .args(["-interaction=nonstopmode", "-halt-on-error", "formula.tex"])
-            .current_dir(&dir)
-            .output()
-            .map_err(|e| format!("failed to invoke latex: {}", e))?;
-        if !latex_status.status.success() || !dvi_path.exists() {
-            let _ = fs::remove_dir_all(&dir);
-            return Err("latex failed to compile formula".to_string());
+impl FormulaBackend {
+    pub fn provider(self) -> &'static dyn FormulaProvider {
+        match self {
+            Self::LaTeX => &DvisvgmProvider,
+            Self::Typst => &TypstProvider,
         }
+    }
 
-        let dvisvgm_out = Command::new("dvisvgm")
-            .args(["--no-fonts", "--exact-bbox", "-o", "formula.svg", "formula.dvi"])
-            .current_dir(&dir)
-            .output()
-            .map_err(|e| format!("failed to invoke dvisvgm: {}", e))?;
-        if !dvisvgm_out.status.success() || !svg_path.exists() {
-            let _ = fs::remove_dir_all(&dir);
-            return Err("dvisvgm failed to convert DVI to vector paths".to_string());
+    pub fn fingerprint(self) -> Result<String, String> {
+        let tools: &[&str] = match self {
+            Self::LaTeX => &["latex", "dvisvgm"],
+            Self::Typst => &["typst"],
+        };
+        let mut stamp = format!("{self:?}:template1");
+        for name in tools {
+            let path = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                .map(|dir| dir.join(name))
+                .find(|p| p.is_file())
+                .ok_or_else(|| format!("{name} missing from PATH"))?;
+            let meta = path.metadata().map_err(|e| e.to_string())?;
+            stamp.push_str(&format!("{path:?}:{}:{:?}", meta.len(), meta.modified()));
         }
+        for key in ["TEXINPUTS", "TEXMFHOME", "TYPST_FONT_PATHS", "FONTCONFIG_FILE"] {
+            stamp.push_str(&format!("{key}={:?}", std::env::var_os(key)));
+        }
+        Ok(stamp)
+    }
+}
 
-        let svg = fs::read_to_string(&svg_path).map_err(|e| e.to_string())?;
-        let _ = fs::remove_dir_all(&dir);
-        Ok(extract_svg_paths(&svg))
+const LIMIT: Duration = Duration::from_secs(15);
+
+fn render(source: &str, backend: FormulaBackend) -> Result<CompiledFormula, String> {
+    let src = match backend {
+        FormulaBackend::LaTeX => source.trim().trim_matches('$').trim(),
+        FormulaBackend::Typst => source.trim(),
+    };
+    if src.is_empty() || src.len() > 65536 {
+        return Err("expected a nonempty formula up to 64 KiB".into());
+    }
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    match backend {
+        FormulaBackend::LaTeX => compile_latex(src, dir.path())?,
+        FormulaBackend::Typst => compile_typst(src, dir.path())?,
+    }
+    let path = dir.path().join("formula.svg");
+    if path.metadata().map_err(|e| e.to_string())?.len() > 8 * 1024 * 1024 {
+        return Err("formula SVG too large".into());
+    }
+    let svg = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut asset = crate::asset::load_svg_bytes(svg.as_bytes())?;
+    let Asset2D::Vector { width_pt, height_pt, shapes } = &mut asset else {
+        return Err("expected vector formula".into());
+    };
+    if shapes.is_empty() || !width_pt.is_finite() || !height_pt.is_finite() {
+        return Err("missing or invalid formula outlines".into());
+    }
+    let layout = match backend {
+        FormulaBackend::LaTeX => extract_svg_paths(&svg),
+        FormulaBackend::Typst => {
+            // usvg normalizes physical lengths to CSS pixels at 96 dpi.
+            *width_pt *= 72. / 96.;
+            *height_pt *= 72. / 96.;
+            let (w, h) = (*width_pt, *height_pt);
+            let paths = shapes
+                .iter()
+                .flat_map(|s| std::iter::once(&s.exterior).chain(&s.holes))
+                .map(|ring| ring.iter().map(|[x, y]| [x * w, y * h]).collect())
+                .collect();
+            VectorLayout2D { width_pt: w, height_pt: h, paths }
+        }
+    };
+    if layout.paths.is_empty() {
+        return Err("empty formula layout".into());
+    }
+    Ok(CompiledFormula { layout, asset })
+}
+
+fn compile_latex(src: &str, dir: &Path) -> Result<(), String> {
+    let doc=format!("\\documentclass[10pt]{{article}}\n\\usepackage{{amsmath,amssymb}}\n\\pagestyle{{empty}}\n\\begin{{document}}\n${src}$\n\\end{{document}}\n");
+    fs::write(dir.join("formula.tex"), doc).map_err(|e| e.to_string())?;
+    run_tool(
+        Command::new("latex").current_dir(dir).args([
+            "-no-shell-escape",
+            "-interaction=nonstopmode",
+            "-halt-on-error",
+            "formula.tex",
+        ]),
+        LIMIT,
+    )?;
+    run_tool(
+        Command::new("dvisvgm").current_dir(dir).args([
+            "--no-fonts",
+            "--exact-bbox",
+            "-o",
+            "formula.svg",
+            "formula.dvi",
+        ]),
+        LIMIT,
+    )?;
+    Ok(())
+}
+
+fn compile_typst(src: &str, dir: &Path) -> Result<(), String> {
+    if src.contains(['#', '$']) {
+        return Err("expected a Typst math body without code or delimiters".into());
+    }
+    let doc = format!("#set page(width:auto,height:auto,margin:0pt,fill:none)\n#set text(size:10pt)\n$ {src} $");
+    fs::write(dir.join("formula.typ"), doc).map_err(|e| e.to_string())?;
+    run_tool(
+        Command::new("typst").current_dir(dir).args([
+            "compile",
+            "--root",
+            ".",
+            "--ignore-system-fonts",
+            "--format",
+            "svg",
+            "formula.typ",
+            "formula.svg",
+        ]),
+        LIMIT,
+    )?;
+    Ok(())
+}
+
+impl FormulaProvider for DvisvgmProvider {
+    fn compile(&self, source: &str) -> Result<CompiledFormula, String> {
+        render(source, FormulaBackend::LaTeX)
     }
 }
 
 impl DvisvgmProvider {
-    /// Compiles LaTeX with dvisvgm --no-fonts and parses the resulting SVG via pure-Rust usvg
-    /// so all <defs>/<use>/transform/compound-holes are resolved faithfully.
-    pub fn layout_tex_asset(&self, source: &str) -> Result<crate::types::Asset2D, String> {
-        let dir = make_temp_work_dir()?;
-        let tex_path = dir.join("formula.tex");
-        let dvi_path = dir.join("formula.dvi");
-        let svg_path = dir.join("formula.svg");
-
-        let tex_doc = format!(
-            "\\documentclass[10pt]{{article}}\n\\usepackage{{amsmath,amssymb}}\n\\pagestyle{{empty}}\n\\begin{{document}}\n${}$\n\\end{{document}}\n",
-            source.trim().trim_matches('$')
-        );
-        fs::write(&tex_path, tex_doc).map_err(|e| e.to_string())?;
-
-        let latex_status = Command::new("latex")
-            .args(["-interaction=nonstopmode", "-halt-on-error", "formula.tex"])
-            .current_dir(&dir)
-            .output()
-            .map_err(|e| format!("failed to invoke latex: {}", e))?;
-        if !latex_status.status.success() || !dvi_path.exists() {
-            let _ = fs::remove_dir_all(&dir);
-            return Err("latex failed to compile formula".to_string());
-        }
-
-        let dvisvgm_out = Command::new("dvisvgm")
-            .args(["--no-fonts", "--exact-bbox", "-n", "-o", "formula.svg", "formula.dvi"])
-            .current_dir(&dir)
-            .output()
-            .map_err(|e| format!("failed to invoke dvisvgm: {}", e))?;
-        if !dvisvgm_out.status.success() || !svg_path.exists() {
-            let _ = fs::remove_dir_all(&dir);
-            return Err("dvisvgm failed to convert DVI to SVG".to_string());
-        }
-
-        let svg_bytes = fs::read(&svg_path).map_err(|e| e.to_string())?;
-        let _ = fs::remove_dir_all(&dir);
-        crate::asset::load_svg_bytes(&svg_bytes)
+    pub fn layout_tex_asset(&self, source: &str) -> Result<Asset2D, String> {
+        self.compile(source).map(|result| result.asset)
     }
 }
 
+impl FormulaProvider for TypstProvider {
+    fn compile(&self, source: &str) -> Result<CompiledFormula, String> {
+        render(source, FormulaBackend::Typst)
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typst_math_body_and_holes() {
+        if FormulaBackend::Typst.fingerprint().is_err() {
+            return;
+        }
+        let item = TypstProvider.compile("mat(alpha_1, beta^2; 8, sqrt(x))").unwrap();
+        let Asset2D::Vector { shapes, width_pt, height_pt } = item.asset else { panic!() };
+        assert!(shapes.iter().any(|s| !s.holes.is_empty()));
+        assert_eq!(item.layout.paths.len(), shapes.iter().map(|s| s.holes.len() + 1).sum::<usize>());
+        assert!(item
+            .layout
+            .paths
+            .iter()
+            .flatten()
+            .all(|[x, y]| (0.0..=width_pt).contains(x) && (0.0..=height_pt).contains(y)));
+        for bad in ["$x$", "#import", "frac(", ""] {
+            assert!(TypstProvider.compile(bad).is_err())
+        }
+    }
 
     #[test]
     fn parses_svg_path_commands_to_normalized_contours() {

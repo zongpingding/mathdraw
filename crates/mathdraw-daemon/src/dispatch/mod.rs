@@ -6,7 +6,7 @@ mod render;
 mod scene;
 
 use mathdraw_cas_worker::CasWorkerClient;
-use mathdraw_core::{GeomHandle, ParamSurfaceGrid};
+use mathdraw_core::{FormulaBackend, GeomHandle, ParamSurfaceGrid};
 use std::collections::HashSet;
 
 use crate::cache::DaemonCache;
@@ -68,8 +68,10 @@ pub(super) fn dispatch_request(
         Sweep { spine, tangents, profile, opts } => operations::sweep(&spine, &tangents, &profile, opts, cache, pins),
         IntersectSurfaces(params) => operations::intersect_surfaces(params, cache, pins, cas_client),
 
-        TexLayout { source } => assets::tex_layout(&source, cache, pins),
-        TexAsset { source } => assets::tex_asset(&source, cache, pins),
+        FormulaLayout { backend, source } => assets::formula(backend, &source, false, cache, pins),
+        FormulaAsset { backend, source } => assets::formula(backend, &source, true, cache, pins),
+        TexLayout { source } => assets::formula(FormulaBackend::LaTeX, &source, false, cache, pins),
+        TexAsset { source } => assets::formula(FormulaBackend::LaTeX, &source, true, cache, pins),
         TextLayout { text, font_size_pt, font_path, color, flatten_opts } => {
             assets::text_layout(&text, font_size_pt, font_path.as_deref(), color, flatten_opts, cache, pins)
         }

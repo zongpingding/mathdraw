@@ -15,3 +15,5 @@ usvg.workspace = true
 hayro-svg.workspace = true
 image.workspace = true
 ttf-parser.workspace = true
+tempfile = "3"
+nix = { version = "0.30", features = ["signal"] }

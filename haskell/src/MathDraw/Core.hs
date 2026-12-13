@@ -109,6 +109,7 @@ module MathDraw.Core
   , unwrapUV
   , unwrapUVCurves
   , texLayout
+  , typstLayout
   , intersectSurfacesWithTimeout
   , outputPdf
   , outputSvg
@@ -147,10 +148,12 @@ module MathDraw.Core
   , textLayout
   , textLayoutWithFont
   , texAsset
+  , typstAsset
   , labelNode
   , label3dAt
   , textLabel3d
   , texLabel3d
+  , typstLabel3d
   , wrapOntoAsset
   , unwrapUVWithPolys
   , intersectCurveSurface
@@ -1128,9 +1131,16 @@ unwrapUVCurves host vp sty curves =
   unwrapUV host vp [ Curve3D (curveDataPts c) sty Nothing Nothing | c <- curves ]
 
 texLayout :: String -> Draw FormulaLayout2D
-texLayout src =
+texLayout = formulaLayout "LaTeX"
+
+typstLayout :: String -> Draw FormulaLayout2D
+typstLayout = formulaLayout "Typst"
+
+formulaLayout :: String -> String -> Draw FormulaLayout2D
+formulaLayout backend src =
   let req = MpMap
-        [ ("op", MpStr "TexLayout")
+        [ ("op", MpStr "FormulaLayout")
+        , ("backend", MpStr backend)
         , ("source", MpStr src)
         ]
       parse kvs = do
@@ -1552,9 +1562,16 @@ textLayoutWithOpts opts mFontPath txt sizePt = Draw $ \conn -> do
   unDraw (rpcDraw req parseAssetInfo) conn
 
 texAsset :: String -> Draw Asset2D
-texAsset src =
+texAsset = formulaAsset "LaTeX"
+
+typstAsset :: String -> Draw Asset2D
+typstAsset = formulaAsset "Typst"
+
+formulaAsset :: String -> String -> Draw Asset2D
+formulaAsset backend src =
   let req = MpMap
-        [ ("op", MpStr "TexAsset")
+        [ ("op", MpStr "FormulaAsset")
+        , ("backend", MpStr backend)
         , ("source", MpStr src)
         ]
   in rpcDraw req parseAssetInfo
@@ -1565,8 +1582,14 @@ textLabel3d anchor txt sizePt col = do
   pure (label3dAt anchor (4.0, 4.0) (assetHeightPt a) (Just col) a)
 
 texLabel3d :: Pt3 -> String -> Double -> Color -> Draw Scene3D
-texLabel3d anchor src heightPt col = do
-  a <- texAsset src
+texLabel3d = formulaLabel3d texAsset
+
+typstLabel3d :: Pt3 -> String -> Double -> Color -> Draw Scene3D
+typstLabel3d = formulaLabel3d typstAsset
+
+formulaLabel3d :: (String -> Draw Asset2D) -> Pt3 -> String -> Double -> Color -> Draw Scene3D
+formulaLabel3d makeAsset anchor src heightPt col = do
+  a <- makeAsset src
   pure (label3dAt anchor (4.0, 4.0) heightPt (Just col) a)
 
 wrapOntoAsset

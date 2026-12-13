@@ -1,0 +1,94 @@
+use mathdraw_cas_worker::{protocol::expression, CasWorkerClient};
+use std::{path::PathBuf, time::Duration};
+
+fn official() -> CasWorkerClient {
+    CasWorkerClient::new(PathBuf::from(env!("CARGO_BIN_EXE_mathdraw-cas-worker")))
+}
+
+#[test]
+fn giac_solves_successive_queries() {
+    let mut client = official();
+    assert!(client.check(true).unwrap().starts_with("giac "));
+}
+
+#[test]
+fn malformed_inputs_are_rejected() {
+    for source in ["x; y", "x=1=2", "x:=0", "f(x)", "x\"", "sqrt(z", &"-".repeat(512)] {
+        assert!(expression(source).is_err());
+    }
+}
+
+#[test]
+fn adapter_failure_uses_giac_and_skips_cache() {
+    let mut client = official();
+    client.attach(CasWorkerClient::new("/bin/false".into()));
+    let expr = [expression("x*y").unwrap(), expression("z").unwrap()];
+    let (points, cache) = client.solve(&expr, None, 1e-9).unwrap();
+    assert_eq!(points, vec![[0.; 3]]);
+    assert!(!cache);
+}
+
+#[test]
+fn broken_adapters_fail_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("adapter");
+    use std::os::unix::fs::PermissionsExt;
+    for response in [
+        r#"{"v":2,"id":"1","ok":true,"result":{}}"#,
+        r#"{"v":1,"id":"wrong","ok":true,"result":{}}"#,
+        r#"{"v":1,"id":"1","ok":true,"result":{"backend":"bad","version":"0","ops":[]}}"#,
+        r#"{"v":1,"id":"1","ok":true"#,
+    ] {
+        std::fs::write(&file, format!("#!/bin/sh\nread -r line\necho '{response}'\n")).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(CasWorkerClient::new(file.clone()).check(true).is_err());
+    }
+}
+
+#[test]
+fn timeout_stops_descendant() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("adapter");
+    std::fs::write(
+        &file,
+        r#"#!/bin/sh
+cd "$(dirname "$0")"
+sleep 30 &
+echo $! > child
+wait
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut c = CasWorkerClient::with_timeout(file, Duration::from_millis(250));
+    assert!(c.check(false).is_err());
+    let pid = std::fs::read_to_string(dir.path().join("child")).unwrap();
+    for _ in 0..50 {
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()));
+        if stat.is_err() || stat.unwrap().contains(") Z ") {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("adapter descendant still running")
+}
+
+#[test]
+fn proxy_passes_the_official_contract() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("proxy");
+    std::fs::write(&file,format!("#!/bin/sh\nexport DISPLAY=:9999 MATHDRAW_CAS_WORKER='{}'\nexec '{}/../../scripts/examples/cas_adapter.py'\n",env!("CARGO_BIN_EXE_mathdraw-cas-worker"),env!("CARGO_MANIFEST_DIR"))).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(CasWorkerClient::new(file).check(true).unwrap().starts_with("example-giac "));
+}
+
+#[test]
+fn rejects_spurious_solutions() {
+    use mathdraw_cas_worker::protocol::validate;
+    let expr = [expression("x*y").unwrap(), expression("z").unwrap()];
+    for point in [[f64::NAN, 0., 0.], [0., 0., 1.], [0., 1., 0.]] {
+        assert!(validate(vec![point], &expr, 1e-8).is_err())
+    }
+}

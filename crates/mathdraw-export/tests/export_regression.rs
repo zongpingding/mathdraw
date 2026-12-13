@@ -167,3 +167,61 @@ fn independent_sphere_occludes_decal_interior() {
     let panel = s.render_2d(VP);
     assert_eq!(panel.wrapped_polys[0].contours.len(), 2);
 }
+
+fn wrapped_square() -> SceneWrappedPoly {
+    let corners = vec![P::new(-1., -1., 0.), P::new(1., -1., 0.), P::new(1., 1., 0.), P::new(-1., 1., 0.)];
+    SceneWrappedPoly {
+        poly: WrappedPolygon3D {
+            vertices_3d: corners,
+            normals_3d: vec![P::Z; 4],
+            uv_vertices: vec![],
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+            boundary_loop: vec![0, 1, 2, 3],
+            fill_visible: ColorRgba::new(0., 1., 0., 0.96),
+            fill_hidden: None,
+            host_id: None,
+        },
+    }
+}
+
+#[test]
+fn vector_decal_straddling_a_translucent_surface_changes_layer_at_the_intersection() {
+    let mut scene = crossing(0.95);
+    scene.meshes.truncate(1);
+    scene.meshes[0].material.transparency = TransparencyMode::PerSheetGroup;
+    scene.wrapped_polys.push(wrapped_square());
+    for cam in [scene.camera, CameraSpec::perspective(P::Z * 5., P::ZERO, 36.)] {
+        scene.camera = cam;
+        let panel = scene.render_2d(VP);
+        let under = &panel.meshes[0].underlays;
+        assert_eq!(under.len(), 1);
+        let behind = &under[0].contours;
+        assert!(!behind.is_empty() && behind.iter().flatten().all(|p| p.x >= 100. - 1e-5));
+        let visible = &panel.wrapped_polys[0].contours;
+        assert!(visible.iter().flatten().any(|p| p.x < 99.));
+        let panels = [ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene: &panel }];
+        let svg = write_vector_svg(200., 200., &panels);
+        let ink: Vec<_> = svg.match_indices("fill-opacity=\"0.960\"").map(|(i, _)| i).collect();
+        assert_eq!(ink.len(), 2);
+        let surface = svg.find("opacity=\"0.950\"").unwrap();
+        assert!(ink[0] < surface && surface < ink[1]);
+    }
+}
+
+#[test]
+fn multiple_translucent_layers_do_not_duplicate_vector_decal_ink() {
+    let mut scene = crossing(0.95);
+    scene.wrapped_polys.push(wrapped_square());
+    for (i, m) in scene.meshes.iter_mut().enumerate() {
+        for v in &mut m.mesh.vertices {
+            v.pos.z = 1. + i as f64
+        }
+    }
+    for _ in 0..2 {
+        let panel = scene.render_2d(VP);
+        assert_eq!(panel.meshes[0].underlays.len(), 1);
+        assert!(panel.meshes[1].underlays.is_empty());
+        assert!(panel.wrapped_polys[0].contours.is_empty());
+        scene.meshes.reverse();
+    }
+}

@@ -32,6 +32,9 @@ pub fn gauss_newton_project(f1: &Expr, f2: &Expr, start: DVec3, max_iters: usize
     for _ in 0..max_iters {
         let j1 = f1.eval_jet(x);
         let j2 = f2.eval_jet(x);
+        if !j1.grad.is_finite() || !j2.grad.is_finite() {
+            return None;
+        }
         if j1.val.abs() <= tol && j2.val.abs() <= tol {
             return Some(x);
         }

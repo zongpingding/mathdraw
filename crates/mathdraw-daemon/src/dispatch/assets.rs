@@ -3,7 +3,7 @@ use crate::protocol::{AssetImportKind, EngineError, RpcResponse};
 use mathdraw_core::{
     build_path2d_asset, layout_plain_text, layout_plain_text_with_opts, load_asset_auto, load_mesh_file, load_pdf_doc,
     load_raster_image, load_svg_file, parse_svg_path_asset_with_opts, Asset2D, AssetFlattenOpts, ColorRgba,
-    DvisvgmProvider, FormulaProvider, GeomHandle, MeshImportOpts, Path2DItem, StrokeStyle,
+    FormulaBackend, GeomHandle, MeshImportOpts, Path2DItem, StrokeStyle,
 };
 use std::collections::HashSet;
 use std::fs;
@@ -146,49 +146,41 @@ pub(super) fn text_layout(
     }
 }
 
-pub(super) fn tex_asset(source: &str, cache: &mut DaemonCache, pins: &mut HashSet<GeomHandle>) -> RpcResponse {
-    let key = OpCacheKey { op_name: "tex_asset", input_hashes: Vec::new(), params_hash: hash_serde(&source) };
-    if let Some(cached) = cache.lookup_op(&key, pins) {
-        if let Some(asset) = cache.get_asset(cached[0]) {
-            let (width_pt, height_pt) = asset.size_pt();
-            return RpcResponse::AssetInfo { handle: cached[0], width_pt, height_pt };
-        }
-    }
-    match DvisvgmProvider.layout_tex_asset(source) {
-        Ok(asset) => {
-            let (width_pt, height_pt) = asset.size_pt();
-            let ch = key.params_hash;
-            let handle = cache.insert_asset(asset, ch, pins);
-            cache.insert_op_result(key, vec![handle]);
-            RpcResponse::AssetInfo { handle, width_pt, height_pt }
-        }
-        Err(msg) => RpcResponse::Err { error: EngineError::new("FORMULA_ERROR", msg) },
-    }
-}
-
-pub(super) fn tex_layout(source: &str, cache: &mut DaemonCache, pins: &mut HashSet<GeomHandle>) -> RpcResponse {
-    let params_hash = hash_serde(&source);
-    let key = OpCacheKey { op_name: "tex_layout", input_hashes: Vec::new(), params_hash };
-    if let Some(cached) = cache.lookup_op(&key, pins) {
-        if let Some(hit) = cache.get_formula(cached[0]).cloned() {
-            return RpcResponse::FormulaLayout { width_pt: hit.width_pt, height_pt: hit.height_pt, paths: hit.paths };
-        }
-    }
-
-    let provider = DvisvgmProvider;
-    match provider.layout_tex(source) {
-        Ok(layout) => {
-            let resp = RpcResponse::FormulaLayout {
-                width_pt: layout.width_pt,
-                height_pt: layout.height_pt,
-                paths: layout.paths.clone(),
+pub(super) fn formula(
+    backend: FormulaBackend,
+    source: &str,
+    as_asset: bool,
+    cache: &mut DaemonCache,
+    pins: &mut HashSet<GeomHandle>,
+) -> RpcResponse {
+    let fail =
+        |msg: String| RpcResponse::Err { error: EngineError::new("FORMULA_ERROR", format!("{backend:?}: {msg}")) };
+    let stamp = match backend.fingerprint() {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
+    let params_hash = hash_serde(&(stamp, source));
+    let key = OpCacheKey { op_name: "formula", input_hashes: Vec::new(), params_hash };
+    let (asset, layout) = match cache.lookup_op(&key, pins) {
+        Some(pair) => (pair[0], pair[1]),
+        None => {
+            let compiled = match backend.provider().compile(source) {
+                Ok(c) => c,
+                Err(e) => return fail(e),
             };
-            let handle = cache.insert_formula(layout, params_hash, pins);
-            cache.insert_op_result(key, vec![handle]);
-            resp
+            let a = cache.insert_asset(compiled.asset, hash_serde(&(params_hash, "asset")), pins);
+            let l = cache.insert_formula(compiled.layout, hash_serde(&(params_hash, "layout")), pins);
+            cache.insert_op_result(key, vec![a, l]);
+            (a, l)
         }
-        Err(msg) => RpcResponse::Err { error: EngineError::new("TEX_LAYOUT_ERROR", msg) },
+    };
+    if as_asset {
+        let Some(a) = cache.get_asset(asset) else { return fail("missing formula asset".into()) };
+        let (width_pt, height_pt) = a.size_pt();
+        return RpcResponse::AssetInfo { handle: asset, width_pt, height_pt };
     }
+    let Some(l) = cache.get_formula(layout) else { return fail("missing formula layout".into()) };
+    RpcResponse::FormulaLayout { width_pt: l.width_pt, height_pt: l.height_pt, paths: l.paths.clone() }
 }
 
 fn asset_dims(asset: &Asset2D) -> (f64, f64) {
@@ -274,4 +266,27 @@ pub(super) fn import_mesh3d(
     buf.push(u8::from(opts.normalize_unit));
     let params_hash = hash_bytes(&buf);
     cache_mesh_with_key("ImportMesh3D", Vec::new(), params_hash, |_| load_mesh_file(p_ref, opts), cache, pins)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn formula_handles_are_shared_within_a_backend() {
+        let mut cache = DaemonCache::new(crate::cache::DaemonCacheConfig { max_bytes: 1 << 20 });
+        let mut pins = HashSet::new();
+        let mut assets = HashSet::new();
+        for backend in [FormulaBackend::LaTeX, FormulaBackend::Typst] {
+            if backend.fingerprint().is_err() {
+                continue;
+            }
+            assert!(matches!(formula(backend, "x", false, &mut cache, &mut pins), RpcResponse::FormulaLayout { .. }));
+            let old = pins.clone();
+            let RpcResponse::AssetInfo { handle, .. } = formula(backend, "x", true, &mut cache, &mut pins) else {
+                panic!("expected asset")
+            };
+            assert_eq!(pins, old);
+            assert!(assets.insert(handle));
+        }
+    }
 }

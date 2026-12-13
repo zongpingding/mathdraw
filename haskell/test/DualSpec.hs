@@ -63,6 +63,11 @@ main = do
   assertNear "sphere ny" ny 0.0 1e-12
   assertNear "sphere nz" nz 0.0 1e-12
 
+  let (_, tangent) = evalWithDeriv (\t -> (t*t, t*t*t, 0)) 0
+      (_, pole) = evalSurfaceWithNormal (\u v -> (sin v * cos u, sin v * sin u, cos v)) 0 0
+  assertTrue "stationary tangent" (tangent == (0,0,0))
+  assertTrue "degenerate polar cross product" (pole == (0,0,0))
+
   let num = M.curve3dNum (\t -> (t, t*t, -t)) (0,1) 10
       ts = M.curveDataTangents num
       (_, slope, _) = ts !! 5

@@ -2,6 +2,9 @@
 """One-click builder and runner for all Rust and Haskell demos in vector-math-draw."""
 
 import argparse
+import json
+import struct
+import xml.etree.ElementTree as ET
 import tempfile
 from contextlib import contextmanager
 import os
@@ -88,12 +91,41 @@ def output_state(src: str, cwd: Path) -> dict:
             for name in names}
 
 
-def run_demo(binary, name, source, cwd, env, summary):
+def check_glb(path):
+    data = path.read_bytes()
+    magic, version, size = struct.unpack_from("<4sII", data)
+    if (magic, version, size) != (b"glTF", 2, len(data)):
+        raise ValueError(f"Invalid GLB header in {path}")
+    offset = 12
+    for expected in (b"JSON", b"BIN\0"):
+        count, kind = struct.unpack_from("<I4s", data, offset)
+        offset += 8 + count
+        if kind != expected or not count or count % 4 or offset > size:
+            raise ValueError(f"Invalid GLB chunk in {path}")
+        if kind == b"JSON":
+            json.loads(data[20:offset])
+    if offset != size:
+        raise ValueError(f"Unexpected GLB trailer in {path}")
+
+
+def check_file(path):
+    if path.suffix == ".pdf" and shutil.which("pdfinfo"):
+        subprocess.run(["pdfinfo", path], check=True, stdout=subprocess.DEVNULL)
+    elif path.suffix == ".svg":
+        if ET.parse(path).getroot().tag.split("}")[-1] != "svg":
+            raise ValueError(f"Expected SVG root in {path}")
+    elif path.suffix == ".glb":
+        check_glb(path)
+
+
+def run_demo(binary, name, source, cwd, env, summary, test):
     before = output_state(source, cwd)
     dt = run_cmd([str(binary)], cwd, env, name)
     for path, old in before.items():
         if not path.is_file() or not path.stat().st_size or old == path.stat().st_mtime_ns:
             raise RuntimeError(f"{name} did not refresh {path}")
+        if test:
+            check_file(path)
     summary.append((name, "PASS", dt))
 
 
@@ -164,7 +196,7 @@ def run_haskell(args, root, release, env, summary):
             text = path.read_text()
             binary = resolve_cabal_bin(name, hs, env) if use_cabal else ghc_build(root, path, name, env)
             print(f"Running {name}...", flush=True)
-            run_demo(binary, name, text, hs if "../review/" in text else root, session, summary)
+            run_demo(binary, name, text, hs if "../review/" in text else root, session, summary, args.test)
 
 
 def main() -> int:
@@ -174,7 +206,7 @@ def main() -> int:
     parser.add_argument("--skip-rust-build", action="store_true", help="Skip cargo release build.")
     parser.add_argument("--skip-rust-demos", action="store_true", help="Skip standalone Rust demos.")
     parser.add_argument("--skip-haskell", action="store_true", help="Skip Haskell EDSL demos.")
-    parser.add_argument("--test", action="store_true", help="Run cargo test, DualSpec and SessionSpec.")
+    parser.add_argument("--test", action="store_true", help="Run cargo test, DualSpec, SessionSpec and output checks.")
     parser.add_argument("--filter", type=str, default="", help="Only run demos containing substring.")
     parser.add_argument(
         "--socket",
@@ -195,6 +227,8 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    if args.test and not shutil.which("pdfinfo"):
+        print("[WARN] Missing pdfinfo, skipping PDF readability checks", file=sys.stderr)
     repo_root = Path(__file__).resolve().parent.parent
     review_dir = repo_root / "review"
     review_dir.mkdir(parents=True, exist_ok=True)
@@ -230,7 +264,7 @@ def main() -> int:
                 raise RuntimeError(f"Missing Rust demo binary: {bin_path}")
             print(f"[3/4] Running {name}...", flush=True)
             text = (repo_root / "crates/mathdraw-export/src" / src).read_text()
-            run_demo(bin_path, name, text, repo_root, env, summary)
+            run_demo(bin_path, name, text, repo_root, env, summary, args.test)
 
     if not args.skip_haskell:
         run_haskell(args, repo_root, release_dir, env, summary)

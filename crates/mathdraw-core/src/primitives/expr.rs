@@ -80,8 +80,8 @@ impl Expr {
             }
             Expr::Sqrt(a) => {
                 let ja = a.eval_jet(p);
-                let s = ja.val.max(0.0).sqrt();
-                let grad = if s > 1e-12 { ja.grad / (2.0 * s) } else { DVec3::ZERO };
+                let s = ja.val.sqrt();
+                let grad = ja.grad / (2.0 * s);
                 Jet3 { val: s, grad }
             }
         }
@@ -89,11 +89,8 @@ impl Expr {
 }
 
 fn eval_div_jet(ja: Jet3, jb: Jet3) -> Jet3 {
-    let denom = jb.val * jb.val;
-    if denom.abs() < 1e-18 {
-        return Jet3 { val: 0.0, grad: DVec3::ZERO };
-    }
-    Jet3 { val: ja.val / jb.val, grad: (ja.grad * jb.val - jb.grad * ja.val) / denom }
+    let val = ja.val / jb.val;
+    Jet3 { val, grad: (ja.grad - jb.grad * val) / jb.val }
 }
 
 fn eval_pow_jet(ja: Jet3, jb: Jet3) -> Jet3 {
@@ -176,6 +173,7 @@ fn tokenize_symbol(c: char) -> Result<Token, String> {
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
+    depth: usize,
 }
 
 impl Parser {
@@ -228,6 +226,16 @@ impl Parser {
     }
 
     fn parse_unary(&mut self) -> Result<Expr, String> {
+        if self.depth >= 128 {
+            return Err("expression nesting exceeds the parser limit".into());
+        }
+        self.depth += 1;
+        let value = self.parse_signed();
+        self.depth -= 1;
+        value
+    }
+
+    fn parse_signed(&mut self) -> Result<Expr, String> {
         if matches!(self.peek(), Some(Token::Minus)) {
             self.next();
             return Ok(Expr::Neg(Box::new(self.parse_unary()?)));
@@ -295,10 +303,29 @@ impl Parser {
 
 fn parse_single(input: &str) -> Result<Expr, String> {
     let tokens = tokenize(input)?;
-    let mut parser = Parser { tokens, pos: 0 };
+    if tokens.len() > 2048 {
+        return Err("too many expression tokens".into());
+    }
+    let mut parser = Parser { tokens, pos: 0, depth: 0 };
     let expr = parser.parse_add()?;
     if parser.pos != parser.tokens.len() {
         return Err("trailing tokens in expression".to_string());
     }
     Ok(expr)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinguish_poles_from_stationary_points() {
+        let eval = |s: &str, x: f64| Expr::parse_implicit(s).unwrap().eval_jet(DVec3::X * x);
+        assert!(!eval("1/x", 0.).val.is_finite());
+        assert_eq!(eval("1/x", 1e-10).val, 1e10);
+        assert!(eval("sqrt(x)", -1.).val.is_nan());
+        assert!(!eval("sqrt(x)", 0.).grad.is_finite());
+        assert_eq!(eval("x^2", 0.).grad, DVec3::ZERO);
+        assert_eq!(eval("x^2", 2.).grad, 4. * DVec3::X);
+    }
 }

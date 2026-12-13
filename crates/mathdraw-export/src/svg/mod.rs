@@ -403,6 +403,7 @@ fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_
     emit_svg_wrapped_polys(out, &panel.scene.hidden_markers, false, ox, oy, page_h_pt, bevel_pt);
     emit_svg_curves(out, idx, panel, ox, oy, page_h_pt, false);
     for (mi, mesh) in panel.scene.meshes.iter().enumerate() {
+        emit_svg_wrapped_polys(out, &mesh.underlays, true, ox, oy, page_h_pt, bevel_pt);
         let whole_obj =
             mesh.material.transparency == TransparencyMode::WholeObjectGroup && mesh.material.base_color.a < 0.999;
         if whole_obj {

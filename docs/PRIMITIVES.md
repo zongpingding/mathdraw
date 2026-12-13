@@ -268,7 +268,7 @@
 
 ### 3.3 `intersectSurfaces` / `SsiOptions` / `intersectSurfacesWith` / `firstBranch` / `requireSingleBranch`
 - **声明位置**：`haskell/src/MathDraw/Core.hs`（`SsiOptions`, `defaultSsi`, `intersectSurfaces`, `intersectSurfacesIn`, `intersectSurfacesWithTimeout`, `intersectSurfacesWith`, `firstBranch`, `requireSingleBranch`）；Rust：`crates/mathdraw-core/src/operations/ssi.rs` + `crates/mathdraw-cas-worker`，RPC：`IntersectSurfaces`。
-- **作用简介**：求解两个隐式代数曲面 $F_1(x,y,z)=0$ 与 $F_2(x,y,z)=0$ 的空间交线（SSI）：体素播种 + $2\times 3$ Gauss-Newton 雅可比伪逆高精度投影 + 可选 Giac 子进程奇点锚定。`intersectSurfacesWith` 开放完整数值迭代与追踪参数覆写。
+- **作用简介**：求解两个隐式代数曲面 $F_1(x,y,z)=0$ 与 $F_2(x,y,z)=0$ 的空间交线（SSI）：体素播种 + $2\times 3$ Gauss-Newton 雅可比伪逆高精度投影 + Giac 子进程奇点锚定。`intersectSurfacesWith` 开放完整数值迭代与追踪参数覆写。
 - **参数格式**：
   ```haskell
   data SsiOptions = SsiOptions
@@ -296,7 +296,7 @@
   primary  <- firstBranch branches
   ```
 - **注意事项**：
-  - `ssiBbox` 限定播种点、奇点与追踪输出。抵达盒面后会同时校正两条方程和盒面约束。Giac 查询失败时保留本次数值结果，下次请求重试符号计算。
+  - `ssiBbox` 限定播种点、奇点与追踪输出。抵达盒面后会同时校正两条方程和盒面约束。启动时必须验证 Giac。使用 `--cas-adapter` 时还要验证选定后端。运行中先请求选定适配器，失败时重试 Giac，二者都失败才保留本次数值结果。降级不写入成功缓存。输入错误在调用 CAS 前返回。详见[适配器协议](CAS_ADAPTER.md)。
   - 若曲面超出默认 `±2.5` 包围盒，务必通过 `intersectSurfacesIn` 或 `intersectSurfacesWith` 显式扩大 `ssiBbox`。
   - 严禁对返回列表直接调用偏函数 `head`，应使用 `firstBranch` / `requireSingleBranch` 或遍历全部分支（如维维安尼曲线在奇点处拆为 2 支）。
 
@@ -519,8 +519,8 @@
   - `inputPdfPage` 与 `pdfPage` 的页码均为 **1-based**（第 1 页传 `1`）。
   - 相对路径会在 Haskell 侧通过 `makeAbsolute` 转为绝对路径再发往 daemon，因此相对路径以**当前运行进程工作目录**为准。
 
-### 6.2 普通文本与 LaTeX 公式矢量化：`textLayout` / `textLayoutWithFont` / `textLayoutWithOpts` / `texLayout` / `texAsset`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`（`AssetFlattenOpts`, `defaultFlattenOpts`, `textLayout`, `textLayoutWithFont`, `textLayoutWithOpts`, `texLayout`, `texAsset`）；Rust：`crates/mathdraw-core/src/{asset,formula}.rs`（`ttf-parser` + `DvisvgmProvider`），RPC：`TextLayout` / `TexLayout` / `TexAsset`。
+### 6.2 普通文本、LaTeX 与 Typst 公式矢量化：`textLayout` / `textLayoutWithFont` / `textLayoutWithOpts` / `texLayout` / `texAsset`
+- **声明位置**：`haskell/src/MathDraw/Core.hs`（`AssetFlattenOpts`, `defaultFlattenOpts`, `textLayout`, `textLayoutWithFont`, `textLayoutWithOpts`, `texLayout`, `texAsset`）；Rust：`crates/mathdraw-core/src/mapping/{asset,formula}.rs`。新 RPC `FormulaLayout` 和 `FormulaAsset` 显式传入 `backend` 与 `source`。旧 RPC `TexLayout` 和 `TexAsset` 保留 LaTeX 语义。
 - **作用简介**：`textLayout` / `textLayoutWithOpts` 用纯 Rust `ttf-parser` 将普通字符串离线矢量化（零 TeX 依赖，保留 `O`/`A`/`0` 孔洞，并可覆写贝塞尔展平步数）；`texAsset` 通过可插拔 `FormulaProvider`（默认按需 `latex` + `dvisvgm --no-fonts`）将 LaTeX 数学公式转为纯矢量 `Asset2D`；`texLayout` 为旧版仅返回 `FormulaLayout2D` 折线的兼容接口。
 - **参数格式**：
   ```haskell
@@ -534,13 +534,22 @@
   textLayoutWithOpts :: AssetFlattenOpts -> Maybe FilePath -> String -> Double -> Draw Asset2D
   texAsset           :: String -> Draw Asset2D
   texLayout          :: String -> Draw FormulaLayout2D
+  typstLayout        :: String -> Draw FormulaLayout2D
+  typstAsset         :: String -> Draw Asset2D
+  texLabel3d         :: Pt3 -> String -> Double -> Color -> Draw Scene3D
+  typstLabel3d       :: Pt3 -> String -> Double -> Color -> Draw Scene3D
   ```
 - **示例用法**：
   ```haskell
   title <- textLayout "Gauss-Bonnet" 12.0
+  ink   <- typstAsset "frac(alpha^2 + beta^2, 1 + sqrt(x))"
+  label <- typstLabel3d (0,0,1) "mat(a, b; c, d)" 16 cobalt
   eq    <- texAsset "\\iint_M K\\,dA = 2\\pi\\chi(M)"
   ```
 - **注意事项**：
+  - `typst*` 只接受 Typst 数学模式公式体。模板使用 10 pt 字体、单页自适应尺寸、零边距和透明背景。禁止 `#` 和 `$`，不提供包导入、脚本或在线资源接口。命令在临时目录运行，使用 `--root . --ignore-system-fonts`。LaTeX 禁用 shell escape。外部工具按当前用户权限运行，只传入受信任的本地公式。
+  - 两套后端共用布局和资产缓存。缓存按后端、模板、工具路径与文件元数据、字体环境和公式源区分。原地更换字体或宏包后重启服务。每个外部命令限时 15 秒，公式体最多 64 KiB，生成的 SVG 最多 8 MiB。错误带后端名和工具诊断，不切换语法。
+  - Typst 的字形轮廓按可见墨迹及描边留量归一化，尺寸从 CSS 像素转换为 pt，左下为原点，Y 向上。标签高度以 pt 指定，锚点偏移与 `texLabel3d` 相同。需要保留字形孔洞和分数线时优先使用资产。参见[双后端贴面示例](../haskell/app/FormulaBackendsDemo.hs)。
   - `texAsset` 会自动在数学模式下排版公式，**不要**在外层多包 `$...$`；在 Haskell 字符串中反斜杠需双写（如 `"\\pi"`）。
   - 若需要带孔洞的字母贴面或悬浮，请始终使用 `texAsset` / `textLayout` + `wrapOntoAsset`（而非仅支持单环的旧版 `texLayout` + `wrapOnto`）。
 
@@ -641,6 +650,7 @@
 - **注意事项**：
   - `wrapOntoAsset` 是首选接口（支持带孔洞复合路径、多色矢量与位图）；`wrapOnto` 仅接收单个简单多边形点列。
   - `wrapLift` 默认沿曲面法向微抬 `0.015`（Haskell、Rust `wrap.rs` 与文档三处统一） 以防掠射角自遮挡闪烁；若宿主是 `1×1` 平面 `paramSurface`，内核自动走零细分仿射快路径。
+  - PDF 和 SVG 按投影重叠区的深度处理正面矢量贴花。位于不透明前景后的部分被裁掉，位于半透明前景后的部分在对应网格层之前绘制，按材质透明度透出。贴花位于前景前方的部分保持原色和透明度。此分层适用于矢量贴花，位图贴花按不透明网格裁剪。
   - 返回的 `WrappedPoly3D` 需经 `wrappedNode` 加入 `Scene3D`。
 
 ### 8.2 `unwrapUV` / `unwrapUVCurves` / `unwrapUVWithPolys`
@@ -754,7 +764,7 @@
   - **`PerSheetGroup` vs `PerFacet` 防白缝规范**：`defaultMat` 已默认使用 `PerSheetGroup`。若对**无网格线（`matMeshEdge = Nothing`）的半透明 `Faceted` 平面/网格**显式设为 `PerFacet`，PDF 抗锯齿合成会在相邻三角公共边处产生白色细缝；此时务必保持 `PerSheetGroup` 或改用 `Gouraud`。
   - PDF 的 `Faceted` 面片在启用防白缝描边时使用等色顶点的 Type 4 网格打底，让抗锯齿边缘与局部面色混合。两种透明分组方式都会保留 `Gouraud` 正反面的 Type 4 着色流和轮廓裁剪。
   - **`WholeObjectGroup`**：将整物体前后壁合入同一独立透明组（PDF Isolated Form XObject / SVG `<g opacity>`），默认禁用，仅在刻意需要剪影效果或不需透视后壁的实心装配体时显式开启。
-  - **隐藏轮廓层级与半透明遮挡**：`hiddenSilhouette` 绘制于背面与正面之间——正面完全不透明时会自然遮挡，半透明时按真实 alpha 透出。网格可见轮廓的 HLR 射线仅由**不透明网格**遮挡（半透明网格仅额外叠加自身做自遮挡），因此位于半透明平面/箱壁后方的不透明物体轮廓线会完整保留并在 PDF/SVG 逐网格绘制阶段被前壁自然叠色；同时 `order_meshes_newell`（`crates/mathdraw-core/src/scene/mod.rs`）对平面网格自动执行精确 3D 半空间分离判定，整块大平板无需手动切片即可正确排序。
+  - **隐藏轮廓层级与半透明遮挡**：`hiddenSilhouette` 绘制于背面与正面之间——正面完全不透明时会自然遮挡，半透明时按真实 alpha 透出。网格可见轮廓的 HLR 射线仅由**不透明网格**遮挡（半透明网格仅额外叠加自身做自遮挡），因此位于半透明平面/箱壁后方的不透明物体轮廓线会完整保留并在 PDF/SVG 逐网格绘制阶段被前壁自然叠色；同时 `crates/mathdraw-core/src/scene/order.rs`对平面网格自动执行精确 3D 半空间分离判定，整块大平板无需手动切片即可正确排序。
   - **`Gouraud` vs `Faceted` 轮廓模式**：完整的 HLR 可见实线 + 隐藏虚线拆分（`silhouetteBoth` / `hiddenSilhouette`）在 `Gouraud` 模式下执行（按 `creaseAngle` 自动提取多面体/棱柱锐边与光滑轮廓）；`Faceted` 模式仅提取轻量可见折痕边，不生成隐藏虚线。如 `extrude` / `polyhedron` 需要自动隐藏虚线，请显式选择 `Gouraud` 并传入 `silhouetteBoth`。`defaultMat` 默认使用 `Faceted`。
   - **`Gouraud` Type 4 抗锯齿外轮廓裁剪与细分建议**：`Gouraud` 模式下（`crates/mathdraw-core/src/visibility/clip_contour.rs`），内核会自动对每个网格的背面/正面三角流通过 `i_overlay` 精确溶解出闭合 2D 外轮廓与孔洞环，在底层垫入 `0.5 pt` 外扩同色 Type 4 微裙边后套用 PDF `W* n` / SVG `<clipPath clip-rule="evenodd">` 裁剪，彻底消除无描边 Type 4 网格的 1px 阶梯锯齿与半透明缝隙。由于裁剪严格贴合真实几何外轮廓而不做启发式弯曲，曲面轮廓本身的圆润度仍取决于网格细分，建议无描边 Gouraud 曲面保持足够分段（例如 `cone` 取 `uSegs >= 28`、`sphere` 取 `48×32`、环面取 `64×32`）。
 
