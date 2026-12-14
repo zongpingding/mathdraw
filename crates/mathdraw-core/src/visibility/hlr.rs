@@ -369,7 +369,7 @@ pub fn clip_curve_hlr_colored_with_tuning(
     clip_curve_hlr_with_ctx(curve_pts, vertex_colors, &ctx)
 }
 
-/// Exact 1D space-curve HLR per ARCHITECTURE.md section 4.3.1.
+/// Exact 1D space-curve HLR per docs/ARCHITECTURE.md (curve visibility).
 pub fn clip_curve_hlr(
     curve_pts: &[DVec3],
     occluders: &[&TriMesh3D],

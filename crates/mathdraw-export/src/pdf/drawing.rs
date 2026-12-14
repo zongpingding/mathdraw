@@ -299,7 +299,7 @@ fn emit_gouraud_sheet(
     page_content.restore_state();
 }
 
-/// Emits one mesh sheet (back or front) honoring ARCHITECTURE.md section 4.4:
+/// Emits one mesh sheet (back or front) honoring docs/ARCHITECTURE.md (PDF and SVG compositing):
 /// - Gouraud: single PDF Shading Type 4 stream (Isolated XObject if semi-transparent).
 /// - Faceted PerSheetGroup (semi-transparent): Isolated Form XObject + 0.18pt bevel.
 /// - Faceted PerFacet / opaque: direct stream; 0.18pt bevel only when opaque without meshEdge.

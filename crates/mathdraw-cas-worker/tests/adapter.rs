@@ -79,7 +79,15 @@ fn proxy_passes_the_official_contract() {
     use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::tempdir().unwrap();
     let file = tmp.path().join("proxy");
-    std::fs::write(&file,format!("#!/bin/sh\nexport DISPLAY=:9999 MATHDRAW_CAS_WORKER='{}'\nexec '{}/../../scripts/examples/cas_adapter.py'\n",env!("CARGO_BIN_EXE_mathdraw-cas-worker"),env!("CARGO_MANIFEST_DIR"))).unwrap();
+    std::fs::write(
+        &file,
+        format!(
+            "#!/bin/sh\nexport DISPLAY=:9999 MATHDRAW_CAS_WORKER='{}'\nexec '{}/../../examples/cas/cas_adapter.py'\n",
+            env!("CARGO_BIN_EXE_mathdraw-cas-worker"),
+            env!("CARGO_MANIFEST_DIR")
+        ),
+    )
+    .unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(CasWorkerClient::new(file).check(true).unwrap().starts_with("example-giac "));
 }

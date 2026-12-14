@@ -1,0 +1,2 @@
+packages: haskell/mathdraw.cabal
+          examples/haskell/mathdraw-examples.cabal

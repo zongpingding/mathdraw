@@ -669,6 +669,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mathdraw-examples"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "mathdraw-cas-worker",
+ "mathdraw-core",
+ "mathdraw-export",
+]
+
+[[package]]
 name = "mathdraw-export"
 version = "0.1.0"
 dependencies = [
@@ -676,7 +686,6 @@ dependencies = [
  "flate2",
  "glam",
  "image",
- "mathdraw-cas-worker",
  "mathdraw-core",
  "pdf-writer",
  "serde_json",

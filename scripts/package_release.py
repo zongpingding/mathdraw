@@ -14,6 +14,7 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+SOURCE_WEB = "https://github.com/zongpingding/vector-math-draw"
 
 
 def digest(path):
@@ -48,11 +49,27 @@ def library(share):
     source = ROOT / "haskell"
     output = share / "haskell"
     shutil.copytree(source / "src", output / "src")
-    spec = (source / "mathdraw.cabal").read_text().split("\nexecutable ", 1)[0]
+    spec = (source / "mathdraw.cabal").read_text().split("\ntest-suite ", 1)[0]
     spec = spec.replace("license:            MIT", "license:            MIT\nlicense-file:       LICENSE")
     (output / "mathdraw.cabal").write_text(spec)
     shutil.copy2(ROOT / "packaging/licenses/MIT.txt", output / "LICENSE")
     return re.search(r"(?m)^version:\s+([\d.]+)", spec).group(1)
+
+
+def source_url(path):
+    target = ROOT / path.partition("#")[0]
+    page = "tree" if target.is_dir() else "blob"
+    return f"{SOURCE_WEB}/{page}/main/{path}"
+
+
+def docs(share):
+    output = share / "docs"
+    output.mkdir()
+    for source in (ROOT / "docs").glob("*.md"):
+        text = source.read_text(encoding="utf-8")
+        # Keep links between shipped manuals local. Checkout-only links point to the repository.
+        text = re.sub(r"\]\(\.\./([^\s)]+)\)", lambda m: f"]({source_url(m[1])})", text)
+        (output / source.name).write_text(text, encoding="utf-8")
 
 
 def stage(folder, meta, version):
@@ -61,8 +78,8 @@ def stage(folder, meta, version):
     shutil.copytree(ROOT / "packaging/template", share / "template")
     shutil.copy2(ROOT / "packaging/install.py", folder)
     shutil.copy2(ROOT / "README.md", share)
-    shutil.copy2(ROOT / "scripts/examples/cas_adapter.py", share)
-    shutil.copytree(ROOT / "docs", share / "docs")
+    shutil.copy2(ROOT / "examples/cas/cas_adapter.py", share)
+    docs(share)
     for filename in ("mathdraw", "mathdraw-daemon", "mathdraw-cas-worker"):
         binary = Path(meta["target_directory"]) / "release" / filename
         shutil.copy2(binary, folder / "bin")

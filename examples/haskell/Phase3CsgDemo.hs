@@ -81,12 +81,12 @@ buildCsgDemo outPdf outSvg outGlb = do
 renderPreview :: IO ()
 renderPreview = do
   res <- runMathDrawDefault $
-    buildCsgDemo "../review/phase3_csg_demo.pdf" "../review/phase3_csg_demo.svg" "../review/phase3_csg_demo.glb"
+    buildCsgDemo "review/phase3_csg_demo.pdf" "review/phase3_csg_demo.svg" "review/phase3_csg_demo.glb"
   case res of
     Left err -> do
       putStrLn ("MathDraw error: " ++ show err)
       exitFailure
-    Right () -> putStrLn "Rendered ../review/phase3_csg_demo.{pdf,svg,glb} via mathdraw-daemon"
+    Right () -> putStrLn "Rendered review/phase3_csg_demo.{pdf,svg,glb} via mathdraw-daemon"
 
 main :: IO ()
 main = do
@@ -94,8 +94,8 @@ main = do
   defaultSocket <- maybe "/tmp/mathdraw-daemon.sock" id <$> lookupEnv "MATHDRAW_SOCKET"
   let (sockPath, outPdf, outSvg, outGlb) = case args of
         [s, p, g, b] -> (s, p, g, b)
-        [s, p]       -> (s, p, "../review/phase3_csg_demo.svg", "../review/phase3_csg_demo.glb")
-        _            -> (defaultSocket, "../review/phase3_csg_demo.pdf", "../review/phase3_csg_demo.svg", "../review/phase3_csg_demo.glb")
+        [s, p]       -> (s, p, "review/phase3_csg_demo.svg", "review/phase3_csg_demo.glb")
+        _            -> (defaultSocket, "review/phase3_csg_demo.pdf", "review/phase3_csg_demo.svg", "review/phase3_csg_demo.glb")
   res <- runMathDraw sockPath (buildCsgDemo outPdf outSvg outGlb)
   case res of
     Left err -> do

@@ -27,12 +27,12 @@ def list_source_files() -> list[str]:
     if is_repository_root():
         listing = subprocess.check_output(
             ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard",
-             "--", "crates", "scripts", "haskell"],
+             "--", "crates", "scripts", "haskell", "examples"],
             cwd=ROOT,
         )
         return sorted(set(os.fsdecode(listing).split("\0")) - {""})
     found: list[str] = []
-    for base in ("crates", "scripts", "haskell"):
+    for base in ("crates", "scripts", "haskell", "examples"):
         base_dir = ROOT / base
         if not base_dir.is_dir():
             continue

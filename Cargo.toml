@@ -5,6 +5,7 @@ members = [
     "crates/mathdraw-export",
     "crates/mathdraw-daemon",
     "crates/mathdraw-cas-worker",
+    "examples/rust",
 ]
 
 [workspace.package]

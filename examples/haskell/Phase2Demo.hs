@@ -94,12 +94,12 @@ buildPhase2Demo outPdf = do
 -- Zero-argument entry point for ghcid hot-reload: ghcid --test=renderPreview
 renderPreview :: IO ()
 renderPreview = do
-  res <- runMathDrawDefault (buildPhase2Demo "../review/phase2_demo.pdf")
+  res <- runMathDrawDefault (buildPhase2Demo "review/phase2_demo.pdf")
   case res of
     Left err -> do
       putStrLn ("MathDraw error: " ++ show err)
       exitFailure
-    Right () -> putStrLn "Rendered ../review/phase2_demo.pdf via mathdraw-daemon"
+    Right () -> putStrLn "Rendered review/phase2_demo.pdf via mathdraw-daemon"
 
 main :: IO ()
 main = do
@@ -108,7 +108,7 @@ main = do
   let (sockPath, outPdf) = case args of
         [s, o] -> (s, o)
         [o]    -> (defaultSocket, o)
-        _      -> (defaultSocket, "../review/phase2_demo.pdf")
+        _      -> (defaultSocket, "review/phase2_demo.pdf")
   res <- runMathDraw sockPath (buildPhase2Demo outPdf)
   case res of
     Left err -> do

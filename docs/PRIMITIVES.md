@@ -7,7 +7,7 @@
 - **求值模型**：轻量类型构造与样式/场景修饰为纯函数；重几何计算、资产解析、空间查询与渲染统一在 `Draw` Monad 中经本地 Unix Domain Socket（MessagePack）即时调用常驻 `mathdraw-daemon`（带内容哈希 LRU 缓存与 Session Pinning）。
 - **参数顺序约定**：所有管道修饰函数遵循 **Object-Last**（被操作对象放最后一个参数），配合高优先级 `(|>)`（`infixl 8`，高于 `<>` 的 `6`、`|||` 的 `6`、`===` 的 `5`）链式书写。
 
-三维渲染统一使用 §10.2 的 `renderWith`，贴面和展开使用 §8 的 `wrapWith`、`unwrapUVItems` 和 `unwrapVisibleUV`。Rust 调用方可查阅[核心接口迁移](PRIMITIVE_REFACTOR.md#核心模块与-rust-调用迁移)。其他变更见[接口迁移表](PRIMITIVE_REFACTOR.md#接口与迁移)和[回归与验收记录](PRIMITIVE_REFACTOR.md#性能与验收记录)。
+三维渲染统一使用 §10.2 的 `renderWith`，贴面和展开使用 §8 的 `wrapWith`、`unwrapUVItems` 和 `unwrapVisibleUV`。升级既有绘图程序或 Rust 调用方时，参见[接口迁移](ARCHITECTURE.md#接口迁移)。
 
 ## 目录
 
@@ -252,7 +252,7 @@ assert!(!cone.indices.is_empty() && !micro_cap.indices.is_empty());
   ribbon  <- helix   |> sweep (arc2d 0.25 (-pi/3) (pi/3) 16) defaultSweep
   ```
 - **注意事项**：
-  - 固定截面沿直线扫掠保持截面尺寸。沿单位圆 `curve3d (\t -> (cos t, sin t, 0)) (0,2*pi) 24` 扫掠 `OpenProfile [(-1,-2),(0,0)]` 则能形成高 2 的开放锥面。闭合等角圆轨迹上，汇聚于同一点的端点按极点处理。示例见 [RevolutionEdgesDemo](../haskell/app/RevolutionEdgesDemo.hs)。
+  - 固定截面沿直线扫掠保持截面尺寸。沿单位圆 `curve3d (\t -> (cos t, sin t, 0)) (0,2*pi) 24` 扫掠 `OpenProfile [(-1,-2),(0,0)]` 则能形成高 2 的开放锥面。闭合等角圆轨迹上，汇聚于同一点的端点按极点处理。示例见 [RevolutionEdgesDemo](../examples/haskell/RevolutionEdgesDemo.hs)。
   - 当脊线闭合（`sweepClosed == Just True` 或自动判定闭合）时，内核会自动均摊 RMF 终态扭转角并首尾无缝焊缝，且**自动忽略 `sweepCap`**（避免在闭环内部生成穿刺隔板）。
   - `sweepCap = True` 仅对开放脊线 + `ClosedProfile` 生效；若脊线曲率过大且截面半径超过最小曲率半径，管壁会出现局部自交。
 
@@ -579,7 +579,7 @@ assert!(!cone.indices.is_empty() && !micro_cap.indices.is_empty());
 - **注意事项**：
   - `typst*` 只接受 Typst 数学模式公式体。模板使用 10 pt 字体、单页自适应尺寸、零边距和透明背景。禁止 `#` 和 `$`，不提供包导入、脚本或在线资源接口。命令在临时目录运行，使用 `--root . --ignore-system-fonts`。LaTeX 禁用 shell escape。外部工具按当前用户权限运行，只传入受信任的本地公式。
   - 两套后端共用布局和资产缓存。缓存按后端、模板、工具路径与文件元数据、字体环境和公式源区分。原地更换字体或宏包后重启服务。每个外部命令限时 15 秒，公式体最多 64 KiB，生成的 SVG 最多 8 MiB。错误带后端名和工具诊断，不切换语法。
-  - Typst 的字形轮廓按可见墨迹及描边留量归一化，尺寸从 CSS 像素转换为 pt，左下为原点，Y 向上。标签高度以 pt 指定，锚点偏移与 `texLabel3d` 相同。需要保留字形孔洞和分数线时优先使用资产。参见[双后端贴面示例](../haskell/app/FormulaBackendsDemo.hs)。
+  - Typst 的字形轮廓按可见墨迹及描边留量归一化，尺寸从 CSS 像素转换为 pt，左下为原点，Y 向上。标签高度以 pt 指定，锚点偏移与 `texLabel3d` 相同。需要保留字形孔洞和分数线时优先使用资产。参见[双后端贴面示例](../examples/haskell/FormulaBackendsDemo.hs)。
   - `texAsset` 会自动在数学模式下排版公式，**不要**在外层多包 `$...$`；在 Haskell 字符串中反斜杠需双写（如 `"\\pi"`）。
   - 带孔洞的字母贴面使用 `texAsset`、`typstAsset` 或 `textLayout` 生成资产，再将 `WrapAsset asset` 传给 `wrapWith`。
 
@@ -706,7 +706,7 @@ let scene = (meshNode host <> wrappedNode ink)
 | `loft` | 截面方向 [0,1] | 放样方向 [0,1] |
 | `sweep` | 截面方向 [0,1] | 脊线方向 [0,1] |
 
-端盖不属于侧面参数域。`extrude`、`polyhedron` 和导入的 OBJ/STL 不提供 `ParametricHost`。可对照[贴花遮挡示例](../haskell/app/DecalVisibilityDemo.hs)查看同一贴面在不同前景下的效果。
+端盖不属于侧面参数域。`extrude`、`polyhedron` 和导入的 OBJ/STL 不提供 `ParametricHost`。可对照[贴花遮挡示例](../examples/haskell/DecalVisibilityDemo.hs)查看同一贴面在不同前景下的效果。
 
 ### 8.2 `unwrapUVItems` 与 `unwrapVisibleUV`
 
@@ -736,7 +736,7 @@ outputPdf "review/uv.pdf" (flat ||| seen)
 
 - 两者都受宿主参数域、周期缝和有效切面限制。曲线在每个周期方向按相邻采样点间的最短跨度连接，建议将单步跨度控制在半个周期以内。按视角展开从投影前保留的三角形和来源坐标回映，透视时修正重心权重。完整裁空得到空面板。
 - `UVDecal` 必须来自对应宿主及变换。`UVCurve` 接收带样式的 `Curve3D`。对普通描边节点 `node = stroke3d vis hid points`，可用 `map UVCurve (sceneCurves node)` 提取目标。曲线应落在同一宿主上。按视角展开还要求每个目标在观察场景中可唯一识别。只选择已加入场景的目标，不重复追加。原始 OBJ/STL 缺少参数宿主，无法直接展开。
-- 两种展开都显示完整参数域。例如圆柱的 U 范围为 $[-\pi,\pi]$，以 $\pi$ 为中心的商标会分别出现在图的左边和右边。空白表示该处没有选中内容。示例见 [UnwrapVisibilityDemo](../haskell/app/UnwrapVisibilityDemo.hs)。
+- 两种展开都显示完整参数域。例如圆柱的 U 范围为 $[-\pi,\pi]$，以 $\pi$ 为中心的商标会分别出现在图的左边和右边。空白表示该处没有选中内容。示例见 [UnwrapVisibilityDemo](../examples/haskell/UnwrapVisibilityDemo.hs)。
 - 曲线可沿法向略微抬高。相邻网格面等距时，内核仅在两侧沿宿主法向反求到同一个局部 UV 后接受该点。极点、重叠分支或仍有多解的采样点会返回 `AMBIGUOUS_UV`。贴花可直接使用保留来源坐标的 `UVDecal`。
 - 常见诊断包括 `INVALID_HANDLE`、`MISSING_HOST`、`HOST_MISMATCH`、`MISSING_UV`、`AMBIGUOUS_UV`、`MISSING_INSTANCE` 和 `AMBIGUOUS_INSTANCE`。调用前请一并更新 daemon 和 Haskell 库，会话启动时检查协议版本 1。
 
@@ -961,6 +961,6 @@ pub fn draw(occluders: &[&TriMesh3D], camera: CameraSpec, asset: &Asset2D) {
   ```
 - **注意事项**：
   - `defaultRenderOptions = RenderOptions HiddenLine OpaqueOnly`。透明度按填充 alpha 判断。全透明不挡，完全不透明遮住后方内容。半透明前景下，`HiddenLine` 改用隐藏样式（未指定时省略），`OpaqueOnly` 保留可见样式，两者都接受前景混合。轮廓自身前壁仍参与消隐。
-  - 需要隔着玻璃显示虚线轮廓时，同时指定 `silhouetteBoth` 和 `defaultRenderOptions { outlineVisibility = HiddenLine }`。仅改变虚线样式不会切换遮挡物。参见[调优示例](../haskell/app/Phase39TuningDemo.hs)首个面板。点标记按锚点测深，关闭测深的标记和屏幕标签置顶。
+  - 需要隔着玻璃显示虚线轮廓时，同时指定 `silhouetteBoth` 和 `defaultRenderOptions { outlineVisibility = HiddenLine }`。仅改变虚线样式不会切换遮挡物。参见[调优示例](../examples/haskell/Phase39TuningDemo.hs)首个面板。点标记按锚点测深，关闭测深的标记和屏幕标签置顶。
   - `outputPdf` 与 `outputSvg` 接收**排版后的 `Diagram2D`**，而 `outputGlb` 直接接收**原始 3D `Scene3D`**，只导出网格、法向与材质等三维数据，不烘入相机消隐、贴花、曲线或屏幕标注。
   - 同一脚本中可对同一 `Diagram2D` 连续调用 `outputPdf` 与 `outputSvg`，不会重复触发 3D 消隐计算。

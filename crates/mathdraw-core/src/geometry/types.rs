@@ -313,7 +313,7 @@ pub enum GeometrySolver {
     Cgal,
 }
 
-/// Three transparency rendering modes defined in ARCHITECTURE.md section 4.4.
+/// Three transparency rendering modes defined in docs/ARCHITECTURE.md (PDF and SVG compositing).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum TransparencyMode {
     /// Per-triangle alpha blending, paired with deduplicated mesh edges.

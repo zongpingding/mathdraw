@@ -18,7 +18,7 @@ from typing import List, Tuple
 
 
 def parse_cabal_executables(cabal_path: Path) -> List[Tuple[str, str]]:
-    """Parse (executable_name, main_is_file) pairs from haskell/mathdraw.cabal."""
+    """Parse (executable_name, main_is_file) pairs from the example package."""
     results: List[Tuple[str, str]] = []
     current_exec = None
     for raw_line in cabal_path.read_text(encoding="utf-8").splitlines():
@@ -47,12 +47,12 @@ def run_cmd(cmd: List[str], cwd: Path, env: dict, label: str) -> float:
     return dt
 
 
-def resolve_cabal_bin(name: str, haskell_dir: Path, env: dict) -> Path:
+def resolve_cabal_bin(name: str, root: Path, env: dict) -> Path:
     """Resolve compiled executable path via `cabal -v0 list-bin exe:<name>`."""
     cmd = ["cabal", "-v0", "list-bin", f"exe:{name}"]
     proc = subprocess.run(
         cmd,
-        cwd=str(haskell_dir),
+        cwd=str(root),
         env=env,
         text=True,
         capture_output=True,
@@ -84,7 +84,7 @@ def wait_for_socket(sock_path: Path, proc: subprocess.Popen, timeout_s: float = 
 
 
 def output_state(src: str, cwd: Path) -> dict:
-    names = set(re.findall(r'"((?:\.\./)?review/[^"]+\.(?:pdf|svg|glb))"', src))
+    names = set(re.findall(r'"(review/[^"]+\.(?:pdf|svg|glb))"', src))
     if not names:
         raise RuntimeError(f"No expected output paths found in demo source for {cwd}")
     return {cwd / name: (cwd / name).stat().st_mtime_ns if (cwd / name).exists() else None
@@ -172,31 +172,45 @@ def stop_daemon(proc, sock, inode):
 
 def run_haskell(args, root, release, env, summary):
     hs = root / "haskell"
+    examples = root / "examples/haskell"
     use_cabal = not args.use_ghc and shutil.which("cabal") is not None
     if args.use_cabal and not use_cabal:
         raise RuntimeError("cabal is not available")
-    demos = [(name, src) for name, src in parse_cabal_executables(hs / "mathdraw.cabal")
+    demos = [(name, src) for name, src in parse_cabal_executables(examples / "mathdraw-examples.cabal")
              if args.filter.lower() in (name + " " + src).lower()]
     if args.test:
         cmd = (["cabal", "test", "mathdraw-test"] if use_cabal else
                [str(ghc_build(root, hs / "test/DualSpec.hs", "dual_spec", env))])
-        summary.append(("dual-spec", "PASS", run_cmd(cmd, hs, env, "dual-spec")))
+        summary.append(("dual-spec", "PASS", run_cmd(cmd, root, env, "dual-spec")))
     if not demos and not args.test:
         return
     if use_cabal and demos:
         cmd = ["cabal", "build"] + ["exe:" + name for name, _ in demos]
-        summary.append(("cabal-build", "PASS", run_cmd(cmd, hs, env, "cabal build")))
+        summary.append(("cabal-build", "PASS", run_cmd(cmd, root, env, "cabal build")))
     with managed_daemon(root, release, env, args.socket) as session:
         if args.test:
-            cmd = (["cabal", "exec", "--", "runghc", "-package=mathdraw", "test/SessionSpec.hs"]
+            cmd = (["cabal", "exec", "--", "runghc", "-package=mathdraw", "haskell/test/SessionSpec.hs"]
                    if use_cabal else [str(ghc_build(root, hs / "test/SessionSpec.hs", "session_spec", env))])
-            summary.append(("session-spec", "PASS", run_cmd(cmd, hs, session, "session-spec")))
+            summary.append(("session-spec", "PASS", run_cmd(cmd, root, session, "session-spec")))
         for name, src in demos:
-            path = hs / "app" / src
+            path = examples / src
             text = path.read_text()
-            binary = resolve_cabal_bin(name, hs, env) if use_cabal else ghc_build(root, path, name, env)
+            binary = resolve_cabal_bin(name, root, env) if use_cabal else ghc_build(root, path, name, env)
             print(f"Running {name}...", flush=True)
-            run_demo(binary, name, text, hs if "../review/" in text else root, session, summary, args.test)
+            run_demo(binary, name, text, root, session, summary, args.test)
+
+
+def run_rust_demos(args, root, release, env, summary):
+    for target in ("mathdraw-export", "phase1_demo", "boundary_demo"):
+        name = "rust-" + target.replace("_", "-")
+        if args.filter and args.filter.lower() not in name.lower():
+            continue
+        binary = release / target
+        if not binary.is_file():
+            raise RuntimeError(f"Missing Rust demo binary: {binary}")
+        source = (root / "examples/rust/src/bin" / f"{target}.rs").read_text()
+        print(f"[3/4] Running {name}...", flush=True)
+        run_demo(binary, name, source, root, env, summary, args.test)
 
 
 def main() -> int:
@@ -252,19 +266,7 @@ def main() -> int:
 
     # 3. Run standalone Rust demos
     if not args.skip_rust_demos:
-        rust_demos = [
-            ("rust-mathdraw-export", release_dir / "mathdraw-export", "main.rs"),
-            ("rust-phase1-demo", release_dir / "phase1_demo", "bin/phase1_demo.rs"),
-            ("rust-boundary-demo", release_dir / "boundary_demo", "bin/boundary_demo.rs"),
-        ]
-        for name, bin_path, src in rust_demos:
-            if args.filter and args.filter.lower() not in name.lower():
-                continue
-            if not bin_path.exists():
-                raise RuntimeError(f"Missing Rust demo binary: {bin_path}")
-            print(f"[3/4] Running {name}...", flush=True)
-            text = (repo_root / "crates/mathdraw-export/src" / src).read_text()
-            run_demo(bin_path, name, text, repo_root, env, summary, args.test)
+        run_rust_demos(args, repo_root, release_dir, env, summary)
 
     if not args.skip_haskell:
         run_haskell(args, repo_root, release_dir, env, summary)

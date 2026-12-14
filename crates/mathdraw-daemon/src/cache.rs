@@ -22,7 +22,7 @@ pub struct CacheEntryMeta {
     pub last_used_tick: u64,
 }
 
-/// Byte-budgeted LRU cache configuration (defaults to 512 MB per ARCHITECTURE.md).
+/// Byte-budgeted LRU cache configuration (defaults to 512 MB per docs/ARCHITECTURE.md).
 #[derive(Clone, Copy, Debug)]
 pub struct DaemonCacheConfig {
     pub max_bytes: usize,

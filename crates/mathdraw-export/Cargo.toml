@@ -6,7 +6,6 @@ license.workspace = true
 
 [dependencies]
 mathdraw-core = { path = "../mathdraw-core" }
-mathdraw-cas-worker = { path = "../mathdraw-cas-worker" }
 glam.workspace = true
 pdf-writer.workspace = true
 flate2.workspace = true
