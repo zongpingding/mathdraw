@@ -154,15 +154,25 @@ fn near_far_visibility_and_perspective_gradient() {
 fn rotation_poles_are_closed_and_sides_are_smooth() {
     for n in [8, 24, 48, 96] {
         for (bottom, top) in [(1., 0.), (0., 1.), (1., 0.2)] {
-            let c = build_cone(P::ZERO, bottom, top, 2., n, 2, true);
+            let spec = ConeSpec {
+                center: P::ZERO,
+                r_bottom: bottom,
+                r_top: top,
+                height: 2.,
+                u_segs: n,
+                v_segs: 2,
+                capped: true,
+                apex_eps_ratio: 0.,
+            };
+            let c = build_cone(spec);
             assert!(is_watertight_mesh(&c));
             let camera = CameraSpec::orthographic(P::X * 6. + P::Z, P::Z, 4.);
             for angle in [5., 32.] {
                 let (v, h) = extract_crease_edges_hlr_with_tuning(&c, &[], &camera, VP, angle, &TuningSpec::default());
                 assert!(v.iter().chain(&h).all(|b| (b.p0.y - b.p3.y).abs() < 1e-6));
             }
-            assert!(is_watertight_mesh(&build_cone_with_apex_eps(P::ZERO, bottom, top, 2., n, 2, true, 1e-4)));
-            assert!(!is_watertight_mesh(&build_cone(P::ZERO, bottom, top, 2., n, 2, false)));
+            assert!(is_watertight_mesh(&build_cone(ConeSpec { apex_eps_ratio: 1e-4, ..spec })));
+            assert!(!is_watertight_mesh(&build_cone(ConeSpec { capped: false, ..spec })));
         }
     }
 }
@@ -170,7 +180,16 @@ fn rotation_poles_are_closed_and_sides_are_smooth() {
 #[test]
 fn exact_apex_and_negative_sweep_preserve_orientation() {
     for scale in [1e-6, 1., 1e6] {
-        let cone = build_cone(P::ZERO, scale, 0., scale * 2., 24, 2, true);
+        let cone = build_cone(ConeSpec {
+            center: P::ZERO,
+            r_bottom: scale,
+            r_top: 0.,
+            height: scale * 2.,
+            u_segs: 24,
+            v_segs: 2,
+            capped: true,
+            apex_eps_ratio: 0.,
+        });
         assert_eq!(cone.vertices.iter().filter(|v| v.pos == P::Z * scale * 2.).count(), 25);
         assert!(is_watertight_mesh(&cone));
         let wall = build_revolve(&[(scale, 0.), (0., 2. * scale)], (1., -2.), 24).unwrap();
@@ -186,7 +205,16 @@ fn exact_apex_and_negative_sweep_preserve_orientation() {
 }
 #[test]
 fn exact_cone_survives_solid_operations_but_touching_poles_are_not_manifold() {
-    let c = build_cone(P::ZERO, 1., 0., 2., 24, 2, true);
+    let c = build_cone(ConeSpec {
+        center: P::ZERO,
+        r_bottom: 1.,
+        r_top: 0.,
+        height: 2.,
+        u_segs: 24,
+        v_segs: 2,
+        capped: true,
+        apex_eps_ratio: 0.,
+    });
     let cut = split_by_plane_manifold(&c, [0., 0., 1., -0.7]).unwrap();
     assert!(is_watertight_mesh(&cut.lower) && is_watertight_mesh(&cut.upper));
     let shared = boolean_meshes(BoolOp::Intersect, &c, &c.translate(P::X * 0.25), GeometrySolver::Manifold).unwrap();
@@ -222,7 +250,16 @@ fn same_open_cone_from_four_constructors() {
         let profile = Profile2D::Open { points: vec![[-1., -2.], [0., 0.]] };
         let sweep = sweep_profile(&circle, &profile, Default::default());
         let revolve = build_revolve(&[(1., 0.), (0., 2.)], (0., std::f64::consts::TAU), n).unwrap();
-        let cone = build_cone(P::ZERO, 1., 0., 2., n, 1, false);
+        let cone = build_cone(ConeSpec {
+            center: P::ZERO,
+            r_bottom: 1.,
+            r_top: 0.,
+            height: 2.,
+            u_segs: n,
+            v_segs: 1,
+            capped: false,
+            apex_eps_ratio: 0.,
+        });
         for (name, m) in [("sweep", sweep), ("loft", loft), ("cone", cone), ("revolve", revolve)] {
             let poles = m.vertices.iter().filter(|v| v.pos.distance(P::Z * 2.) < 1e-9).collect::<Vec<_>>();
             let bad = poles.iter().filter(|v| (v.normal.z - 1. / 5f64.sqrt()).abs() > 1e-7).count();

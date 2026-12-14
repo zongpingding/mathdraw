@@ -90,7 +90,7 @@ fn timings() {
     use std::hint::black_box;
     let s = sphere_scene();
     let a = timing(|| {
-        black_box(VisibilityContext::build(&[&s.meshes[0].mesh], &[], s.camera, VP, s.tuning));
+        black_box(VisibilityContext::build(&[&s.meshes[0].mesh], s.camera, VP, s.tuning));
     });
     println!("standalone context build {a:.3} ms");
     for n in [32, 64, 128] {

@@ -1,4 +1,4 @@
-use crate::geometry::tolerance::{angular, ScreenTolerancePt};
+use crate::tolerance::{angular, parametric, ScreenTolerancePt};
 use glam::DVec2;
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
@@ -16,7 +16,7 @@ pub struct ClipContour2D {
 
 fn ccw_tri_2d(p0: DVec2, p1: DVec2, p2: DVec2) -> Option<[[f64; 2]; 3]> {
     let area2 = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x);
-    if area2.abs() < 1e-8 {
+    if area2.abs() < ScreenTolerancePt::TRI_AREA_MIN_PT2 {
         return None;
     }
     if area2 > 0.0 {
@@ -30,11 +30,11 @@ fn clean_closed_ring(raw: &[[f64; 2]]) -> Vec<DVec2> {
     let mut pts: Vec<DVec2> = Vec::with_capacity(raw.len());
     for &[x, y] in raw {
         let p = DVec2::new(x, y);
-        if pts.last().is_none_or(|prev| prev.distance(p) > 0.03) {
+        if pts.last().is_none_or(|prev| prev.distance(p) > ScreenTolerancePt::CONTOUR_DEDUP_PT) {
             pts.push(p);
         }
     }
-    while pts.len() >= 2 && pts.first().unwrap().distance(*pts.last().unwrap()) <= 0.03 {
+    while pts.len() >= 2 && pts.first().unwrap().distance(*pts.last().unwrap()) <= ScreenTolerancePt::CONTOUR_DEDUP_PT {
         pts.pop();
     }
     if pts.len() < 3 {
@@ -52,13 +52,13 @@ fn clean_closed_ring(raw: &[[f64; 2]]) -> Vec<DVec2> {
         let d1 = next - curr;
         let l0 = d0.length();
         let l1 = d1.length();
-        if l0 < 1e-6 || l1 < 1e-6 {
+        if l0 < ScreenTolerancePt::EDGE_LEN_MIN_PT || l1 < ScreenTolerancePt::EDGE_LEN_MIN_PT {
             continue;
         }
         let u0 = d0 / l0;
         let u1 = d1 / l1;
         // Keep vertex if turning angle > ~0.2 deg.
-        if u0.dot(u1) < 0.999994 {
+        if u0.dot(u1) < angular::CONTOUR_STRAIGHT_COS {
             simplified.push(curr);
         }
     }
@@ -88,13 +88,13 @@ fn point_in_tri(p: DVec2, tri: &[DVec2; 3]) -> bool {
     let v1 = tri[2] - tri[0];
     let v2 = p - tri[0];
     let det = v0.x * v1.y - v1.x * v0.y;
-    if det.abs() < 1e-10 {
+    if det.abs() < ScreenTolerancePt::CONTAINMENT_DET_MIN_PT2 {
         return false;
     }
     let u = (v2.x * v1.y - v1.x * v2.y) / det;
     let v = (v0.x * v2.y - v2.x * v0.y) / det;
     let w = 1.0 - u - v;
-    u >= -1e-4 && v >= -1e-4 && w >= -1e-4
+    u >= -parametric::BARY_LOOSE_EPS && v >= -parametric::BARY_LOOSE_EPS && w >= -parametric::BARY_LOOSE_EPS
 }
 
 /// Determines whether the right-hand normal `(dy, -dx)` of `ring` points outward from `tris`.
@@ -112,10 +112,11 @@ fn ring_outward_sign(ring: &[DVec2], tris: &[ProjectedTri2D]) -> f64 {
     let a = ring[best_i];
     let b = ring[(best_i + 1) % n];
     let d = b - a;
-    let len = d.length().max(angular::PARALLEL_DOT_EPS);
+    let len = d.length().max(ScreenTolerancePt::NORMALIZE_LEN_MIN_PT);
     let mid = 0.5 * (a + b);
     let n_right = DVec2::new(d.y / len, -d.x / len);
-    let eps = (len * 0.05).clamp(0.02, 0.25);
+    let eps = (len * ScreenTolerancePt::CONTOUR_PROBE_RATIO)
+        .clamp(ScreenTolerancePt::CONTOUR_PROBE_MIN_PT, ScreenTolerancePt::CONTOUR_PROBE_MAX_PT);
     let probe_r = mid + n_right * eps;
     let probe_l = mid - n_right * eps;
     let in_r = tris.iter().any(|t| point_in_tri(probe_r, &t.p));
@@ -142,7 +143,7 @@ fn sample_color_from_tris(q: DVec2, tris: &[ProjectedTri2D]) -> ColorRgba {
                 best_dist2 = d2;
                 best_col = tri.vertex_colors[k];
             }
-            if best_dist2 < 1e-4 {
+            if best_dist2 < ScreenTolerancePt::SAMPLE_SNAP_SQ_PT2 {
                 return best_col;
             }
         }
@@ -151,7 +152,7 @@ fn sample_color_from_tris(q: DVec2, tris: &[ProjectedTri2D]) -> ColorRgba {
             let b = tri.p[(k + 1) % 3];
             let ab = b - a;
             let ab2 = ab.length_squared();
-            if ab2 < 1e-10 {
+            if ab2 < ScreenTolerancePt::SEG_LEN_SQ_MIN_PT2 {
                 continue;
             }
             let t = ((q - a).dot(ab) / ab2).clamp(0.0, 1.0);
@@ -183,7 +184,7 @@ fn build_ring_bleed_skirt(ring: &[DVec2], orig_tris: &[ProjectedTri2D], out: &mu
     let mut edge_normals = Vec::with_capacity(n);
     for i in 0..n {
         let d = ring[(i + 1) % n] - ring[i];
-        let l = d.length().max(angular::PARALLEL_DOT_EPS);
+        let l = d.length().max(ScreenTolerancePt::NORMALIZE_LEN_MIN_PT);
         edge_normals.push(DVec2::new(d.y / l, -d.x / l) * sign);
     }
 
@@ -197,9 +198,9 @@ fn build_ring_bleed_skirt(ring: &[DVec2], orig_tris: &[ProjectedTri2D], out: &mu
         let n_next = edge_normals[i];
         let sum = n_prev + n_next;
         let sl = sum.length();
-        let offset = if sl > 1e-6 {
+        let offset = if sl > angular::MITER_BISECTOR_LEN_MIN {
             let m = sum / sl;
-            let denom = m.dot(n_prev).max(0.45);
+            let denom = m.dot(n_prev).max(angular::CONTOUR_MITER_COS_MIN);
             m * (bleed / denom).min(2.0 * bleed)
         } else {
             n_next * bleed
@@ -257,7 +258,7 @@ pub fn build_smooth_clip_and_skirt(tris: &mut Vec<ProjectedTri2D>) -> Vec<ClipCo
     for shape in shapes {
         for raw_ring in shape {
             let ring = clean_closed_ring(&raw_ring);
-            if ring.len() >= 3 && signed_area2(&ring).abs() > 0.05 {
+            if ring.len() >= 3 && signed_area2(&ring).abs() > ScreenTolerancePt::CONTOUR_DOUBLE_AREA_MIN_PT2 {
                 clean_rings.push(ring);
             }
         }

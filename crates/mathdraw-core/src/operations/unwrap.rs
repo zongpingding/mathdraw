@@ -5,6 +5,7 @@ use crate::scene::{
     decal::{contours, interpolate},
     order::{Cover, Region},
 };
+use crate::tolerance::parametric;
 use crate::*;
 use glam::{DVec2 as V, DVec3 as P};
 use i_overlay::{
@@ -25,14 +26,12 @@ pub struct UVView<'a> {
 }
 
 struct View {
-    camera: CameraSpec,
-    vp: (f64, f64),
     cover: Cover,
     lines: VisibilityContext,
 }
 
 impl View {
-    fn new(view: UVView<'_>) -> Self {
+    fn new(view: UVView<'_>, has_curves: bool) -> Self {
         let UVView { scene, viewport: vp, options } = view;
         let heads = scene.heads();
         let clipped: Vec<_> =
@@ -41,16 +40,20 @@ impl View {
         let surfaces = scene.project_meshes(options, &all, vp);
         let active: Vec<_> = all.iter().filter(|m| m.material.base_color.a > 0.).map(|m| &m.mesh).collect();
         Self {
-            camera: scene.camera,
-            vp,
             cover: Cover::new(&surfaces, &all, &scene.camera, true),
-            lines: VisibilityContext::for_scene(scene, &active, vp),
+            // UV curves are supplied independently of the scene's own curves.
+            lines: if has_curves {
+                VisibilityContext::build(&active, scene.camera, vp, scene.tuning)
+            } else {
+                VisibilityContext::for_scene(scene, &active, vp)
+            },
         }
     }
 
     fn visible(&self, t: &ScreenTriUv, decal: &Decal, mut emit: impl FnMut(f32, Vec<V>)) {
-        let bounds = [[0., 0.], [self.vp.0, 0.], [self.vp.0, self.vp.1], [0., self.vp.1]];
-        let inside = t.p.iter().all(|p| p.min_element() >= 0. && p.x <= self.vp.0 && p.y <= self.vp.1);
+        let (width, height) = self.lines.viewport_pt;
+        let bounds = [[0., 0.], [width, 0.], [width, height], [0., height]];
+        let inside = t.p.iter().all(|p| p.min_element() >= 0. && p.x <= width && p.y <= height);
         let parts = self.cover.partition(std::iter::once(t), decal, true);
         for part in parts {
             if inside {
@@ -123,7 +126,7 @@ impl Chart<'_> {
 
     fn regions(&self, d: &Decal) -> BTreeMap<(u32, usize), Region> {
         let mut groups = BTreeMap::<(u32, usize), Region>::new();
-        let view = self.view.as_ref().map(|v| (&v.camera, true));
+        let view = self.view.as_ref().map(|v| (&v.lines.camera, true));
         let mut path = 0;
         d.patches(|_, tris| {
             for p in tris.into_iter().flat_map(|t| t.clipped(d, &self.host.clip_planes, view)) {
@@ -146,7 +149,7 @@ impl Chart<'_> {
                 };
                 if let Some(v) = &self.view {
                     let mut screen = vec![];
-                    p.project(&v.camera, v.vp, &mut screen);
+                    p.project(&v.lines.camera, v.lines.viewport_pt, &mut screen);
                     for t in &screen {
                         v.visible(t, d, &mut add);
                     }
@@ -241,10 +244,11 @@ impl Chart<'_> {
 
 impl Chart<'_> {
     fn clip_view(&self, view: &View, a: P, b: P, lo: f64, hi: f64) -> Option<(f64, f64)> {
-        let cam = &view.camera;
-        let (p, z) = cam.project_point(a.lerp(b, lo), view.vp)?;
-        let (q, w) = cam.project_point(a.lerp(b, hi), view.vp)?;
-        let bounds = [[1., 0., 0., 0.], [-1., 0., 0., view.vp.0], [0., 1., 0., 0.], [0., -1., 0., view.vp.1]];
+        let cam = &view.lines.camera;
+        let vp = view.lines.viewport_pt;
+        let (p, z) = cam.project_point(a.lerp(b, lo), vp)?;
+        let (q, w) = cam.project_point(a.lerp(b, hi), vp)?;
+        let bounds = [[1., 0., 0., 0.], [-1., 0., 0., vp.0], [0., 1., 0., 0.], [0., -1., 0., vp.1]];
         let (s, t) = clip::interval(p.extend(0.), q.extend(0.), &bounds)?;
         let to_world = |x| lo + (hi - lo) * hlr::screen_s_to_world_t(x, z, w, cam.is_orthographic());
         let (mut left, mut right) = (to_world(s), to_world(t));
@@ -276,17 +280,7 @@ impl Chart<'_> {
             return vec![(start, end, 1.)];
         };
         let mut pieces = vec![];
-        let ctx = &view.lines;
-        hlr::split_curve_segment(
-            a,
-            b,
-            &ctx.all_grid,
-            ctx.all_bvh.as_ref(),
-            &view.camera,
-            view.vp,
-            &ctx.tuning,
-            &mut pieces,
-        );
+        hlr::split_curve_segment(a, b, &view.lines, &mut pieces);
         let mut intervals = vec![];
         for (_, _, _, lo, hi) in pieces {
             let (lo, hi) = (lo.max(start), hi.min(end));
@@ -297,10 +291,10 @@ impl Chart<'_> {
             let mid = a.lerp(b, (lo + hi) * 0.5);
             let uv = self.host.inverse_uv(mid);
             let (surface, n) = self.host.eval_uv(uv.x, uv.y);
-            if n.dot(view.camera.view_dir_from(surface)) <= 0. {
+            if n.dot(view.lines.camera.view_dir_from(surface)) <= 0. {
                 continue;
             }
-            let Some((p, z)) = view.camera.project_point(surface, view.vp) else {
+            let Some((p, z)) = view.lines.camera.project_point(surface, view.lines.viewport_pt) else {
                 continue;
             };
 
@@ -384,7 +378,7 @@ pub fn unwrap_items(
 ) -> Result<RenderedScene2D, &'static str> {
     let ((u, v), (s, t)) = host.uv_bounds();
     let extent = V::new(v - u, t - s);
-    if !extent.is_finite() || extent.abs().min_element() < 1e-14 {
+    if !extent.is_finite() || extent.abs().min_element() < parametric::CHART_SPAN_MIN {
         return Err("MISSING_UV");
     }
     let padding = 16f64.min(vp.0.min(vp.1) * 0.1);
@@ -392,7 +386,7 @@ pub fn unwrap_items(
         host,
         origin: V::new(u, s),
         extent,
-        view: view.map(View::new),
+        view: view.map(|v| View::new(v, items.iter().any(|i| matches!(i, UVItem::Curve(_))))),
         size: V::new(vp.0, vp.1) - V::splat(2. * padding),
         padding,
     };

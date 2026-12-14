@@ -1,7 +1,9 @@
 use glam::DVec2;
 use mathdraw_core::clip_contour::ClipContour2D;
 use mathdraw_core::scene::{ProjectedEdge2D, ProjectedMesh2D, ProjectedTri2D};
-use mathdraw_core::{ColorRgba, CubicBezier2D, ProjectedRaster2D, ShadingMode, StrokeStyle, TransparencyMode};
+use mathdraw_core::{
+    ColorRgba, CubicBezier2D, ProjectedRaster2D, ScreenTolerancePt, ShadingMode, StrokeStyle, TransparencyMode,
+};
 use pdf_writer::types::{LineCapStyle, LineJoinStyle};
 use pdf_writer::{Content, Name, Rect, Ref};
 
@@ -99,7 +101,7 @@ pub(super) fn draw_beziers_stream(
     apply_stroke_style(content, style, &gs);
     let mut prev_end: Option<DVec2> = None;
     for b in beziers {
-        let contiguous = prev_end.is_some_and(|e| e.distance_squared(b.p0) < 1e-3);
+        let contiguous = prev_end.is_some_and(|e| e.distance_squared(b.p0) < ScreenTolerancePt::PDF_BEZIER_JOIN_SQ_PT2);
         if !contiguous {
             content.move_to(ox + b.p0.x as f32, oy + b.p0.y as f32);
         }
@@ -253,17 +255,22 @@ pub(super) fn emit_clip_contours_pdf(content: &mut Content, contours: &[ClipCont
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+pub(super) struct PdfPanelFrame {
+    pub ox: f32,
+    pub oy: f32,
+    pub vp: (f32, f32),
+}
+
 fn emit_gouraud_sheet(
     page_content: &mut Content,
     tris: &[ProjectedTri2D],
     clip_contours: &[ClipContour2D],
     alpha: f32,
-    ox: f32,
-    oy: f32,
-    vp: (f32, f32),
+    frame: PdfPanelFrame,
     ctx: &mut PdfRenderCtx,
 ) {
+    let PdfPanelFrame { ox, oy, vp } = frame;
     let is_opaque = alpha >= 1.0;
     let gs = ctx.gs_name_for(alpha);
     if is_opaque {
@@ -296,24 +303,22 @@ fn emit_gouraud_sheet(
 /// - Gouraud: single PDF Shading Type 4 stream (Isolated XObject if semi-transparent).
 /// - Faceted PerSheetGroup (semi-transparent): Isolated Form XObject + 0.18pt bevel.
 /// - Faceted PerFacet / opaque: direct stream; 0.18pt bevel only when opaque without meshEdge.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_sheet_tris(
     page_content: &mut Content,
     mesh: &ProjectedMesh2D,
     tris: &[ProjectedTri2D],
     clip_contours: &[ClipContour2D],
-    ox: f32,
-    oy: f32,
-    vp: (f32, f32),
+    frame: PdfPanelFrame,
     ctx: &mut PdfRenderCtx,
 ) {
     if tris.is_empty() {
         return;
     }
+    let PdfPanelFrame { ox, oy, vp } = frame;
     let mat = &mesh.material;
     let alpha = mat.base_color.a;
     if mat.shading == ShadingMode::Gouraud {
-        emit_gouraud_sheet(page_content, tris, clip_contours, alpha, ox, oy, vp, ctx);
+        emit_gouraud_sheet(page_content, tris, clip_contours, alpha, frame, ctx);
         return;
     }
 
@@ -415,7 +420,7 @@ pub(super) fn draw_wrapped_raster_stream(
     let img_name = ctx.register_image(wr.width, wr.height, &wr.rgb, &wr.alpha);
     let bw = (wr.bbox_max.x - wr.bbox_min.x) as f32;
     let bh = (wr.bbox_max.y - wr.bbox_min.y) as f32;
-    if bw <= 1e-4 || bh <= 1e-4 {
+    if bw <= ScreenTolerancePt::PDF_RASTER_MIN_PT || bh <= ScreenTolerancePt::PDF_RASTER_MIN_PT {
         return;
     }
     content.save_state();

@@ -1,3 +1,4 @@
+use crate::tolerance::angular;
 use glam::{DVec2, DVec3};
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
@@ -9,7 +10,7 @@ fn plane_frame(plane: [f64; 4]) -> Result<(DVec3, DVec3, DVec3, DVec3), String> 
     let plane = crate::geometry::clip::normalized_plane(plane).ok_or("INVALID_PLANE")?;
     let n = DVec3::new(plane[0], plane[1], plane[2]);
     let len = n.length();
-    if len < 1e-12 {
+    if len < angular::DIRECTION_LEN_MIN {
         return Err("DEGENERATE_PROJECTION: target plane normal is zero".to_string());
     }
     let n_hat = n / len;
@@ -27,12 +28,12 @@ fn resolve_proj_dir(n_hat: DVec3, dir: Option<DVec3>) -> Result<(DVec3, f64), St
         None => n_hat,
     };
     let d_len = d_vec.length();
-    if d_len < 1e-12 {
+    if d_len < angular::DIRECTION_LEN_MIN {
         return Err("DEGENERATE_PROJECTION: projection direction vector is zero".to_string());
     }
     let d_hat = d_vec / d_len;
     let denom = n_hat.dot(d_hat);
-    if denom.abs() < 1e-9 {
+    if denom.abs() < angular::PARALLEL_DOT_EPS {
         return Err("DEGENERATE_PROJECTION: projection direction is parallel to target plane".to_string());
     }
     Ok((d_hat, denom))

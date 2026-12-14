@@ -1,3 +1,4 @@
+use crate::tolerance::{angular, WorldTolerance};
 use std::f64::consts::PI;
 
 use glam::{DMat4, DVec2, DVec3};
@@ -38,7 +39,7 @@ impl Profile2D {
 }
 
 fn default_closure_eps() -> f64 {
-    1e-4
+    WorldTolerance::SWEEP_CLOSURE_EPS
 }
 
 fn default_sweep_cap() -> bool {
@@ -57,7 +58,7 @@ pub struct SweepOptions {
 
 impl Default for SweepOptions {
     fn default() -> Self {
-        Self { sweep_cap: true, closed_spine: None, closure_eps: 1e-4 }
+        Self { sweep_cap: true, closed_spine: None, closure_eps: WorldTolerance::SWEEP_CLOSURE_EPS }
     }
 }
 
@@ -99,13 +100,13 @@ fn compute_rmf_frames(spine: &[DVec3], tangents: &[DVec3]) -> Vec<RmfFrame> {
     for i in 0..(spine.len() - 1) {
         let prev = frames[i];
         let v1 = spine[i + 1] - spine[i];
-        let c1 = v1.length_squared().max(1e-12);
+        let c1 = v1.length_squared().max(WorldTolerance::RMF_CHORD_LEN_SQ_MIN);
         let r_l = prev.normal - (2.0 / c1) * v1.dot(prev.normal) * v1;
         let t_l = prev.tangent - (2.0 / c1) * v1.dot(prev.tangent) * v1;
 
         let t_next = tangents[i + 1];
         let v2 = t_next - t_l;
-        let c2 = v2.length_squared().max(1e-12);
+        let c2 = v2.length_squared().max(angular::RMF_REFLECTION_LEN_SQ_MIN);
         let n_next = (r_l - (2.0 / c2) * v2.dot(r_l) * v2).normalize_or_zero();
         let b_next = t_next.cross(n_next).normalize_or_zero();
 
@@ -173,7 +174,7 @@ fn distribute_closure_twist(frames: &mut [RmfFrame]) {
     let b0 = frames[0].binormal;
     let n_end = frames[n - 1].normal;
     let twist = n_end.dot(b0).atan2(n_end.dot(n0));
-    if twist.abs() < 1e-6 {
+    if twist.abs() < angular::TWIST_ZERO_RAD {
         return;
     }
     for (i, f) in frames.iter_mut().enumerate() {
@@ -241,7 +242,7 @@ fn collapse_sweep_poles(mesh: &mut TriMesh3D, host: &mut ParametricHost, frames:
         return;
     }
     let scale = path[0].distance(path[path.len() / 2]);
-    let eps = scale * 1e-10;
+    let eps = scale * WorldTolerance::SWEEP_POLE_REL_EPS;
     for j in [0, m - 1] {
         let pos = mesh.vertices[j].pos;
         if mesh.vertices.iter().skip(j).step_by(m).any(|p| p.pos.distance(pos) > eps) {
@@ -349,7 +350,7 @@ pub fn sweep_profile_with_tangents(
     }
 
     let prof_pts: Vec<DVec2> = raw_pts.iter().map(|p| DVec2::from_array(*p)).collect();
-    let eps = opts.closure_eps.max(1e-9);
+    let eps = opts.closure_eps.max(WorldTolerance::SWEEP_CLOSURE_MIN);
     let auto_closed = spine.len() >= 4 && spine[0].distance(*spine.last().unwrap()) < eps;
     let closed_spine = match opts.closed_spine {
         Some(true) => spine.len() >= 3,

@@ -238,7 +238,16 @@ fn multiple_translucent_layers_do_not_duplicate_vector_decal_ink() {
 #[test]
 fn glb_contains_exact_cone_geometry_without_camera_baking() {
     let mut s = test_sphere_scene();
-    s.meshes[0].mesh = build_cone(P::ZERO, 1., 0., 2., 24, 2, true);
+    s.meshes[0].mesh = build_cone(ConeSpec {
+        center: P::ZERO,
+        r_bottom: 1.,
+        r_top: 0.,
+        height: 2.,
+        u_segs: 24,
+        v_segs: 2,
+        capped: true,
+        apex_eps_ratio: 0.,
+    });
     let glb = mathdraw_export::write_scene_glb(&s);
     let n = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
     let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + n]).unwrap();

@@ -1,3 +1,4 @@
+use crate::tolerance::{ScreenTolerancePt, WorldTolerance};
 use glam::{DVec2, DVec3};
 
 /// Camera-space triangle with its projected 2D screen vertices and payload index.
@@ -24,7 +25,7 @@ impl NewellTri {
 }
 
 fn bboxes_overlap_2d(a: &NewellTri, b: &NewellTri) -> bool {
-    let eps = 1e-4;
+    let eps = ScreenTolerancePt::NEWELL_SEPARATION_PT;
     !(a.bbox_max.x <= b.bbox_min.x + eps
         || b.bbox_max.x <= a.bbox_min.x + eps
         || a.bbox_max.y <= b.bbox_min.y + eps
@@ -34,7 +35,7 @@ fn bboxes_overlap_2d(a: &NewellTri, b: &NewellTri) -> bool {
 fn plane_of(tri: &NewellTri) -> (DVec3, f64) {
     let mut n = (tri.cam[1] - tri.cam[0]).cross(tri.cam[2] - tri.cam[0]);
     let len = n.length();
-    if len < 1e-12 {
+    if len < WorldTolerance::FACE_DOUBLE_AREA_MIN {
         return (DVec3::Z, 0.0);
     }
     n /= len;
@@ -47,7 +48,7 @@ fn plane_of(tri: &NewellTri) -> (DVec3, f64) {
 
 /// Newell plane separation test: returns true if `a` lies strictly behind `b`.
 fn is_behind(a: &NewellTri, b: &NewellTri) -> bool {
-    let eps = 1e-5;
+    let eps = WorldTolerance::NEWELL_PLANE_EPS;
     if !bboxes_overlap_2d(a, b) {
         return false;
     }

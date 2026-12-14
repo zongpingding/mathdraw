@@ -1,5 +1,5 @@
 //! A balanced hierarchy of parameter-cell bounds for bilinear inversion.
-use super::tolerance::parametric::UV_SEAM_EPS;
+use crate::tolerance::{angular, parametric, WorldTolerance};
 use glam::{DMat3, DVec2, DVec3};
 
 #[derive(Debug)]
@@ -129,13 +129,13 @@ impl CurveGrid<'_> {
             d.abs()
         };
         let scale = tree.hi.distance(tree.lo);
-        let eps = 1e-10 * scale;
+        let eps = WorldTolerance::GRID_INVERSE_REL_EPS * scale;
         let roundoff = 32. * f64::EPSILON * (x.length() + scale);
         let limit = (err.sqrt() + roundoff).powi(2) + eps * eps;
         let mut resolved = None;
         let ambiguous = tree.has_alternative(self.points, self.n, x, limit, &mut |other| {
             let diff = delta(best, other);
-            if diff.max_element() <= UV_SEAM_EPS {
+            if diff.max_element() <= parametric::UV_SEAM_EPS {
                 return false;
             }
             if err <= eps * eps || (diff * size).max_element() >= 1. {
@@ -147,7 +147,7 @@ impl CurveGrid<'_> {
                 return true;
             }
             resolved = Some(a);
-            delta(a, b).max_element() > UV_SEAM_EPS
+            delta(a, b).max_element() > parametric::UV_SEAM_EPS
         });
         if ambiguous {
             Err("AMBIGUOUS_UV")
@@ -176,7 +176,7 @@ impl CurveGrid<'_> {
             let v = (c - a).lerp(d - b, q.x);
             let n = na.lerp(nb, q.x).lerp(nc.lerp(nd, q.x), q.y);
             let jac = DMat3::from_cols(u, v, n);
-            if jac.determinant().abs() <= 1e-12 * u.length() * v.length() * n.length() {
+            if jac.determinant().abs() <= angular::JACOBIAN_REL_DET_EPS * u.length() * v.length() * n.length() {
                 return None;
             }
             let step = jac.inverse() * (x - a.lerp(b, q.x).lerp(c.lerp(d, q.x), q.y));
@@ -191,7 +191,7 @@ impl CurveGrid<'_> {
                 }
             }
             uv = uv.clamp(DVec2::ZERO, size);
-            if step.truncate().length_squared() < 1e-24 {
+            if step.truncate().length_squared() < parametric::NEWTON_STEP_SQ_EPS {
                 return Some(uv);
             }
         }
@@ -213,7 +213,7 @@ fn solve([a, b, c, d]: [DVec3; 4], x: DVec3) -> (f64, DVec2) {
         }
         let step = DVec2::new(bb * u.dot(r) - ab * v.dot(r), aa * v.dot(r) - ab * u.dot(r)) / det;
         let next = (uv + step).clamp(DVec2::ZERO, DVec2::ONE);
-        let done = next.distance_squared(uv) < 1e-24;
+        let done = next.distance_squared(uv) < parametric::NEWTON_STEP_SQ_EPS;
         uv = next;
         if done {
             break;

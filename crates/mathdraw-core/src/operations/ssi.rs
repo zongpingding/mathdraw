@@ -1,3 +1,4 @@
+use crate::tolerance::{scalar, WorldTolerance};
 use glam::DVec3;
 
 use crate::expr::Expr;
@@ -20,7 +21,7 @@ impl Default for SsiConfig {
             bbox_max: DVec3::splat(3.0),
             grid_res: 28,
             max_newton_iters: 8,
-            tol: 1e-10,
+            tol: scalar::SSI_DEFAULT_TOL,
             max_trace_steps: 400,
         }
     }
@@ -43,7 +44,7 @@ pub fn gauss_newton_project(f1: &Expr, f2: &Expr, start: DVec3, max_iters: usize
         let b = j1.grad.dot(j2.grad);
         let c = j2.grad.dot(j2.grad);
         let det = a * c - b * b;
-        if det.abs() < 1e-14 {
+        if det.abs() < scalar::SSI_GRAM_DET_MIN {
             return None;
         }
 
@@ -98,30 +99,29 @@ fn sample_scalar_grid(expr: &Expr, cfg: SsiConfig) -> Vec<f64> {
     vals
 }
 
-#[allow(clippy::too_many_arguments)]
-fn try_seed_voxel(
-    f1: &Expr,
-    f2: &Expr,
-    v1: &[f64],
-    v2: &[f64],
+struct VoxelField<'a> {
+    f1: &'a Expr,
+    f2: &'a Expr,
+    v1: &'a [f64],
+    v2: &'a [f64],
     cfg: SsiConfig,
-    ix: usize,
-    iy: usize,
-    iz: usize,
-    out: &mut Vec<DVec3>,
-) {
+}
+
+fn try_seed_voxel(field: &VoxelField<'_>, ijk: [usize; 3], out: &mut Vec<DVec3>) {
+    let [ix, iy, iz] = ijk;
+    let cfg = field.cfg;
     let stride_y = cfg.grid_res + 1;
     let stride_z = stride_y * stride_y;
-    if !cell_has_sign_change(v1, stride_y, stride_z, ix, iy, iz) {
+    if !cell_has_sign_change(field.v1, stride_y, stride_z, ix, iy, iz) {
         return;
     }
-    if !cell_has_sign_change(v2, stride_y, stride_z, ix, iy, iz) {
+    if !cell_has_sign_change(field.v2, stride_y, stride_z, ix, iy, iz) {
         return;
     }
 
     let step = (cfg.bbox_max - cfg.bbox_min) / cfg.grid_res as f64;
     let center = cfg.bbox_min + DVec3::new(ix as f64 + 0.5, iy as f64 + 0.5, iz as f64 + 0.5) * step;
-    let Some(pt) = gauss_newton_project(f1, f2, center, cfg.max_newton_iters, cfg.tol) else {
+    let Some(pt) = gauss_newton_project(field.f1, field.f2, center, cfg.max_newton_iters, cfg.tol) else {
         return;
     };
     if !in_bbox(pt, cfg.bbox_min, cfg.bbox_max) {
@@ -136,11 +136,12 @@ fn try_seed_voxel(
 fn collect_ssi_seeds(f1: &Expr, f2: &Expr, cfg: SsiConfig) -> Vec<DVec3> {
     let v1 = sample_scalar_grid(f1, cfg);
     let v2 = sample_scalar_grid(f2, cfg);
+    let field = VoxelField { f1, f2, v1: &v1, v2: &v2, cfg };
     let mut seeds = Vec::new();
     for iz in 0..cfg.grid_res {
         for iy in 0..cfg.grid_res {
             for ix in 0..cfg.grid_res {
-                try_seed_voxel(f1, f2, &v1, &v2, cfg, ix, iy, iz, &mut seeds);
+                try_seed_voxel(&field, [ix, iy, iz], &mut seeds);
             }
         }
     }
@@ -154,7 +155,7 @@ fn clip_step_to_bbox(curr: DVec3, next: DVec3, bmin: DVec3, bmax: DVec3) -> Opti
     for axis in 0..3 {
         let c = curr[axis];
         let da = d[axis];
-        if da.abs() < 1e-12 {
+        if da.abs() < WorldTolerance::SSI_AXIS_STEP_MIN {
             if c < bmin[axis] || c > bmax[axis] {
                 return None;
             }
@@ -213,7 +214,7 @@ fn trace_branch_dir(
         let g1 = f1.eval_jet(curr).grad;
         let g2 = f2.eval_jet(curr).grad;
         let mut tang = g1.cross(g2);
-        if tang.length_squared() < 1e-10 {
+        if tang.length_squared() < scalar::SSI_TANGENT_SQ_EPS {
             tang = prev_dir;
         } else {
             tang = tang.normalize();

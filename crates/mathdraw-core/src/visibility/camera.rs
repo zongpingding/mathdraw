@@ -1,4 +1,4 @@
-use crate::geometry::tolerance::angular;
+use crate::tolerance::{angular, WorldTolerance};
 use glam::{DMat4, DVec2, DVec3, DVec4};
 use serde::{Deserialize, Serialize};
 
@@ -31,8 +31,8 @@ impl CameraSpec {
     }
 
     pub fn perspective_with_clip(eye: DVec3, target: DVec3, fov_y_deg: f64, near: f64, far: f64) -> Self {
-        let n = near.max(1e-6);
-        let f = far.max(n + 1e-3);
+        let n = near.max(WorldTolerance::NEAR_PLANE_MIN);
+        let f = far.max(n + WorldTolerance::CLIP_SPAN_MIN);
         Self {
             eye,
             target,
@@ -46,12 +46,16 @@ impl CameraSpec {
     }
 
     pub fn orthographic_with_clip(eye: DVec3, target: DVec3, half_height: f64, near: f64, far: f64) -> Self {
-        let f = if far > near + 1e-3 { far } else { near + 1.0 };
+        let f = if far > near + WorldTolerance::CLIP_SPAN_MIN { far } else { near + 1.0 };
         Self {
             eye,
             target,
             up: safe_up_vector(eye, target),
-            projection: Projection::Orthographic { half_height: half_height.max(1e-3), near, far: f },
+            projection: Projection::Orthographic {
+                half_height: half_height.max(WorldTolerance::ORTHO_HALF_HEIGHT_MIN),
+                near,
+                far: f,
+            },
         }
     }
 
@@ -104,7 +108,7 @@ impl CameraSpec {
         let mut t_min = 0.0_f64;
         let mut t_max = 1.0_f64;
 
-        if dz.abs() < angular::UNIT_VEC_LEN_EPS {
+        if dz.abs() < WorldTolerance::CLIP_DEPTH_DELTA_MIN {
             if z0 < near || z0 > far {
                 return None;
             }
@@ -139,7 +143,7 @@ impl CameraSpec {
         }
 
         let clip = self.proj_matrix(w / h) * DVec4::new(cam_p.x, cam_p.y, cam_p.z, 1.0);
-        if clip.w.abs() < angular::UNIT_VEC_LEN_EPS {
+        if clip.w.abs() < WorldTolerance::PROJECTION_W_MIN {
             return None;
         }
 

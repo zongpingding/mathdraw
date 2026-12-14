@@ -14,15 +14,71 @@ pub struct WorldTolerance {
 }
 
 impl WorldTolerance {
+    // Mesh scale, planarity and surface evaluation.
+    pub(crate) const SCALE_FLOOR: f64 = 1e-14;
+    pub(crate) const REL_POSITION_EPS: f64 = 1e-9;
+    pub(crate) const REL_WELD_EPS: f64 = 1e-8;
+    pub(crate) const PLANE_COPLANAR_EPS: f64 = 1e-6;
+    pub(crate) const GRID_INVERSE_REL_EPS: f64 = 1e-10;
+    pub(crate) const FACE_DOUBLE_AREA_MIN: f64 = 1e-12;
+    pub(crate) const WEIGHTED_NORMAL_LEN_SQ_MIN: f64 = 1e-12;
+    pub(crate) const MESH_EXTENT_MIN: f64 = 1e-12;
+    pub(crate) const POLE_RADIUS_RATIO: f64 = 1e-12;
+    pub(crate) const RADIAL_LEN_MIN: f64 = 1e-12;
+
+    // Cutting, construction and curve sampling.
+    pub(crate) const LIGHTCUT_PLANE_EPS: f64 = 1e-8;
+    pub(crate) const LIGHTCUT_WELD_EPS: f64 = 1e-5;
+    pub(crate) const LIGHTCUT_MIN_RATIO: f64 = 1e-4;
+    pub(crate) const LIGHTCUT_MAX_RATIO: f64 = 10.;
+    pub(crate) const EXTRUDE_HEIGHT_MIN: f64 = 1e-6;
+    pub(crate) const SSI_AXIS_STEP_MIN: f64 = 1e-12;
+    pub(crate) const ARC_LENGTH_MIN: f64 = 1e-12;
+    pub(crate) const PROFILE_CLOSURE_EPS: f64 = 1e-9;
+    pub(crate) const PROFILE_TANGENT_LEN_MIN: f64 = 1e-12;
+    pub(crate) const SWEEP_CLOSURE_EPS: f64 = 1e-4;
+    pub(crate) const SWEEP_CLOSURE_MIN: f64 = 1e-9;
+    pub(crate) const SWEEP_POLE_REL_EPS: f64 = 1e-10;
+    pub(crate) const RMF_CHORD_LEN_SQ_MIN: f64 = 1e-12;
+    pub(crate) const MARKER_TANGENT_STEP: f64 = 0.05;
+    pub(crate) const MARKER_LENGTH_MIN: f64 = 1e-9;
+    pub(crate) const TRIM_ENDPOINT_EPS: f64 = 1e-9;
+    pub(crate) const TRIM_REMAINDER_MIN: f64 = 1e-6;
+
+    // Camera clipping and depth ordering.
+    pub(crate) const NEAR_PLANE_MIN: f64 = 1e-6;
+    pub(crate) const CLIP_SPAN_MIN: f64 = 1e-3;
+    pub(crate) const ORTHO_HALF_HEIGHT_MIN: f64 = 1e-3;
+    pub(crate) const CLIP_DEPTH_DELTA_MIN: f64 = 1e-12;
+    pub(crate) const PROJECTION_W_MIN: f64 = 1e-12;
+    pub(crate) const PERSPECTIVE_DEPTH_MIN: f64 = 1e-12;
+    pub(crate) const NEWELL_PLANE_EPS: f64 = 1e-5;
+    pub(crate) const RASTER_DEPTH_EPS: f64 = 1e-8;
+    pub(crate) const DEPTH_TIE_REL_EPS: f64 = 1e-10;
+    pub(crate) const DEPTH_OCCLUDE_REL_EPS: f64 = 1e-8;
+    pub(crate) const DECAL_DEPTH_REL_EPS: f64 = 1e-7;
+
+    // Hidden lines and silhouettes.
+    pub(crate) const HLR_PIERCE_DEFAULT: f64 = 1e-4;
+    pub(crate) const HLR_SEGMENT_MIN: f64 = 1e-9;
+    pub(crate) const HLR_RAY_MIN: f64 = 1e-6;
+    pub(crate) const SIL_SEG_RATIO_SQ: f64 = 1e-4;
+    pub(crate) const SIL_HIT_DISTANCE_SQ_MIN: f64 = 1e-12;
+
+    // Installation and CAS self-checks.
+    pub const BOUNDS_CHECK_EPS: f64 = 1e-8;
+    pub const CAS_POINT_CHECK_EPS: f64 = 1e-7;
+
     pub fn for_mesh(mesh: &crate::TriMesh3D) -> Self {
         let (lo, hi) = mesh.bounding_box();
         let scale = glam::DVec3::from_array(lo).distance(glam::DVec3::from_array(hi));
         Self::from_scale(scale, &TuningSpec::default())
     }
+
     pub fn from_scale(scale: f64, tuning: &TuningSpec) -> Self {
-        let s = scale.abs().max(1e-14);
-        let position_eps = 1e-9 * s;
-        let weld_eps = 1e-8 * s;
+        let s = scale.abs().max(Self::SCALE_FLOOR);
+        let position_eps = Self::REL_POSITION_EPS * s;
+        let weld_eps = Self::REL_WELD_EPS * s;
         Self {
             position_eps,
             weld_eps,
@@ -34,22 +90,72 @@ impl WorldTolerance {
             sil_smooth_view: tuning.sil_smooth_view_bias * s,
         }
     }
+
+    pub(crate) fn depth_order_eps(max_z: f64) -> f64 {
+        max_z.abs().max(1.0) * Self::DEPTH_TIE_REL_EPS
+    }
 }
 
-/// Dimensionless angular and unit-vector tolerances.
-pub mod angular {
-    pub const UNIT_VEC_LEN_EPS: f64 = 1e-12;
-    pub const PARALLEL_DOT_EPS: f64 = 1e-9;
-    pub const SAFE_UP_COS_MAX: f64 = 0.995;
+/// Directions, normal comparisons and angles in radians.
+pub(crate) mod angular {
+    pub(crate) const PLANAR_NORMAL_COS_MIN: f64 = 0.9999;
+    pub(crate) const MARKER_ANTIPARALLEL_COS: f64 = -0.9999;
+    pub(crate) const CONTOUR_STRAIGHT_COS: f64 = 0.999994;
+    pub(crate) const CONTOUR_MITER_COS_MIN: f64 = 0.45;
+    pub(crate) const OPEN_BOUNDARY_GRAZING_COS: f64 = -0.05;
+    pub(crate) const CREASE_NORMAL_COS: f64 = 0.90;
+    pub(crate) const PARALLEL_DOT_EPS: f64 = 1e-9;
+    pub(crate) const SAFE_UP_COS_MAX: f64 = 0.995;
+    pub(crate) const NORMAL_DIFF_SQ_EPS: f64 = 1e-20;
+    pub(crate) const VIEW_DOT_EPS: f64 = 1e-6;
+    pub(crate) const FULL_TURN_SNAP_RAD: f64 = 1e-4;
+    pub(crate) const TWIST_ZERO_RAD: f64 = 1e-6;
+    pub(crate) const SIL_VIEW_BIAS: f64 = 1e-7;
+    pub(crate) const SIL_ZERO_CLAMP: f64 = 1e-11;
+    pub(crate) const JACOBIAN_REL_DET_EPS: f64 = 1e-12;
+    pub(crate) const DIRECTION_LEN_SQ_MIN: f64 = 1e-12;
+    pub(crate) const DIRECTION_LEN_MIN: f64 = 1e-12;
+    pub(crate) const MITER_BISECTOR_LEN_SQ_MIN: f64 = 1e-10;
+    pub(crate) const REVOLVE_SPAN_MIN_RAD: f64 = 1e-12;
+    pub(crate) const RMF_REFLECTION_LEN_SQ_MIN: f64 = 1e-12;
+    pub(crate) const MITER_BISECTOR_LEN_MIN: f64 = 1e-6;
+    pub(crate) const SIL_DOT_DELTA_MIN: f64 = 1e-12;
 }
 
-/// Parametric [0, 1] and UV domain tolerances.
-pub mod parametric {
-    pub const SPAN_EPS: f64 = 1e-12;
-    pub const T_DEDUP_EPS: f64 = 1e-10;
-    pub const T_SEG_MIN: f64 = 1e-10;
-    pub const UV_SEAM_EPS: f64 = 1e-6;
-    pub const RESIDUAL_EPS: f64 = 1e-9;
+/// Curve parameters, barycentric coordinates and UV domains.
+pub(crate) mod parametric {
+    pub(crate) const MARKER_ENDPOINT_EPS: f64 = 0.001;
+    pub(crate) const SPAN_EPS: f64 = 1e-12;
+    pub(crate) const T_DEDUP_EPS: f64 = 1e-10;
+    pub(crate) const T_SEG_MIN: f64 = 1e-10;
+    pub(crate) const UV_SEAM_EPS: f64 = 1e-6;
+    pub(crate) const NEWTON_STEP_SQ_EPS: f64 = 1e-24;
+    pub(crate) const BARY_EPS: f64 = 1e-9;
+    pub(crate) const BARY_LOOSE_EPS: f64 = 1e-4;
+    pub(crate) const WRAP_DEDUP_SQ_EPS: f64 = 1e-14;
+    pub(crate) const WRAP_MIN_SUBDIV: f64 = 1e-3;
+    pub(crate) const CHART_SPAN_MIN: f64 = 1e-14;
+    pub(crate) const CELL_OVERLAP_EPS: f64 = 1e-6;
+}
+
+/// Scalar fields, equation residuals and derivatives in function units.
+pub mod scalar {
+    pub(crate) const SSI_DEFAULT_TOL: f64 = 1e-10;
+    pub(crate) const SSI_TANGENT_SQ_EPS: f64 = 1e-10;
+    pub const CAS_DEFAULT_RESIDUAL: f64 = 1e-9;
+    pub const CAS_CHECK_RESIDUAL: f64 = 1e-8;
+    pub(crate) const COLORMAP_RANGE_MIN: f64 = 1e-12;
+    pub(crate) const SSI_GRAM_DET_MIN: f64 = 1e-14;
+    pub(crate) const LOG_ARGUMENT_MIN: f64 = 1e-12;
+}
+
+/// Asset coordinates before normalization and placement in physical points.
+pub(crate) mod asset {
+    pub(crate) const FORMULA_DEDUP: f64 = 1e-7;
+    pub(crate) const RING_AREA_MIN: f64 = 1e-10;
+    pub(crate) const RING_DEDUP_SQ: f64 = 1e-10;
+    pub(crate) const CONTOUR_CLOSE: f64 = 1e-6;
+    pub(crate) const EXTENT_MIN: f64 = 1e-6;
 }
 
 /// 2D physical print-space tolerances (PostScript pt).
@@ -62,14 +168,39 @@ pub struct ScreenTolerancePt {
 }
 
 impl ScreenTolerancePt {
-    pub const GOURAUD_BLEED_PT: f64 = 0.50;
-    pub const CONTOUR_SNAP_PT: f64 = 1e-5;
+    pub(crate) const CONTOUR_DEDUP_PT: f64 = 0.03;
+    pub(crate) const CONTOUR_DOUBLE_AREA_MIN_PT2: f64 = 0.05;
+    pub(crate) const CONTOUR_PROBE_RATIO: f64 = 0.05;
+    pub(crate) const CONTOUR_PROBE_MIN_PT: f64 = 0.02;
+    pub(crate) const CONTOUR_PROBE_MAX_PT: f64 = 0.25;
+    pub(crate) const GOURAUD_BLEED_PT: f64 = 0.50;
+    pub(crate) const CONTOUR_SNAP_PT: f64 = 1e-5;
+    pub(crate) const OVERLAP_AREA_PT2: f64 = 1e-10;
+    pub(crate) const TRI_AREA_MIN_PT2: f64 = 1e-8;
+    pub(crate) const GRID_SPAN_MIN_PT: f64 = 1e-8;
+    pub(crate) const SIMPLIFY_KEEP_END_PT: f64 = 1e-3;
+    pub(crate) const EDGE_LEN_MIN_PT: f64 = 1e-6;
+    pub(crate) const SAMPLE_SNAP_SQ_PT2: f64 = 1e-4;
+    pub(crate) const SEG_LEN_SQ_MIN_PT2: f64 = 1e-10;
+    pub const PDF_BEZIER_JOIN_SQ_PT2: f64 = 1e-3;
+    pub const PDF_RASTER_MIN_PT: f32 = 1e-4;
+    pub const PDF_SHADING_MIN_PT: f32 = 1e-3;
+    pub(crate) const RASTER_SPAN_MIN_PT: f64 = 1e-6;
+    pub(crate) const TRI_DOUBLE_AREA_MIN_PT2: f64 = 1e-12;
+    pub(crate) const ARC_LENGTH_MIN_PT: f64 = 1e-9;
+    pub(crate) const ARC_DENOMINATOR_MIN_PT4: f64 = 1e-12;
+    pub(crate) const WRAPPED_DOUBLE_AREA_MIN_PT2: f64 = 1e-10;
+    pub(crate) const CONTAINMENT_DET_MIN_PT2: f64 = 1e-10;
+    pub(crate) const NORMALIZE_LEN_MIN_PT: f64 = 1e-9;
+    pub(crate) const INTERSECTION_DET_MIN_PT2: f64 = 1e-10;
+    pub(crate) const NEWELL_SEPARATION_PT: f64 = 1e-4;
+
     pub fn from_tuning(tuning: &TuningSpec) -> Self {
         Self {
             simplify_pt: tuning.sil_simplify_pt,
             anti_seam_bevel_pt: tuning.anti_seam_bevel_pt as f64,
-            gouraud_bleed_pt: 0.50,
-            contour_snap_pt: 1e-5,
+            gouraud_bleed_pt: Self::GOURAUD_BLEED_PT,
+            contour_snap_pt: Self::CONTOUR_SNAP_PT,
         }
     }
 }

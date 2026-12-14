@@ -1,3 +1,4 @@
+use crate::tolerance::parametric;
 use glam::{DVec2, DVec3};
 
 use crate::types::{Asset2D, ColorRgba, ParametricHost, RasterImage2D, UVRect};
@@ -62,11 +63,11 @@ pub enum WrappedAsset3D {
 fn clean_ring(pts: &[DVec2]) -> Vec<DVec2> {
     let mut ring: Vec<DVec2> = Vec::with_capacity(pts.len());
     for &p in pts {
-        if ring.last().is_none_or(|&q| p.distance_squared(q) > 1e-14) {
+        if ring.last().is_none_or(|&q| p.distance_squared(q) > parametric::WRAP_DEDUP_SQ_EPS) {
             ring.push(p);
         }
     }
-    while ring.len() > 2 && ring[0].distance_squared(*ring.last().unwrap()) <= 1e-14 {
+    while ring.len() > 2 && ring[0].distance_squared(*ring.last().unwrap()) <= parametric::WRAP_DEDUP_SQ_EPS {
         ring.pop();
     }
     ring
@@ -103,7 +104,7 @@ pub fn wrap_onto_host(
     poly: &Polygon2D,
     fill_visible: ColorRgba,
 ) -> WrappedPolygon3D {
-    let eff_step = if host.is_planar() { 1e9 } else { opts.max_subdiv_step.max(1e-3) };
+    let eff_step = if host.is_planar() { 1e9 } else { opts.max_subdiv_step.max(parametric::WRAP_MIN_SUBDIV) };
 
     let ext_2d = clean_ring(&poly.exterior);
     let boundary_len = ext_2d.len();

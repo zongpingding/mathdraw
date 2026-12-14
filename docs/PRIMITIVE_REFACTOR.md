@@ -2,7 +2,20 @@
 
 原语稳定性重构以 `13c4e6a` 为对照。随后在 `f2f9ae6` 基础上整理了守护进程和导出后端，并统一了 GLB 接口名称。两轮工作均在 Phase 4 之前完成。复核依据为 [AGENTS.md](../AGENTS.md)、[ARCHITECTURE.md](../ARCHITECTURE.md) 和[原语手册](PRIMITIVES.md)。
 
-最新接口和诊断见[旋转曲面、遮挡与 UV 展开](#旋转曲面遮挡与-uv-展开)。下文各轮验收记录对应当时的版本。
+当前公开接口见[原语手册](PRIMITIVES.md)。下文各轮验收记录对应当时的版本。
+
+## 核心模块与 Rust 调用迁移
+
+相对 `de4f720`，Haskell 程序继续导入 `MathDraw.Core`，RPC 字段保持原有格式。拆分出的实现模块仅供库内使用。Rust 调用方需要更新下列调用，旧签名已移除。
+
+| 旧调用 | 当前用法 |
+| --- | --- |
+| `build_cone` 的位置参数、`build_cone_with_apex_eps` | `build_cone(ConeSpec)`，真实尖顶设 `apex_eps_ratio = 0.0` |
+| `VisibilityContext::build` 同时接收两组网格 | 按当前遮挡策略选择一组网格，调用 `VisibilityContext::build(meshes, camera, viewport_pt, tuning)` |
+| `clip_curve_hlr_with_ctx` 分开传入 BVH、网格索引与视图参数 | `clip_curve_hlr_with_ctx(points, colors, &ctx)` |
+| `project_screen_marker` 分开传入标记字段、相机和网格 | `project_screen_marker(&spec, &ctx, depth_test, &mut visible, &mut hidden)` |
+
+[可见性测试](../crates/mathdraw-core/tests/visibility.rs)覆盖了场景无曲线时按遮挡边缘切分独立 UV 曲线的情况。[源码检查](../scripts/check_hygiene.py)同时校验两端共用的默认容差。算法内部阈值已限制在库内，应用通过原语选项与 `TuningSpec` 调整数值行为。
 
 ## 守护进程和导出后端重构
 

@@ -27,7 +27,9 @@ pub use hlr::{
     CurveSegment2D, HlrCurveResult,
 };
 pub use lightcut::{cut_by_plane, CutOptions, CutResult};
-pub use markers::{eval_polyline_point_tangent, CurveMarker, Marker3D, MarkerKind};
+pub use markers::{
+    eval_polyline_point_tangent, project_screen_marker, CurveMarker, Marker3D, MarkerKind, ScreenMarkerSpec,
+};
 pub use mesh::{intersect_curve_surface, CylinderSpec, MeshVertex, ParamSurfaceGrid, SphereSpec, TriMesh3D};
 pub use mesh_io::{load_mesh_file, parse_obj_bytes, parse_stl_bytes, MeshImportOpts};
 pub use newell::{sort_newell_scc, tarjan_scc, NewellTri};
@@ -47,12 +49,12 @@ pub use silhouette::{
     extract_smooth_silhouettes_hlr, extract_smooth_silhouettes_hlr_with_tuning, CubicBezier2D,
 };
 pub use solids::{
-    build_cone, build_cone_with_apex_eps, build_extrude, build_instanced_mesh, build_loft, build_polyhedron,
-    build_revolve, build_revolve_with_opts, eval_colormap, Colormap,
+    build_cone, build_extrude, build_instanced_mesh, build_loft, build_polyhedron, build_revolve,
+    build_revolve_with_opts, eval_colormap, Colormap, ConeSpec,
 };
 pub use ssi::{gauss_newton_project, intersect_implicit_surfaces, SsiConfig};
 pub use sweep::{sweep_profile, sweep_profile_with_tangents, Profile2D, SweepOptions};
-pub use tolerance::{angular, parametric, ScreenTolerancePt, WorldTolerance};
+pub use tolerance::{ScreenTolerancePt, WorldTolerance};
 pub use types::{
     Asset2D, AssetFlattenOpts, ColorRgba, GeomHandle, GeomInput, GeometrySolver, HostKind, MaterialSpec,
     ParametricHost, PeriodicRange, PrimitiveSpec, RasterImage2D, RevolveOptions, ShadingMode, StrokeStyle,

@@ -2,8 +2,8 @@ use crate::cache::{hash_serde, DaemonCache, OpCacheKey};
 use crate::protocol::{ConeParams, EngineError, RpcResponse};
 use glam::{DMat4, DVec3};
 use mathdraw_core::{
-    build_cone_with_apex_eps, build_extrude, build_loft, build_polyhedron, build_revolve_with_opts, Colormap,
-    CylinderSpec, GeomHandle, GeomInput, ParamSurfaceGrid, PrimitiveSpec, RevolveOptions, SphereSpec, TriMesh3D,
+    build_cone, build_extrude, build_loft, build_polyhedron, build_revolve_with_opts, Colormap, ConeSpec, CylinderSpec,
+    GeomHandle, GeomInput, ParamSurfaceGrid, PrimitiveSpec, RevolveOptions, SphereSpec, TriMesh3D,
 };
 use std::collections::HashSet;
 
@@ -152,36 +152,20 @@ pub(super) fn register_cone(
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
-    let ConeParams { center, r_bottom, r_top, height, u_segs, v_segs, capped, apex_eps_ratio } = params;
-    let eps = apex_eps_ratio.unwrap_or(0.);
-    if !center.iter().chain([&height, &r_bottom, &r_top, &eps]).all(|x| x.is_finite())
-        || height <= 0.
-        || r_bottom.min(r_top) < 0.
-        || r_bottom.max(r_top) == 0.
-        || !(0.0..=0.1).contains(&eps)
-    {
+    let spec = ConeSpec {
+        center: DVec3::from_array(params.center),
+        r_bottom: params.r_bottom,
+        r_top: params.r_top,
+        height: params.height,
+        u_segs: params.u_segs,
+        v_segs: params.v_segs,
+        capped: params.capped,
+        apex_eps_ratio: params.apex_eps_ratio.unwrap_or(0.),
+    };
+    if !spec.is_valid() {
         return RpcResponse::Err { error: EngineError::new("SOLIDS_ERROR", "invalid cone dimensions or apex ratio") };
     }
-    let params_hash = hash_serde(&(center, r_bottom, r_top, height, u_segs, v_segs, capped, eps));
-    cache_mesh_with_key(
-        "RegisterCone",
-        Vec::new(),
-        params_hash,
-        |_| {
-            Ok(build_cone_with_apex_eps(
-                DVec3::from_array(center),
-                r_bottom,
-                r_top,
-                height,
-                u_segs,
-                v_segs,
-                capped,
-                eps,
-            ))
-        },
-        cache,
-        pins,
-    )
+    cache_mesh_with_key("RegisterCone", Vec::new(), hash_serde(&spec), |_| Ok(build_cone(spec)), cache, pins)
 }
 
 pub(super) fn register_loft(

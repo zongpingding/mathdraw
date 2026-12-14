@@ -19,10 +19,10 @@ impl EngineError {
 }
 
 fn default_cut_plane_eps() -> f64 {
-    1e-8
+    mathdraw_core::CutOptions::default().plane_eps
 }
 fn default_cut_cap_weld_eps() -> f64 {
-    1e-5
+    mathdraw_core::CutOptions::default().cap_weld_eps
 }
 
 /// Wire options for plane cutting.

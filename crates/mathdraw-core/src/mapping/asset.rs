@@ -1,3 +1,4 @@
+use crate::tolerance::{angular, asset};
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -64,7 +65,8 @@ fn point_in_ring(pt: DVec2, ring: &[DVec2]) -> bool {
 
 /// Groups compound subpaths into (exterior, holes) pairs via nesting parity.
 pub fn group_rings_with_holes(rings: Vec<Vec<DVec2>>) -> Vec<(Vec<DVec2>, Vec<Vec<DVec2>>)> {
-    let valid: Vec<Vec<DVec2>> = rings.into_iter().filter(|r| r.len() >= 3 && signed_area(r).abs() > 1e-10).collect();
+    let valid: Vec<Vec<DVec2>> =
+        rings.into_iter().filter(|r| r.len() >= 3 && signed_area(r).abs() > asset::RING_AREA_MIN).collect();
     if valid.is_empty() {
         return Vec::new();
     }
@@ -114,7 +116,7 @@ pub fn group_rings_with_holes(rings: Vec<Vec<DVec2>>) -> Vec<(Vec<DVec2>, Vec<Ve
 }
 
 fn push_dedup(ring: &mut Vec<DVec2>, pt: DVec2) {
-    if ring.last().is_none_or(|&q| q.distance_squared(pt) > 1e-10) {
+    if ring.last().is_none_or(|&q| q.distance_squared(pt) > asset::RING_DEDUP_SQ) {
         ring.push(pt);
     }
 }
@@ -184,7 +186,7 @@ fn extract_usvg_rings(path: &usvg::Path, curve_steps: usize) -> Vec<(Vec<DVec2>,
                     cur.clear();
                     continue;
                 }
-                if cur.len() > 2 && cur.first().unwrap().distance(*cur.last().unwrap()) < 1e-6 {
+                if cur.len() > 2 && cur.first().unwrap().distance(*cur.last().unwrap()) < asset::CONTOUR_CLOSE {
                     cur.pop();
                 }
                 rings.push((std::mem::take(&mut cur), true));
@@ -257,7 +259,7 @@ fn miter_offset(prev_dir: DVec2, next_dir: DVec2, half_w: f64, miter_min_cos: f6
     let n_prev = DVec2::new(-prev_dir.y, prev_dir.x);
     let n_next = DVec2::new(-next_dir.y, next_dir.x);
     let bis = n_prev + n_next;
-    if bis.length_squared() < 1e-10 {
+    if bis.length_squared() < angular::MITER_BISECTOR_LEN_SQ_MIN {
         return n_prev * half_w;
     }
     let m = bis.normalize();
@@ -349,8 +351,8 @@ fn normalize_raw_shapes(
     min_y -= max_stroke_pad;
     max_x += max_stroke_pad;
     max_y += max_stroke_pad;
-    let w = (max_x - min_x).max(1e-6);
-    let h = (max_y - min_y).max(1e-6);
+    let w = (max_x - min_x).max(asset::EXTENT_MIN);
+    let h = (max_y - min_y).max(asset::EXTENT_MIN);
     let norm_pt = |p: DVec2| -> [f64; 2] {
         let nx = ((p.x - min_x) / w).clamp(0.0, 1.0);
         let ny_raw = ((p.y - min_y) / h).clamp(0.0, 1.0);

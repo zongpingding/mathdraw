@@ -2,11 +2,12 @@
 
 本文档按功能分类梳理 `MathDraw` 已实现的全部底层绘图、几何、资产导入、着色、标注、排版与导出原语。
 
-- **语言与模块约定**：Haskell 前端严格遵循零扩展纯核心 **Haskell2010**（无 `{-# LANGUAGE ... #-}`），主要导出自 `MathDraw.Core`，辅以 `MathDraw.Core.Dual`（前向自动微分）与 `MathDraw.Std.Layout`（物理 `pt` 单位 2D 排版）。
+- **语言与导入**　Haskell2010，零语言扩展。绘图程序导入 `MathDraw.Core`。对偶数运算由 `MathDraw.Core.Dual` 提供，完整排版接口见 `MathDraw.Std.Layout`。
+- **模块边界**　手册中的声明位置用于查阅源码。Cabal 将 `MathDraw.Core.{Types,Geometry,Encode,Session,Ops,Scene,Tolerance}` 列为内部模块。`Draw`、`Geometry3D`、`Wrapped3D` 通过门面导出抽象类型。使用原语构造几何对象，通过 `runMathDraw` 或 `runMathDrawDefault` 执行动作。
 - **求值模型**：轻量类型构造与样式/场景修饰为纯函数；重几何计算、资产解析、空间查询与渲染统一在 `Draw` Monad 中经本地 Unix Domain Socket（MessagePack）即时调用常驻 `mathdraw-daemon`（带内容哈希 LRU 缓存与 Session Pinning）。
 - **参数顺序约定**：所有管道修饰函数遵循 **Object-Last**（被操作对象放最后一个参数），配合高优先级 `(|>)`（`infixl 8`，高于 `<>` 的 `6`、`|||` 的 `6`、`===` 的 `5`）链式书写。
 
-三维渲染统一使用 §10.2 的 `renderWith`，贴面和展开使用 §8 的 `wrapWith`、`unwrapUVItems` 和 `unwrapVisibleUV`。旧接口已移除，升级时请参阅[接口迁移表](PRIMITIVE_REFACTOR.md#接口与迁移)和[回归与验收记录](PRIMITIVE_REFACTOR.md#性能与验收记录)。
+三维渲染统一使用 §10.2 的 `renderWith`，贴面和展开使用 §8 的 `wrapWith`、`unwrapUVItems` 和 `unwrapVisibleUV`。Rust 调用方可查阅[核心接口迁移](PRIMITIVE_REFACTOR.md#核心模块与-rust-调用迁移)。其他变更见[接口迁移表](PRIMITIVE_REFACTOR.md#接口与迁移)和[回归与验收记录](PRIMITIVE_REFACTOR.md#性能与验收记录)。
 
 ## 目录
 
@@ -26,7 +27,7 @@
 ## 1. 运行时会话、管道运算符与自动微分
 
 ### 1.1 `runMathDraw` / `runMathDrawDefault`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；守护进程在 `crates/mathdraw-daemon/src/dispatch/mod.rs` 处理 `EndSession`，断连清理由 `crates/mathdraw-daemon/src/server.rs` 负责。
+- **声明位置**：`haskell/src/MathDraw/Core/Session.hs`（经 `MathDraw.Core` 重导出）；守护进程在 `crates/mathdraw-daemon/src/dispatch/mod.rs` 处理 `EndSession`，断连清理由 `crates/mathdraw-daemon/src/server.rs` 负责。
 - **作用简介**：建立与常驻 `mathdraw-daemon` 的 Unix Domain Socket 会话，执行 `Draw a` 计算并在退出（含异常/报错）时自动发送 `EndSession` 解除句柄 Pin 标记。
 - **参数格式**：
   ```haskell
@@ -45,7 +46,7 @@
   - `Geometry3D`、`Asset2D`、`Wrapped3D` 和 `Diagram2D` 对应的远程句柄仅在当前会话期间受 Session Pinning 保护，**不要**把句柄跨越不同 `runMathDraw` 调用复用。
 
 ### 1.2 `(|>)` 与核心几何别名
-- **声明位置**：`haskell/src/MathDraw/Core.hs`。
+- **声明位置**：`haskell/src/MathDraw/Core/Types.hs`（经 `MathDraw.Core` 重导出）。
 - **作用简介**：高优先级左结合管道运算符及单态 `Double` 坐标/平面/错误类型。
 - **参数格式**：
   ```haskell
@@ -88,7 +89,7 @@
 ## 2. 3D 基础几何、参数曲面与实体构造
 
 ### 2.1 `cylinder` / `sphere`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-core/src/geometry/mesh.rs`（`TriMesh3D::cylinder` / `TriMesh3D::sphere`），RPC：`RegisterPrimitive` / 内联 `GeomInput::Inline`。
+- **声明位置**：`haskell/src/MathDraw/Core/Scene.hs`（类型定义见 `Types.hs`，经 `MathDraw.Core` 重导出）；Rust：`crates/mathdraw-core/src/geometry/mesh.rs`（`TriMesh3D::cylinder` / `TriMesh3D::sphere`），RPC：`RegisterPrimitive` / 内联 `GeomInput::Inline`。
 - **作用简介**：构造带精确解析法向与周期性 `ParametricHost` 的圆柱体与球体（纯值构造，首次送入 RPC 时自动注册并缓存）。
 - **参数格式**：
   ```haskell
@@ -107,7 +108,7 @@
   - `cylUSegs`/`sphUSegs` 建议不低于 `48`（Gouraud 模式下 `64` 即可得极平滑轮廓）。
 
 ### 2.2 `paramSurface` / `paramSurfaceNum`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-core/src/geometry/mesh.rs`（`TriMesh3D::from_param_grid`），RPC：`RegisterParamSurface`。
+- **声明位置**：`haskell/src/MathDraw/Core/Ops.hs`（经 `MathDraw.Core` 重导出）；Rust：`crates/mathdraw-core/src/geometry/mesh.rs`（`TriMesh3D::from_param_grid`），RPC：`RegisterParamSurface`。
 - **作用简介**：由参数方程 $(u,v) \mapsto (x,y,z)$ 采样构造通用参数曲面网格，自动附带 `ParametricHost`（支持 `wrapWith` / `unwrapUVItems`）。`paramSurface` 通过 `Dual` 自动求导获得精确解析法向；`paramSurfaceNum` 使用数值有限差分（适合外部黑盒函数）。
 - **参数格式**：
   ```haskell
@@ -126,7 +127,7 @@
   - 顶点顺序按 `v` 为外层、`u` 为内层行主序排列，总顶点数为 `(uSegs + 1) * (vSegs + 1)`（配合 `applyScalarColormap` / `setVertexColors` 时必须匹配）。
 
 ### 2.3 `cone` / `coneWithApexEps`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`（`cone`, `coneWithApexEps`）；Rust：`crates/mathdraw-core/src/primitives/solids.rs`（`build_cone`），RPC：`RegisterCone`。
+- **声明位置**：`haskell/src/MathDraw/Core/Ops.hs`（`cone`, `coneWithApexEps`，经 `MathDraw.Core` 重导出）；Rust：`crates/mathdraw-core/src/primitives/solids.rs`（`build_cone(ConeSpec)`），RPC：`RegisterCone`。
 - **作用简介**：构造正锥、倒锥或圆台，带解析侧母线法向与参数宿主。零半径端默认生成真实尖顶。
 - **参数格式**：
   ```haskell
@@ -144,8 +145,30 @@
   - 高度须为正，两个半径非负且至少一个为正。`coneWithApexEps` 的比例范围为 [0,0.1]，0 等价于 `cone`。正比例把零半径端改为另一端半径乘比例，侧壁、端盖与参数域使用同一半径。
   - `cone`、`cylinder` 和 `revolve` 共享环带三角化。圆周采样边和剖分对角线不自动画成折痕。显式 `matMeshEdge` 仍会画出汇聚到尖顶的线。
 
+**Rust 圆锥接口**
+
+`mathdraw_core::build_cone(spec: ConeSpec) -> TriMesh3D` 同时处理真实尖顶和微半径封顶。`ConeSpec::is_valid(&self) -> bool` 检查中心坐标、半径、高度和尖顶比例。参数无效时 Rust 构造函数返回空网格，`RegisterCone` 返回 `SOLIDS_ERROR`。
+
+```rust
+use mathdraw_core::{build_cone, ConeSpec};
+
+let spec = ConeSpec {
+    center: [0.0, 0.0, 0.0].into(),
+    r_bottom: 0.8,
+    r_top: 0.0,
+    height: 1.4,
+    u_segs: 48,
+    v_segs: 8,
+    capped: true,
+    apex_eps_ratio: 0.0,
+};
+let cone = build_cone(spec);
+let micro_cap = build_cone(ConeSpec { apex_eps_ratio: 1.0e-5, ..spec });
+assert!(!cone.indices.is_empty() && !micro_cap.indices.is_empty());
+```
+
 ### 2.4 `loft`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-core/src/primitives/solids.rs`（`build_loft`），RPC：`RegisterLoft`。
+- **声明位置**：`haskell/src/MathDraw/Core/Ops.hs`（经 `MathDraw.Core` 重导出）；Rust：`crates/mathdraw-core/src/primitives/solids.rs`（`build_loft`），RPC：`RegisterLoft`。
 - **作用简介**：在多条 3D 截面曲线之间生成平滑蒙皮放样曲面（如方到圆过渡管），自动附带 `ParametricHost` 可直接 `wrapWith`。
 - **参数格式**：
   ```haskell
@@ -162,7 +185,7 @@
   - 所有截面的绕向（逆时针/顺时针）和起始点方位角应保持一致，否则蒙皮会在相邻截面间发生麻花扭转。
 
 ### 2.5 `polyhedron`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-core/src/primitives/solids.rs`（`build_polyhedron`），RPC：`RegisterPolyhedron`。
+- **声明位置**：`haskell/src/MathDraw/Core/Ops.hs`（经 `MathDraw.Core` 重导出）；Rust：`crates/mathdraw-core/src/primitives/solids.rs`（`build_polyhedron`），RPC：`RegisterPolyhedron`。
 - **作用简介**：由显式顶点列表与多边形面片索引（支持三角形及任意凸/凹多边形面）构造带锐边硬棱法向的多面体。
 - **参数格式**：
   ```haskell
@@ -179,7 +202,7 @@
   - 若用于 `boolOp`，多面体必须是闭合、无自交、法向一致外指的水密流形。
 
 ### 2.6 `revolve` / `revolveWith` / `RevolveOptions` / `extrude`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`（`RevolveOptions`, `defaultRevolve`, `revolve`, `revolveWith`, `extrude`）；Rust：`crates/mathdraw-core/src/primitives/solids.rs`（`build_revolve` / `build_extrude`），RPC：`RegisterRevolve` / `RegisterExtrude`。
+- **声明位置**：`haskell/src/MathDraw/Core/{Types,Ops}.hs`（`RevolveOptions`, `defaultRevolve`, `revolve`, `revolveWith`, `extrude`，经 `MathDraw.Core` 重导出）；Rust：`crates/mathdraw-core/src/primitives/solids.rs`（`build_revolve` / `build_extrude`），RPC：`RegisterRevolve` / `RegisterExtrude`。
 - **作用简介**：`revolve` / `revolveWith` 将 $(r, z)$ 轮廓折线绕 $Z$ 轴旋转指定角度区间生成旋转曲面（支持整圈自动无缝闭合、超过 $2\pi$ 钳位及闭合截面周期拼接）；`extrude` 将 $XY$ 平面 2D 轮廓沿 $+Z$ 方向拉伸生成棱柱/管壁（可选上下封盖）。
 - **参数格式**：
   ```haskell
@@ -207,7 +230,7 @@
   - `extrude` 启用 `capped = True` 时，输入 `profileXY` 应为简单不自交多边形（由 `earcutr` 自动三角化上下盖）。
 
 ### 2.7 `sweep` / `SweepOptions` / `circle2d` / `arc2d`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`（`Profile2D`, `SweepOptions`, `defaultSweep`, `circle2d`, `arc2d`, `sweep`）；Rust：`crates/mathdraw-core/src/primitives/sweep.rs`（`sweep_profile_with_tangents`），RPC：`Sweep`。
+- **声明位置**：`haskell/src/MathDraw/Core/{Types,Geometry,Ops}.hs`（`Profile2D`, `SweepOptions`, `defaultSweep`, `circle2d`, `arc2d`, `sweep`，经 `MathDraw.Core` 重导出）；Rust：`crates/mathdraw-core/src/primitives/sweep.rs`（`sweep_profile_with_tangents`），RPC：`Sweep`。
 - **作用简介**：沿 3D 脊线使用双反射旋转最小化标架（RMF）零扭曲扫掠 2D 截面；`ClosedProfile` 生成圆管/闭口实体（可选封盖或闭合脊线无缝扭转回卷），`OpenProfile` 生成带 `ParametricHost` 的开放丝带曲面。
 - **参数格式**：
   ```haskell
@@ -238,7 +261,7 @@
 ## 3. 3D 曲线构造、几何查询与曲面求交
 
 ### 3.1 `curve3d` / `curve3dNum` / `curve3dFromPts` / `segment3d`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；纯 Haskell 严格采样构造 `Curve3DData`。
+- **声明位置**：`haskell/src/MathDraw/Core/Geometry.hs`（经 `MathDraw.Core` 重导出）；纯 Haskell 严格采样构造 `Curve3DData`。
 - **作用简介**：构造带点列与切向量的 3D 曲线数据。`curve3d` 用 `Dual` 严格采样并同步产出精确解析切向量；`curve3dNum` 用数值差分；`curve3dFromPts` 直接封装点列；`segment3d` 构造两点直线段。
 - **参数格式**：
   ```haskell
@@ -257,7 +280,7 @@
   - `curve3dNum` 在内点做中心差分，两端用单边差分。参数区间长度为零时导数为零。`sweep` 会把导数随点列发送到 Rust，用于构造 RMF。缺少导数、数量不符或单个导数退化时使用折线方向。
 
 ### 3.2 `evalCurveAtArc` / `evalCurveTangent` / `evalCurveFrame`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；纯 Haskell 弧长参数化查询。
+- **声明位置**：`haskell/src/MathDraw/Core/Geometry.hs`（经 `MathDraw.Core` 重导出）；纯 Haskell 弧长参数化查询。
 - **作用简介**：按归一化弧长参数 $s \in [0, 1]$ 查询曲线上的 3D 位置、单位切向量 $\mathbf{T}$，以及正交标架 $(\mathbf{P}, \mathbf{T}, \mathbf{N}, \mathbf{B})$。
 - **参数格式**：
   ```haskell
@@ -273,7 +296,7 @@
   - 参数 $s$ 会自动钳位到 `[0, 1]`；当曲线在直线段处曲率为 0 时，`evalCurveFrame` 会自动构造稳定的参考法向避免退化。
 
 ### 3.3 `intersectSurfaces` / `SsiOptions` / `intersectSurfacesWith` / `firstBranch` / `requireSingleBranch`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`（`SsiOptions`, `defaultSsi`, `intersectSurfaces`, `intersectSurfacesIn`, `intersectSurfacesWithTimeout`, `intersectSurfacesWith`, `firstBranch`, `requireSingleBranch`）；Rust：`crates/mathdraw-core/src/operations/ssi.rs` + `crates/mathdraw-cas-worker`，RPC：`IntersectSurfaces`。
+- **声明位置**：`haskell/src/MathDraw/Core/{Types,Geometry,Ops}.hs`（`SsiOptions`, `defaultSsi`, `intersectSurfaces`, `intersectSurfacesIn`, `intersectSurfacesWithTimeout`, `intersectSurfacesWith`, `firstBranch`, `requireSingleBranch`，经 `MathDraw.Core` 重导出）；Rust：`crates/mathdraw-core/src/operations/ssi.rs` + `crates/mathdraw-cas-worker`，RPC：`IntersectSurfaces`。
 - **作用简介**：求解两个隐式代数曲面 $F_1(x,y,z)=0$ 与 $F_2(x,y,z)=0$ 的空间交线（SSI）：体素播种 + $2\times 3$ Gauss-Newton 雅可比伪逆高精度投影 + Giac 子进程奇点锚定。`intersectSurfacesWith` 开放完整数值迭代与追踪参数覆写。
 - **参数格式**：
   ```haskell
@@ -307,7 +330,7 @@
   - 严禁对返回列表直接调用偏函数 `head`，应使用 `firstBranch` / `requireSingleBranch` 或遍历全部分支（如维维安尼曲线在奇点处拆为 2 支）。
 
 ### 3.4 `intersectCurveSurface`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-core/src/geometry/mesh.rs`（`intersect_curve_surface`），RPC：`IntersectCurveSurface`。
+- **声明位置**：`haskell/src/MathDraw/Core/Ops.hs`（经 `MathDraw.Core` 重导出）；Rust：`crates/mathdraw-core/src/geometry/mesh.rs`（`intersect_curve_surface`），RPC：`IntersectCurveSurface`。
 - **作用简介**：利用 `parry3d` BVH 精确计算 3D 曲线与三角网格的全部交点，直接返回真实 `[Pt3]` 供 Haskell 逻辑做垂线、高亮或标注。
 - **参数格式**：
   ```haskell
@@ -325,7 +348,7 @@
 ## 4. 3D 变换、空间平面、布尔切分与投影反查
 
 ### 4.1 `translate3d` / `scale3d` / `transformMesh` 与四元数旋转族
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-core/src/geometry/mesh.rs`（`TriMesh3D::transform_affine`），RPC：`TransformMesh`。
+- **声明位置**：`haskell/src/MathDraw/Core/{Geometry,Ops,Scene}.hs`（经 `MathDraw.Core` 重导出）；Rust：`crates/mathdraw-core/src/geometry/mesh.rs`（`TriMesh3D::transform_affine`），RPC：`TransformMesh`。
 - **作用简介**：无万向节死锁的刚体/仿射网格变换，底层采用单位四元数与列主序 $4\times 4$ 矩阵（法向量自动使用逆转置矩阵更新）。
 - **参数格式**：
   ```haskell
@@ -349,7 +372,7 @@
   - 非均匀 `scale3d` 会同步用逆转置矩阵校正法向，但 `ParametricHost` 仍以原参数域工作。
 
 ### 4.2 空间平面构造：`planeZ` / `planeXY` / `planeXZ` / `planeYZ` / `planeFromPointNormal` / `planeFromPoints`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；纯 Haskell 构造 `Plane3D = (a, b, c, d)` 表示 $ax+by+cz+d=0$。
+- **声明位置**：`haskell/src/MathDraw/Core/Geometry.hs`（经 `MathDraw.Core` 重导出）；纯 Haskell 构造 `Plane3D = (a, b, c, d)` 表示 $ax+by+cz+d=0$。
 - **作用简介**：构造用于切分（`cutByPlane`）与空间投影（`project*`）的任意三维平面。
 - **参数格式**：
   ```haskell
@@ -365,7 +388,7 @@
   - `planeFromPoints p0 p1 p2` 要求三点不共线，法向按 $(p_1 - p_0) \times (p_2 - p_0)$ 确定；`cutByPlane` 中 $ax+by+cz+d \ge 0$ 归入 `cutUpper`，另一侧归入 `cutLower`。
 
 ### 4.3 `withSolver` / `cutByPlane` / `CutOptions` / `boolOp` / `boolOpWithCrease` / `boolUnion` / `boolIntersect` / `boolDiff`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`（`CutOptions`, `defaultCut`, `withSolver`, `cutByPlane`, `boolOp`, `boolOpWithCrease`, `boolUnion`, `boolIntersect`, `boolDiff`）；Rust：`crates/mathdraw-core/src/operations/boolean.rs` 与 `lightcut.rs`，RPC：`CutByPlane` / `BoolOp`。
+- **声明位置**：`haskell/src/MathDraw/Core/{Types,Scene,Ops}.hs`（`CutOptions`, `defaultCut`, `withSolver`, `cutByPlane`, `boolOp`, `boolOpWithCrease`, `boolUnion`, `boolIntersect`, `boolDiff`，经 `MathDraw.Core` 重导出）；Rust：`crates/mathdraw-core/src/operations/boolean.rs` 与 `lightcut.rs`，RPC：`CutByPlane` / `BoolOp`。
 - **作用简介**：对 3D 网格执行平面剖切（返回上下两半 `CutResult`）及水密实体布尔并/交/差运算；支持覆写剖切平面共面容差、封盖顶点焊缝容差与布尔结果折痕法向平滑角阈值。
 - **参数格式**：
   ```haskell
@@ -396,7 +419,7 @@
   - `SolverCgal` 当前仅保留接口占位，显式调用会返回 `SOLVER_UNAVAILABLE`。
 
 ### 4.4 单对象空间平面投影：`projectCurveOntoPlane` / `projectCurveAlong` / `projectMeshOntoPlane` / `projectMeshAlong`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-core/src/operations/project.rs`，RPC：`ProjectMesh`。
+- **声明位置**：`haskell/src/MathDraw/Core/{Geometry,Ops}.hs`（经 `MathDraw.Core` 重导出）；Rust：`crates/mathdraw-core/src/operations/project.rs`，RPC：`ProjectMesh`。
 - **作用简介**：将 3D 曲线或 3D 网格正交投影（沿平面法向）或斜投影（沿指定光线方向）到任意 `Plane3D` 上；网格投影内部经 `i_overlay` 2D 布尔并集去重叠，生成无重影纯矢量投影面。
 - **参数格式**：
   ```haskell
@@ -414,7 +437,7 @@
   - 若投影面与底座平面重合，建议沿法向微移 `0.002` 或调整深度以避免与底座 Z-fighting。
 
 ### 4.5 `boundingBox` / `projectPoint`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-daemon/src/dispatch/{geometry,render}.rs`，RPC：`BoundingBox` / `ProjectPoint`。
+- **声明位置**：`haskell/src/MathDraw/Core/Ops.hs`（经 `MathDraw.Core` 重导出）；Rust：`crates/mathdraw-daemon/src/dispatch/{geometry,render}.rs`，RPC：`BoundingBox` / `ProjectPoint`。
 - **作用简介**：`boundingBox` 返回几何体世界坐标轴对齐包围盒 `(pMin, pMax)`；`projectPoint` 将 3D 世界点反查为指定相机与视口下的 2D 物理 `pt` 坐标（用于 `overlay2d` 精准引线标注）。
 - **参数格式**：
   ```haskell
@@ -435,7 +458,7 @@
 ## 5. 批量实例化与逐顶点着色（ColorFunction）
 
 ### 5.1 `instancedMesh` / `mat4FromPosDirScale`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-core/src/primitives/solids.rs`（`build_instanced_mesh`），RPC：`BuildInstancedMesh`。
+- **声明位置**：`haskell/src/MathDraw/Core/{Geometry,Ops}.hs`（经 `MathDraw.Core` 重导出）；Rust：`crates/mathdraw-core/src/primitives/solids.rs`（`build_instanced_mesh`），RPC：`BuildInstancedMesh`。
 - **作用简介**：将单个模板几何体按一组 `(4x4 列主序矩阵, 可选实例 RGB 色)` 批量合并为单个共享网格句柄，专为 3D 向量场数百箭头、采样点云与晶格阵列设计。
 - **参数格式**：
   ```haskell
@@ -452,7 +475,7 @@
   - 实例颜色通道范围是 `[0.0, 1.0]`，设置后会自动填充网格的 `vertex_colors`，渲染时应将材质底色设为 `white`（`rgb 1 1 1`）以免底色乘算变暗。
 
 ### 5.2 曲面逐顶点标量/RGB 着色：`Colormap` / `applyScalarColormap` / `applyScalarColormapRange` / `setVertexColors` / `paramSurfaceWithScalar` / `paramSurfaceWithScalarRange`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`（`Colormap`, `applyScalarColormap`, `applyScalarColormapRange`, `setVertexColors`, `paramSurfaceWithScalar`, `paramSurfaceWithScalarRange`）；Rust：`crates/mathdraw-core/src/primitives/solids.rs` + `crates/mathdraw-export/src/pdf/mesh_shading.rs`，RPC：`ApplyScalarColormap` / `SetVertexColors`。
+- **声明位置**：`haskell/src/MathDraw/Core/{Types,Ops}.hs`（`Colormap`, `applyScalarColormap`, `applyScalarColormapRange`, `setVertexColors`, `paramSurfaceWithScalar`, `paramSurfaceWithScalarRange`，经 `MathDraw.Core` 重导出）；Rust：`crates/mathdraw-core/src/primitives/solids.rs` + `crates/mathdraw-export/src/pdf/mesh_shading.rs`，RPC：`ApplyScalarColormap` / `SetVertexColors`。
 - **作用简介**：为任意网格写入逐顶点标量色带映射或自定义 RGB 颜色，直接对接 PDF Shading Type 4 原生 Gouraud 逐顶点插值。`applyScalarColormapRange` 与 `paramSurfaceWithScalarRange` 支持传入显式固定值域 `Just (vMin, vMax)`，便于多子图/多曲面共用同一物理标尺。
 - **参数格式**：
   ```haskell
@@ -480,7 +503,7 @@
   - 渲染逐顶点着色网格时，务必使用 `matShading = Gouraud` 且 `matBaseColor = rgb 1 1 1 |> withAlpha ...`（因为光照乘算会将顶点色与 `matBaseColor` 相乘）。
 
 ### 5.3 曲线逐顶点渐变着色：`stroke3dColored` / `colorFunctionCurve` / `evalColormapHs`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-core/src/visibility/hlr.rs`、`crates/mathdraw-core/src/scene/stroke.rs`、`crates/mathdraw-export/src/pdf/drawing.rs` 和 `crates/mathdraw-export/src/svg/mod.rs`。
+- **声明位置**：`haskell/src/MathDraw/Core/{Geometry,Scene}.hs`（经 `MathDraw.Core` 重导出）；Rust：`crates/mathdraw-core/src/visibility/hlr.rs`、`crates/mathdraw-core/src/scene/stroke.rs`、`crates/mathdraw-export/src/pdf/drawing.rs` 和 `crates/mathdraw-export/src/svg/mod.rs`。
 - **作用简介**：对等 Mathematica `ColorFunction` 的 3D 曲线逐顶点渐变原语。曲线经 3D HLR 消隐打断时自动按切分参数线性插值端点色，可见实线段与隐藏虚线段共享连续渐变色。
 - **参数格式**：
   ```haskell
@@ -505,7 +528,7 @@
 ## 6. 外部 2D / 3D 资产导入与文本 / 公式矢量化
 
 ### 6.1 2D 资产导入：`input` / `inputSvg` / `inputImage` / `inputPdfPage` / `inputPdfDoc` / `pdfPage`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-core/src/mapping/asset.rs`（`usvg` / `hayro-svg` / `image`），RPC：`ImportAsset` / `ImportPdfDoc` / `ExtractPdfPage`。
+- **声明位置**：`haskell/src/MathDraw/Core/Ops.hs`（经 `MathDraw.Core` 重导出）；Rust：`crates/mathdraw-core/src/mapping/asset.rs`（`usvg` / `hayro-svg` / `image`），RPC：`ImportAsset` / `ImportPdfDoc` / `ExtractPdfPage`。
 - **作用简介**：100% 纯 Rust 零外部 CLI 依赖导入外部 2D 矢量/位图资产并缓存于 `DaemonCache`，统一返回 `Asset2D`（可用于 `wrapWith` 和 `stampAsset2d`，`marker3d` 需要矢量资产）。
 - **参数格式**：
   ```haskell
@@ -527,7 +550,7 @@
   - 相对路径会在 Haskell 侧通过 `makeAbsolute` 转为绝对路径再发往 daemon，因此相对路径以**当前运行进程工作目录**为准。
 
 ### 6.2 普通文本、LaTeX 与 Typst 公式矢量化：`textLayout` / `textLayoutWithFont` / `textLayoutWithOpts` / `texLayout` / `texAsset` / `typstLayout` / `typstAsset`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`（`AssetFlattenOpts`, `defaultFlattenOpts`, `textLayout`, `textLayoutWithFont`, `textLayoutWithOpts`, `texLayout`, `texAsset`）；Rust：`crates/mathdraw-core/src/mapping/{asset,formula}.rs`。新 RPC `FormulaLayout` 和 `FormulaAsset` 显式传入 `backend` 与 `source`。旧 RPC `TexLayout` 和 `TexAsset` 保留 LaTeX 语义。
+- **声明位置**：`haskell/src/MathDraw/Core/{Types,Ops}.hs`（`AssetFlattenOpts`, `defaultFlattenOpts`, `textLayout`, `textLayoutWithFont`, `textLayoutWithOpts`, `texLayout`, `texAsset`, `typstLayout`, `typstAsset`，经 `MathDraw.Core` 重导出）；Rust：`crates/mathdraw-core/src/mapping/{asset,formula}.rs`。新 RPC `FormulaLayout` 和 `FormulaAsset` 显式传入 `backend` 与 `source`。旧 RPC `TexLayout` 和 `TexAsset` 保留 LaTeX 语义。
 - **作用简介**：`textLayout` / `textLayoutWithOpts` 用纯 Rust `ttf-parser` 将普通字符串离线矢量化（零 TeX 依赖，保留 `O`/`A`/`0` 孔洞，并可覆写贝塞尔展平步数）；`texAsset` 通过可插拔 `FormulaProvider`（默认按需 `latex` + `dvisvgm --no-fonts`）将 LaTeX 数学公式转为纯矢量 `Asset2D`；`texLayout` 为旧版仅返回 `FormulaLayout2D` 折线的兼容接口。
 - **参数格式**：
   ```haskell
@@ -561,7 +584,7 @@
   - 带孔洞的字母贴面使用 `texAsset`、`typstAsset` 或 `textLayout` 生成资产，再将 `WrapAsset asset` 传给 `wrapWith`。
 
 ### 6.3 外部 3D 网格导入：`importMesh3d` / `importObj` / `importStl` / `MeshImportOpts`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-core/src/geometry/mesh_io.rs`，RPC：`ImportMesh3D`。
+- **声明位置**：`haskell/src/MathDraw/Core/{Types,Ops}.hs`（经 `MathDraw.Core` 重导出）；Rust：`crates/mathdraw-core/src/geometry/mesh_io.rs`，RPC：`ImportMesh3D`。
 - **作用简介**：纯 Rust 零外部依赖导入 Wavefront `.obj`（支持 `v`/`vt`/`vn`、多边形扇形三角化、负索引）与 ASCII / Binary `.stl` 模型，返回标准 `Geometry3D` 句柄，可无缝参与材质光照、轮廓消隐、逐顶点着色与 `instancedMesh`。
 - **参数格式**：
   ```haskell
@@ -589,7 +612,7 @@
 ## 7. 2D 自由矢量路径、覆盖层与裁剪
 
 ### 7.1 `PathCmd` 构造子与 `path2dItem` / `path2d` / `svgPath` / `svgPathWith`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`（`PathCmd`, `Path2DItem`, `path2dItem`, `path2d`, `svgPath`, `svgPathWith`）；Rust：`crates/mathdraw-core/src/primitives/path2d.rs` 与 `mapping/asset.rs`，RPC：`BuildPath2D` / `ParseSvgPath`。
+- **声明位置**：`haskell/src/MathDraw/Core/{Types,Ops}.hs`（`PathCmd`, `Path2DItem`, `path2dItem`, `path2d`, `svgPath`, `svgPathWith`，经 `MathDraw.Core` 重导出）；Rust：`crates/mathdraw-core/src/primitives/path2d.rs` 与 `mapping/asset.rs`，RPC：`BuildPath2D` / `ParseSvgPath`。
 - **作用简介**：与 PDF 原生路径指令（`m`/`l`/`c`/`h`/`f`/`S`）1:1 对应的 2D 矢量路径构造原语，及基于 `usvg` 的 SVG `d="..."` 路径快捷解析（`svgPathWith` 支持显式覆写曲线展平步数与尖角 miter 钳位阈值），统一产出 `Asset2D`。
 - **参数格式**：
   ```haskell
@@ -615,7 +638,7 @@
   - `svgPath` 支持闭合路径的外扩描边（带 miter 钳位）及多子路径孔洞；若路径包含描边，包围盒会自动按半线宽外扩防止边缘被裁切。
 
 ### 7.2 `overlay2d` / `clipBy2d` / `stampAsset2d` / `render2dOverlay`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-export/src/{pdf,svg}/overlay.rs`，RPC：`Render2DOverlay` / 嵌入 `RenderWith`。
+- **声明位置**：`haskell/src/MathDraw/Core/Scene.hs`（经 `MathDraw.Core` 重导出）；Rust：`crates/mathdraw-export/src/{pdf,svg}/overlay.rs`，RPC：`Render2DOverlay` / 嵌入 `RenderWith`。
 - **作用简介**：在 3D 视口最上层叠加 2D 物理 `pt` 矢量层（图例、色条、引线框、裁剪窗），或使用 `render2dOverlay` 直接生成纯 2D 矢量面板（无需 3D 场景）。
 - **参数格式**：
   ```haskell
@@ -641,7 +664,7 @@
 
 ### 8.1 `uvRect`、`WrapOptions`、`WrapStyle` 和 `wrapWith`
 
-`MathDraw.Core` 中的 `wrapWith` 通过 RPC `WrapWith` 调用 `mapping/wrap.rs`。`Wrapped3D` 是当前会话的贴面句柄，`wrappedNode` 把它加入场景。
+`haskell/src/MathDraw/Core/Types.hs` 定义贴面选项与 `uvRect`，`Ops.hs` 实现 `wrapWith`，统一由 `MathDraw.Core` 导出。`wrapWith` 通过 RPC `WrapWith` 调用 `mapping/wrap.rs`。`Wrapped3D` 是当前会话的贴面句柄，`wrappedNode` 把它加入场景。
 
 ```haskell
 uvRect :: (Double, Double) -> (Double, Double) -> UVRect
@@ -687,7 +710,7 @@ let scene = (meshNode host <> wrappedNode ink)
 
 ### 8.2 `unwrapUVItems` 与 `unwrapVisibleUV`
 
-两种展开均通过 `UnwrapItems` 调用 `operations/unwrap.rs`，输出可排版的 `Diagram2D`。接上例继续绘制。
+`haskell/src/MathDraw/Core/Types.hs` 定义 `UVItem` 和 `UVView`，`Scene.hs` 实现两个展开函数，均由 `MathDraw.Core` 导出。两种展开均通过 `UnwrapItems` 调用 `operations/unwrap.rs`，输出可排版的 `Diagram2D`。`unwrapVisibleUV` 按传入的 `UVCurve` 切分可见区间。即便 `UVView` 中的场景只有遮挡网格，也无需把待展开曲线再次加入场景。
 
 ```haskell
 data UVItem = UVCurve Curve3D | UVDecal Wrapped3D
@@ -722,7 +745,7 @@ outputPdf "review/uv.pdf" (flat ||| seen)
 ## 9. 场景装配、材质光照、轮廓消隐、标注与标记
 
 ### 9.1 场景节点与曲线装饰：`meshNode` / `wrappedNode` / `stroke3d` / `stroke3dMarked` / `startMarker` / `endMarker` / `midMarkers` / `marker3d`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-core/src/primitives/markers.rs`。
+- **声明位置**：`haskell/src/MathDraw/Core/Scene.hs`（经 `MathDraw.Core` 重导出）；Rust：`crates/mathdraw-core/src/primitives/markers.rs`（`ScreenMarkerSpec` / `project_screen_marker`）。
 - **作用简介**：将网格节点（`SceneItem`）、矢量或位图贴面、曲线与 3D 点标记（`Marker3D`）装配为可经 `(<>)` 组合的 `Scene3D`。曲线支持附加 2D 屏幕物理尺寸箭头（`ScreenMarker`）与 3D 切向锥体箭头（`ConeMarker3D`）；`marker3d` 在 3D 空间锚点放置参与深度遮挡测试的 2D 物理尺寸符号。
 - **参数格式**：
   ```haskell
@@ -755,8 +778,42 @@ outputPdf "review/uv.pdf" (flat ||| seen)
   - `marker3d` 与 `ScreenMarker` 使用矢量资产，按锚点判断深度。`marker3d` 的 `depthTest = True` 时，不透明前景遮住标记，半透明前景后的标记先将自身 alpha 乘 0.45，再参与前景混合。`False` 时标记置顶。
   - **三维锥体箭头自动截断与双对齐模式**：在曲线端点附加 `ConeMarker3D` / `ConeMarker3DAligned`（`startMarker` / `endMarker`）时，内核（`crates/mathdraw-core/src/primitives/markers.rs`）会在 HLR 消隐前自动按锥体 `length` 沿弧长裁切端点线段，并由 `ConeAlign` 控制弯曲路径上的锥体朝向：`ConeAlignChord`（默认）保持锥尖精确落在原端点、锥底居中于截断处；`ConeAlignBaseTangent` 使锥底严格垂直于截断处的曲线切线方向。
 
+**Rust 曲线消隐与屏幕标记**
+
+`crates/mathdraw-core/src/visibility/context.rs` 定义 `VisibilityContext`，`visibility/hlr.rs` 实现曲线消隐，`primitives/markers.rs` 实现屏幕标记。下列入口均由 `mathdraw_core` 根模块导出。`DVec3` 来自 `glam`。
+
+| 接口 | 参数（按调用顺序） | 返回值 |
+| --- | --- | --- |
+| `VisibilityContext::build` | `meshes: &[&TriMesh3D]`、`camera: CameraSpec`、`viewport_pt: (f64, f64)`、`tuning: TuningSpec` | `VisibilityContext` |
+| `clip_curve_hlr_with_ctx` | `curve_pts: &[DVec3]`、`vertex_colors: Option<&[ColorRgba]>`、`ctx: &VisibilityContext` | `HlrCurveResult` |
+| `project_screen_marker` | `spec: &ScreenMarkerSpec<'_>`、`ctx: &VisibilityContext`、`depth_test: bool`、`out_visible: &mut Vec<ProjectedPoly2D>`、`out_hidden: &mut Vec<ProjectedPoly2D>` | `()` |
+
+同一组遮挡网格、相机、视口和调优参数可以共用一个上下文。更换任一项后重新构建。`meshes` 由调用方按遮挡策略选取。`ctx.point_visible(pos)` 测试世界空间点对相机是否可见。
+
+```rust
+use mathdraw_core::{
+    clip_curve_hlr_with_ctx, project_screen_marker, Asset2D, CameraSpec,
+    ScreenMarkerSpec, TriMesh3D, VisibilityContext,
+};
+
+pub fn draw(occluders: &[&TriMesh3D], camera: CameraSpec, asset: &Asset2D) {
+    let ctx = VisibilityContext::build(occluders, camera, (320.0, 240.0), Default::default());
+    let points = [[0.0, 0.0, 0.0].into(), [1.0, 0.0, 0.0].into()];
+    let curve = clip_curve_hlr_with_ctx(&points, None, &ctx);
+    let marker = ScreenMarkerSpec {
+        pos: points[1], tangent: Some(points[1] - points[0]), asset,
+        width_pt: 6.0, height_pt: 4.0, color_override: None,
+    };
+    let (mut visible, mut hidden) = (Vec::new(), Vec::new());
+    project_screen_marker(&marker, &ctx, true, &mut visible, &mut hidden);
+    println!("{}", curve.polylines.len());
+}
+```
+
+`tangent = None` 保持屏幕方向，`color_override = None` 优先使用素材填色。函数将矢量轮廓追加到对应的输出列表。关闭深度测试时仅追加到 `out_visible`。位图或无法投影的锚点不会产生轮廓。
+
 ### 9.2 3D 悬浮标注：`labelNode` / `label3dAt` / `textLabel3d` / `texLabel3d` / `typstLabel3d`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`。
+- **声明位置**：`haskell/src/MathDraw/Core/Scene.hs`（经 `MathDraw.Core` 重导出）。
 - **作用简介**：在 3D 锚点处放置始终正对相机的屏幕对齐 Billboard 矢量标注，保持精确 `1:1` 物理 `pt` 字号。
 - **参数格式**：
   ```haskell
@@ -774,7 +831,7 @@ outputPdf "review/uv.pdf" (flat ||| seen)
   - 悬浮标注始终绘制在 3D 几何最上层（不随曲面透视变形）；如需随平面/曲面透视变形的贴面文字，请使用 `textLayout`/`texAsset` + `wrapWith`。
 
 ### 9.3 颜色、描边、材质、轮廓、光照与相机修饰器
-- **声明位置**：`haskell/src/MathDraw/Core.hs`（`MaterialSpec`, `defaultMat`, `defaultLight`, `defaultCamera`, `shininess`, `creaseAngle`, `celBands`, `camera`, `orthoCamera`, `cameraClip`）；Rust：`crates/mathdraw-core/src/{scene/mod,visibility/clip_contour}.rs`。
+- **声明位置**：`haskell/src/MathDraw/Core/{Types,Scene}.hs`（`MaterialSpec`, `defaultMat`, `defaultLight`, `defaultCamera`, `shininess`, `creaseAngle`, `celBands`, `camera`, `orthoCamera`, `cameraClip`，经 `MathDraw.Core` 重导出）；Rust：`crates/mathdraw-core/src/{scene/mod,scene/mesh,visibility/clip_contour}.rs`。
 - **作用简介**：纯函数式颜色/描边构造器与 Object-Last 场景渲染配置。`MaterialSpec` 开放镜面高光指数 `matShininess`（默认 `24.0`）与轮廓硬棱折痕角阈值 `matCreaseAngleDeg`（默认 `32.0°`）；`cameraClip` 支持显式覆写相机近/远裁剪面。
 - **参数格式**：
   ```haskell
@@ -823,7 +880,8 @@ outputPdf "review/uv.pdf" (flat ||| seen)
   - **`Gouraud` Type 4 抗锯齿外轮廓裁剪与细分建议**：`Gouraud` 模式下（`crates/mathdraw-core/src/visibility/clip_contour.rs`），内核会自动对每个网格的背面/正面三角流通过 `i_overlay` 精确溶解出闭合 2D 外轮廓与孔洞环，在底层垫入 `0.5 pt` 外扩同色 Type 4 微裙边后套用 PDF `W* n` / SVG `<clipPath clip-rule="evenodd">` 裁剪，彻底消除无描边 Type 4 网格的 1px 阶梯锯齿与半透明缝隙。由于裁剪严格贴合真实几何外轮廓而不做启发式弯曲，曲面轮廓本身的圆润度仍取决于网格细分，建议无描边 Gouraud 曲面保持足够分段（例如 `cone` 取 `uSegs >= 28`、`sphere` 取 `48×32`、环面取 `64×32`）。
 
 ### 9.4 场景级底层数值与导出调优：`TuningSpec` / `defaultTuning` / `tuning`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`（`TuningSpec`, `defaultTuning`, `tuning`）；Rust：`crates/mathdraw-core/src/geometry/types.rs`（`TuningSpec`），经 `hlr.rs`、`silhouette.rs`、`raster_proj.rs`、`mathdraw-export/src/{pdf,svg}/mod.rs` 透传。
+- **声明位置**：`haskell/src/MathDraw/Core/{Types,Scene}.hs`（`TuningSpec`, `defaultTuning`, `tuning`，经 `MathDraw.Core` 重导出）；Rust：`crates/mathdraw-core/src/geometry/types.rs`（`TuningSpec`）与 `crates/mathdraw-core/src/geometry/tolerance.rs`（物理空间容差常量），经 `hlr.rs`、`silhouette.rs`、`raster_proj.rs`、`mathdraw-export/src/{pdf,svg}/mod.rs` 透传。
+- **容差与单位**　Rust 在 `geometry/tolerance.rs` 中分别管理世界长度、方向与角度、UV 与曲线参数、素材坐标、标量残差和屏幕物理单位。`WorldTolerance` 和 `ScreenTolerancePt` 由 `mathdraw_core` 导出。Haskell 内部的 `MathDraw.Core.Tolerance` 保存纯计算及共享默认值。调用方通过原语选项和 `TuningSpec` 调整参数。
 - **作用简介**：第 2 层（专家/调试）场景级数值容差、轮廓拟合与导出微调参数包。所有字段均在 Rust/MessagePack 侧标注 `#[serde(default)]`，保持默认零侵入，仅在极端尺度场景、特写放大或特殊出版排版需求时按需覆写。
 - **参数格式**：
   ```haskell
@@ -881,7 +939,7 @@ outputPdf "review/uv.pdf" (flat ||| seen)
   - `(|||)` 优先级（`6`）高于 `(===)`（`5`），因此水平并排默认比垂直堆叠结合更紧。
 
 ### 10.2 `renderWith` / `outputPdf` / `outputSvg` / `outputGlb`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-daemon/src/dispatch/{render,export}.rs`、`crates/mathdraw-export/src/{pdf,svg}/mod.rs` 和 `crates/mathdraw-export/src/glb.rs`，RPC：`RenderWith` / `ExportPdf` / `ExportSvg` / `ExportGlb`。
+- **声明位置**：`haskell/src/MathDraw/Core/Scene.hs`（经 `MathDraw.Core` 重导出）；Rust：`crates/mathdraw-daemon/src/dispatch/{render,export}.rs`、`crates/mathdraw-export/src/{pdf,svg}/mod.rs` 和 `crates/mathdraw-export/src/glb.rs`，RPC：`RenderWith` / `ExportPdf` / `ExportSvg` / `ExportGlb`。
 - **作用简介**：`renderWith` 将 `Scene3D` 投影并消隐，生成固定物理宽高的 `Diagram2D` 面板，供 PDF 和 SVG 导出。`outputGlb` 直接将三维场景中的网格写成单文件二进制 glTF 2.0（`.glb`）。
 - **参数格式**：
   ```haskell

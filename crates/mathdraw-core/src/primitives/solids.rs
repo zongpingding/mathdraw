@@ -1,3 +1,4 @@
+use crate::tolerance::{angular, WorldTolerance};
 use std::f64::consts::PI;
 
 use glam::{DMat4, DVec2, DVec3};
@@ -55,40 +56,36 @@ pub fn eval_colormap(palette: Colormap, t: f64) -> [f32; 3] {
     [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f]
 }
 
-/// Builds a cone or frustum with exact analytical slant normals (no apex normal degeneracy).
-pub fn build_cone(
-    center: DVec3,
-    r_bottom: f64,
-    r_top: f64,
-    height: f64,
-    u_segs: usize,
-    v_segs: usize,
-    capped: bool,
-) -> TriMesh3D {
-    build_cone_with_apex_eps(center, r_bottom, r_top, height, u_segs, v_segs, capped, 0.)
+/// Parameters for constructing a cone or frustum with optional apex closure ratio.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct ConeSpec {
+    pub center: DVec3,
+    pub r_bottom: f64,
+    pub r_top: f64,
+    pub height: f64,
+    pub u_segs: usize,
+    pub v_segs: usize,
+    pub capped: bool,
+    pub apex_eps_ratio: f64,
 }
 
-/// Builds a cone or frustum with a configurable micro-radius apex closure ratio.
-#[allow(clippy::too_many_arguments)]
-pub fn build_cone_with_apex_eps(
-    center: DVec3,
-    r_bottom: f64,
-    r_top: f64,
-    height: f64,
-    u_segs: usize,
-    v_segs: usize,
-    capped: bool,
-    apex_eps_ratio: f64,
-) -> TriMesh3D {
-    if !center.is_finite()
-        || ![height, r_bottom, r_top, apex_eps_ratio].iter().all(|x| x.is_finite())
-        || height <= 0.
-        || r_bottom.min(r_top) < 0.
-        || r_bottom.max(r_top) == 0.
-        || !(0.0..=0.1).contains(&apex_eps_ratio)
-    {
+impl ConeSpec {
+    pub fn is_valid(&self) -> bool {
+        self.center.is_finite()
+            && [self.height, self.r_bottom, self.r_top, self.apex_eps_ratio].iter().all(|x| x.is_finite())
+            && self.height > 0.
+            && self.r_bottom.min(self.r_top) >= 0.
+            && self.r_bottom.max(self.r_top) > 0.
+            && (0.0..=0.1).contains(&self.apex_eps_ratio)
+    }
+}
+
+/// Builds a cone or frustum with analytical slant normals. Invalid dimensions yield an empty mesh.
+pub fn build_cone(spec: ConeSpec) -> TriMesh3D {
+    if !spec.is_valid() {
         return TriMesh3D::new();
     }
+    let ConeSpec { center, r_bottom, r_top, height, u_segs, v_segs, capped, apex_eps_ratio } = spec;
     let effective = |r: f64| if r == 0. { r_bottom.max(r_top) * apex_eps_ratio } else { r };
     let spec =
         crate::CylinderSpec { center, radius: effective(r_bottom), z_min: 0., z_max: height, u_segs, v_segs, capped };
@@ -103,7 +100,7 @@ fn resample_section(pts: &[DVec3], count: usize, closed: bool) -> Vec<DVec3> {
         return pts.to_vec();
     }
     let mut ring: Vec<DVec3> = pts.to_vec();
-    if closed && ring.first().unwrap().distance(*ring.last().unwrap()) > 1e-9 {
+    if closed && ring.first().unwrap().distance(*ring.last().unwrap()) > WorldTolerance::PROFILE_CLOSURE_EPS {
         ring.push(ring[0]);
     }
     let mut acc = vec![0.0; ring.len()];
@@ -111,7 +108,7 @@ fn resample_section(pts: &[DVec3], count: usize, closed: bool) -> Vec<DVec3> {
         acc[i] = acc[i - 1] + ring[i].distance(ring[i - 1]);
     }
     let total = *acc.last().unwrap_or(&0.0);
-    if total <= 1e-12 {
+    if total <= WorldTolerance::ARC_LENGTH_MIN {
         return vec![ring[0]; count];
     }
     let mut out = Vec::with_capacity(count);
@@ -119,7 +116,7 @@ fn resample_section(pts: &[DVec3], count: usize, closed: bool) -> Vec<DVec3> {
     for k in 0..count {
         let target = total * (k as f64) / denom;
         let idx = acc.partition_point(|&d| d < target).saturating_sub(1).min(ring.len() - 2);
-        let seg_len = (acc[idx + 1] - acc[idx]).max(1e-12);
+        let seg_len = (acc[idx + 1] - acc[idx]).max(WorldTolerance::ARC_LENGTH_MIN);
         let f = ((target - acc[idx]) / seg_len).clamp(0.0, 1.0);
         out.push(ring[idx].lerp(ring[idx + 1], f));
     }
@@ -206,7 +203,11 @@ pub fn build_loft(
             let du = rows[ring][iu_next] - rows[ring][iu_prev];
             let dv = rows[iv_next][iu] - rows[iv_prev][iu];
             let n = du.cross(dv).normalize_or_zero();
-            normals.push(if n.length_squared() > 1e-12 { n.to_array() } else { [0.0, 0.0, 1.0] });
+            normals.push(if n.length_squared() > angular::DIRECTION_LEN_SQ_MIN {
+                n.to_array()
+            } else {
+                [0.0, 0.0, 1.0]
+            });
         }
     }
 
@@ -239,7 +240,7 @@ fn newell_face_normal(pts: &[DVec3]) -> DVec3 {
         n.z += (curr.x - next.x) * (curr.y + next.y);
     }
     let unit = n.normalize_or_zero();
-    if unit.length_squared() > 1e-12 {
+    if unit.length_squared() > angular::DIRECTION_LEN_SQ_MIN {
         unit
     } else {
         DVec3::Z
@@ -321,14 +322,14 @@ pub fn build_revolve_with_opts(
     let us = u_segs.max(8);
     let u_count = us + 1;
     let raw_span = angle_range.1 - angle_range.0;
-    let (eff_range, is_full) = if opts.clamp_full_turn && raw_span.abs() >= 2.0 * PI - 1e-4 {
+    let (eff_range, is_full) = if opts.clamp_full_turn && raw_span.abs() >= 2.0 * PI - angular::FULL_TURN_SNAP_RAD {
         let sign = if raw_span >= 0.0 { 1.0 } else { -1.0 };
         ((angle_range.0, angle_range.0 + sign * 2.0 * PI), true)
     } else {
-        (angle_range, (raw_span.abs() - 2.0 * PI).abs() < 1e-4)
+        (angle_range, (raw_span.abs() - 2.0 * PI).abs() < angular::FULL_TURN_SNAP_RAD)
     };
     if !raw_span.is_finite()
-        || raw_span.abs() < 1e-12
+        || raw_span.abs() < angular::REVOLVE_SPAN_MIN_RAD
         || profile_rz.iter().any(|&(r, z)| !r.is_finite() || !z.is_finite() || r < 0.)
     {
         return Err("invalid angle or revolution profile".into());
@@ -338,7 +339,7 @@ pub fn build_revolve_with_opts(
     if closed_v {
         let first = prof[0];
         let last = *prof.last().unwrap();
-        if (first.0 - last.0).hypot(first.1 - last.1) > 1e-9 {
+        if (first.0 - last.0).hypot(first.1 - last.1) > WorldTolerance::PROFILE_CLOSURE_EPS {
             prof.push(first);
         }
     }
@@ -375,7 +376,7 @@ pub fn build_revolve_with_opts(
         };
         let dr = prof[i_next].0 - prof[i_prev].0;
         let dz = prof[i_next].1 - prof[i_prev].1;
-        let len = (dr * dr + dz * dz).sqrt().max(1e-12);
+        let len = (dr * dr + dz * dz).sqrt().max(WorldTolerance::PROFILE_TANGENT_LEN_MIN);
         let nr = dz / len;
         let nz = -dr / len;
         for iu in 0..u_count {
@@ -414,7 +415,7 @@ pub fn build_extrude(profile_xy: &[(f64, f64)], height: f64, v_segs: usize, capp
         return Err("extrude requires at least 3 profile vertices".to_string());
     }
     let vs = v_segs.max(1);
-    let h = height.max(1e-6);
+    let h = height.max(WorldTolerance::EXTRUDE_HEIGHT_MIN);
     let n = profile_xy.len();
     let mut verts = Vec::new();
     let mut tris = Vec::new();
@@ -522,7 +523,16 @@ mod tests {
 
     #[test]
     fn cone_has_finite_analytical_apex_normals_and_host() {
-        let c = build_cone(DVec3::ZERO, 1.0, 0.0, 2.0, 24, 4, true);
+        let c = build_cone(ConeSpec {
+            center: DVec3::ZERO,
+            r_bottom: 1.0,
+            r_top: 0.0,
+            height: 2.0,
+            u_segs: 24,
+            v_segs: 4,
+            capped: true,
+            apex_eps_ratio: 0.,
+        });
         assert!(c.host.is_some());
         assert!(!c.indices.is_empty());
         for v in &c.vertices {

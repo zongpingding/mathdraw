@@ -1,10 +1,8 @@
+use crate::tolerance::{angular, parametric, ScreenTolerancePt, WorldTolerance};
 use glam::{DMat4, DQuat, DVec2, DVec3};
 
-use crate::camera::CameraSpec;
-
-use crate::mesh::TriMesh3D;
 use crate::scene::{ProjectedPoly2D, SceneMesh};
-use crate::solids::build_cone;
+use crate::solids::{build_cone, ConeSpec};
 use crate::types::{Asset2D, ColorRgba, MaterialSpec, ShadingMode, StrokeStyle, TransparencyMode};
 
 /// Alignment strategy for 3D cone arrowheads placed on curved paths.
@@ -53,16 +51,16 @@ pub fn eval_polyline_point_tangent(pts: &[DVec3], frac: f64) -> Option<(DVec3, D
         acc[i] = acc[i - 1] + pts[i].distance(pts[i - 1]);
     }
     let total = *acc.last()?;
-    if total <= 1e-12 {
+    if total <= WorldTolerance::ARC_LENGTH_MIN {
         return None;
     }
     let target = total * frac.clamp(0.0, 1.0);
     let idx = acc.partition_point(|&d| d < target).saturating_sub(1).min(pts.len() - 2);
-    let seg_len = (acc[idx + 1] - acc[idx]).max(1e-12);
+    let seg_len = (acc[idx + 1] - acc[idx]).max(WorldTolerance::ARC_LENGTH_MIN);
     let t = ((target - acc[idx]) / seg_len).clamp(0.0, 1.0);
     let pos = pts[idx].lerp(pts[idx + 1], t);
     let tan = (pts[idx + 1] - pts[idx]).normalize_or_zero();
-    Some((pos, if tan.length_squared() > 1e-12 { tan } else { DVec3::X }))
+    Some((pos, if tan.length_squared() > angular::DIRECTION_LEN_SQ_MIN { tan } else { DVec3::X }))
 }
 
 /// Evaluates position and forward unit tangent at absolute arc length `s` along a 3D polyline.
@@ -71,16 +69,16 @@ fn eval_polyline_at_arc_length(pts: &[DVec3], acc: &[f64], s: f64) -> Option<(DV
         return None;
     }
     let total = *acc.last()?;
-    if total <= 1e-12 {
+    if total <= WorldTolerance::ARC_LENGTH_MIN {
         return None;
     }
     let target = s.clamp(0.0, total);
     let idx = acc.partition_point(|&d| d < target).saturating_sub(1).min(pts.len() - 2);
-    let seg_len = (acc[idx + 1] - acc[idx]).max(1e-12);
+    let seg_len = (acc[idx + 1] - acc[idx]).max(WorldTolerance::ARC_LENGTH_MIN);
     let t = ((target - acc[idx]) / seg_len).clamp(0.0, 1.0);
     let pos = pts[idx].lerp(pts[idx + 1], t);
     let tan = (pts[idx + 1] - pts[idx]).normalize_or_zero();
-    Some((pos, if tan.length_squared() > 1e-12 { tan } else { DVec3::X }))
+    Some((pos, if tan.length_squared() > angular::DIRECTION_LEN_SQ_MIN { tan } else { DVec3::X }))
 }
 
 /// Computes `(base_pos, unit_dir, effective_length)` for a `Cone3D` marker placed at
@@ -91,7 +89,7 @@ pub fn eval_cone_marker_pose(
     length: f64,
     align: ConeAlign,
 ) -> Option<(DVec3, DVec3, f64)> {
-    if pts.len() < 2 || length <= 1e-9 {
+    if pts.len() < 2 || length <= WorldTolerance::MARKER_LENGTH_MIN {
         return None;
     }
     let mut acc = vec![0.0; pts.len()];
@@ -99,11 +97,11 @@ pub fn eval_cone_marker_pose(
         acc[i] = acc[i - 1] + pts[i].distance(pts[i - 1]);
     }
     let total = *acc.last()?;
-    if total <= 1e-12 {
+    if total <= WorldTolerance::ARC_LENGTH_MIN {
         return None;
     }
     let frac = position.clamp(0.0, 1.0);
-    if frac <= 0.001 {
+    if frac <= parametric::MARKER_ENDPOINT_EPS {
         // Start marker: shaft is trimmed at s = length; cone points backward toward pts[0].
         let (p_tip, tan_tip) = eval_polyline_at_arc_length(pts, &acc, 0.0)?;
         let (p_base, tan_base) = eval_polyline_at_arc_length(pts, &acc, length.min(total))?;
@@ -111,7 +109,7 @@ pub fn eval_cone_marker_pose(
             ConeAlign::Chord => {
                 let delta = p_tip - p_base;
                 let dlen = delta.length();
-                if dlen > 1e-9 {
+                if dlen > WorldTolerance::MARKER_LENGTH_MIN {
                     Some((p_base, delta / dlen, dlen))
                 } else {
                     Some((p_tip + tan_tip * length, -tan_tip, length))
@@ -128,7 +126,7 @@ pub fn eval_cone_marker_pose(
             ConeAlign::Chord => {
                 let delta = p_tip - p_base;
                 let dlen = delta.length();
-                if dlen > 1e-9 {
+                if dlen > WorldTolerance::MARKER_LENGTH_MIN {
                     Some((p_base, delta / dlen, dlen))
                 } else {
                     Some((p_tip - tan_tip * length, tan_tip, length))
@@ -148,8 +146,17 @@ pub fn build_curve_cone_mesh_from_base(
     color: ColorRgba,
 ) -> SceneMesh {
     let dir = dir.normalize_or_zero();
-    let local_cone = build_cone(DVec3::ZERO, radius, 0.0, length, 24, 2, true);
-    let rot = if dir.dot(DVec3::Z) < -0.9999 {
+    let local_cone = build_cone(ConeSpec {
+        center: DVec3::ZERO,
+        r_bottom: radius,
+        r_top: 0.0,
+        height: length,
+        u_segs: 24,
+        v_segs: 2,
+        capped: true,
+        apex_eps_ratio: 0.,
+    });
+    let rot = if dir.dot(DVec3::Z) < angular::MARKER_ANTIPARALLEL_COS {
         DQuat::from_axis_angle(DVec3::X, std::f64::consts::PI)
     } else {
         DQuat::from_rotation_arc(DVec3::Z, dir)
@@ -183,53 +190,27 @@ pub fn build_curve_cone_mesh(pos: DVec3, tangent: DVec3, radius: f64, length: f6
     build_curve_cone_mesh_from_base(pos - dir * length, dir, radius, length, color)
 }
 
+/// Input specification for projecting a 2D vector marker onto screen space.
+pub struct ScreenMarkerSpec<'a> {
+    pub pos: DVec3,
+    pub tangent: Option<DVec3>,
+    pub asset: &'a Asset2D,
+    pub width_pt: f64,
+    pub height_pt: f64,
+    pub color_override: Option<ColorRgba>,
+}
+
 /// Projects a 2D vector Asset2D marker onto screen space (with optional tangent rotation & depth test).
-#[allow(clippy::too_many_arguments)]
 pub fn project_screen_marker(
-    pos: DVec3,
-    tangent_opt: Option<DVec3>,
-    asset: &Asset2D,
-    width_pt: f64,
-    height_pt: f64,
-    color_override: Option<ColorRgba>,
-    camera: &CameraSpec,
-    viewport_pt: (f64, f64),
-    occluders: &[&TriMesh3D],
+    spec: &ScreenMarkerSpec<'_>,
+    ctx: &crate::VisibilityContext,
     depth_test: bool,
     out_visible: &mut Vec<ProjectedPoly2D>,
     out_hidden: &mut Vec<ProjectedPoly2D>,
 ) {
-    let bvh = depth_test.then(|| crate::hlr::build_occluder_bvh_pub(occluders)).flatten();
-    let visible = crate::hlr::is_midpoint_visible(pos, bvh.as_ref(), camera, &Default::default());
-    project_visible_marker(
-        pos,
-        tangent_opt,
-        asset,
-        width_pt,
-        height_pt,
-        color_override,
-        camera,
-        viewport_pt,
-        visible,
-        out_visible,
-        out_hidden,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn project_visible_marker(
-    pos: DVec3,
-    tangent_opt: Option<DVec3>,
-    asset: &Asset2D,
-    width_pt: f64,
-    height_pt: f64,
-    color_override: Option<ColorRgba>,
-    camera: &CameraSpec,
-    viewport_pt: (f64, f64),
-    visible: bool,
-    out_visible: &mut Vec<ProjectedPoly2D>,
-    out_hidden: &mut Vec<ProjectedPoly2D>,
-) {
+    let visible = !depth_test || ctx.point_visible(spec.pos);
+    let (camera, viewport_pt) = (&ctx.camera, ctx.viewport_pt);
+    let ScreenMarkerSpec { pos, tangent: tangent_opt, asset, width_pt, height_pt, color_override } = *spec;
     let Asset2D::Vector { shapes, .. } = asset else {
         return;
     };
@@ -238,9 +219,9 @@ pub(crate) fn project_visible_marker(
     };
 
     let angle = if let Some(tan) = tangent_opt {
-        if let Some((tip_2d, _)) = camera.project_point(pos + tan * 0.05, viewport_pt) {
+        if let Some((tip_2d, _)) = camera.project_point(pos + tan * WorldTolerance::MARKER_TANGENT_STEP, viewport_pt) {
             let d = tip_2d - anchor_2d;
-            if d.length_squared() > 1e-10 {
+            if d.length_squared() > ScreenTolerancePt::SEG_LEN_SQ_MIN_PT2 {
                 d.y.atan2(d.x)
             } else {
                 0.0
@@ -298,9 +279,9 @@ pub fn trim_polyline_for_cone_markers(
     for mk in markers {
         let MarkerKind::Cone3D { length, .. } = mk.kind else { continue };
         if length > 0. {
-            if mk.position >= 0.999 {
+            if mk.position >= 1.0 - parametric::MARKER_ENDPOINT_EPS {
                 trim_end = trim_end.max(length);
-            } else if mk.position <= 0.001 {
+            } else if mk.position <= parametric::MARKER_ENDPOINT_EPS {
                 trim_start = trim_start.max(length);
             }
         }
@@ -315,7 +296,7 @@ pub fn trim_polyline_for_cone_markers(
         cum.push(cum[i - 1] + (points[i] - points[i - 1]).length());
     }
     let total = *cum.last().unwrap_or(&0.0);
-    if total <= trim_start + trim_end + 1e-6 {
+    if total <= trim_start + trim_end + WorldTolerance::TRIM_REMAINDER_MIN {
         return (Vec::new(), colors.map(|_| Vec::new()));
     }
     let s0 = trim_start;
@@ -326,7 +307,7 @@ pub fn trim_polyline_for_cone_markers(
         while idx + 1 < cum.len() && cum[idx + 1] < s {
             idx += 1;
         }
-        let seg_len = (cum[idx + 1] - cum[idx]).max(1e-12);
+        let seg_len = (cum[idx + 1] - cum[idx]).max(WorldTolerance::ARC_LENGTH_MIN);
         let t = ((s - cum[idx]) / seg_len).clamp(0.0, 1.0);
         let p = points[idx].lerp(points[idx + 1], t);
         let col = colors.and_then(|cs| {
@@ -357,7 +338,7 @@ pub fn trim_polyline_for_cone_markers(
     }
 
     for i in 1..(points.len() - 1) {
-        if cum[i] > s0 + 1e-9 && cum[i] < s1 - 1e-9 {
+        if cum[i] > s0 + WorldTolerance::TRIM_ENDPOINT_EPS && cum[i] < s1 - WorldTolerance::TRIM_ENDPOINT_EPS {
             out_pts.push(points[i]);
             if let (Some(oc), Some(c)) = (&mut out_cols, colors.and_then(|cs| cs.get(i))) {
                 oc.push(*c);

@@ -1,3 +1,4 @@
+use crate::tolerance::WorldTolerance;
 use glam::{DVec2, DVec3};
 
 use crate::mesh::{MeshVertex, TriMesh3D};
@@ -14,7 +15,11 @@ pub struct CutOptions {
 
 impl Default for CutOptions {
     fn default() -> Self {
-        Self { cut_cap: true, plane_eps: 1e-8, cap_weld_eps: 1e-5 }
+        Self {
+            cut_cap: true,
+            plane_eps: WorldTolerance::LIGHTCUT_PLANE_EPS,
+            cap_weld_eps: WorldTolerance::LIGHTCUT_WELD_EPS,
+        }
     }
 }
 
@@ -357,7 +362,11 @@ pub fn cut_by_plane(mesh: &TriMesh3D, plane: [f64; 4], opts: CutOptions) -> CutR
         return CutResult { lower: mesh.clone(), upper: TriMesh3D::new() };
     };
     let tol = crate::WorldTolerance::for_mesh(mesh);
-    let eps = opts.plane_eps.max(0.).min(tol.position_eps * 10.).max(tol.position_eps * 1e-4);
+    let eps = opts
+        .plane_eps
+        .max(0.)
+        .min(tol.position_eps * WorldTolerance::LIGHTCUT_MAX_RATIO)
+        .max(tol.position_eps * WorldTolerance::LIGHTCUT_MIN_RATIO);
     let weld = opts.cap_weld_eps.max(eps).min(tol.weld_eps);
     let (lo, hi) = mesh
         .vertices

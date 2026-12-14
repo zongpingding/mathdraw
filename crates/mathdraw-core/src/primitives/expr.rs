@@ -1,3 +1,4 @@
+use crate::tolerance::scalar;
 use std::f64::consts::PI;
 
 use glam::DVec3;
@@ -102,7 +103,7 @@ fn eval_pow_jet(ja: Jet3, jb: Jet3) -> Jet3 {
         return Jet3 { val, grad: ja.grad * deriv };
     }
     let val = ja.val.powf(jb.val);
-    let grad = val * (jb.grad * ja.val.abs().max(1e-12).ln() + ja.grad * (jb.val / ja.val));
+    let grad = val * (jb.grad * ja.val.abs().max(scalar::LOG_ARGUMENT_MIN).ln() + ja.grad * (jb.val / ja.val));
     Jet3 { val, grad }
 }
 

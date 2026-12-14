@@ -1,3 +1,4 @@
+use crate::tolerance::asset as asset_tol;
 use crate::{process::run_tool, Asset2D};
 use glam::DVec2;
 use serde::{Deserialize, Serialize};
@@ -79,7 +80,7 @@ impl PathCursor {
         let raw = std::mem::take(&mut self.cur_path);
         let mut clean: Vec<[f64; 2]> = Vec::with_capacity(raw.len());
         for pt in raw {
-            let dup = clean.last().is_some_and(|&q| (pt[0] - q[0]).hypot(pt[1] - q[1]) < 1e-7);
+            let dup = clean.last().is_some_and(|&q| (pt[0] - q[0]).hypot(pt[1] - q[1]) < asset_tol::FORMULA_DEDUP);
             if !dup {
                 clean.push(pt);
             }
@@ -87,7 +88,7 @@ impl PathCursor {
         while clean.len() > 2 {
             let first = clean[0];
             let last = *clean.last().unwrap();
-            if (last[0] - first[0]).hypot(last[1] - first[1]) < 1e-7 {
+            if (last[0] - first[0]).hypot(last[1] - first[1]) < asset_tol::FORMULA_DEDUP {
                 clean.pop();
             } else {
                 break;

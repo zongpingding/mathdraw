@@ -1,5 +1,6 @@
 use crate::camera::CameraSpec;
 use crate::scene::ProjectedPoly2D;
+use crate::tolerance::{parametric, ScreenTolerancePt, WorldTolerance};
 use crate::types::{Asset2D, ColorRgba, RasterImage2D};
 use glam::{DVec2, DVec3};
 use std::sync::Arc;
@@ -84,20 +85,21 @@ fn blend(dst: &mut [u8], alpha: &mut u8, src: [u8; 4]) {
     *alpha = (a + b).round() as u8;
 }
 
-#[allow(clippy::too_many_arguments)]
-fn rasterize_tri_into_buf(
-    tri: &ScreenTriUv,
-    img: &RasterImage2D,
+struct RasterTarget<'a> {
     bbox_min: DVec2,
     bbox_max: DVec2,
     bw: u32,
     bh: u32,
-    rgb: &mut [u8],
-    alpha: &mut [u8],
-    zbuf: &mut [f64],
-    samples: &mut Samples,
-) {
-    let span = (bbox_max - bbox_min).max(DVec2::splat(1e-6));
+    rgb: &'a mut [u8],
+    alpha: &'a mut [u8],
+    zbuf: &'a mut [f64],
+    samples: &'a mut Samples,
+}
+
+fn rasterize_tri_into_buf(tri: &ScreenTriUv, img: &RasterImage2D, dst: &mut RasterTarget<'_>) {
+    let (bbox_min, bbox_max, bw, bh) = (dst.bbox_min, dst.bbox_max, dst.bw, dst.bh);
+    let (rgb, alpha, zbuf, samples) = (&mut *dst.rgb, &mut *dst.alpha, &mut *dst.zbuf, &mut *dst.samples);
+    let span = (bbox_max - bbox_min).max(DVec2::splat(ScreenTolerancePt::RASTER_SPAN_MIN_PT));
     let tmin = tri.p[0].min(tri.p[1]).min(tri.p[2]);
     let tmax = tri.p[0].max(tri.p[1]).max(tri.p[2]);
 
@@ -109,7 +111,7 @@ fn rasterize_tri_into_buf(
     let v0 = tri.p[1] - tri.p[0];
     let v1 = tri.p[2] - tri.p[0];
     let det = v0.x * v1.y - v1.x * v0.y;
-    if det.abs() < 1e-12 {
+    if det.abs() < ScreenTolerancePt::TRI_DOUBLE_AREA_MIN_PT2 {
         return;
     }
 
@@ -122,7 +124,7 @@ fn rasterize_tri_into_buf(
             let b1 = (q.x * v1.y - v1.x * q.y) / det;
             let b2 = (v0.x * q.y - q.x * v0.y) / det;
             let b0 = 1.0 - b1 - b2;
-            if b0 < -1e-9 || b1 < -1e-9 || b2 < -1e-9 {
+            if b0 < -parametric::BARY_EPS || b1 < -parametric::BARY_EPS || b2 < -parametric::BARY_EPS {
                 continue;
             }
             let pidx = (row * bw + px) as usize;
@@ -163,8 +165,8 @@ pub(crate) fn sample_patch(
 ) -> ProjectedRaster2D {
     let cap = max_px.clamp(16, 2048);
     let span = (bbox_max - bbox_min).max(DVec2::splat(1.0));
-    let target = (cap as f64 * 0.76).max(32.0);
-    let scale = (target / span.x.max(span.y)).clamp(1.5, 8.0);
+    let target_px = (cap as f64 * 0.76).max(32.0);
+    let scale = (target_px / span.x.max(span.y)).clamp(1.5, 8.0);
     let bw = ((span.x * scale).ceil() as u32).clamp(16, cap);
     let bh = ((span.y * scale).ceil() as u32).clamp(16, cap);
 
@@ -172,12 +174,22 @@ pub(crate) fn sample_patch(
     let mut alpha = vec![0; (bw * bh) as usize];
     let mut zbuf = vec![f64::INFINITY; (bw * bh) as usize];
     let mut samples = Samples::new();
+    let mut target = RasterTarget {
+        bbox_min,
+        bbox_max,
+        bw,
+        bh,
+        rgb: &mut rgb,
+        alpha: &mut alpha,
+        zbuf: &mut zbuf,
+        samples: &mut samples,
+    };
     for tri in tris {
-        rasterize_tri_into_buf(tri, image, bbox_min, bbox_max, bw, bh, &mut rgb, &mut alpha, &mut zbuf, &mut samples);
+        rasterize_tri_into_buf(tri, image, &mut target);
     }
     for (i, mut values) in samples {
         values.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
-        values.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-8);
+        values.dedup_by(|a, b| (a.0 - b.0).abs() < WorldTolerance::RASTER_DEPTH_EPS);
         for (_, c) in values.into_iter().filter(|(z, _)| *z < zbuf[i]) {
             blend(&mut rgb[i * 3..i * 3 + 3], &mut alpha[i], c);
         }

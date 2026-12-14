@@ -1,6 +1,7 @@
 //! HLR clips centerlines. Limit the physical stroke at a visible-to-hidden
 //! transition so its round cap cannot overpaint the face or the rim of a foreground surface.
 use super::*;
+use crate::tolerance::parametric;
 use i_overlay::mesh::float::{outline::offset::OutlineOffset, style::OutlineStyle};
 
 pub(super) struct Boundary {
@@ -59,9 +60,9 @@ fn contacts(curve: &Curve3D, segments: &[CurveSegment2D]) -> Vec<DVec2> {
         if !matches!(marker.kind, MarkerKind::Cone3D { .. }) {
             continue;
         }
-        if marker.position <= 0.001 {
+        if marker.position <= parametric::MARKER_ENDPOINT_EPS {
             points.extend(segments.first().filter(|s| s.visible).and_then(|s| s.points.first()).copied());
-        } else if marker.position >= 0.999 {
+        } else if marker.position >= 1.0 - parametric::MARKER_ENDPOINT_EPS {
             points.extend(segments.last().filter(|s| s.visible).and_then(|s| s.points.last()).copied());
         }
     }
@@ -195,16 +196,7 @@ fn route(
     let mut run = StrokeRun::default();
     for (i, pair) in points.windows(2).enumerate() {
         pieces.clear();
-        split_curve_segment(
-            pair[0],
-            pair[1],
-            &ctx.all_grid,
-            ctx.all_bvh.as_ref(),
-            &ctx.camera,
-            ctx.viewport_pt,
-            &ctx.tuning,
-            &mut pieces,
-        );
+        split_curve_segment(pair[0], pair[1], ctx, &mut pieces);
         for &(a, b, vis, lo, hi) in &pieces {
             let color = cols.as_ref().filter(|cs| cs.len() == points.len()).map(|cs| {
                 let c = |t| lerp_rgba(cs[i], cs[i + 1], t);

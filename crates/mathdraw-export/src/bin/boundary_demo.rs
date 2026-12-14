@@ -3,6 +3,7 @@ use glam::{DVec2 as V, DVec3 as P};
 use mathdraw_core::*;
 use mathdraw_export::{write_vector_pdf, write_vector_svg, ViewportPanel};
 
+const SECTION_DISTANCE_EPS: f64 = 1e-8;
 const BLUE: ColorRgba = ColorRgba::rgb(0.085, 0.27, 0.62);
 const GREEN: ColorRgba = ColorRgba::rgb(0.0, 0.59, 0.56);
 const FIRE: ColorRgba = ColorRgba::rgb(0.97, 0.33, 0.18);
@@ -92,7 +93,11 @@ fn cut() -> Scene3D {
             .vertices
             .iter()
             .map(|v| {
-                let c = if (v.pos.z + 0.45 * v.pos.x).abs() < 1e-8 && v.normal.z.abs() > 0.8 { FIRE } else { col };
+                let c = if (v.pos.z + 0.45 * v.pos.x).abs() < SECTION_DISTANCE_EPS && v.normal.z.abs() > 0.8 {
+                    FIRE
+                } else {
+                    col
+                };
                 [c.r, c.g, c.b]
             })
             .collect();

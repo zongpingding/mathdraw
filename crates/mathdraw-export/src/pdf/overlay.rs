@@ -86,18 +86,10 @@ where
             content.save_state();
             set_alpha(content, fill.a, 1.0);
             content.set_fill_rgb(fill.r, fill.g, fill.b);
-            emit_stamped_ring(
-                content,
-                &shape.exterior,
-                ox,
-                oy,
-                stamp.x_pt,
-                stamp.y_pt,
-                stamp.width_pt,
-                stamp.height_pt,
-            );
+            let rect = (stamp.x_pt, stamp.y_pt, stamp.width_pt, stamp.height_pt);
+            emit_stamped_ring(content, &shape.exterior, (ox, oy), rect);
             for hole in &shape.holes {
-                emit_stamped_ring(content, hole, ox, oy, stamp.x_pt, stamp.y_pt, stamp.width_pt, stamp.height_pt);
+                emit_stamped_ring(content, hole, (ox, oy), rect);
             }
             content.fill_even_odd();
             content.restore_state();
@@ -106,17 +98,9 @@ where
     content.restore_state();
 }
 
-#[allow(clippy::too_many_arguments)]
-fn emit_stamped_ring(
-    content: &mut Content,
-    ring: &[[f64; 2]],
-    ox: f32,
-    oy: f32,
-    x_pt: f64,
-    y_pt: f64,
-    w_pt: f64,
-    h_pt: f64,
-) {
+fn emit_stamped_ring(content: &mut Content, ring: &[[f64; 2]], origin: (f32, f32), rect: (f64, f64, f64, f64)) {
+    let (ox, oy) = origin;
+    let (x_pt, y_pt, w_pt, h_pt) = rect;
     if ring.len() < 3 {
         return;
     }

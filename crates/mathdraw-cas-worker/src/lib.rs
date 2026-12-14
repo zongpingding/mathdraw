@@ -3,7 +3,7 @@ pub mod protocol;
 
 pub use giac::GiacCliBackend;
 use mathdraw_core::process::{kill_group, Diagnostics};
-use mathdraw_core::Expr;
+use mathdraw_core::{tolerance::scalar, Expr, WorldTolerance};
 use protocol::{Arguments, Hello, Request, Response, LIMIT, OP, VERSION};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
@@ -203,7 +203,7 @@ impl CasWorkerClient {
     pub fn query_with_timeout(&mut self, req: &CasRequest) -> Result<CasResponse, String> {
         let CasRequest::FindSsiSingularities { eq1, eq2 } = req;
         let expr = [protocol::expression(eq1)?, protocol::expression(eq2)?];
-        self.solve(&expr, None, 1e-9).map(|(points, _)| CasResponse::Points { points })
+        self.solve(&expr, None, scalar::CAS_DEFAULT_RESIDUAL).map(|(points, _)| CasResponse::Points { points })
     }
 
     pub fn check(&mut self, full: bool) -> Result<&str, String> {
@@ -214,11 +214,18 @@ impl CasWorkerClient {
             ("x^2+y^2+z^2=4", "(x-1)^2+y^2=1", vec![2.]),
         ];
         for (a, b, expected) in cases.into_iter().take(if full { 4 } else { 1 }) {
-            let pts = self.query(&[protocol::expression(a)?, protocol::expression(b)?], self.timeout, 1e-8)?;
+            let pts = self.query(
+                &[protocol::expression(a)?, protocol::expression(b)?],
+                self.timeout,
+                scalar::CAS_CHECK_RESIDUAL,
+            )?;
             if pts.len() != expected.len()
-                || !expected
-                    .iter()
-                    .all(|x| pts.iter().any(|p| (p[0] - x).abs() < 1e-7 && p[1].abs() + p[2].abs() < 1e-7))
+                || !expected.iter().all(|x| {
+                    pts.iter().any(|p| {
+                        (p[0] - x).abs() < WorldTolerance::CAS_POINT_CHECK_EPS
+                            && p[1].abs() + p[2].abs() < WorldTolerance::CAS_POINT_CHECK_EPS
+                    })
+                })
             {
                 return Err(format!("CAS self-test failed for {a}, {b}: {pts:?}"));
             }

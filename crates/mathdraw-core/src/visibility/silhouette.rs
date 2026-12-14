@@ -1,3 +1,4 @@
+use crate::tolerance::{angular, ScreenTolerancePt, WorldTolerance};
 use glam::{DVec2, DVec3};
 use parry3d_f64::na::{Point3, Vector3};
 use parry3d_f64::query::{Ray, RayCast};
@@ -48,7 +49,7 @@ fn find_zero_crossing(p0: DVec3, p1: DVec3, n0: DVec3, n1: DVec3, g0: f64, g1: f
         return None;
     }
     let denom = g0 - g1;
-    if denom.abs() < 1e-12 {
+    if denom.abs() < angular::SIL_DOT_DELTA_MIN {
         return None;
     }
     let t = (g0 / denom).clamp(0.0, 1.0);
@@ -59,7 +60,7 @@ fn extract_tri_isocontour(p: [DVec3; 3], n: [DVec3; 3], g: [f64; 3]) -> Option<(
     let mut hits: Vec<IsoSample3D> = Vec::with_capacity(3);
     for (a, b) in [(0, 1), (1, 2), (2, 0)] {
         if let Some(sample) = find_zero_crossing(p[a], p[b], n[a], n[b], g[a], g[b]) {
-            if hits.iter().all(|h| h.pos.distance_squared(sample.pos) > 1e-12) {
+            if hits.iter().all(|h| h.pos.distance_squared(sample.pos) > WorldTolerance::SIL_HIT_DISTANCE_SQ_MIN) {
                 hits.push(sample);
             }
         }
@@ -88,8 +89,11 @@ fn find_connected_seg_3d(remaining: &[(IsoSample3D, IsoSample3D)], end_pos: DVec
 
 /// Chains silhouette segments in 3D space so crossing branches at different depths never merge.
 fn chain_3d_segments(segments: &[(IsoSample3D, IsoSample3D)], eps: f64) -> Vec<Vec<IsoSample3D>> {
-    let mut remaining: Vec<(IsoSample3D, IsoSample3D)> =
-        segments.iter().copied().filter(|(a, b)| a.pos.distance_squared(b.pos) > eps * eps * 1e-4).collect();
+    let mut remaining: Vec<(IsoSample3D, IsoSample3D)> = segments
+        .iter()
+        .copied()
+        .filter(|(a, b)| a.pos.distance_squared(b.pos) > eps * eps * WorldTolerance::SIL_SEG_RATIO_SQ)
+        .collect();
     let mut chains = Vec::new();
 
     while let Some((s, e)) = remaining.pop() {
@@ -124,7 +128,7 @@ pub(crate) fn build_mesh_bvh(mesh: &TriMesh3D) -> Option<(ParryTriMesh, f64)> {
         })
         .collect();
     let tris: Vec<[u32; 3]> = mesh.indices.iter().map(|&[a, b, c]| [a as u32, b as u32, c as u32]).collect();
-    let scale = (max_p - min_p).length().max(1e-14);
+    let scale = (max_p - min_p).length().max(WorldTolerance::SCALE_FLOOR);
     Some((ParryTriMesh::new(pts, tris), scale))
 }
 
@@ -138,7 +142,7 @@ fn is_sample_visible_against(
         return true;
     }
     let dir = camera.view_dir_from(sample.pos);
-    if dir.length_squared() < 1e-12 {
+    if dir.length_squared() < angular::DIRECTION_LEN_SQ_MIN {
         return true;
     }
     for &(bvh, scale) in bvhs {
@@ -160,7 +164,9 @@ fn is_sample_visible_against(
                 // Open boundaries: push outward on front/grazing faces, but offset strictly
                 // toward the camera on back-facing open rims (e.g. hollow loft tops).
                 let ed = tol.sil_open_bias;
-                if sample.normal.length_squared() >= 0.25 && sample.normal.dot(dir) >= -0.05 {
+                if sample.normal.length_squared() >= 0.25
+                    && sample.normal.dot(dir) >= angular::OPEN_BOUNDARY_GRAZING_COS
+                {
                     let en = tol.sil_smooth_norm;
                     (sample.pos + sample.normal * en + dir * ed, ed)
                 } else {
@@ -278,7 +284,7 @@ fn simplify_micro_steps(pts: &[DVec2], min_step_pt: f64) -> Vec<DVec2> {
         }
     }
     let last = *pts.last().unwrap();
-    if out.last().unwrap().distance(last) >= 1e-3 {
+    if out.last().unwrap().distance(last) >= ScreenTolerancePt::SIMPLIFY_KEEP_END_PT {
         out.push(last);
     }
     out
@@ -341,10 +347,10 @@ fn fit_catmull_rom_beziers(pts: &[DVec2], corner_cos: f64, out: &mut Vec<CubicBe
         let max_h = seg_len * 0.35;
         let d_seg = (p2 - p1).normalize_or_zero();
         let sharp_p1 = (i > 0 || closed)
-            && (p1 - p0).length_squared() > 1e-10
+            && (p1 - p0).length_squared() > ScreenTolerancePt::SEG_LEN_SQ_MIN_PT2
             && (p1 - p0).normalize_or_zero().dot(d_seg) < corner_cos;
         let sharp_p2 = (i + 2 < n || closed)
-            && (p3 - p2).length_squared() > 1e-10
+            && (p3 - p2).length_squared() > ScreenTolerancePt::SEG_LEN_SQ_MIN_PT2
             && d_seg.dot((p3 - p2).normalize_or_zero()) < corner_cos;
         let raw_h1 = if sharp_p1 { (p2 - p1) / 6.0 } else { (p2 - p0) / 6.0 };
         let raw_h2 = if sharp_p2 { (p2 - p1) / 6.0 } else { (p3 - p1) / 6.0 };
@@ -401,9 +407,9 @@ pub(crate) fn extract_smooth_silhouettes_hlr_with_tuning_cached(
         let eval_g = |ni: DVec3, pi: DVec3| {
             // Simulation of Simplicity: tiny positive bias avoids exact g == 0 degeneracies
             // when a mesh ring (e.g. sphere equator) is orthogonal to an orthographic view ray.
-            let val = ni.dot(camera.view_dir_from(pi)) - 1e-7;
-            if val.abs() < 1e-11 {
-                1e-11
+            let val = ni.dot(camera.view_dir_from(pi)) - angular::SIL_VIEW_BIAS;
+            if val.abs() < angular::SIL_ZERO_CLAMP {
+                angular::SIL_ZERO_CLAMP
             } else {
                 val
             }
@@ -497,8 +503,8 @@ fn collect_crease_segments_3d(
         // separates the limiting normals at both ends of a smooth ring edge.
         let kind = faces[0].3;
         let jump = faces.get(1).is_some_and(|other| {
-            let a = faces[0].1.dot(other.1) < 0.90;
-            let b = faces[0].2.dot(other.2) < 0.90;
+            let a = faces[0].1.dot(other.1) < angular::CREASE_NORMAL_COS;
+            let b = faces[0].2.dot(other.2) < angular::CREASE_NORMAL_COS;
             if kind == EdgeKind::Smooth {
                 a && b
             } else {

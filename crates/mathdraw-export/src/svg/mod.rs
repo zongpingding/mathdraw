@@ -73,23 +73,33 @@ fn emit_svg_clip_contours(
     true
 }
 
-#[allow(clippy::too_many_arguments)]
+struct SvgSheetStyle<'a> {
+    clip_id: &'a str,
+    alpha: f32,
+    per_sheet: bool,
+    bevel_pt: f32,
+    mesh_edge: Option<&'a StrokeStyle>,
+}
+
+#[derive(Clone, Copy)]
+struct SvgViewport {
+    ox: f32,
+    oy: f32,
+    page_h: f32,
+}
+
 fn emit_svg_tris(
     out: &mut String,
     tris: &[ProjectedTri2D],
     clip_contours: &[ClipContour2D],
-    clip_id: &str,
-    alpha: f32,
-    per_sheet: bool,
-    mesh_edge: Option<&StrokeStyle>,
-    ox: f32,
-    oy: f32,
-    page_h: f32,
-    bevel_pt: f32,
+    style: SvgSheetStyle<'_>,
+    vp: SvgViewport,
 ) {
     if tris.is_empty() {
         return;
     }
+    let SvgSheetStyle { clip_id, alpha, per_sheet, bevel_pt, mesh_edge } = style;
+    let SvgViewport { ox, oy, page_h } = vp;
     let has_clip = emit_svg_clip_contours(out, clip_id, clip_contours, ox, oy, page_h);
     let grouped = per_sheet && alpha < 1.0;
     if has_clip && grouped {
@@ -407,6 +417,7 @@ fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_
         define_raster(out, idx, &panel.scene.wrapped_rasters, i);
     }
     let bevel_pt = panel.scene.tuning.anti_seam_bevel_pt.max(0.);
+    let vp = SvgViewport { ox, oy, page_h: page_h_pt };
     let _ = writeln!(out, "<g clip-path=\"url(#vp_{})\">", idx);
     for (mi, mesh) in panel.scene.meshes.iter().enumerate() {
         paint(out, idx, panel, page_h_pt, mi);
@@ -419,14 +430,14 @@ fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_
             out,
             &mesh.back_tris,
             &mesh.back_clip_contours,
-            &cid,
-            mesh.material.base_color.a,
-            per_sheet,
-            mesh.material.mesh_edge.as_ref(),
-            ox,
-            oy,
-            page_h_pt,
-            bevel_pt,
+            SvgSheetStyle {
+                clip_id: &cid,
+                alpha: mesh.material.base_color.a,
+                per_sheet,
+                bevel_pt,
+                mesh_edge: mesh.material.mesh_edge.as_ref(),
+            },
+            vp,
         );
     }
     for mesh in &panel.scene.meshes {
@@ -445,27 +456,27 @@ fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_
                 out,
                 &mesh.back_tris,
                 &mesh.back_clip_contours,
-                &cid_b,
-                1.0,
-                false,
-                mesh.material.mesh_edge.as_ref(),
-                ox,
-                oy,
-                page_h_pt,
-                bevel_pt,
+                SvgSheetStyle {
+                    clip_id: &cid_b,
+                    alpha: 1.0,
+                    per_sheet: false,
+                    bevel_pt,
+                    mesh_edge: mesh.material.mesh_edge.as_ref(),
+                },
+                vp,
             );
             emit_svg_tris(
                 out,
                 &mesh.front_tris,
                 &mesh.front_clip_contours,
-                &cid_f,
-                1.0,
-                false,
-                mesh.material.mesh_edge.as_ref(),
-                ox,
-                oy,
-                page_h_pt,
-                bevel_pt,
+                SvgSheetStyle {
+                    clip_id: &cid_f,
+                    alpha: 1.0,
+                    per_sheet: false,
+                    bevel_pt,
+                    mesh_edge: mesh.material.mesh_edge.as_ref(),
+                },
+                vp,
             );
             let _ = writeln!(out, "</g>");
         } else {
@@ -475,14 +486,14 @@ fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_
                 out,
                 &mesh.front_tris,
                 &mesh.front_clip_contours,
-                &cid,
-                mesh.material.base_color.a,
-                per_sheet,
-                mesh.material.mesh_edge.as_ref(),
-                ox,
-                oy,
-                page_h_pt,
-                bevel_pt,
+                SvgSheetStyle {
+                    clip_id: &cid,
+                    alpha: mesh.material.base_color.a,
+                    per_sheet,
+                    bevel_pt,
+                    mesh_edge: mesh.material.mesh_edge.as_ref(),
+                },
+                vp,
             );
         }
         emit_svg_mesh_visible_silhouettes(out, mesh, ox, oy, page_h_pt);

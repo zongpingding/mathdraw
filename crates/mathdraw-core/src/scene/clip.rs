@@ -1,5 +1,6 @@
 use super::*;
 use crate::geometry::clip::mix;
+use crate::mesh::MeshVertex;
 use std::borrow::Cow;
 
 /// Preserve shared geometry on the common path where the whole object is in range.

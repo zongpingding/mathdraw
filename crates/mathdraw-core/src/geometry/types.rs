@@ -1,3 +1,4 @@
+use crate::tolerance::{angular, parametric, WorldTolerance};
 fn default_capped_true() -> bool {
     true
 }
@@ -99,10 +100,8 @@ pub struct ParametricHost {
     pub transform: [f64; 16],
 }
 
-#[allow(clippy::too_many_arguments)]
 fn eval_grid_bilinear(
-    u_count: usize,
-    v_count: usize,
+    (u_count, v_count): (usize, usize),
     u_range: (f64, f64),
     v_range: (f64, f64),
     points: &[[f64; 3]],
@@ -116,8 +115,8 @@ fn eval_grid_bilinear(
     }
     let u_span = u_range.1 - u_range.0;
     let v_span = v_range.1 - v_range.0;
-    let tu = if u_span.abs() <= 1e-12 { 0.0 } else { ((u - u_range.0) / u_span).clamp(0.0, 1.0) };
-    let tv = if v_span.abs() <= 1e-12 { 0.0 } else { ((v - v_range.0) / v_span).clamp(0.0, 1.0) };
+    let tu = if u_span.abs() <= parametric::SPAN_EPS { 0.0 } else { ((u - u_range.0) / u_span).clamp(0.0, 1.0) };
+    let tv = if v_span.abs() <= parametric::SPAN_EPS { 0.0 } else { ((v - v_range.0) / v_span).clamp(0.0, 1.0) };
 
     let fu = tu * (u_count.saturating_sub(1)) as f64;
     let fv = tv * (v_count.saturating_sub(1)) as f64;
@@ -182,7 +181,9 @@ impl ParametricHost {
     /// Returns the natural ((u_min, u_max), (v_min, v_max)) parameter bounds of this host.
     /// Returns true if world-space point `p` lies within all recorded clip half-spaces.
     pub fn is_point_inside_clip_planes(&self, p: DVec3) -> bool {
-        self.clip_planes.iter().all(|pl| pl[0] * p.x + pl[1] * p.y + pl[2] * p.z + pl[3] >= -1e-6)
+        self.clip_planes
+            .iter()
+            .all(|pl| pl[0] * p.x + pl[1] * p.y + pl[2] * p.z + pl[3] >= -WorldTolerance::PLANE_COPLANAR_EPS)
     }
 
     pub fn uv_bounds(&self) -> ((f64, f64), (f64, f64)) {
@@ -218,7 +219,7 @@ impl ParametricHost {
                     })
                 };
                 let (u, v) = (wrap(u, self.u_periodic), wrap(v, self.v_periodic));
-                eval_grid_bilinear(*u_count, *v_count, *u_range, *v_range, points, normals, u, v)
+                eval_grid_bilinear((*u_count, *v_count), *u_range, *v_range, points, normals, u, v)
             }
         };
 
@@ -248,11 +249,13 @@ impl ParametricHost {
         match &self.kind {
             HostKind::Cylinder { center, radius, .. } | HostKind::Sphere { center, radius } => {
                 let d = p - DVec3::from_array(*center);
-                if check_unique && d.truncate().length() <= radius.abs() * 1e-12 {
+                if check_unique && d.truncate().length() <= radius.abs() * WorldTolerance::POLE_RADIUS_RATIO {
                     return Err("AMBIGUOUS_UV");
                 }
                 let v = match self.kind {
-                    HostKind::Sphere { .. } => (d.z / d.length().max(1e-12)).clamp(-1., 1.).acos(),
+                    HostKind::Sphere { .. } => {
+                        (d.z / d.length().max(WorldTolerance::RADIAL_LEN_MIN)).clamp(-1., 1.).acos()
+                    }
                     _ => d.z,
                 };
                 Ok(DVec2::new(d.y.atan2(d.x), v))
@@ -294,7 +297,7 @@ impl ParametricHost {
         let inv_t = mat.inverse().transpose();
         for plane in &mut updated.clip_planes {
             let v = inv_t * glam::DVec4::from_array(*plane);
-            let n_len = DVec3::new(v.x, v.y, v.z).length().max(1e-12);
+            let n_len = DVec3::new(v.x, v.y, v.z).length().max(angular::DIRECTION_LEN_MIN);
             *plane = [v.x / n_len, v.y / n_len, v.z / n_len, v.w / n_len];
         }
         updated
@@ -425,7 +428,7 @@ impl Default for TuningSpec {
         Self {
             hlr_ray_bias: 0.0025,
             hlr_ray_bias_min: 0.012,
-            hlr_pierce_eps: 1e-4,
+            hlr_pierce_eps: WorldTolerance::HLR_PIERCE_DEFAULT,
             sil_open_ray_bias: 0.004,
             sil_smooth_normal_bias: 0.0015,
             sil_smooth_view_bias: 0.0004,

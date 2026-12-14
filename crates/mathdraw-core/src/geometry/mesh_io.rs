@@ -1,3 +1,4 @@
+use crate::tolerance::WorldTolerance;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -43,9 +44,9 @@ fn compute_crease_normals(positions: &[DVec3], uvs: &[DVec2], tris: &[[usize; 3]
         let p2 = positions[i2];
         let cross = (p1 - p0).cross(p2 - p0);
         let area = cross.length();
-        let fnrm = if area > 1e-12 { cross / area } else { DVec3::Z };
+        let fnrm = if area > WorldTolerance::FACE_DOUBLE_AREA_MIN { cross / area } else { DVec3::Z };
         face_normals.push(fnrm);
-        face_areas.push(area.max(1e-12));
+        face_areas.push(area.max(WorldTolerance::FACE_DOUBLE_AREA_MIN));
         for &idx in &[i0, i1, i2] {
             buckets.entry(grid.key(positions[idx])).or_default().push(fi);
         }
@@ -66,7 +67,8 @@ fn compute_crease_normals(positions: &[DVec3], uvs: &[DVec2], tris: &[[usize; 3]
                 .filter(|&i| fnrm.dot(face_normals[i]) >= cos_thresh)
                 .map(|i| face_normals[i] * face_areas[i])
                 .sum();
-            let n = if acc.length_squared() > 1e-12 { acc.normalize() } else { fnrm };
+            let n =
+                if acc.length_squared() > WorldTolerance::WEIGHTED_NORMAL_LEN_SQ_MIN { acc.normalize() } else { fnrm };
             let uv = uvs.get(idx).copied().unwrap_or(DVec2::ZERO);
             vertices.push(MeshVertex { pos, normal: n, uv });
         }
@@ -86,7 +88,7 @@ fn normalize_mesh_unit(mesh: &mut TriMesh3D) {
     let center = 0.5 * (bmin + bmax);
     let extent = bmax - bmin;
     let max_dim = extent.x.max(extent.y).max(extent.z);
-    let scale = if max_dim > 1e-12 { 2.0 / max_dim } else { 1.0 };
+    let scale = if max_dim > WorldTolerance::MESH_EXTENT_MIN { 2.0 / max_dim } else { 1.0 };
     for v in &mut mesh.vertices {
         v.pos = (v.pos - center) * scale;
     }

@@ -109,7 +109,6 @@ pub(super) fn extract_pdf_page(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn text_layout(
     text: &str,
     font_size_pt: f64,

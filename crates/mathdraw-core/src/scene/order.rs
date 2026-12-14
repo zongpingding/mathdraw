@@ -1,6 +1,7 @@
 //! Newell ordering on actual screen overlaps. A depth equality on two planes
 //! is their spatial intersection projected into the viewport.
 use super::*;
+use crate::tolerance::{parametric, ScreenTolerancePt, WorldTolerance};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]
@@ -39,7 +40,11 @@ impl Face {
     }
 
     fn overlap(&self, b: &Self, polygon: &mut Vec<DVec3>) -> Option<DVec3> {
-        if self.area.abs() < 1e-12 || b.area.abs() < 1e-12 || self.lo.cmpge(b.hi).any() || b.lo.cmpge(self.hi).any() {
+        if self.area.abs() < ScreenTolerancePt::TRI_DOUBLE_AREA_MIN_PT2
+            || b.area.abs() < ScreenTolerancePt::TRI_DOUBLE_AREA_MIN_PT2
+            || self.lo.cmpge(b.hi).any()
+            || b.lo.cmpge(self.hi).any()
+        {
             return None;
         }
         let weights = self.p.map(|q| b.bary(q));
@@ -55,7 +60,7 @@ impl Face {
             .windows(2)
             .map(|w| (self.at(w[0]) - self.at(polygon[0])).perp_dot(self.at(w[1]) - self.at(polygon[0])))
             .sum::<f64>();
-        if area.abs() < 1e-10 {
+        if area.abs() < ScreenTolerancePt::OVERLAP_AREA_PT2 {
             return None;
         }
         Some(DVec3::from_array(weights.map(|w| w.dot(b.z))) - self.z)
@@ -80,7 +85,7 @@ impl Index {
             side,
             lo,
             hi,
-            scale: side as f64 / (hi - lo).max(DVec2::splat(1e-8)),
+            scale: side as f64 / (hi - lo).max(DVec2::splat(ScreenTolerancePt::GRID_SPAN_MIN_PT)),
             faces,
             bins: vec![Vec::new(); side * side],
         };
@@ -119,7 +124,7 @@ impl Index {
             b.candidates(f, &mut ids);
             for &id in &ids {
                 let Some(delta) = f.overlap(&b.faces[id], &mut poly) else { continue };
-                let eps = f.z.abs().max_element().max(1.) * 1e-10;
+                let eps = WorldTolerance::depth_order_eps(f.z.abs().max_element());
                 behind |= poly.iter().any(|w| w.dot(delta) > eps);
                 ahead |= poly.iter().any(|w| w.dot(delta) < -eps);
                 if behind && ahead {
@@ -134,7 +139,7 @@ impl Index {
 pub(crate) type Region = Vec<Vec<[f64; 2]>>;
 
 fn mask(f: &Face, b: &Index, opaque: bool) -> Region {
-    mask_with_bias(f, b, opaque, |_| 1e-10)
+    mask_with_bias(f, b, opaque, |_| WorldTolerance::DEPTH_TIE_REL_EPS)
 }
 fn mask_with_bias(f: &Face, b: &Index, opaque: bool, bias: impl Fn(usize) -> f64) -> Region {
     let (mut ids, mut poly) = (Vec::new(), Vec::new());
@@ -348,7 +353,7 @@ fn local_cell(cell: [glam::Vec2; 2], uv: [DVec2; 3], d: &crate::Decal) -> bool {
             let span = d.domain[axis].1 - d.domain[axis].0;
             dist -= (dist / span).round() * span;
         }
-        if dist.abs() > 0.5 * (b - a + hi[axis] - lo[axis]) + 1e-6 {
+        if dist.abs() > 0.5 * (b - a + hi[axis] - lo[axis]) + parametric::CELL_OVERLAP_EPS {
             return false;
         }
     }
@@ -436,9 +441,9 @@ impl Cover {
             for b in &self.blockers {
                 let bias = |id| {
                     if host.is_some() && b.host == host && local_cell(b.cells[id], uv, decal) {
-                        1e-7
+                        WorldTolerance::DECAL_DEPTH_REL_EPS
                     } else {
-                        1e-10
+                        WorldTolerance::DEPTH_TIE_REL_EPS
                     }
                 };
                 let covered = mask_with_bias(&face, &b.index, true, bias);
@@ -501,7 +506,8 @@ impl Cover {
             let hit = ids.iter().any(|&i| {
                 let face = &b.index.faces[i];
                 let w = face.bary(p);
-                w.min_element() >= -1e-9 && w.dot(face.z) > z + 1e-8 * z.abs().max(1.)
+                w.min_element() >= -parametric::BARY_EPS
+                    && w.dot(face.z) > z + WorldTolerance::DEPTH_OCCLUDE_REL_EPS * z.abs().max(1.)
             });
             if hit {
                 slot = slot.min(b.before);

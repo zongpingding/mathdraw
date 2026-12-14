@@ -10,7 +10,7 @@ use pdf_writer::{Content, Filter, Name, Pdf, Rect, Ref};
 
 use self::drawing::{
     draw_beziers_stream, draw_colored_curve_segment, draw_edges_stream, draw_filled_poly_stream, draw_polylines_stream,
-    draw_wrapped_raster_stream, emit_clip_contours_pdf, emit_sheet_tris, whole_object,
+    draw_wrapped_raster_stream, emit_clip_contours_pdf, emit_sheet_tris, whole_object, PdfPanelFrame,
 };
 use self::resources::{compress_zlib, write_page_resources, write_pdf_indirect_objects, PdfRenderCtx};
 
@@ -27,7 +27,7 @@ fn draw_panel_back_pass(
         if mesh.material.transparency == TransparencyMode::WholeObjectGroup && mesh.material.base_color.a < 1.0 {
             continue;
         }
-        emit_sheet_tris(content, mesh, &mesh.back_tris, &mesh.back_clip_contours, ox, oy, vp, ctx);
+        emit_sheet_tris(content, mesh, &mesh.back_tris, &mesh.back_clip_contours, PdfPanelFrame { ox, oy, vp }, ctx);
         if let Some(ref style) = mesh.material.mesh_edge {
             draw_edges_stream(content, &mesh.back_mesh_edges, style, ox, oy, ctx);
         }
@@ -63,7 +63,14 @@ fn draw_panel_front_pass(
                 content.restore_state();
             }
         } else {
-            emit_sheet_tris(content, mesh, &mesh.front_tris, &mesh.front_clip_contours, ox, oy, vp, ctx);
+            emit_sheet_tris(
+                content,
+                mesh,
+                &mesh.front_tris,
+                &mesh.front_clip_contours,
+                PdfPanelFrame { ox, oy, vp },
+                ctx,
+            );
         }
         if let Some(ref style) = mesh.material.mesh_edge {
             draw_edges_stream(content, &mesh.front_mesh_edges, style, ox, oy, ctx);

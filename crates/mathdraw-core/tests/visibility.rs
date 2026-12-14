@@ -369,7 +369,16 @@ fn smooth_cone_and_marker_outlines_meet_at_the_true_pole() {
     for n in [8, 24, 48, 96] {
         let mut obj = marker.clone();
         obj.material.crease_angle_deg = 5.;
-        obj.mesh = build_cone(P::ZERO, 1., 0., 2., n, 3, true);
+        obj.mesh = build_cone(ConeSpec {
+            center: P::ZERO,
+            r_bottom: 1.,
+            r_top: 0.,
+            height: 2.,
+            u_segs: n,
+            v_segs: 3,
+            capped: true,
+            apex_eps_ratio: 0.,
+        });
         assert_pole_outline(obj.clone(), tip);
         obj.mesh = build_revolve(&[(1., 0.), (0., 2.)], (-std::f64::consts::PI, std::f64::consts::PI), n).unwrap();
         assert_pole_outline(obj.clone(), tip);
@@ -399,4 +408,19 @@ fn curve_on_an_intersection_is_not_layered_behind_its_own_support() {
     let panel = s.render_2d(VP);
     assert_eq!(panel.paint.len(), 1);
     assert_eq!(panel.paint[0].before, 3);
+}
+
+#[test]
+fn uv_curve_splits_at_occluder_edges_without_scene_curves() {
+    let host = sheet(0., 1., 1).mesh.host.unwrap();
+    let mut blocker = sheet(1., 1., 2);
+    blocker.mesh = blocker.mesh.scale(P::new(0.25, 1., 1.));
+    let s = scene(vec![blocker], vec![]);
+    let items = [UVItem::Curve(line(vec![-P::X, P::X]))];
+    let panel = unwrap_items(&host, &items, VP, Some(view(&s))).unwrap();
+    assert_eq!(panel.curves.len(), 1);
+    let segments = &panel.curves[0].segments;
+    assert_eq!(segments.len(), 2);
+    let gap = segments[1].points[0].x - segments[0].points.last().unwrap().x;
+    assert!((gap - (VP.0 - 32.) * 0.25).abs() < 1e-6);
 }

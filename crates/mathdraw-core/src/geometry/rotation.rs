@@ -1,3 +1,4 @@
+use crate::tolerance::{angular, WorldTolerance};
 use crate::types::RingAxis;
 use crate::{CylinderSpec, MeshVertex, ParamSurfaceGrid, ParametricHost, TriMesh3D};
 use glam::{DVec2, DVec3};
@@ -76,7 +77,8 @@ pub(crate) fn straight_generators(mesh: &TriMesh3D) -> bool {
     };
     (stride..normals.len()).all(|i| {
         (stride == 1 && i % n == 0)
-            || DVec3::from_array(normals[i]).distance_squared(DVec3::from_array(normals[i - stride])) < 1e-20
+            || DVec3::from_array(normals[i]).distance_squared(DVec3::from_array(normals[i - stride]))
+                < angular::NORMAL_DIFF_SQ_EPS
     })
 }
 
@@ -130,7 +132,7 @@ pub(crate) fn circular(samples: &[DVec3]) -> bool {
         return false;
     }
     let chord = samples[0].distance(samples[1]);
-    let duplicate = samples[0].distance(*samples.last().unwrap()) <= 1e-8 * chord;
+    let duplicate = samples[0].distance(*samples.last().unwrap()) <= WorldTolerance::REL_WELD_EPS * chord;
     let n = samples.len() - usize::from(duplicate);
     if n < 8 || chord <= 0. {
         return false;
@@ -140,7 +142,7 @@ pub(crate) fn circular(samples: &[DVec3]) -> bool {
     let axis = (pts[0] - center).cross(pts[n / 4] - center).normalize_or_zero();
     let radius = pts[0].distance(center);
     let step = 2. * radius * (PI / n as f64).sin();
-    let eps = 1e-8 * radius;
+    let eps = WorldTolerance::REL_WELD_EPS * radius;
     axis.length_squared() > 0.5
         && pts.iter().enumerate().all(|(i, p)| {
             let r = *p - center;

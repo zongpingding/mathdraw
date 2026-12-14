@@ -1,5 +1,5 @@
 use mathdraw_core::scene::ProjectedTri2D;
-use mathdraw_core::ColorRgba;
+use mathdraw_core::{ColorRgba, ScreenTolerancePt};
 
 /// Encoded PDF Type 4 Free-Form Gouraud-Shaded Triangle Mesh payload.
 pub(super) struct MeshShadingStream {
@@ -24,10 +24,10 @@ fn compute_bounds(tris: &[ProjectedTri2D], ox: f32, oy: f32) -> [f32; 4] {
         }
     }
 
-    if (xmax - xmin).abs() < 1e-3 {
+    if (xmax - xmin).abs() < ScreenTolerancePt::PDF_SHADING_MIN_PT {
         xmax = xmin + 1.0;
     }
-    if (ymax - ymin).abs() < 1e-3 {
+    if (ymax - ymin).abs() < ScreenTolerancePt::PDF_SHADING_MIN_PT {
         ymax = ymin + 1.0;
     }
     [xmin, xmax, ymin, ymax]

@@ -1,3 +1,4 @@
+use crate::tolerance::ScreenTolerancePt;
 use glam::DVec2;
 use serde::{Deserialize, Serialize};
 
@@ -173,7 +174,7 @@ pub fn flatten_cmd_to_pdf_ops(cmds: &[PathCmd]) -> Vec<PathCmd> {
             }
             PathCmd::ArcTo { rx, ry, x_rot_deg, large_arc, sweep, x, y } => {
                 let end = DVec2::new(x, y);
-                append_arc_lines(&mut out, cur, end, rx, ry, x_rot_deg, large_arc, sweep);
+                append_arc_lines(&mut out, cur, end, DVec2::new(rx, ry), x_rot_deg, large_arc, sweep);
                 cur = end;
             }
             PathCmd::Close => {
@@ -185,20 +186,21 @@ pub fn flatten_cmd_to_pdf_ops(cmds: &[PathCmd]) -> Vec<PathCmd> {
     out
 }
 
-#[allow(clippy::too_many_arguments)]
 fn append_arc_lines(
     out: &mut Vec<PathCmd>,
     p0: DVec2,
     p1: DVec2,
-    rx_in: f64,
-    ry_in: f64,
+    radii: DVec2,
     x_rot_deg: f64,
     large_arc: bool,
     sweep: bool,
 ) {
-    let mut rx = rx_in.abs();
-    let mut ry = ry_in.abs();
-    if rx < 1e-9 || ry < 1e-9 || p0.distance(p1) < 1e-9 {
+    let mut rx = radii.x.abs();
+    let mut ry = radii.y.abs();
+    if rx < ScreenTolerancePt::ARC_LENGTH_MIN_PT
+        || ry < ScreenTolerancePt::ARC_LENGTH_MIN_PT
+        || p0.distance(p1) < ScreenTolerancePt::ARC_LENGTH_MIN_PT
+    {
         out.push(PathCmd::LineTo { x: p1.x, y: p1.y });
         return;
     }
@@ -214,7 +216,7 @@ fn append_arc_lines(
         ry *= s;
     }
     let num = (rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p).max(0.0);
-    let den = (rx * rx * y1p * y1p + ry * ry * x1p * x1p).max(1e-12);
+    let den = (rx * rx * y1p * y1p + ry * ry * x1p * x1p).max(ScreenTolerancePt::ARC_DENOMINATOR_MIN_PT4);
     let sign = if large_arc == sweep { -1.0 } else { 1.0 };
     let coef = sign * (num / den).sqrt();
     let cxp = coef * (rx * y1p / ry);

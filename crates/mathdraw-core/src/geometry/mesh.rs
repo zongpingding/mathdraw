@@ -1,3 +1,4 @@
+use crate::tolerance::{angular, parametric, scalar, WorldTolerance};
 use std::f64::consts::PI;
 
 use glam::{DMat3, DMat4, DQuat, DVec2, DVec3};
@@ -145,10 +146,10 @@ pub fn detect_planar_grid(points: &[[f64; 3]], normals: &[[f64; 3]]) -> bool {
     for (p, n) in points.iter().zip(normals.iter()) {
         let pv = DVec3::from_array(*p);
         let nv = DVec3::from_array(*n).normalize_or_zero();
-        if (pv - p0).dot(n0).abs() > 1e-6 {
+        if (pv - p0).dot(n0).abs() > WorldTolerance::PLANE_COPLANAR_EPS {
             return false;
         }
-        if nv.dot(n0) < 0.9999 {
+        if nv.dot(n0) < angular::PLANAR_NORMAL_COS_MIN {
             return false;
         }
     }
@@ -173,7 +174,7 @@ fn compute_grid_normals(grid: &ParamSurfaceGrid) -> Vec<[f64; 3]> {
             let du = DVec3::from_array(points[iv * u_count + iu1]) - DVec3::from_array(points[iv * u_count + iu0]);
             let dv = DVec3::from_array(points[iv1 * u_count + iu]) - DVec3::from_array(points[iv0 * u_count + iu]);
             let n = du.cross(dv).normalize_or_zero();
-            let fallback = if n.length_squared() < 1e-12 { DVec3::Z } else { n };
+            let fallback = if n.length_squared() < angular::DIRECTION_LEN_SQ_MIN { DVec3::Z } else { n };
             normals.push(fallback.to_array());
         }
     }
@@ -270,7 +271,7 @@ impl TriMesh3D {
         let mut pole_accum: Vec<DVec3> = vec![DVec3::ZERO; vertices.len()];
         let mut has_zero = false;
         for v in &vertices {
-            if v.normal.length_squared() < 1e-12 {
+            if v.normal.length_squared() < angular::DIRECTION_LEN_SQ_MIN {
                 has_zero = true;
                 break;
             }
@@ -287,7 +288,9 @@ impl TriMesh3D {
                 }
             }
             for (v, acc) in vertices.iter_mut().zip(pole_accum) {
-                if v.normal.length_squared() < 1e-12 && acc.length_squared() > 1e-12 {
+                if v.normal.length_squared() < angular::DIRECTION_LEN_SQ_MIN
+                    && acc.length_squared() > angular::DIRECTION_LEN_SQ_MIN
+                {
                     v.normal = acc.normalize();
                 }
             }
@@ -415,7 +418,7 @@ impl TriMesh3D {
             }
             (mn, mx)
         };
-        let span = (s_max - s_min).max(1e-12);
+        let span = (s_max - s_min).max(scalar::COLORMAP_RANGE_MIN);
         let vcs: Vec<[f32; 3]> =
             scalars.iter().map(|&s| crate::solids::eval_colormap(palette, (s - s_min) / span)).collect();
         out.vertex_colors = Some(vcs);
@@ -449,16 +452,16 @@ fn intersect_seg_tri(a: DVec3, d: DVec3, v0: DVec3, v1: DVec3, v2: DVec3) -> Opt
     let inv_det = 1.0 / det;
     let s = a - v0;
     let u = inv_det * s.dot(h);
-    if u < -1e-9 || u > 1.0 + 1e-9 {
+    if u < -parametric::BARY_EPS || u > 1.0 + parametric::BARY_EPS {
         return None;
     }
     let q = s.cross(e1);
     let v = inv_det * d.dot(q);
-    if v < -1e-9 || u + v > 1.0 + 1e-9 {
+    if v < -parametric::BARY_EPS || u + v > 1.0 + parametric::BARY_EPS {
         return None;
     }
     let t = inv_det * e2.dot(q);
-    (-1e-9..=1.0 + 1e-9).contains(&t).then(|| t.clamp(0.0, 1.0))
+    (-parametric::BARY_EPS..=1.0 + parametric::BARY_EPS).contains(&t).then(|| t.clamp(0.0, 1.0))
 }
 
 /// Computes exact 3D intersection points between a 3D polyline curve and a triangle mesh
