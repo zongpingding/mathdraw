@@ -16,8 +16,7 @@ fn sphere_scene() -> Scene3D {
     Scene3D {
         meshes: vec![sm],
         curves: vec![],
-        wrapped_polys: vec![],
-        wrapped_rasters: vec![],
+        decals: vec![],
         labels: vec![],
         markers_3d: vec![],
         overlays_2d: vec![],
@@ -123,4 +122,73 @@ fn timings() {
 fn main() {
     timings();
     bench();
+    if !std::env::args().any(|a| a == "--base-only") {
+        mapping();
+    }
+}
+
+fn mapping() {
+    use std::hint::black_box;
+    let mut s = sphere_scene();
+    let host = s.meshes[0].mesh.host.clone().unwrap();
+    let svg = asset::load_svg_bytes(include_bytes!("../../../assets/p35_samples/badge_multicolor.svg")).unwrap();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/p35_samples/badge_multicolor.png");
+    let png = asset::load_raster_image(&path).unwrap();
+    let rect = UVRect { u_min: -1., u_max: 1., v_min: 0.2, v_max: 1.2 };
+    let layer = |a: &Asset2D| {
+        std::sync::Arc::new(wrap_asset_onto_host(
+            &host,
+            rect,
+            Default::default(),
+            a,
+            WrapStyle { opacity: 0.4, ..Default::default() },
+        ))
+    };
+    let now = std::time::Instant::now();
+    let badge = layer(&svg);
+    let panel = |scene: &Scene3D| {
+        black_box(scene.render_2d(VP));
+    };
+    s.decals.push(badge.clone());
+    panel(&s);
+    println!("SVG wrap + first render {:.3} ms", now.elapsed().as_secs_f64() * 1000.);
+    println!("SVG render {:.3} ms", timing(|| panel(&s)));
+    let formula = "mat(alpha_1, beta^2, sqrt(x); 8, sum_(i=1)^n i, integral_0^1 f(x) dif x)";
+    if let Ok(input) = FormulaBackend::Typst.provider().compile(formula) {
+        s.decals = vec![layer(&input.asset)];
+        println!("Typst formula render {:.3} ms", timing(|| panel(&s)));
+    }
+    let image = layer(&png);
+    s.decals = vec![image.clone(); 3];
+    println!("3 PNG render {:.3} ms", timing(|| panel(&s)));
+    s.decals = vec![badge.clone(), image.clone()];
+    let items = [UVItem::Decal(badge), UVItem::Decal(image)];
+    for k in 0..2 {
+        let mut wall = s.meshes[0].clone();
+        wall.mesh = build_polyhedron(
+            &[[-1., -1., 1.2], [0., -1., 1.2], [0., 1., 1.4], [-1., 1., 1.4]]
+                .map(|p| P::from_array(p) + P::new(0.25 * k as f64, 0., k as f64)),
+            &[vec![0, 1, 2, 3]],
+        )
+        .unwrap();
+        wall.material.base_color.a = 0.5;
+        s.meshes.push(wall);
+    }
+    let p = s.render_2d(VP);
+    let images = p.wrapped_rasters.iter().map(|im| im.rgb.as_ptr()).collect::<std::collections::HashSet<_>>();
+    println!(
+        "{} projected triangles, {} paint entries, {} image masks, {} RGB buffers",
+        p.meshes.iter().map(|m| m.front_tris.len() + m.back_tris.len()).sum::<usize>(),
+        p.paint.len(),
+        p.wrapped_rasters.len(),
+        images.len()
+    );
+    println!("glass + SVG + PNG {:.3} ms", timing(|| panel(&s)));
+    for seen in [false, true] {
+        let t = timing(|| {
+            let v = seen.then_some(UVView { scene: &s, viewport: VP, options: Default::default() });
+            black_box(unwrap_items(&host, &items, VP, v).unwrap());
+        });
+        println!("UV visible={seen} {t:.3} ms");
+    }
 }

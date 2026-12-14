@@ -1,6 +1,6 @@
 # MathDraw
 
-纯矢量 3D 数学绘图引擎，采用 **Rust 微核渲染引擎 + 单一常驻 Unix Domain Socket 守护进程 + 零扩展纯核心 Haskell2010 EDSL** 架构，面向数学、物理与工程出版场景，原生输出无损 `FlateDecode` 纯矢量 PDF、矢量 SVG（位图资产保留透明通道） 与单文件二进制 glTF 2.0（`.glb`）。
+纯矢量 3D 数学绘图引擎，采用 **Rust 微核渲染引擎 + 单一常驻 Unix Domain Socket 守护进程 + 零扩展纯核心 Haskell2010 EDSL** 架构，面向数学、物理与工程出版场景，原生输出 PDF、SVG 与单文件二进制 glTF 2.0（`.glb`）。PDF 和 SVG 保留矢量几何，导入的位图按图像嵌入并保留透明通道。
 
 - 架构设计与演进路线：[`ARCHITECTURE.md`](ARCHITECTURE.md)
 - 底层原语接口手册：[`docs/PRIMITIVES.md`](docs/PRIMITIVES.md)
@@ -10,6 +10,7 @@
 ## 核心特性
 
 - **纯矢量 3D 渲染管线**：PDF Shading Type 4 单流 Gouraud 着色 + 精确外轮廓 `W* n` 抗锯齿裁剪（配 `0.5 pt` 微裙边根治 1px 阶梯锯齿）、`PerSheetGroup` 隔离透明组防白缝、3D 平面半空间 Newell + Tarjan SCC 深度排序、完整 1D/2.5D HLR 显隐轮廓与虚线拆分（不透明轮廓穿透半透明面自动叠色）、`ConeMarker3D` 三维锥体箭头自动截断防穿模、原生闭合轮廓偶数填充（消除小字号与贴面文字锯齿）。
+- **曲面贴图和可见性**。`wrapWith` 为单环、公式、多色矢量和位图统一设置颜色、背面和整组不透明度。`renderWith defaultRenderOptions` 绘制三维图，`unwrapUVItems` 展开完整内容，`unwrapVisibleUV` 提取指定视角的可见贡献。参见[贴面和展开示例](docs/PRIMITIVES.md#8-曲面-uv-贴合与参数域展开)。本次接口变更要求 daemon 与 Haskell 客户端同时更新。
 - **底层几何原语**：参数曲面 `paramSurface`、解析锥/台 `cone`、多截面放样 `loft`、旋转/拉伸 `revolve`/`extrude`、显式多面体 `polyhedron`、RMF 无扭结扫掠 `sweep`、`Manifold` 水密布尔、`LightCut` 平面切分、Giac 奇点锚定空间交线（SSI）、曲面+曲线双侧 `ColorFunction` 逐顶点着色、三层正交/斜投影与 UV 展开、两层可配置参数（按原语选项 + 场景级 `TuningSpec`）。
 - **零 CLI 依赖外部资产导入**：100% 纯 Rust 导入 SVG（`usvg`）、多页 PDF 按页提取（`hayro-svg`）、PNG/JPG（`image`）、普通文本矢量化（`ttf-parser`）及 `.obj`/`.stl` 三维网格。
 - **单一守护进程托管**：启动 `mathdraw daemon`，内置 `512 MB` LRU + `Session Pinning` 缓存，启动时探测并托管 `mathdraw-cas-worker` 和 `giac` 子进程。
@@ -19,10 +20,10 @@
 | 目录 / 模块 | 职责说明 |
 | --- | --- |
 | `crates/mathdraw-core` | 3D 几何构造、Manifold/LightCut 切分布尔、RMF 扫掠、SSI 求交、1D/2.5D HLR、Newell 深度排序、纯 Rust 2D/3D 资产导入与公式排版抽象 |
-| `crates/mathdraw-export` | 统一多后端导出：无损压缩纯矢量 PDF、纯 `<path>` 矢量 SVG、单文件二进制 glTF 2.0（`.glb`） |
+| `crates/mathdraw-export` | PDF 与 SVG 面板导出、位图及透明资源复用、三维网格 GLB 导出 |
 | `crates/mathdraw-daemon` | 统一 CLI、自检、常驻 Unix Domain Socket + MessagePack 即时 RPC 守护进程与物理 `pt` 2D 排版引擎 |
 | `crates/mathdraw-cas-worker` | 独立子进程隔离的常驻 Giac 符号计算 Worker（由 `mathdraw-daemon` 自动托管，默认 `1.5 s` 超时熔断） |
-| `haskell/` | 零 `LANGUAGE` 扩展的纯核心 Haskell2010 EDSL 客户端（`MathDraw.Core` / `MathDraw.Core.Dual` / `MathDraw.Std.Layout` / `MathDraw.Wire.*`）与 17 个官方示例 |
+| `haskell/` | 零 `LANGUAGE` 扩展的纯核心 Haskell2010 EDSL 客户端（`MathDraw.Core` / `MathDraw.Core.Dual` / `MathDraw.Std.Layout` / `MathDraw.Wire.*`）与 20 个官方示例 |
 | `scripts/build_all_demos.py` | 一键编译、测试并运行全部 Rust 与 Haskell 示例的 Python 脚本 |
 | `docs/PRIMITIVES.md` | `MathDraw.Core` 全量底层原语参考手册 |
 | `review/` | 所有官方示例生成的 PDF / SVG / `.glb` 审阅输出目录 |
@@ -74,7 +75,7 @@ Giac 检查失败时先核实打印的路径和版本。服务启动必须完成
 在仓库根目录执行 `scripts/build_all_demos.py`，脚本会自动完成 Rust release 构建、运行全部 Rust 示例、托管启停单一 `mathdraw-daemon`、动态解析 `haskell/mathdraw.cabal` 并编译运行全部 Haskell 示例（产物统一输出到 `review/`）：
 
 ```bash
-# 一键编译并运行全部 20 个官方示例（3 个 Rust + 17 个 Haskell）
+# 一键编译并运行全部 23 个官方示例（3 个 Rust + 20 个 Haskell）
 python3 scripts/build_all_demos.py
 
 # 同时执行 Rust 工作区测试、Haskell DualSpec 和跨会话 SessionSpec
@@ -144,7 +145,7 @@ cargo test --workspace
 cd haskell && cabal test
 ```
 
-## 官方示例一览（共 20 个）
+## 官方示例一览（共 23 个）
 
 | 分类 | 可执行名 | 源码位置 | 输出文件（`review/`） |
 | --- | --- | --- | --- |
@@ -168,10 +169,13 @@ cd haskell && cabal test
 | `luadraw` 复刻 | `luadraw-villarceau-demo` | `haskell/app/LuadrawVillarceauDemo.hs` | `luadraw_villarceau.{pdf,svg}` |
 | 边界抗锯齿验证 | `type4-clip-stress-demo` | `haskell/app/Type4ClipStressDemo.hs` | `type4_clip_stress_demo.{pdf,svg}` |
 | 混合排版 | `formula-backends-demo` | `haskell/app/FormulaBackendsDemo.hs` | [PDF](review/formula_backends.pdf) · [SVG](review/formula_backends.svg) |
+| 旋转曲面与尖顶 | `revolution-edges-demo` | `haskell/app/RevolutionEdgesDemo.hs` | [PDF](review/revolution_edges.pdf) · [SVG](review/revolution_edges.svg) |
+| 矢量与位图遮挡 | `decal-visibility-demo` | `haskell/app/DecalVisibilityDemo.hs` | [PDF](review/decal_visibility.pdf) · [SVG](review/decal_visibility.svg) |
+| 两种 UV 展开 | `unwrap-visibility-demo` | `haskell/app/UnwrapVisibilityDemo.hs` | [PDF](review/unwrap_visibility.pdf) · [SVG](review/unwrap_visibility.svg) |
 
 ## 当前进度与下一步
 
-- **Phase 4 前的原语验收**已完成。维护者重新生成并审阅了全部 20 份 PDF，工作区 Clippy 与 Haskell 测试均通过。[发布推进计划](docs/PRIMITIVE_RELEASE_PLAN.md) · [重构与验收记录](docs/PRIMITIVE_REFACTOR.md)
+- **Phase 4 前的原语验收**。[可见性重构](docs/PRIMITIVE_VISIBILITY_PLAN.md)新增 3 个示例。维护者清空 `review/` 后运行 `python3 scripts/build_all_demos.py --test`，重新生成全部产物并逐份审阅，23 份 PDF 全部通过。[发布推进计划](docs/PRIMITIVE_RELEASE_PLAN.md) · [重构与验收记录](docs/PRIMITIVE_REFACTOR.md)
 - **Phase 4 规划**将基于冻结后的 `MathDraw.Core` 构建上层纯 Haskell 生态库 `MathDraw.Std.{Color, Surfaces, Plot, Fields, Decorations, Spherical, Hyperbolic, Mol}` 及 LaTeX `.pdf_tex` 双文件出版工作流。
 
 ### Hygiene & Regression Checks

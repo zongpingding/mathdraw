@@ -10,10 +10,10 @@ panel color formula title = do
       halfHeight = min 0.8 (assetHeightPt formula / assetWidthPt formula)
       rect = uvRect (-pi/2 - 1, -pi/2 + 1) (-0.25 - halfHeight, -0.25 + halfHeight)
       surface = meshNode host |> material defaultMat { matBaseColor = color } |> shading Gouraud
-  ink <- wrapOntoAsset host rect (WrapOptions 0.018 0.04) (Just (rgb 1 1 1)) Nothing formula
+  ink <- wrapWith host rect (WrapOptions 0.018 0.04) (defaultWrapStyle { wrapTint = Just (rgb 1 1 1) }) (WrapAsset formula)
   (surface <> wrappedNode ink <> title)
     |> camera (orthoCamera (0,-7,0.55) (0,0,0) 1.95)
-    |> renderViewport (viewport 205 240)
+    |> renderWith defaultRenderOptions (viewport 205 240)
 
 example :: Draw ()
 example = do

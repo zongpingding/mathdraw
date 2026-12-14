@@ -12,14 +12,14 @@ sampleViviani n =
   | i <- [0 .. n]
   ]
 
--- Crisp 2D "V" badge polygon in normalized [0, 1]^2 for wrapOnto verification.
+-- Crisp 2D "V" badge polygon in normalized [0, 1]^2 for wrapWith verification.
 badgePoly2d :: [Pt2]
 badgePoly2d =
   [ (0.05, 0.92), (0.24, 0.92), (0.50, 0.28), (0.76, 0.92)
   , (0.95, 0.92), (0.58, 0.06), (0.42, 0.06)
   ]
 
-buildPanel :: Geometry3D -> Geometry3D -> WrappedPoly3D -> MaterialSpec -> Draw Diagram2D
+buildPanel :: Geometry3D -> Geometry3D -> Wrapped3D -> MaterialSpec -> Draw Diagram2D
 buildPanel cylLower cylUpper badge mat =
   let silStroke = Just (strokeSolid (Color 0.14 0.18 0.24 0.90) 0.75)
       viviani = Curve3D
@@ -39,7 +39,7 @@ buildPanel cylLower cylUpper badge mat =
         , sceneLighting = defaultLight
         , sceneCamera   = defaultCamera
         }
-  in scene |> render2d (200.0, 220.0)
+  in scene |> renderWith defaultRenderOptions (viewport 200 220)
 
 buildBenchmark :: FilePath -> Draw ()
 buildBenchmark outPdf = do
@@ -48,12 +48,12 @@ buildBenchmark outPdf = do
   let cylLower = cutLower cutRes
       cylUpper = cutUpper cutRes |> translate3d (0.0, 0.0, 0.65)
 
-  badge <- badgePoly2d |> wrapOnto
+  badge <- wrapWith
     cylLower
     (uvRect (0.15, 1.25) (-1.15, -0.15))
     defaultWrap
-    (rgb 0.11 0.14 0.19)
-    (Just (Color 0.35 0.38 0.42 0.30))
+    (defaultWrapStyle { wrapBack = FadeBack 0.30 })
+    (WrapPolygon badgePoly2d (rgb 0.11 0.14 0.19))
 
   let matFaceted = defaultMat
         { matMeshEdge     = Just (strokeSolid (Color 0.28 0.36 0.46 0.36) 0.28)

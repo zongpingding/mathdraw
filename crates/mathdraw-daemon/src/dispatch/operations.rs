@@ -1,20 +1,16 @@
 use crate::cache::{hash_serde, CachedCurveBranches, DaemonCache, OpCacheKey};
-use crate::protocol::{
-    Curve3DRef, Diagram2DRef, EngineError, RpcCutOptions, RpcResponse, RpcWrapOptions, SurfaceIntersection,
-};
-use glam::{DVec2, DVec3};
+use crate::protocol::{EngineError, RpcCutOptions, RpcResponse, SurfaceIntersection};
+use glam::DVec3;
 use mathdraw_cas_worker::{protocol::expression, CasWorkerClient};
 use mathdraw_core::{
     boolean_meshes_with_crease, intersect_implicit_surfaces, project_mesh_onto_plane, split_by_plane_manifold,
-    sweep_profile_with_tangents, unwrap_uv_scene, wrap_asset_onto_host, wrap_onto_cylinder, BoolOp, ColorRgba, Curve3D,
-    CutOptions, GeomHandle, GeomInput, GeometrySolver, Polygon2D, Profile2D, SsiConfig, SweepOptions, UVRect,
-    WrapOptions, WrappedAsset3D, WrappedPolygon3D,
+    sweep_profile_with_tangents, BoolOp, CutOptions, GeomHandle, GeomInput, GeometrySolver, Profile2D, SsiConfig,
+    SweepOptions,
 };
 use std::collections::HashSet;
 use std::time::Duration;
 
 use super::geometry::resolve_geom_input;
-use super::scene::resolve_curve_markers;
 
 pub(super) fn cut_by_plane(
     target: &GeomInput,
@@ -149,113 +145,6 @@ pub(super) fn project_mesh(
     }
 }
 
-pub(super) fn unwrap_uv(
-    host_input: &GeomInput,
-    curves: &[Curve3DRef],
-    wrapped_handles: &[GeomHandle],
-    viewport_pt: [f64; 2],
-    cache: &mut DaemonCache,
-    pins: &mut HashSet<GeomHandle>,
-) -> RpcResponse {
-    let (host_h, host_hash) = match resolve_geom_input(host_input, cache, pins) {
-        Ok(v) => v,
-        Err(error) => return RpcResponse::Err { error },
-    };
-
-    let params_hash = hash_serde(&(curves, viewport_pt));
-    let mut wrapped_polys: Vec<WrappedPolygon3D> = Vec::new();
-    let mut input_hashes = vec![host_hash];
-    for &wh in wrapped_handles {
-        if let Some(wh_hash) = cache.content_hash_of(wh) {
-            input_hashes.push(wh_hash);
-            cache.pin_handle(wh, pins);
-        }
-    }
-    let key = OpCacheKey { op_name: "unwrap_uv", input_hashes, params_hash };
-    if let Some(cached) = cache.lookup_op(&key, pins) {
-        return RpcResponse::Diagram {
-            diagram: Diagram2DRef::Panel { id: cached[0].0, width_pt: viewport_pt[0], height_pt: viewport_pt[1] },
-        };
-    }
-
-    for &wh in wrapped_handles {
-        if let Some(p) = cache.get_wrapped(wh) {
-            wrapped_polys.push(p.clone());
-        } else if let Some(WrappedAsset3D::Polys(ps)) = cache.get_wrapped_asset(wh) {
-            wrapped_polys.extend_from_slice(ps);
-        } else {
-            return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "expected a vector decal") };
-        }
-    }
-    let host_meta = cache.get_mesh(host_h).and_then(|m| m.host.clone());
-    let Some(host) = host_meta else {
-        return RpcResponse::Err {
-            error: EngineError::new("MISSING_HOST", "target mesh lacks ParametricHost metadata"),
-        };
-    };
-
-    let core_curves: Vec<Curve3D> = curves
-        .iter()
-        .map(|c| Curve3D {
-            points: c.points.iter().map(|p| DVec3::from_array(*p)).collect(),
-            visible_stroke: c.visible_stroke.clone(),
-            hidden_stroke: c.hidden_stroke.clone(),
-            vertex_colors: c.vertex_colors.clone(),
-            markers: resolve_curve_markers(&c.markers, cache),
-        })
-        .collect();
-    let rendered = unwrap_uv_scene(&host, &core_curves, &wrapped_polys, (viewport_pt[0], viewport_pt[1]));
-    let handle = cache.insert_panel(rendered, params_hash, pins);
-    cache.insert_op_result(key, vec![handle]);
-    RpcResponse::Diagram {
-        diagram: Diagram2DRef::Panel { id: handle.0, width_pt: viewport_pt[0], height_pt: viewport_pt[1] },
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn wrap_onto(
-    host_input: &GeomInput,
-    rect: UVRect,
-    opts: RpcWrapOptions,
-    path: &[[f64; 2]],
-    fill_visible: ColorRgba,
-    fill_hidden: Option<ColorRgba>,
-    cache: &mut DaemonCache,
-    pins: &mut HashSet<GeomHandle>,
-) -> RpcResponse {
-    let (host_h, host_hash) = match resolve_geom_input(host_input, cache, pins) {
-        Ok(v) => v,
-        Err(error) => return RpcResponse::Err { error },
-    };
-
-    let params_hash = hash_serde(&(rect, opts, path, fill_visible, fill_hidden));
-    let key = OpCacheKey { op_name: "wrap_onto", input_hashes: vec![host_hash], params_hash };
-    if let Some(cached) = cache.lookup_op(&key, pins) {
-        return RpcResponse::Handle { handle: cached[0] };
-    }
-
-    let host_meta = cache.get_mesh(host_h).and_then(|m| m.host.clone());
-    let Some(host) = host_meta else {
-        return RpcResponse::Err {
-            error: EngineError::new("MISSING_HOST", "target mesh lacks ParametricHost metadata"),
-        };
-    };
-
-    let poly = Polygon2D { holes: Vec::new(), exterior: path.iter().map(|p| DVec2::from_array(*p)).collect() };
-    let wrapped = wrap_onto_cylinder(
-        &host,
-        rect,
-        WrapOptions { wrap_lift: opts.wrap_lift, max_subdiv_step: opts.max_subdiv_step },
-        &poly,
-        fill_visible,
-        fill_hidden,
-    );
-    let out_hash = hash_serde(&(host_hash, params_hash));
-    let handle = cache.insert_wrapped(wrapped, out_hash, pins);
-    cache.insert_op_result(key, vec![handle]);
-    RpcResponse::Handle { handle }
-}
-
 pub(super) fn sweep(
     spine: &[[f64; 3]],
     tangents: &[[f64; 3]],
@@ -274,54 +163,6 @@ pub(super) fn sweep(
     let derivatives: Vec<_> = tangents.iter().copied().map(DVec3::from_array).collect();
     let mesh = sweep_profile_with_tangents(&spine_pts, &derivatives, profile, opts);
     let handle = cache.insert_mesh(mesh, params_hash, pins);
-    cache.insert_op_result(key, vec![handle]);
-    RpcResponse::Handle { handle }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn wrap_asset_onto(
-    host_in: &GeomInput,
-    rect: UVRect,
-    opts: RpcWrapOptions,
-    asset_handle: GeomHandle,
-    fill_visible: Option<ColorRgba>,
-    fill_hidden: Option<ColorRgba>,
-    cache: &mut DaemonCache,
-    pins: &mut HashSet<GeomHandle>,
-) -> RpcResponse {
-    let (h, h_hash) = match resolve_geom_input(host_in, cache, pins) {
-        Ok(v) => v,
-        Err(error) => return RpcResponse::Err { error },
-    };
-    let Some(a_hash) = cache.content_hash_of(asset_handle) else {
-        return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "missing Asset2D handle") };
-    };
-    let key = OpCacheKey {
-        op_name: "wrap_asset_onto",
-        input_hashes: vec![h_hash, a_hash],
-        params_hash: hash_serde(&(rect, opts, fill_visible, fill_hidden)),
-    };
-    if let Some(cached) = cache.lookup_op(&key, pins) {
-        return RpcResponse::Handle { handle: cached[0] };
-    }
-    let Some(host) = cache.get_mesh(h).and_then(|m| m.host.clone()) else {
-        return RpcResponse::Err {
-            error: EngineError::new("MISSING_HOST", "target mesh lacks ParametricHost metadata"),
-        };
-    };
-    let Some(asset) = cache.get_asset(asset_handle).cloned() else {
-        return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "handle is not an Asset2D") };
-    };
-    let wrapped = wrap_asset_onto_host(
-        &host,
-        rect,
-        WrapOptions { wrap_lift: opts.wrap_lift, max_subdiv_step: opts.max_subdiv_step },
-        &asset,
-        fill_visible,
-        fill_hidden,
-    );
-    let ch = key.params_hash ^ h_hash ^ a_hash;
-    let handle = cache.insert_wrapped_asset(wrapped, ch, pins);
     cache.insert_op_result(key, vec![handle]);
     RpcResponse::Handle { handle }
 }

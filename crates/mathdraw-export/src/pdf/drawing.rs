@@ -119,7 +119,7 @@ pub(super) fn draw_beziers_stream(
 
 pub(super) fn draw_polylines_stream(
     content: &mut Content,
-    polylines: &[&[DVec2]],
+    polylines: &[&mathdraw_core::CurveSegment2D],
     style: &StrokeStyle,
     ox: f32,
     oy: f32,
@@ -131,16 +131,26 @@ pub(super) fn draw_polylines_stream(
     let gs = ctx.gs_name_for(style.color.a);
     content.save_state();
     apply_stroke_style(content, style, &gs);
-    for pts in polylines {
+    let dashed = !style.dash_pt.is_empty();
+    for seg in polylines {
+        let pts = &seg.points;
         if pts.len() < 2 {
             continue;
+        }
+        if dashed {
+            content.set_dash_pattern(style.dash_pt.iter().copied(), style.dash_phase(seg.dash_offset_pt));
         }
         content.move_to(ox + pts[0].x as f32, oy + pts[0].y as f32);
         for p in &pts[1..] {
             content.line_to(ox + p.x as f32, oy + p.y as f32);
         }
+        if dashed {
+            content.stroke();
+        }
     }
-    content.stroke();
+    if !dashed {
+        content.stroke();
+    }
     content.restore_state();
 }
 
@@ -204,7 +214,7 @@ pub(super) fn draw_filled_poly_stream(
         return;
     }
     let gs = ctx.gs_name_for(poly.color.a);
-    if poly.color.a >= 0.999 {
+    if poly.color.a >= 1.0 {
         content.save_state();
         content.set_parameters(Name(gs.as_bytes()));
         emit_solid_poly_tris(content, &poly.tris, poly.color, ox, oy, ctx.anti_seam_bevel_pt);
@@ -254,7 +264,7 @@ fn emit_gouraud_sheet(
     vp: (f32, f32),
     ctx: &mut PdfRenderCtx,
 ) {
-    let is_opaque = alpha >= 0.999;
+    let is_opaque = alpha >= 1.0;
     let gs = ctx.gs_name_for(alpha);
     if is_opaque {
         let data = encode_gouraud_stream(tris, ox, oy);
@@ -307,7 +317,7 @@ pub(super) fn emit_sheet_tris(
         return;
     }
 
-    let is_opaque = alpha >= 0.999;
+    let is_opaque = alpha >= 1.0;
     let gs = ctx.gs_name_for(alpha);
     if mat.transparency == TransparencyMode::PerSheetGroup && !is_opaque {
         let mut x_content = Content::new();
@@ -334,13 +344,14 @@ pub(super) fn emit_sheet_tris(
 
 pub(super) fn draw_colored_curve_segment(
     content: &mut Content,
-    pts: &[DVec2],
+    seg: &mathdraw_core::CurveSegment2D,
     cols: &[ColorRgba],
     style: &StrokeStyle,
     ox: f32,
     oy: f32,
     ctx: &mut PdfRenderCtx,
 ) {
+    let pts = &seg.points;
     if pts.len() < 2 || cols.len() != pts.len() {
         return;
     }
@@ -350,10 +361,12 @@ pub(super) fn draw_colored_curve_segment(
     content.set_line_width(style.width_pt);
     content.set_line_cap(LineCapStyle::RoundCap);
     content.set_line_join(LineJoinStyle::RoundJoin);
-    if !style.dash_pt.is_empty() {
-        content.set_dash_pattern(style.dash_pt.iter().copied(), 0.0);
-    }
+    let mut offset = seg.dash_offset_pt;
     for i in 0..(pts.len() - 1) {
+        if !style.dash_pt.is_empty() {
+            content.set_dash_pattern(style.dash_pt.iter().copied(), style.dash_phase(offset));
+            offset += pts[i].distance(pts[i + 1]);
+        }
         let c0 = cols[i];
         let c1 = cols[i + 1];
         let r = 0.5 * (c0.r + c1.r);
@@ -399,7 +412,7 @@ pub(super) fn draw_wrapped_raster_stream(
     if wr.clip_rings.is_empty() || wr.width == 0 || wr.height == 0 {
         return;
     }
-    let img_name = ctx.register_image(wr.width, wr.height, wr.rgb.clone(), &wr.alpha);
+    let img_name = ctx.register_image(wr.width, wr.height, &wr.rgb, &wr.alpha);
     let bw = (wr.bbox_max.x - wr.bbox_min.x) as f32;
     let bh = (wr.bbox_max.y - wr.bbox_min.y) as f32;
     if bw <= 1e-4 || bh <= 1e-4 {

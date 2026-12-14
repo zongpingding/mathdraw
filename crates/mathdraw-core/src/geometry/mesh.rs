@@ -55,37 +55,7 @@ pub struct ParamSurfaceGrid {
     pub v_periodic: bool,
 }
 
-fn append_cylinder_wall(
-    vertices: &mut Vec<MeshVertex>,
-    indices: &mut Vec<[usize; 3]>,
-    spec: CylinderSpec,
-    u_segs: usize,
-    v_segs: usize,
-) {
-    for iv in 0..=v_segs {
-        let z = spec.z_min + (iv as f64 / v_segs as f64) * (spec.z_max - spec.z_min);
-        for iu in 0..=u_segs {
-            let u = -PI + (iu as f64 / u_segs as f64) * (2.0 * PI);
-            let (su, cu) = u.sin_cos();
-            let pos = DVec3::new(spec.center.x + spec.radius * cu, spec.center.y + spec.radius * su, spec.center.z + z);
-            vertices.push(MeshVertex { pos, normal: DVec3::new(cu, su, 0.0), uv: DVec2::new(u, z) });
-        }
-    }
-
-    let stride = u_segs + 1;
-    for iv in 0..v_segs {
-        for iu in 0..u_segs {
-            let a = iv * stride + iu;
-            let b = a + 1;
-            let c = a + stride;
-            let d = c + 1;
-            indices.push([a, b, d]);
-            indices.push([a, d, c]);
-        }
-    }
-}
-
-fn append_cylinder_cap(
+pub(crate) fn append_cap(
     vertices: &mut Vec<MeshVertex>,
     indices: &mut Vec<[usize; 3]>,
     spec: CylinderSpec,
@@ -185,14 +155,21 @@ pub fn detect_planar_grid(points: &[[f64; 3]], normals: &[[f64; 3]]) -> bool {
     true
 }
 
-fn compute_grid_normals(u_count: usize, v_count: usize, points: &[[f64; 3]]) -> Vec<[f64; 3]> {
+fn grid_neighbors(i: usize, n: usize, periodic: bool) -> (usize, usize) {
+    if periodic && n > 3 && (i == 0 || i == n - 1) {
+        (n - 2, 1)
+    } else {
+        (i.saturating_sub(1), (i + 1).min(n - 1))
+    }
+}
+
+fn compute_grid_normals(grid: &ParamSurfaceGrid) -> Vec<[f64; 3]> {
+    let (u_count, v_count, points) = (grid.u_count, grid.v_count, &grid.points);
     let mut normals = Vec::with_capacity(points.len());
     for iv in 0..v_count {
-        let iv0 = iv.saturating_sub(1);
-        let iv1 = (iv + 1).min(v_count - 1);
+        let (iv0, iv1) = grid_neighbors(iv, v_count, grid.v_periodic);
         for iu in 0..u_count {
-            let iu0 = iu.saturating_sub(1);
-            let iu1 = (iu + 1).min(u_count - 1);
+            let (iu0, iu1) = grid_neighbors(iu, u_count, grid.u_periodic);
             let du = DVec3::from_array(points[iv * u_count + iu1]) - DVec3::from_array(points[iv * u_count + iu0]);
             let dv = DVec3::from_array(points[iv1 * u_count + iu]) - DVec3::from_array(points[iv0 * u_count + iu]);
             let n = du.cross(dv).normalize_or_zero();
@@ -203,7 +180,21 @@ fn compute_grid_normals(u_count: usize, v_count: usize, points: &[[f64; 3]]) -> 
     normals
 }
 
-fn triangulate_param_grid(u_count: usize, v_count: usize, vertices: &[MeshVertex]) -> Vec<[usize; 3]> {
+fn has_area(a: DVec3, b: DVec3, c: DVec3) -> bool {
+    let (u, v) = (b - a, c - a);
+    let scale = u.length_squared().max(v.length_squared());
+    u.cross(v).length_squared() > (scale * f64::EPSILON).powi(2)
+}
+
+pub(crate) fn append_cell(vertices: &[MeshVertex], indices: &mut Vec<[usize; 3]>, [a, b, c, d]: [usize; 4]) {
+    for [i, j, k] in [[a, b, d], [a, d, c]] {
+        if has_area(vertices[i].pos, vertices[j].pos, vertices[k].pos) {
+            indices.push([i, j, k]);
+        }
+    }
+}
+
+pub(crate) fn triangulate_param_grid(u_count: usize, v_count: usize, vertices: &[MeshVertex]) -> Vec<[usize; 3]> {
     let mut indices = Vec::with_capacity((u_count - 1) * (v_count - 1) * 2);
     for iv in 0..(v_count - 1) {
         for iu in 0..(u_count - 1) {
@@ -211,14 +202,7 @@ fn triangulate_param_grid(u_count: usize, v_count: usize, vertices: &[MeshVertex
             let b = a + 1;
             let c = a + u_count;
             let d = c + 1;
-            let fn1 = (vertices[b].pos - vertices[a].pos).cross(vertices[d].pos - vertices[a].pos);
-            if fn1.length_squared() > 1e-18 {
-                indices.push([a, b, d]);
-            }
-            let fn2 = (vertices[d].pos - vertices[a].pos).cross(vertices[c].pos - vertices[a].pos);
-            if fn2.length_squared() > 1e-18 {
-                indices.push([a, d, c]);
-            }
+            append_cell(vertices, &mut indices, [a, b, c, d]);
         }
     }
     indices
@@ -232,25 +216,7 @@ impl TriMesh3D {
     /// Generates a parametric cylinder with analytic normals, UV coordinates,
     /// and periodic ParametricHost metadata.
     pub fn cylinder(spec: CylinderSpec, host_id: u64) -> Self {
-        let u_segs = spec.u_segs.max(8);
-        let v_segs = spec.v_segs.max(1);
-        let mut vertices = Vec::new();
-        let mut indices = Vec::new();
-
-        append_cylinder_wall(&mut vertices, &mut indices, spec, u_segs, v_segs);
-        if spec.capped {
-            append_cylinder_cap(&mut vertices, &mut indices, spec, u_segs, spec.z_min, false);
-            append_cylinder_cap(&mut vertices, &mut indices, spec, u_segs, spec.z_max, true);
-        }
-
-        let host = ParametricHost::cylinder(
-            host_id,
-            [spec.center.x, spec.center.y, spec.center.z],
-            spec.radius,
-            (spec.z_min, spec.z_max),
-        );
-
-        Self { vertices, indices, vertex_colors: None, host: Some(host) }
+        crate::geometry::rotation::frustum(spec, spec.radius, Some(host_id))
     }
 
     /// Generates a parametric sphere with exact outward unit normals and ParametricHost.
@@ -278,11 +244,7 @@ impl TriMesh3D {
         {
             return Self::new();
         }
-        let normals = if grid.normals.len() == grid.points.len() {
-            grid.normals
-        } else {
-            compute_grid_normals(grid.u_count, grid.v_count, &grid.points)
-        };
+        let normals = if grid.normals.len() == grid.points.len() { grid.normals } else { compute_grid_normals(&grid) };
         let is_planar = detect_planar_grid(&grid.points, &normals);
 
         let mut vertices = Vec::with_capacity(grid.points.len());
@@ -333,6 +295,7 @@ impl TriMesh3D {
 
         let host = ParametricHost {
             host_id,
+            ring_axis: None,
             kind: HostKind::ParamGrid {
                 index: Default::default(),
                 u_count: grid.u_count,

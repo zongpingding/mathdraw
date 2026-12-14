@@ -107,13 +107,12 @@ buildSugarBox = do
   -- Slight outward offset plane for crisp "SUGAR" lettering on front-right wall
   sugarHost <- planeQuad (bx1 + 0.015, by0, bz0) (0.0, bl, 0.0) (0.0, 0.0, bh) 2 2
   sugarAsset <- texAsset "\\textit{\\textrm{SUGAR}}"
-  sugarWrapped <- wrapOntoAsset
+  sugarWrapped <- wrapWith
     sugarHost
     (uvRect (0.24, 0.78) (0.26, 0.74))
     defaultWrap
-    (Just (rgb 0.05 0.03 0.02))
-    Nothing
-    sugarAsset
+    (defaultWrapStyle { wrapTint = (Just (rgb 0.05 0.03 0.02)) })
+    (WrapAsset sugarAsset)
 
   let floorMat = defaultMat
         { matBaseColor = rgb 0.70 0.58 0.45
@@ -176,7 +175,7 @@ buildSugarBox = do
         |> camera cam
         |> tuning tune
 
-  diag <- renderViewport (viewport 340.0 245.0) scene
+  diag <- renderWith defaultRenderOptions (viewport 340.0 245.0) scene
   outputPdf "review/luadraw_sugar_box.pdf" diag
   outputSvg "review/luadraw_sugar_box.svg" diag
 

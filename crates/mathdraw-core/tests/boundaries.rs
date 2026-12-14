@@ -54,7 +54,6 @@ fn both_solvers_keep_colors_and_clip_uv_geometry() {
         Default::default(),
         &Polygon2D::simple(vec![V::ZERO, V::X, V::ONE, V::Y]),
         ColorRgba::rgb(1., 0., 0.),
-        None,
     );
     for pair in [cut_by_plane(&m, p, Default::default()), split_by_plane_manifold(&m, p).unwrap()] {
         let lower = pair.lower;
@@ -62,7 +61,17 @@ fn both_solvers_keep_colors_and_clip_uv_geometry() {
         let colors = lower.vertex_colors.unwrap();
         assert_eq!(colors.len(), lower.vertices.len());
         assert!(colors.iter().any(|c| c[0] > 0.99));
-        let uv = unwrap_uv_scene(&host, &[curve(0.2, 0.8), curve(-0.8, 0.8)], std::slice::from_ref(&sticker), VP);
+        let uv = unwrap_items(
+            &host,
+            &[
+                UVItem::Curve(curve(0.2, 0.8)),
+                UVItem::Curve(curve(-0.8, 0.8)),
+                UVItem::Decal(Decal::from(sticker.clone()).into()),
+            ],
+            VP,
+            None,
+        )
+        .unwrap();
         assert!(uv.wrapped_polys.is_empty());
         assert_eq!(uv.curves.len(), 1);
         assert!((uv.curves[0].segments[0].points[1].y - 100.).abs() < 1e-8);
@@ -139,4 +148,117 @@ fn near_far_visibility_and_perspective_gradient() {
     let parts = clip_curve_hlr_colored(&line, Some(&rgb), &[&face(-5.)], &c, VP);
     let col = parts.polylines[0].colors.as_ref().unwrap().last().unwrap();
     assert!((col.r - 0.5).abs() < 1e-5 && (col.b - 0.5).abs() < 1e-5);
+}
+
+#[test]
+fn rotation_poles_are_closed_and_sides_are_smooth() {
+    for n in [8, 24, 48, 96] {
+        for (bottom, top) in [(1., 0.), (0., 1.), (1., 0.2)] {
+            let c = build_cone(P::ZERO, bottom, top, 2., n, 2, true);
+            assert!(is_watertight_mesh(&c));
+            let camera = CameraSpec::orthographic(P::X * 6. + P::Z, P::Z, 4.);
+            for angle in [5., 32.] {
+                let (v, h) = extract_crease_edges_hlr_with_tuning(&c, &[], &camera, VP, angle, &TuningSpec::default());
+                assert!(v.iter().chain(&h).all(|b| (b.p0.y - b.p3.y).abs() < 1e-6));
+            }
+            assert!(is_watertight_mesh(&build_cone_with_apex_eps(P::ZERO, bottom, top, 2., n, 2, true, 1e-4)));
+            assert!(!is_watertight_mesh(&build_cone(P::ZERO, bottom, top, 2., n, 2, false)));
+        }
+    }
+}
+
+#[test]
+fn exact_apex_and_negative_sweep_preserve_orientation() {
+    for scale in [1e-6, 1., 1e6] {
+        let cone = build_cone(P::ZERO, scale, 0., scale * 2., 24, 2, true);
+        assert_eq!(cone.vertices.iter().filter(|v| v.pos == P::Z * scale * 2.).count(), 25);
+        assert!(is_watertight_mesh(&cone));
+        let wall = build_revolve(&[(scale, 0.), (0., 2. * scale)], (1., -2.), 24).unwrap();
+        assert_eq!(wall.indices.len(), 24);
+        assert!(!is_watertight_mesh(&wall));
+        for tri in &wall.indices {
+            let [a, b, c] = tri.map(|i| wall.vertices[i]);
+            assert!((b.pos - a.pos).cross(c.pos - a.pos).dot(a.normal) > 0.);
+        }
+    }
+    assert!(build_revolve(&[(1., 0.), (0., 1.), (1., 2.)], (0., 6.), 24).is_err());
+    assert!(build_revolve(&[(0., 0.), (0., 1.)], (0., 6.), 24).is_err());
+}
+#[test]
+fn exact_cone_survives_solid_operations_but_touching_poles_are_not_manifold() {
+    let c = build_cone(P::ZERO, 1., 0., 2., 24, 2, true);
+    let cut = split_by_plane_manifold(&c, [0., 0., 1., -0.7]).unwrap();
+    assert!(is_watertight_mesh(&cut.lower) && is_watertight_mesh(&cut.upper));
+    let shared = boolean_meshes(BoolOp::Intersect, &c, &c.translate(P::X * 0.25), GeometrySolver::Manifold).unwrap();
+    assert!(is_watertight_mesh(&shared));
+    let up = glam::DMat4::IDENTITY;
+    let down = glam::DMat4::from_translation(P::Z * 4.) * glam::DMat4::from_scale(P::new(1., 1., -1.));
+    let pair = build_instanced_mesh(&c, &[up, down].map(|m| (m.to_cols_array(), None)));
+    assert!(!is_watertight_mesh(&pair));
+}
+
+fn radial_count(m: &TriMesh3D, angle: f64) -> usize {
+    let cam = CameraSpec::orthographic(6. * P::X + P::Z, P::Z, 4.);
+    let (v, h) = extract_crease_edges_hlr_with_tuning(m, &[], &cam, VP, angle, &Default::default());
+    v.iter().chain(&h).filter(|b| (b.p0.y - b.p3.y).abs() > 1e-6).count()
+}
+
+fn ring(n: usize) -> Vec<P> {
+    (0..=n)
+        .map(|i| {
+            let angle = std::f64::consts::TAU * i as f64 / n as f64;
+            P::new(angle.cos(), angle.sin(), 0.)
+        })
+        .collect()
+}
+
+#[test]
+fn same_open_cone_from_four_constructors() {
+    let mut problems = vec![];
+    for n in [8, 24, 48, 96] {
+        let circle = ring(n);
+        let top = vec![P::Z * 2.; n + 1];
+        let loft = build_loft(&[circle.clone(), top], n, 1, true, false).unwrap();
+        let profile = Profile2D::Open { points: vec![[-1., -2.], [0., 0.]] };
+        let sweep = sweep_profile(&circle, &profile, Default::default());
+        let revolve = build_revolve(&[(1., 0.), (0., 2.)], (0., std::f64::consts::TAU), n).unwrap();
+        let cone = build_cone(P::ZERO, 1., 0., 2., n, 1, false);
+        for (name, m) in [("sweep", sweep), ("loft", loft), ("cone", cone), ("revolve", revolve)] {
+            let poles = m.vertices.iter().filter(|v| v.pos.distance(P::Z * 2.) < 1e-9).collect::<Vec<_>>();
+            let bad = poles.iter().filter(|v| (v.normal.z - 1. / 5f64.sqrt()).abs() > 1e-7).count();
+            let counts = [5., 32.].map(|angle| radial_count(&m, angle));
+            if counts != [0, 0] || poles.len() < n || bad > 0 || m.indices.len() != n {
+                problems.push((name, n, counts, m.indices.len(), bad));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "name, sectors, radial segments [5,32], faces, bad normals: {problems:?}");
+}
+
+#[test]
+fn constant_section_extrusion_is_a_prism_and_keeps_corners() {
+    let profile = [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)];
+    let m = build_extrude(&profile, 2., 1, true).unwrap();
+    assert!(m.vertices.iter().all(|v| v.pos.truncate().length_squared() == 2.));
+    assert!(is_watertight_mesh(&m));
+    assert!(radial_count(&m, 32.) >= 4);
+}
+
+#[test]
+fn loft_pole_forms_and_sharp_profiles() {
+    let circle = ring(24);
+    let top = vec![P::Z * 2.];
+    let m = build_loft(&[circle.clone(), top.clone()], 24, 4, true, true).unwrap();
+    assert_eq!(radial_count(&m, 5.), 0);
+    assert_eq!(m.indices.len(), 24 * 7);
+    let h = m.host.as_ref().unwrap();
+    for u in [0., 0.25, 0.5, 0.75] {
+        let (p, n) = h.eval_uv(u, 1.);
+        assert!(p.distance(P::Z * 2.) < 1e-10);
+        assert!((n.z - 1. / 5f64.sqrt()).abs() < 1e-7);
+    }
+    let square = vec![P::X, P::Y, -P::X, -P::Y];
+    let pyramid = build_loft(&[square.clone(), top.clone()], 8, 1, true, false).unwrap();
+    assert!(radial_count(&pyramid, 32.) >= 4);
+    assert!(build_loft(&[circle, top, square], 24, 1, true, false).is_err());
 }

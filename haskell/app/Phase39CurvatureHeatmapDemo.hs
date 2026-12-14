@@ -162,7 +162,7 @@ buildDemo = do
         <> overlay2d ov1
         ) |> lighting (LightingSpec (1.3, 1.4, 2.3) 0.44 0.56)
         |> camera (CameraSpec (4.9, 4.0, 3.2) (0.28, 0.0, 0.15) 34.0 Nothing)
-  p1 <- renderViewport vp sc1
+  p1 <- renderWith defaultRenderOptions vp sc1
 
   -- Panel 2: Mean Curvature H on Wavy Saddle (Plasma)
   saddleH <- paramSurfaceWithScalar
@@ -175,7 +175,7 @@ buildDemo = do
         <> overlay2d ov2
         ) |> lighting (LightingSpec (1.2, 1.3, 2.4) 0.46 0.54)
         |> camera (CameraSpec (4.6, 4.1, 3.0) (0.25, 0.0, 0.18) 34.0 Nothing)
-  p2 <- renderViewport vp sc2
+  p2 <- renderWith defaultRenderOptions vp sc2
 
   -- Panel 3: Elevation Heatmap z(x, y) on Radial Ripple (Viridis)
   rippleM <- paramSurfaceWithScalar
@@ -188,7 +188,7 @@ buildDemo = do
         <> overlay2d ov3
         ) |> lighting (LightingSpec (1.2, 1.3, 2.5) 0.46 0.54)
         |> camera (CameraSpec (5.6, 4.9, 3.5) (0.28, 0.0, 0.22) 34.0 Nothing)
-  p3 <- renderViewport vp sc3
+  p3 <- renderWith defaultRenderOptions vp sc3
 
   -- Panel 4: Circular-domain Mexican-hat Potential Energy Surface V(x, y) (Turbo)
   potM <- paramSurfaceWithScalar
@@ -213,7 +213,7 @@ buildDemo = do
         <> overlay2d ov4
         ) |> lighting (LightingSpec (1.2, 1.3, 2.5) 0.46 0.54)
         |> camera (CameraSpec (4.9, 4.4, 3.5) (0.26, 0.0, 0.18) 34.0 Nothing)
-  p4 <- renderViewport vp sc4
+  p4 <- renderWith defaultRenderOptions vp sc4
 
   let page = (p1 ||| strutX 10.0 ||| p2) === strutY 10.0 === (p3 ||| strutX 10.0 ||| p4)
   outputPdf "review/phase39_curvature_heatmap_demo.pdf" page

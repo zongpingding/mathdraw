@@ -1,6 +1,7 @@
 mod assets;
 mod export;
 mod geometry;
+mod mapping;
 mod operations;
 mod render;
 mod scene;
@@ -21,6 +22,10 @@ pub(super) fn dispatch_request(
 ) -> RpcResponse {
     use RpcRequest::*;
     match req {
+        RequireProtocol { version: 1 } => RpcResponse::Ok,
+        RequireProtocol { .. } => RpcResponse::Err {
+            error: crate::protocol::EngineError::new("PROTOCOL_MISMATCH", "expected MathDraw protocol 1"),
+        },
         RegisterPrimitive { spec } => geometry::register_primitive(spec, cache, pins),
         RegisterParamSurface { u_count, v_count, u_range, v_range, points, normals, u_periodic, v_periodic } => {
             geometry::register_param_surface(
@@ -55,16 +60,13 @@ pub(super) fn dispatch_request(
             operations::bool_op(bool_op, &a, &b, solver, crease_angle_deg, cache, pins)
         }
         ProjectMesh { target, plane, dir } => operations::project_mesh(&target, plane, dir, cache, pins),
-        UnwrapUv { host, curves, wrapped_polys, viewport_pt } => {
-            operations::unwrap_uv(&host, &curves, &wrapped_polys, viewport_pt, cache, pins)
+        UnwrapItems { host, items, viewport_pt, view } => {
+            mapping::unwrap(&host, &items, viewport_pt, view.as_deref(), cache, pins)
+                .unwrap_or_else(|error| RpcResponse::Err { error })
         }
-        WrapAssetOnto { host, rect, opts, asset, fill_visible, fill_hidden } => {
-            operations::wrap_asset_onto(&host, rect, opts, asset, fill_visible, fill_hidden, cache, pins)
-        }
+        WrapWith { host, rect, opts, source, style } => mapping::wrap(&host, rect, opts, source, style, cache, pins)
+            .unwrap_or_else(|error| RpcResponse::Err { error }),
         IntersectCurveSurface { curve, target } => operations::intersect_curve_surface(&curve, &target, cache, pins),
-        WrapOnto { host, rect, opts, path, fill_visible, fill_hidden } => {
-            operations::wrap_onto(&host, rect, opts, &path, fill_visible, fill_hidden, cache, pins)
-        }
         Sweep { spine, tangents, profile, opts } => operations::sweep(&spine, &tangents, &profile, opts, cache, pins),
         IntersectSurfaces(params) => operations::intersect_surfaces(params, cache, pins, cas_client),
 
@@ -86,7 +88,7 @@ pub(super) fn dispatch_request(
 
         ProjectPoint { camera, viewport_pt, point } => render::project_point(camera, viewport_pt, point),
         Render2DOverlay { viewport_pt, layer } => render::render_2d_overlay(viewport_pt, &layer, cache, pins),
-        Render2D { viewport_pt, scene } => render::render_2d(viewport_pt, &scene, cache, pins),
+        RenderWith { viewport_pt, scene, options } => render::render_2d(viewport_pt, &scene, options, cache, pins),
 
         ExportPdf { path, diagram, .. } => export::pdf(&path, &diagram, cache),
         ExportSvg { path, diagram } => export::svg(&path, &diagram, cache),

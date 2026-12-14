@@ -51,13 +51,12 @@ buildDemo = do
 
   -- Panel 1: Torus paramSurface + multi-color SVG + braided harmonic curves
   torus <- paramSurface (torusSurface 1.55 0.58) (-pi, pi) (-pi, pi) (60, 36) (True, True)
-  wrappedSvg <- wrapOntoAsset
+  wrappedSvg <- wrapWith
     torus
     (uvRect (-0.60, 0.70) (-0.65, 0.75))
     (WrapOptions 0.025 0.05)
-    Nothing
-    Nothing
-    svgBadge
+    defaultWrapStyle
+    (WrapAsset svgBadge)
   let waveA = curve3d (torusWaveA 1.55 0.58) (-pi, pi) 240
       waveB = curve3d (torusWaveB 1.55 0.58) (-pi, pi) 220
       meridians =
@@ -88,7 +87,7 @@ buildDemo = do
         <> lblP1
         ) |> lighting (LightingSpec (1.2, 1.4, 2.2) 0.36 0.64)
         |> camera (CameraSpec (4.8, 3.6, 3.1) (0.0, 0.0, 0.0) 34.0 Nothing)
-  p1 <- renderViewport vp torusScene
+  p1 <- renderWith defaultRenderOptions vp torusScene
 
   -- Panel 2: Rich UV unwrap of torus braided curves + UV grid + multi-color SVG
   let gridCurves =
@@ -98,38 +97,35 @@ buildDemo = do
         ++ [ Curve3D (curveDataPts c) (if i == (1 :: Int) then axisStroke else gridStroke) Nothing Nothing
            | (i, c) <- zip [0 ..] parallels
            ]
-  p2 <- unwrapUVWithPolys
+  p2 <- unwrapUVItems
     torus
     vp
-    ( gridCurves
+    (UVDecal wrappedSvg : map UVCurve ( gridCurves
       ++ [ Curve3D (curveDataPts waveB) waveBVis Nothing Nothing
          , Curve3D (curveDataPts waveA) waveAVis Nothing Nothing
          ]
-    )
-    [wrappedSvg]
+    ))
 
   -- Panel 3: Sphere (PDF page 1) + Front-facing S-wave Swept Open Ribbon (PDF page 2)
   let sph = sphere (SphereSpec (-1.20, 0.0, 0.0) 1.02 56 36)
-  wrappedP1 <- wrapOntoAsset
+  wrappedP1 <- wrapWith
     sph
     (uvRect (0.85, 2.25) (0.85, 2.05))
     (WrapOptions 0.02 0.05)
-    Nothing
-    Nothing
-    pdfP1
+    defaultWrapStyle
+    (WrapAsset pdfP1)
   let spine = curve3d ribbonSpine (-1.0, 1.0) 44
       -- Open shallow arc profile; rotateX (-pi / 2.2) turns the wrapped +normal face toward the +Y camera
       arcProf = arc2d 0.92 (-0.68) 0.68 18
   ribbonRaw <- sweep arcProf (defaultSweep { sweepCap = False }) spine
   ribbonRot <- rotateX (-2.45) ribbonRaw
   let ribbon = translate3d (1.30, 0.15, 0.0) ribbonRot
-  wrappedP2 <- wrapOntoAsset
+  wrappedP2 <- wrapWith
     ribbon
     (uvRect (0.08, 0.92) (0.08, 0.92))
     (WrapOptions 0.02 0.05)
-    Nothing
-    Nothing
-    pdfP2
+    defaultWrapStyle
+    (WrapAsset pdfP2)
   lblP3a <- textLabel3d (-0.65, 0.0, 1.24) "PDF p.1" 8.5 (rgb 0.10 0.22 0.45)
   lblP3b <- textLabel3d (1.45, 0.0, 1.24) "PDF p.2 (Sweep)" 8.5 (rgb 0.10 0.38 0.30)
   let sphMat = defaultMat
@@ -151,17 +147,16 @@ buildDemo = do
         <> lblP3b
         ) |> lighting (LightingSpec (1.4, 1.6, 2.1) 0.38 0.62)
         |> camera (CameraSpec (0.1, 7.6, 2.6) (0.1, 0.0, 0.0) 34.0 Nothing)
-  p3 <- renderViewport vp pdfScene
+  p3 <- renderWith defaultRenderOptions vp pdfScene
 
   -- Panel 4: Saddle paramSurface + Raster PNG image (inverse-UV + vector clip)
   saddle <- paramSurface saddleSurface (-1.4, 1.4) (-1.4, 1.4) (36, 36) (False, False)
-  wrappedPng <- wrapOntoAsset
+  wrappedPng <- wrapWith
     saddle
     (uvRect (-1.15, 1.15) (-1.15, 1.15))
     (WrapOptions 0.02 0.05)
-    Nothing
-    Nothing
-    pngGrid
+    defaultWrapStyle
+    (WrapAsset pngGrid)
   lblP4 <- textLabel3d (0.0, 0.0, 1.05) "Saddle + PNG" 9.0 (rgb 0.12 0.20 0.32)
   let sadMat = defaultMat
         { matBaseColor = rgb 0.84 0.87 0.90 |> withAlpha 0.85
@@ -174,7 +169,7 @@ buildDemo = do
         <> lblP4
         ) |> lighting (LightingSpec (1.2, 1.1, 2.2) 0.36 0.64)
         |> camera (CameraSpec (4.2, 3.8, 3.1) (0.0, 0.0, 0.0) 34.0 Nothing)
-  p4 <- renderViewport vp sadScene
+  p4 <- renderWith defaultRenderOptions vp sadScene
 
   let page = (p1 ||| strutX 10.0 ||| p2) === strutY 10.0 === (p3 ||| strutX 10.0 ||| p4)
   outputPdf "review/phase35_wrap_demo.pdf" page

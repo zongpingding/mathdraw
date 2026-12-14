@@ -3,11 +3,7 @@ use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::float::overlay::FloatOverlay;
 
-use crate::hlr::CurveSegment2D;
 use crate::mesh::{MeshVertex, TriMesh3D};
-use crate::scene::{Curve3D, ProjectedCurve2D, ProjectedPoly2D, RenderedScene2D};
-use crate::types::ParametricHost;
-use crate::wrap::WrappedPolygon3D;
 
 fn plane_frame(plane: [f64; 4]) -> Result<(DVec3, DVec3, DVec3, DVec3), String> {
     let plane = crate::geometry::clip::normalized_plane(plane).ok_or("INVALID_PLANE")?;
@@ -135,164 +131,6 @@ pub fn project_mesh_onto_plane(mesh: &TriMesh3D, plane: [f64; 4], dir: Option<DV
     Ok(TriMesh3D { vertices, indices, vertex_colors: None, host: None })
 }
 
-fn split_periodic_uv(pts: &[DVec2], u_min: f64, u_max: f64) -> Vec<Vec<DVec2>> {
-    if pts.len() < 2 {
-        return Vec::new();
-    }
-    let period = u_max - u_min;
-    let half = 0.5 * period;
-    let mut chains: Vec<Vec<DVec2>> = Vec::new();
-    let mut cur = vec![pts[0]];
-
-    for w in pts.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        let du = b.x - a.x;
-        if du.abs() <= half {
-            cur.push(b);
-            continue;
-        }
-        // Interpolate crossing at the periodic boundary u_min / u_max.
-        let (seam_a, seam_b, adj_du) = if du > 0.0 { (u_min, u_max, du - period) } else { (u_max, u_min, du + period) };
-        let t = if adj_du.abs() > 1e-12 { ((seam_a - a.x) / adj_du).clamp(0.0, 1.0) } else { 0.5 };
-        let v_cross = a.y + t * (b.y - a.y);
-        cur.push(DVec2::new(seam_a, v_cross));
-        if cur.len() >= 2 {
-            chains.push(cur);
-        }
-        cur = vec![DVec2::new(seam_b, v_cross), b];
-    }
-    if cur.len() >= 2 {
-        chains.push(cur);
-    }
-    chains
-}
-
-/// Split at every excluded interval, including departures from a vertex on a plane.
-fn clip_polyline_to_host_planes(host: &ParametricHost, pts: &[DVec3]) -> Vec<Vec<DVec3>> {
-    if host.clip_planes.is_empty() {
-        return vec![pts.to_vec()];
-    }
-    let mut chains: Vec<Vec<DVec3>> = Vec::new();
-    let mut cur: Vec<DVec3> = Vec::new();
-    for pair in pts.windows(2) {
-        let (a, b) = (pair[0], pair[1]);
-        let Some((lo, hi)) = crate::geometry::clip::interval(a, b, &host.clip_planes) else {
-            if !cur.is_empty() {
-                chains.push(std::mem::take(&mut cur));
-            }
-            continue;
-        };
-        if cur.is_empty() {
-            cur.push(a.lerp(b, lo));
-        }
-        cur.push(a.lerp(b, hi));
-        if hi < 1. {
-            chains.push(std::mem::take(&mut cur));
-        }
-    }
-    if cur.len() >= 2 {
-        chains.push(cur);
-    }
-    chains
-}
-
-fn unwrap_faces(host: &ParametricHost, wp: &WrappedPolygon3D, screen: impl Fn(DVec2) -> DVec2) -> Vec<[DVec2; 3]> {
-    use crate::geometry::clip::{clip_weights, distance};
-    let mut tris = Vec::new();
-    let mut weights = Vec::with_capacity(6);
-    for ids in &wp.triangles {
-        let points = ids.map(|i| wp.vertices_3d[i]);
-        let uv = ids.map(|i| wp.uv_vertices.get(i).copied().unwrap_or_else(|| host.inverse_uv(wp.vertices_3d[i])));
-        weights.clear();
-        weights.extend([DVec3::X, DVec3::Y, DVec3::Z]);
-        for &plane in &host.clip_planes {
-            clip_weights(&mut weights, DVec3::from_array(points.map(|p| distance(plane, p))));
-        }
-        let point = |w: DVec3| screen(uv[0] * w.x + uv[1] * w.y + uv[2] * w.z);
-        for i in 2..weights.len() {
-            tris.push([weights[0], weights[i - 1], weights[i]].map(point));
-        }
-    }
-    tris
-}
-
-fn uv_chains(host: &ParametricHost, pts: &[DVec3]) -> Vec<Vec<DVec2>> {
-    let mut uv = Vec::with_capacity(pts.len());
-    for &p in pts {
-        uv.push(host.inverse_uv_seeded(p, uv.last().copied()));
-    }
-    let ((u0, u1), (v0, v1)) = host.uv_bounds();
-    let chains = if host.u_periodic.is_some() { split_periodic_uv(&uv, u0.min(u1), u0.max(u1)) } else { vec![uv] };
-    if host.v_periodic.is_none() {
-        return chains;
-    }
-    let flip = |p: DVec2| DVec2::new(p.y, p.x);
-    let mut result = Vec::new();
-    for chain in chains {
-        let swapped: Vec<_> = chain.into_iter().map(flip).collect();
-        for part in split_periodic_uv(&swapped, v0.min(v1), v0.max(v1)) {
-            result.push(part.into_iter().map(flip).collect());
-        }
-    }
-    result
-}
-
-/// Unwrap curves and decals into the host domain, splitting curves at periodic seams.
-pub fn unwrap_uv_scene(
-    host: &ParametricHost,
-    curves_3d: &[Curve3D],
-    wrapped_polys_3d: &[WrappedPolygon3D],
-    viewport_pt: (f64, f64),
-) -> RenderedScene2D {
-    let (w, h) = viewport_pt;
-    let pad = 16.0;
-    let ((u_min, u_max), (v_min, v_max)) = host.uv_bounds();
-    let span = |x: f64| if x.abs() < f64::EPSILON { 1. } else { x };
-    let to_screen = |uv: DVec2| {
-        let sx = pad + ((uv.x - u_min) / span(u_max - u_min)) * (w - 2.0 * pad);
-        let sy = pad + ((uv.y - v_min) / span(v_max - v_min)) * (h - 2.0 * pad);
-        DVec2::new(sx, sy)
-    };
-
-    let mut out_curves = Vec::new();
-    for c in curves_3d {
-        for valid_pts in clip_polyline_to_host_planes(host, &c.points) {
-            for piece in uv_chains(host, &valid_pts) {
-                out_curves.push(ProjectedCurve2D {
-                    visible_clip: Vec::new(),
-                    segments: vec![CurveSegment2D {
-                        colors: None,
-                        points: piece.into_iter().map(to_screen).collect(),
-                        visible: true,
-                    }],
-                    visible_stroke: c.visible_stroke.clone(),
-                    hidden_stroke: None,
-                });
-            }
-        }
-    }
-    let mut out_polys = Vec::new();
-    for wp in wrapped_polys_3d {
-        let tris = unwrap_faces(host, wp, to_screen);
-        if !tris.is_empty() {
-            let contours = crate::scene::dissolve_tris_to_contours(&tris);
-            out_polys.push(ProjectedPoly2D { tris: Vec::new(), contours, color: wp.fill_visible, front_facing: true });
-        }
-    }
-
-    RenderedScene2D {
-        viewport_pt,
-        meshes: Vec::new(),
-        wrapped_polys: out_polys,
-        wrapped_rasters: Vec::new(),
-        labels: Vec::new(),
-        hidden_markers: Vec::new(),
-        overlays_2d: Vec::new(),
-        curves: out_curves,
-        tuning: crate::types::TuningSpec::default(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,19 +158,18 @@ mod tests {
 
     #[test]
     fn departure_exactly_on_clip_plane_does_not_bridge_gap() {
+        use crate::*;
         let mut host = ParametricHost::cylinder(1, [0.; 3], 1., (-2., 2.));
         host.clip_planes.push([0., 0., -1., 0.]);
-        let pts = [DVec3::X - DVec3::Z, DVec3::X, DVec3::X + DVec3::Z, DVec3::Y, DVec3::Y - DVec3::Z];
-        let pieces = clip_polyline_to_host_planes(&host, &pts);
-        assert_eq!(pieces, vec![pts[..2].to_vec(), pts[3..].to_vec()]);
-    }
-
-    #[test]
-    fn periodic_uv_unwrap_splits_seam_cleanly() {
-        let host = ParametricHost::cylinder(1, [0.0, 0.0, 0.0], 1.0, (-2.0, 2.0));
-        let pts = vec![DVec2::new(2.9, 0.0), DVec2::new(-2.9, 1.0)];
-        let chains = split_periodic_uv(&pts, -std::f64::consts::PI, std::f64::consts::PI);
-        assert_eq!(chains.len(), 2);
-        let _ = host;
+        let points = vec![DVec3::X - DVec3::Z, DVec3::X, DVec3::X + DVec3::Z, DVec3::Y, DVec3::Y - DVec3::Z];
+        let line = Curve3D {
+            points,
+            visible_stroke: StrokeStyle::solid(ColorRgba::rgb(1., 0., 0.), 1.),
+            hidden_stroke: None,
+            vertex_colors: None,
+            markers: vec![],
+        };
+        let p = unwrap_items(&host, &[UVItem::Curve(line)], (200., 200.), None).unwrap();
+        assert_eq!(p.curves[0].segments.len(), 2);
     }
 }

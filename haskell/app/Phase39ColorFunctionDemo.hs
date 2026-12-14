@@ -100,7 +100,7 @@ buildDemo = do
         <> overlay2d ov1
         ) |> lighting (LightingSpec (1.4, 1.3, 2.3) 0.38 0.62)
         |> camera (CameraSpec (3.9, 3.5, 2.0) (0.18, 0.0, 0.06) 34.0 Nothing)
-  p1 <- renderViewport vp sc1
+  p1 <- renderWith defaultRenderOptions vp sc1
 
   -- Panel 2: Combined Surface ColorFunction (Plasma) + Curve ColorFunction (Viridis)
   waveM <- paramSurfaceWithScalar
@@ -124,7 +124,7 @@ buildDemo = do
         <> overlay2d ov2
         ) |> lighting (LightingSpec (1.3, 1.4, 2.5) 0.46 0.54)
         |> camera (CameraSpec (4.5, 4.1, 3.2) (0.24, 0.0, 0.14) 34.0 Nothing)
-  p2 <- renderViewport vp sc2
+  p2 <- renderWith defaultRenderOptions vp sc2
 
   let page = p1 ||| strutX 12.0 ||| p2
   outputPdf "review/phase39_colorfunction_demo.pdf" page

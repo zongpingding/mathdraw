@@ -6,7 +6,7 @@
 - **求值模型**：轻量类型构造与样式/场景修饰为纯函数；重几何计算、资产解析、空间查询与渲染统一在 `Draw` Monad 中经本地 Unix Domain Socket（MessagePack）即时调用常驻 `mathdraw-daemon`（带内容哈希 LRU 缓存与 Session Pinning）。
 - **参数顺序约定**：所有管道修饰函数遵循 **Object-Last**（被操作对象放最后一个参数），配合高优先级 `(|>)`（`infixl 8`，高于 `<>` 的 `6`、`|||` 的 `6`、`===` 的 `5`）链式书写。
 
-本轮的回归用例、兼容性说明、性能测量和适用范围见[原语层重构与诊断](PRIMITIVE_REFACTOR.md)。
+三维渲染统一使用 §10.2 的 `renderWith`，贴面和展开使用 §8 的 `wrapWith`、`unwrapUVItems` 和 `unwrapVisibleUV`。旧接口已移除，升级时请参阅[接口迁移表](PRIMITIVE_REFACTOR.md#接口与迁移)和[回归与验收记录](PRIMITIVE_REFACTOR.md#性能与验收记录)。
 
 ## 目录
 
@@ -41,7 +41,8 @@
     either (putStrLn . show) pure res
   ```
 - **注意事项**：
-  - 所有返回 `Geometry3D` / `Asset2D` / `Diagram2D` 的句柄仅在当前会话期间受 Session Pinning 保护，**不要**把句柄跨越不同 `runMathDraw` 调用复用。
+  - 两个入口都在执行绘图操作前发送 `RequireProtocol`，要求协议版本 1。遇到 `PROTOCOL_MISMATCH` 时，请同步构建 Haskell 客户端和 daemon，并重启常驻进程。
+  - `Geometry3D`、`Asset2D`、`Wrapped3D` 和 `Diagram2D` 对应的远程句柄仅在当前会话期间受 Session Pinning 保护，**不要**把句柄跨越不同 `runMathDraw` 调用复用。
 
 ### 1.2 `(|>)` 与核心几何别名
 - **声明位置**：`haskell/src/MathDraw/Core.hs`。
@@ -106,8 +107,8 @@
   - `cylUSegs`/`sphUSegs` 建议不低于 `48`（Gouraud 模式下 `64` 即可得极平滑轮廓）。
 
 ### 2.2 `paramSurface` / `paramSurfaceNum`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-core/src/geometry/mesh.rs`（`TriMesh3D::from_parametric_grid`），RPC：`RegisterParamSurface`。
-- **作用简介**：由参数方程 $(u,v) \mapsto (x,y,z)$ 采样构造通用参数曲面网格，自动附带 `ParametricHost`（支持 `wrapOnto` / `unwrapUV`）。`paramSurface` 通过 `Dual` 自动求导获得精确解析法向；`paramSurfaceNum` 使用数值有限差分（适合外部黑盒函数）。
+- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-core/src/geometry/mesh.rs`（`TriMesh3D::from_param_grid`），RPC：`RegisterParamSurface`。
+- **作用简介**：由参数方程 $(u,v) \mapsto (x,y,z)$ 采样构造通用参数曲面网格，自动附带 `ParametricHost`（支持 `wrapWith` / `unwrapUVItems`）。`paramSurface` 通过 `Dual` 自动求导获得精确解析法向；`paramSurfaceNum` 使用数值有限差分（适合外部黑盒函数）。
 - **参数格式**：
   ```haskell
   paramSurface    :: (Dual -> Dual -> (Dual, Dual, Dual)) -> (Double, Double) -> (Double, Double) -> (Int, Int) -> (Bool, Bool) -> Draw Geometry3D
@@ -121,12 +122,12 @@
   ```
 - **注意事项**：
   - 空间任意平面贴字/贴图直接用 `(1, 1)` 格数的 `paramSurface` 即可，Rust 内核对共面宿主自动启用零曲率仿射快路径，无需额外细分。
-  - 周期方向（如环面、圆柱侧面）务必将对应周期标记设为 `True`，否则 `unwrapUV` 跨接缝处不会自动断链。
+  - 周期方向（如环面、圆柱侧面）务必将对应周期标记设为 `True`，否则 `unwrapUVItems` 跨接缝处不会自动断链。
   - 顶点顺序按 `v` 为外层、`u` 为内层行主序排列，总顶点数为 `(uSegs + 1) * (vSegs + 1)`（配合 `applyScalarColormap` / `setVertexColors` 时必须匹配）。
 
 ### 2.3 `cone` / `coneWithApexEps`
 - **声明位置**：`haskell/src/MathDraw/Core.hs`（`cone`, `coneWithApexEps`）；Rust：`crates/mathdraw-core/src/primitives/solids.rs`（`build_cone`），RPC：`RegisterCone`。
-- **作用简介**：构造圆锥（`rTop == 0`）或圆台（`rTop > 0`），带解析侧母线法向、微半径尖顶闭合与锥面 `ParametricHost`。`coneWithApexEps` 允许显式覆盖尖顶微半径比例 `apexEpsRatio`（默认 `1.0e-4`）。
+- **作用简介**：构造正锥、倒锥或圆台，带解析侧母线法向与参数宿主。零半径端默认生成真实尖顶。
 - **参数格式**：
   ```haskell
   cone            :: Pt3 -> Double -> Double -> Double -> Int -> Int -> Bool -> Draw Geometry3D
@@ -136,26 +137,28 @@
 - **示例用法**：
   ```haskell
   frustum   <- cone (0, 0, 0) 0.8 0.45 1.4 48 8 True
-  sharpCone <- coneWithApexEps 1.0e-5 (2, 0, 0) 0.7 0.0 1.5 48 8 True
+  microCap  <- coneWithApexEps 1.0e-5 (2, 0, 0) 0.7 0.0 1.5 48 8 True
   ```
 - **注意事项**：
   - `center` 为**底面圆心**，沿 `+Z` 向上延伸 `height`（如需指向任意方向，配合 `rotateFromTo` 或 `instancedMesh`）。
-  - 尖顶（`rTop == 0`）内部采用 `rBottom * apexEpsRatio` 的微闭合半径（`cone` 默认 `1.0e-4`）与解析侧母线法向，避免零法向退化与轮廓线 S 弯；放大特写时可用 `coneWithApexEps 1.0e-5` 进一步收尖。
+  - 高度须为正，两个半径非负且至少一个为正。`coneWithApexEps` 的比例范围为 [0,0.1]，0 等价于 `cone`。正比例把零半径端改为另一端半径乘比例，侧壁、端盖与参数域使用同一半径。
+  - `cone`、`cylinder` 和 `revolve` 共享环带三角化。圆周采样边和剖分对角线不自动画成折痕。显式 `matMeshEdge` 仍会画出汇聚到尖顶的线。
 
 ### 2.4 `loft`
 - **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-core/src/primitives/solids.rs`（`build_loft`），RPC：`RegisterLoft`。
-- **作用简介**：在多条 3D 截面曲线之间生成平滑蒙皮放样曲面（如方到圆过渡管），自动附带 `ParametricHost` 可直接 `wrapOnto`。
+- **作用简介**：在多条 3D 截面曲线之间生成平滑蒙皮放样曲面（如方到圆过渡管），自动附带 `ParametricHost` 可直接 `wrapWith`。
 - **参数格式**：
   ```haskell
   loft :: [[Pt3]] -> Int -> Int -> Bool -> Bool -> Draw Geometry3D
   -- loft sections uSegs vSubdivs closedU smoothV
   ```
-  `sections` 至少包含 2 条截面折线；`uSegs` 为每条截面重采样点数；`vSubdivs` 为相邻截面间插值段数；`closedU` 控制截面是否闭合；`smoothV` 为 `True` 时在截面间使用 Catmull-Rom 平滑插值。
+  `sections` 至少包含 2 条截面折线；每条截面重采样为 `max 8 uSegs` 段，含两端共 `max 8 uSegs + 1` 个采样点。相邻截面间插值 `max 1 vSubdivs` 段。`closedU` 控制截面是否闭合。至少 3 条截面且 `smoothV = True` 时使用 Catmull-Rom 插值，其他情况使用线性插值。
 - **示例用法**：
   ```haskell
   vase <- loft [bottomSquare, midOctagon, topCircle] 48 12 True True
   ```
 - **注意事项**：
+  - 闭合放样（`closedU = True`）的首尾截面可收缩为单点，也可给出同一点的重复采样。内部截面不能退化为点，至少要保留一条非退化截面。端点法向沿相邻截面取单侧极限。带尖顶且其余截面均为等角圆环（至少 8 段）的闭合放样按光滑环带处理。规则多边形与等角采样圆无法仅凭坐标区分，有意绘制硬棱锥时请用 `polyhedron`。
   - 所有截面的绕向（逆时针/顺时针）和起始点方位角应保持一致，否则蒙皮会在相邻截面间发生麻花扭转。
 
 ### 2.5 `polyhedron`
@@ -177,7 +180,7 @@
 
 ### 2.6 `revolve` / `revolveWith` / `RevolveOptions` / `extrude`
 - **声明位置**：`haskell/src/MathDraw/Core.hs`（`RevolveOptions`, `defaultRevolve`, `revolve`, `revolveWith`, `extrude`）；Rust：`crates/mathdraw-core/src/primitives/solids.rs`（`build_revolve` / `build_extrude`），RPC：`RegisterRevolve` / `RegisterExtrude`。
-- **作用简介**：`revolve` / `revolveWith` 将 $(r, z)$ 轮廓折线绕 $Z$ 轴旋转指定角度区间生成旋转曲面（支持整圈自动无缝闭合、超过 $2\pi$ 钳位及闭合截面首尾焊缝）；`extrude` 将 $XY$ 平面 2D 轮廓沿 $+Z$ 方向拉伸生成棱柱/管壁（可选上下封盖）。
+- **作用简介**：`revolve` / `revolveWith` 将 $(r, z)$ 轮廓折线绕 $Z$ 轴旋转指定角度区间生成旋转曲面（支持整圈自动无缝闭合、超过 $2\pi$ 钳位及闭合截面周期拼接）；`extrude` 将 $XY$ 平面 2D 轮廓沿 $+Z$ 方向拉伸生成棱柱/管壁（可选上下封盖）。
 - **参数格式**：
   ```haskell
   data RevolveOptions = RevolveOptions
@@ -197,12 +200,14 @@
   prism  <- extrude [(0,0), (1,0), (0.5,0.866)] 1.2 4 True
   ```
 - **注意事项**：
-  - `revolve` 中 $r \ge 0$；当角度跨度 $\ge 2\pi$ 且 `revolveClampFull = True` 时，内核自动钳位至 $2\pi$ 并执行模 `uSegs` 首尾焊缝与法向融合，避免重叠双层自遮挡；若轮廓本身是闭合曲线（如生成环面），设置 `revolveClosedV = True` 可同步融合 $v$ 方向接缝法向。
-  - 若角度跨度 $< 2\pi$，生成的是开放剖切薄壳（默认应配合 `PerSheetGroup` 或 `Gouraud` 渲染，不直接传给 `SolverManifold`）。
+  - 剖面和角度都必须有限，半径非负，去掉连续重复点后至少有两个点。仅首尾可落在转轴上，且不能有相邻两个点都在轴上。`revolve [(1,0),(0,2)] (0,2*pi) 48` 生成开放锥面。需要封底时可直接使用 `cone` 并开启 `capped`。
+  - 角度可以递增或递减，跨度绝对值须至少为 $10^{-12}$ 弧度。默认按原方向把达到或超过整圈的跨度钳制到 $2\pi$（整圈容差 $10^{-4}$ 弧度）。周期缝两侧保留各自的参数坐标。环面等闭合剖面可设置 `revolveClosedV = True`，至少提供 3 个剖面点。
+  - 若旋转不足一整圈，生成的是开放剖切薄壳（默认应配合 `PerSheetGroup` 或 `Gouraud` 渲染，不直接传给 `SolverManifold`）。
+  - `extrude` 沿高度平移同一个轮廓。正方形拉伸得到方柱，多边形的纵向棱线是有效几何边。需要收缩到尖顶时可用 `cone`、`revolve`、闭合 `loft` 或 §2.7 的圆轨迹扫掠。
   - `extrude` 启用 `capped = True` 时，输入 `profileXY` 应为简单不自交多边形（由 `earcutr` 自动三角化上下盖）。
 
 ### 2.7 `sweep` / `SweepOptions` / `circle2d` / `arc2d`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`（`Profile2D`, `SweepOptions`, `defaultSweep`, `circle2d`, `arc2d`, `sweep`）；Rust：`crates/mathdraw-core/src/primitives/sweep.rs`（`sweep_along_curve`），RPC：`Sweep`。
+- **声明位置**：`haskell/src/MathDraw/Core.hs`（`Profile2D`, `SweepOptions`, `defaultSweep`, `circle2d`, `arc2d`, `sweep`）；Rust：`crates/mathdraw-core/src/primitives/sweep.rs`（`sweep_profile_with_tangents`），RPC：`Sweep`。
 - **作用简介**：沿 3D 脊线使用双反射旋转最小化标架（RMF）零扭曲扫掠 2D 截面；`ClosedProfile` 生成圆管/闭口实体（可选封盖或闭合脊线无缝扭转回卷），`OpenProfile` 生成带 `ParametricHost` 的开放丝带曲面。
 - **参数格式**：
   ```haskell
@@ -224,6 +229,7 @@
   ribbon  <- helix   |> sweep (arc2d 0.25 (-pi/3) (pi/3) 16) defaultSweep
   ```
 - **注意事项**：
+  - 固定截面沿直线扫掠保持截面尺寸。沿单位圆 `curve3d (\t -> (cos t, sin t, 0)) (0,2*pi) 24` 扫掠 `OpenProfile [(-1,-2),(0,0)]` 则能形成高 2 的开放锥面。闭合等角圆轨迹上，汇聚于同一点的端点按极点处理。示例见 [RevolutionEdgesDemo](../haskell/app/RevolutionEdgesDemo.hs)。
   - 当脊线闭合（`sweepClosed == Just True` 或自动判定闭合）时，内核会自动均摊 RMF 终态扭转角并首尾无缝焊缝，且**自动忽略 `sweepCap`**（避免在闭环内部生成穿刺隔板）。
   - `sweepCap = True` 仅对开放脊线 + `ClosedProfile` 生效；若脊线曲率过大且截面半径超过最小曲率半径，管壁会出现局部自交。
 
@@ -384,7 +390,7 @@
   ```
 - **注意事项**：
   - `cutByPlane` 对四个平面系数共同归一化。正倍缩放保持两半不变，负倍缩放交换两半。零法向或非有限系数返回 `INVALID_PLANE`。LightCut 按网格尺度约束共面和焊接容差，减少短边被误焊。相切时只保留实体所在侧。
-  - 两种平面切割都传递顶点色和宿主裁剪面。`unwrapUV` 保留曲线与贴面落在半空间内的部分。多来源布尔结果只有在宿主标识和裁剪面都一致时才保留该宿主。
+  - 两种平面切割都传递顶点色和宿主裁剪面。`unwrapUVItems` 保留曲线与贴面落在半空间内的部分。多来源布尔结果只有在宿主标识和裁剪面都一致时才保留该宿主。
   - `boolOp` / `boolOpWithCrease`（Manifold 后端）**严格要求两个输入均为闭合水密流形**；开放曲面请使用 `SolverLightCut`（或 `SolverAuto` 走 `cutByPlane`），误传入开放曲面会立即返回结构化 `DrawError`。
   - `boolOpWithCrease` 控制布尔交界后重算顶点法向时的二面角硬棱阈值（默认 `32.0°`）；机械锐边可收紧至 `20°–25°`，有机光滑过渡可放宽至 `50°–60°`。
   - `SolverCgal` 当前仅保留接口占位，显式调用会返回 `SOLVER_UNAVAILABLE`。
@@ -474,7 +480,7 @@
   - 渲染逐顶点着色网格时，务必使用 `matShading = Gouraud` 且 `matBaseColor = rgb 1 1 1 |> withAlpha ...`（因为光照乘算会将顶点色与 `matBaseColor` 相乘）。
 
 ### 5.3 曲线逐顶点渐变着色：`stroke3dColored` / `colorFunctionCurve` / `evalColormapHs`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-core/src/visibility/hlr.rs`（`clip_curve_hlr_colored`）与 `crates/mathdraw-export/src/pdf/drawing.rs` 和 `crates/mathdraw-export/src/svg/mod.rs`。
+- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-core/src/visibility/hlr.rs`、`crates/mathdraw-core/src/scene/stroke.rs`、`crates/mathdraw-export/src/pdf/drawing.rs` 和 `crates/mathdraw-export/src/svg/mod.rs`。
 - **作用简介**：对等 Mathematica `ColorFunction` 的 3D 曲线逐顶点渐变原语。曲线经 3D HLR 消隐打断时自动按切分参数线性插值端点色，可见实线段与隐藏虚线段共享连续渐变色。
 - **参数格式**：
   ```haskell
@@ -491,6 +497,7 @@
   ```
 - **注意事项**：
   - 传入的 `StrokeStyle` 中只使用其**线宽、虚线模式与透明度 `alpha`**，RGB 颜色会被逐顶点颜色覆盖。
+  - 同一绘制层内，逐点变色曲线先合成各采样段，再统一施加描边不透明度。实线和虚线的圆头在采样点重叠时不会使接头变暗。连续同款虚线按投影弧长跨采样点和绘制层延续相位。逐点色及前景透射率仍可沿曲线变化，见[球面螺旋示例](../review/phase39_colorfunction_demo.pdf)。
   - 若使用 `stroke3dColored`，颜色列表长度必须与 `curveDataPts` 长度一致，否则回退为纯色描边。
 
 ---
@@ -499,7 +506,7 @@
 
 ### 6.1 2D 资产导入：`input` / `inputSvg` / `inputImage` / `inputPdfPage` / `inputPdfDoc` / `pdfPage`
 - **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-core/src/mapping/asset.rs`（`usvg` / `hayro-svg` / `image`），RPC：`ImportAsset` / `ImportPdfDoc` / `ExtractPdfPage`。
-- **作用简介**：100% 纯 Rust 零外部 CLI 依赖导入外部 2D 矢量/位图资产并缓存于 `DaemonCache`，统一返回 `Asset2D`（可直接用于 `wrapOntoAsset`、`label3dAt`、`marker3d`、`stampAsset2d`）。
+- **作用简介**：100% 纯 Rust 零外部 CLI 依赖导入外部 2D 矢量/位图资产并缓存于 `DaemonCache`，统一返回 `Asset2D`（可用于 `wrapWith` 和 `stampAsset2d`，`marker3d` 需要矢量资产）。
 - **参数格式**：
   ```haskell
   input        :: FilePath -> Draw Asset2D              -- 按后缀自动分发，.pdf 默认第 1 页
@@ -519,7 +526,7 @@
   - `inputPdfPage` 与 `pdfPage` 的页码均为 **1-based**（第 1 页传 `1`）。
   - 相对路径会在 Haskell 侧通过 `makeAbsolute` 转为绝对路径再发往 daemon，因此相对路径以**当前运行进程工作目录**为准。
 
-### 6.2 普通文本、LaTeX 与 Typst 公式矢量化：`textLayout` / `textLayoutWithFont` / `textLayoutWithOpts` / `texLayout` / `texAsset`
+### 6.2 普通文本、LaTeX 与 Typst 公式矢量化：`textLayout` / `textLayoutWithFont` / `textLayoutWithOpts` / `texLayout` / `texAsset` / `typstLayout` / `typstAsset`
 - **声明位置**：`haskell/src/MathDraw/Core.hs`（`AssetFlattenOpts`, `defaultFlattenOpts`, `textLayout`, `textLayoutWithFont`, `textLayoutWithOpts`, `texLayout`, `texAsset`）；Rust：`crates/mathdraw-core/src/mapping/{asset,formula}.rs`。新 RPC `FormulaLayout` 和 `FormulaAsset` 显式传入 `backend` 与 `source`。旧 RPC `TexLayout` 和 `TexAsset` 保留 LaTeX 语义。
 - **作用简介**：`textLayout` / `textLayoutWithOpts` 用纯 Rust `ttf-parser` 将普通字符串离线矢量化（零 TeX 依赖，保留 `O`/`A`/`0` 孔洞，并可覆写贝塞尔展平步数）；`texAsset` 通过可插拔 `FormulaProvider`（默认按需 `latex` + `dvisvgm --no-fonts`）将 LaTeX 数学公式转为纯矢量 `Asset2D`；`texLayout` 为旧版仅返回 `FormulaLayout2D` 折线的兼容接口。
 - **参数格式**：
@@ -551,7 +558,7 @@
   - 两套后端共用布局和资产缓存。缓存按后端、模板、工具路径与文件元数据、字体环境和公式源区分。原地更换字体或宏包后重启服务。每个外部命令限时 15 秒，公式体最多 64 KiB，生成的 SVG 最多 8 MiB。错误带后端名和工具诊断，不切换语法。
   - Typst 的字形轮廓按可见墨迹及描边留量归一化，尺寸从 CSS 像素转换为 pt，左下为原点，Y 向上。标签高度以 pt 指定，锚点偏移与 `texLabel3d` 相同。需要保留字形孔洞和分数线时优先使用资产。参见[双后端贴面示例](../haskell/app/FormulaBackendsDemo.hs)。
   - `texAsset` 会自动在数学模式下排版公式，**不要**在外层多包 `$...$`；在 Haskell 字符串中反斜杠需双写（如 `"\\pi"`）。
-  - 若需要带孔洞的字母贴面或悬浮，请始终使用 `texAsset` / `textLayout` + `wrapOntoAsset`（而非仅支持单环的旧版 `texLayout` + `wrapOnto`）。
+  - 带孔洞的字母贴面使用 `texAsset`、`typstAsset` 或 `textLayout` 生成资产，再将 `WrapAsset asset` 传给 `wrapWith`。
 
 ### 6.3 外部 3D 网格导入：`importMesh3d` / `importObj` / `importStl` / `MeshImportOpts`
 - **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-core/src/geometry/mesh_io.rs`，RPC：`ImportMesh3D`。
@@ -575,7 +582,7 @@
   ```
 - **注意事项**：
   - STL 格式本身不含顶点法向，导入时会自动按 `importCreaseAngleDeg` 计算平滑/锐边混合顶点法向；机械件建议 `25°–35°`，有机光滑曲面可放宽到 `60°`。
-  - 外部导入网格默认不带解析 `ParametricHost`，因此不支持 `wrapOnto` / `unwrapUV`。
+  - 外部导入网格默认不带解析 `ParametricHost`，因此不支持 `wrapWith` / `unwrapUVItems`。
 
 ---
 
@@ -604,11 +611,11 @@
                    (Just gold) (Just (strokeSolid brown 1.2))
   ```
 - **注意事项**：
-  - `path2d` 构造出的 `Asset2D` 既可用于 2D 覆盖层（`stampAsset2d`），也可直接作为 `ScreenMarker` 箭头或经 `wrapOntoAsset` 贴到 3D 曲面上。
+  - `path2d` 构造出的 `Asset2D` 既可用于 2D 覆盖层（`stampAsset2d`），也可直接作为 `ScreenMarker` 箭头或经 `wrapWith` 贴到 3D 曲面上。
   - `svgPath` 支持闭合路径的外扩描边（带 miter 钳位）及多子路径孔洞；若路径包含描边，包围盒会自动按半线宽外扩防止边缘被裁切。
 
 ### 7.2 `overlay2d` / `clipBy2d` / `stampAsset2d` / `render2dOverlay`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-export/src/{pdf,svg}/overlay.rs`，RPC：`Render2DOverlay` / 嵌入 `Render2D`。
+- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-export/src/{pdf,svg}/overlay.rs`，RPC：`Render2DOverlay` / 嵌入 `RenderWith`。
 - **作用简介**：在 3D 视口最上层叠加 2D 物理 `pt` 矢量层（图例、色条、引线框、裁剪窗），或使用 `render2dOverlay` 直接生成纯 2D 矢量面板（无需 3D 场景）。
 - **参数格式**：
   ```haskell
@@ -632,45 +639,83 @@
 
 ## 8. 曲面 UV 贴合与参数域展开
 
-### 8.1 `uvRect` / `WrapOptions` / `wrapOnto` / `wrapOntoAsset`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-core/src/mapping/wrap.rs`，RPC：`WrapOnto` / `WrapAssetOnto`。
-- **作用简介**：将 2D 矢量轮廓或任意 `Asset2D`（多色 SVG、PDF 页面、PNG/JPG 位图、带孔洞文本/公式）映射到带 `ParametricHost` 的 3D 曲面指定 $(u,v)$ 矩形区域内，并自动参与视线折痕裁剪与跨物体 `i_overlay` 遮挡消隐。
-- **参数格式**：
-  ```haskell
-  uvRect        :: (Double, Double) -> (Double, Double) -> UVRect
-  data WrapOptions = WrapOptions { wrapLift :: Double, wrapSubdivMax :: Double }
-  wrapOnto      :: Geometry3D -> UVRect -> WrapOptions -> Color -> Maybe Color -> [Pt2] -> Draw WrappedPoly3D
-  wrapOntoAsset :: Geometry3D -> UVRect -> WrapOptions -> Maybe Color -> Maybe Color -> Asset2D -> Draw WrappedPoly3D
-  ```
-  `wrapOntoAsset` 的第 4/5 参数为 `(覆盖可见色, 覆盖隐藏色)`；传 `Nothing` 时保留 SVG/PDF/位图的原始多色。
-- **示例用法**：
-  ```haskell
-  wrapped <- wrapOntoAsset cyl (uvRect (-0.5, 0.5) (-0.4, 0.4)) defaultWrap (Just navy) Nothing eqAsset
-  ```
-- **注意事项**：
-  - `wrapOntoAsset` 是首选接口（支持带孔洞复合路径、多色矢量与位图）；`wrapOnto` 仅接收单个简单多边形点列。
-  - `wrapLift` 默认沿曲面法向微抬 `0.015`（Haskell、Rust `wrap.rs` 与文档三处统一） 以防掠射角自遮挡闪烁；若宿主是 `1×1` 平面 `paramSurface`，内核自动走零细分仿射快路径。
-  - PDF 和 SVG 按投影重叠区的深度处理正面矢量贴花。位于不透明前景后的部分被裁掉，位于半透明前景后的部分在对应网格层之前绘制，按材质透明度透出。贴花位于前景前方的部分保持原色和透明度。此分层适用于矢量贴花，位图贴花按不透明网格裁剪。
-  - 返回的 `WrappedPoly3D` 需经 `wrappedNode` 加入 `Scene3D`。
+### 8.1 `uvRect`、`WrapOptions`、`WrapStyle` 和 `wrapWith`
 
-### 8.2 `unwrapUV` / `unwrapUVCurves` / `unwrapUVWithPolys`
+`MathDraw.Core` 中的 `wrapWith` 通过 RPC `WrapWith` 调用 `mapping/wrap.rs`。`Wrapped3D` 是当前会话的贴面句柄，`wrappedNode` 把它加入场景。
 
-参数网格反查使用双线性单元和延迟构建的空间索引。展开折线时优先尝试上一点所在单元，再按包围盒距离查找候选单元。曲线在周期接缝处拆段。自交参数面可能有多个有效逆像，调用方应避免依赖唯一解。
+```haskell
+uvRect :: (Double, Double) -> (Double, Double) -> UVRect
+data WrapOptions = WrapOptions { wrapLift :: Double, wrapSubdivMax :: Double }
+defaultWrap :: WrapOptions
+data WrapSource = WrapPolygon [Pt2] Color | WrapAsset Asset2D
+data WrapBack = HideBack | ShowBack | FadeBack Double
+data WrapStyle = WrapStyle
+  { wrapOpacity :: Double, wrapTint :: Maybe Color, wrapBack :: WrapBack }
+defaultWrapStyle :: WrapStyle
+wrapWith :: Geometry3D -> UVRect -> WrapOptions -> WrapStyle
+         -> WrapSource -> Draw Wrapped3D
+```
 
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-core/src/operations/project.rs`（`unwrap_uv_scene`），RPC：`UnwrapUv`。
-- **作用简介**：将落在参数曲面宿主上的 3D 曲线与贴面多边形逆映射回 2D $(u,v)$ 参数域，自动在跨周期接缝（如 $|\Delta u| > \pi$）处插值断链并生成可直接排版的 `Diagram2D`。
-- **参数格式**：
-  ```haskell
-  unwrapUV          :: Geometry3D -> Viewport -> [Curve3D] -> Draw Diagram2D
-  unwrapUVCurves    :: Geometry3D -> Viewport -> StrokeStyle -> [Curve3DData] -> Draw Diagram2D
-  unwrapUVWithPolys :: Geometry3D -> Viewport -> [Curve3D] -> [WrappedPoly3D] -> Draw Diagram2D
-  ```
-- **示例用法**：
-  ```haskell
-  uvPanel <- unwrapUVWithPolys cylLower (viewport 220 140) [vivianiCurve] [wrappedEq]
-  ```
-- **注意事项**：
-  - 仅适用于带有 `ParametricHost` 的几何体（`cylinder`、`sphere`、`paramSurface`、`cone`、`loft`、开放 `sweep` 及其切分/布尔衍生体）；外部 `.obj`/`.stl` 不支持 UV 展开。
+```haskell
+logo <- inputSvg "assets/p35_samples/badge_multicolor.svg"
+let host = cylinder (CylinderSpec (0,0,0) 1 (-1) 1 64 8 True)
+    rect = uvRect (-0.9,0.9) (-0.45,0.45)
+    style = defaultWrapStyle { wrapOpacity = 0.4, wrapBack = FadeBack 0.5 }
+ink <- wrapWith host rect defaultWrap style (WrapAsset logo)
+let scene = (meshNode host <> wrappedNode ink)
+            |> camera (orthoCamera (5,0,1) (0,0,0) 1.4)
+```
+
+- `WrapPolygon [(0,0),(1,0),(0,1)] coral` 给出单位方框内的单环。多色或带孔图形、SVG、选页 PDF、PNG/JPG、文字、LaTeX 和 Typst 公式用 `WrapAsset`。
+- `defaultWrap = WrapOptions 0.015 0.04`。`wrapLift` 是沿法向的世界长度，`wrapSubdivMax` 是归一化素材坐标下的正步长。曲面上矢量细分的步长下限为 0.001，位图按步长倒数向上取整，每轴限制为 12 至 36 段。平面可跳过曲率细分。宿主切面按抬升前的位置裁剪。矩形两轴的端点须分别不同，坐标和几何选项须有限，否则返回 `INVALID_WRAP`。
+- `defaultWrapStyle = WrapStyle 1 Nothing HideBack`。`wrapOpacity` 控制整张贴花合成后的不透明度。`Just c` 用 `c` 的 RGB 着色，其 alpha 继续乘到组上。保留导入后的路径和像素 alpha。`ShowBack` 沿用正面，`FadeBack k` 再乘 `k`，均须通过实际遮挡判断。`wrapOpacity`、着色 alpha 和 `FadeBack` 倍率都须在闭区间 [0,1] 内，否则返回 `INVALID_OPACITY`。
+- 两个不透明色块重叠并设置 `wrapOpacity = 0.4`，重叠处仍为 0.4。外部玻璃在三维图中按实际画序叠加。导入只保留 `Asset2D` 可表达的信息，复杂滤镜、蒙版、混合模式与嵌套透明组可能简化。
+
+`uvRect (u0,u1) (v0,v1)` 指定素材在宿主参数域中的位置。不同宿主使用不同单位，角度均为弧度。
+
+| 宿主 | U | V |
+| --- | --- | --- |
+| `cylinder` 侧面 | 方位角 $[-\pi,\pi]$ | 相对 `cylCenter` 的局部高度，从 `cylZMin` 到 `cylZMax` |
+| `cone` 侧面 | 方位角 $[-\pi,\pi]$ | 从底面算起的高度 $[0,h]$ |
+| `sphere` | 方位角 $[-\pi,\pi]$ | 从正 Z 轴起算的极角 $[0,\pi]$ |
+| `paramSurface` / `paramSurfaceNum` | 构造时的 U 区间 | 构造时的 V 区间 |
+| `revolve` / `revolveWith` | 实际旋转角区间 | 按剖面采样序号归一化到 [0,1] |
+| `loft` | 截面方向 [0,1] | 放样方向 [0,1] |
+| `sweep` | 截面方向 [0,1] | 脊线方向 [0,1] |
+
+端盖不属于侧面参数域。`extrude`、`polyhedron` 和导入的 OBJ/STL 不提供 `ParametricHost`。可对照[贴花遮挡示例](../haskell/app/DecalVisibilityDemo.hs)查看同一贴面在不同前景下的效果。
+
+### 8.2 `unwrapUVItems` 与 `unwrapVisibleUV`
+
+两种展开均通过 `UnwrapItems` 调用 `operations/unwrap.rs`，输出可排版的 `Diagram2D`。接上例继续绘制。
+
+```haskell
+data UVItem = UVCurve Curve3D | UVDecal Wrapped3D
+data UVView = UVView RenderOptions Viewport Scene3D
+unwrapUVItems :: Geometry3D -> Viewport -> [UVItem] -> Draw Diagram2D
+unwrapVisibleUV :: Geometry3D -> Viewport -> UVView -> [UVItem] -> Draw Diagram2D
+```
+
+```haskell
+let items = [UVDecal ink]
+    panel = viewport 240 140
+    view = UVView defaultRenderOptions (viewport 320 240) scene
+flat <- unwrapUVItems host panel items
+seen <- unwrapVisibleUV host panel view items
+outputPdf "review/uv.pdf" (flat ||| seen)
+```
+
+| 用途 | `unwrapUVItems` | `unwrapVisibleUV` |
+| --- | --- | --- |
+| 印刷或检查完整图案 | 按列表顺序叠放，后项在上。保留背向区域、源正面样式、曲线逐点色与位图源分辨率 | 仅保留正向、视锥内且可见的目标贡献 |
+| 移动相机、前景或改变观察宽高比 | 结果不变 | 重新计算可见区域。输出画布和 `UVView` 的观察画布可不同 |
+| 目标前有两层不透明度 0.5 的玻璃 | 不受影响 | 同一区域内先按场景顺序合成所选目标，再乘 0.25。省去前景颜色、光照、标签和隐藏线 |
+
+- 两者都受宿主参数域、周期缝和有效切面限制。曲线在每个周期方向按相邻采样点间的最短跨度连接，建议将单步跨度控制在半个周期以内。按视角展开从投影前保留的三角形和来源坐标回映，透视时修正重心权重。完整裁空得到空面板。
+- `UVDecal` 必须来自对应宿主及变换。`UVCurve` 接收带样式的 `Curve3D`。对普通描边节点 `node = stroke3d vis hid points`，可用 `map UVCurve (sceneCurves node)` 提取目标。曲线应落在同一宿主上。按视角展开还要求每个目标在观察场景中可唯一识别。只选择已加入场景的目标，不重复追加。原始 OBJ/STL 缺少参数宿主，无法直接展开。
+- 两种展开都显示完整参数域。例如圆柱的 U 范围为 $[-\pi,\pi]$，以 $\pi$ 为中心的商标会分别出现在图的左边和右边。空白表示该处没有选中内容。示例见 [UnwrapVisibilityDemo](../haskell/app/UnwrapVisibilityDemo.hs)。
+- 曲线可沿法向略微抬高。相邻网格面等距时，内核仅在两侧沿宿主法向反求到同一个局部 UV 后接受该点。极点、重叠分支或仍有多解的采样点会返回 `AMBIGUOUS_UV`。贴花可直接使用保留来源坐标的 `UVDecal`。
+- 常见诊断包括 `INVALID_HANDLE`、`MISSING_HOST`、`HOST_MISMATCH`、`MISSING_UV`、`AMBIGUOUS_UV`、`MISSING_INSTANCE` 和 `AMBIGUOUS_INSTANCE`。调用前请一并更新 daemon 和 Haskell 库，会话启动时检查协议版本 1。
 
 ---
 
@@ -678,11 +723,11 @@
 
 ### 9.1 场景节点与曲线装饰：`meshNode` / `wrappedNode` / `stroke3d` / `stroke3dMarked` / `startMarker` / `endMarker` / `midMarkers` / `marker3d`
 - **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-core/src/primitives/markers.rs`。
-- **作用简介**：将网格、贴面多边形、曲线与 3D 点标记装配为可经 `(<>)` 组合的 `Scene3D`。曲线支持附加 2D 屏幕物理尺寸箭头（`ScreenMarker`）与 3D 切向锥体箭头（`ConeMarker3D`）；`marker3d` 在 3D 空间锚点放置参与深度遮挡测试的 2D 物理尺寸符号。
+- **作用简介**：将网格节点（`SceneItem`）、矢量或位图贴面、曲线与 3D 点标记（`Marker3D`）装配为可经 `(<>)` 组合的 `Scene3D`。曲线支持附加 2D 屏幕物理尺寸箭头（`ScreenMarker`）与 3D 切向锥体箭头（`ConeMarker3D`）；`marker3d` 在 3D 空间锚点放置参与深度遮挡测试的 2D 物理尺寸符号。
 - **参数格式**：
   ```haskell
   meshNode       :: Geometry3D -> Scene3D
-  wrappedNode    :: WrappedPoly3D -> Scene3D
+  wrappedNode    :: Wrapped3D -> Scene3D
   stroke3d       :: StrokeStyle -> Maybe StrokeStyle -> Curve3DData -> Scene3D -- 可见样式, 隐藏虚线样式
   data ConeAlign
     = ConeAlignChord       -- 弦向量对齐：底面居中于截断末端，锥尖精确钉在原终点
@@ -706,17 +751,18 @@
   ```
 - **注意事项**：
   - `startMarker` / `endMarker` / `midMarkers` 仅作用于当前 `Scene3D` 中已有的曲线节点；若对合并后的整个场景调用，会同时给所有曲线加上箭头，建议仅管道作用于单条曲线节点。
-  - PDF 和 SVG 会在不透明锥头的遮挡交界处局部裁剪可见曲线的笔画，避免圆形线帽盖住锥头轮廓。裁剪使用锥头投影边界和轮廓线宽，也适用于从锥头后方经过的曲线。
-  - `marker3d` 的最后一个 `Bool` 参数为 `True` 时参与真实 3D BVH 遮挡测试（被前面曲面挡住时不显示），`False` 时始终悬浮于最前。
+  - 内核在曲线接触不透明网格投影边界时，结合笔宽、圆形线帽和轮廓宽度局部裁剪笔画。PDF 和 SVG 共用裁剪结果，轴线端帽因此不会盖住锥头轮廓。
+  - `marker3d` 与 `ScreenMarker` 使用矢量资产，按锚点判断深度。`marker3d` 的 `depthTest = True` 时，不透明前景遮住标记，半透明前景后的标记先将自身 alpha 乘 0.45，再参与前景混合。`False` 时标记置顶。
   - **三维锥体箭头自动截断与双对齐模式**：在曲线端点附加 `ConeMarker3D` / `ConeMarker3DAligned`（`startMarker` / `endMarker`）时，内核（`crates/mathdraw-core/src/primitives/markers.rs`）会在 HLR 消隐前自动按锥体 `length` 沿弧长裁切端点线段，并由 `ConeAlign` 控制弯曲路径上的锥体朝向：`ConeAlignChord`（默认）保持锥尖精确落在原端点、锥底居中于截断处；`ConeAlignBaseTangent` 使锥底严格垂直于截断处的曲线切线方向。
 
-### 9.2 3D 悬浮标注：`labelNode` / `label3dAt` / `textLabel3d` / `texLabel3d`
+### 9.2 3D 悬浮标注：`labelNode` / `label3dAt` / `textLabel3d` / `texLabel3d` / `typstLabel3d`
 - **声明位置**：`haskell/src/MathDraw/Core.hs`。
 - **作用简介**：在 3D 锚点处放置始终正对相机的屏幕对齐 Billboard 矢量标注，保持精确 `1:1` 物理 `pt` 字号。
 - **参数格式**：
   ```haskell
   textLabel3d :: Pt3 -> String -> Double -> Color -> Draw Scene3D -- 锚点, 文本, 字号pt, 颜色
   texLabel3d  :: Pt3 -> String -> Double -> Color -> Draw Scene3D -- 锚点, LaTeX源码, 目标高pt, 颜色
+  typstLabel3d :: Pt3 -> String -> Double -> Color -> Draw Scene3D
   label3dAt   :: Pt3 -> Pt2 -> Double -> Maybe Color -> Asset2D -> Scene3D -- 锚点, 屏幕偏移pt, 目标高pt, 颜色, 资产
   labelNode   :: Label3D -> Scene3D
   ```
@@ -725,7 +771,7 @@
   lbl <- texLabel3d (0, 0, 1.3) "\\Gamma = S^2 \\cap C" 10.0 black
   ```
 - **注意事项**：
-  - 悬浮标注始终绘制在 3D 几何最上层（不随曲面透视变形）；如需随平面/曲面透视变形的贴面文字，请使用 `textLayout`/`texAsset` + `wrapOntoAsset`。
+  - 悬浮标注始终绘制在 3D 几何最上层（不随曲面透视变形）；如需随平面/曲面透视变形的贴面文字，请使用 `textLayout`/`texAsset` + `wrapWith`。
 
 ### 9.3 颜色、描边、材质、轮廓、光照与相机修饰器
 - **声明位置**：`haskell/src/MathDraw/Core.hs`（`MaterialSpec`, `defaultMat`, `defaultLight`, `defaultCamera`, `shininess`, `creaseAngle`, `celBands`, `camera`, `orthoCamera`, `cameraClip`）；Rust：`crates/mathdraw-core/src/{scene/mod,visibility/clip_contour}.rs`。
@@ -734,7 +780,13 @@
   ```haskell
   -- 颜色：rgb :: Double -> Double -> Double -> Color; withAlpha :: Double -> Color -> Color
   -- 预设色：black, white, slate, crimson, warmgray, cobalt, coral
-  -- 描边：stroke, strokeWidthPt, withAlphaStroke, dashed, strokeSolid, strokeDashed
+  stroke          :: Color -> StrokeStyle
+  strokeWidthPt   :: Double -> StrokeStyle -> StrokeStyle
+  withAlphaStroke :: Double -> StrokeStyle -> StrokeStyle
+  strokeSolid     :: Color -> Double -> StrokeStyle
+  strokeDashed :: Color -> Double -> Double -> Double -> StrokeStyle
+  dashed       :: Double -> StrokeStyle -> StrokeStyle
+  defaultMat   :: MaterialSpec
   data TransparencyMode = PerFacet | PerSheetGroup | WholeObjectGroup
   data ShadingMode      = Faceted  | Gouraud
   material         :: MaterialSpec     -> Scene3D -> Scene3D
@@ -761,11 +813,13 @@
              |> cameraClip (0.1, 150.0)
   ```
 - **注意事项**：
+  - `stroke color` 默认使用 0.8 pt 实线。`strokeDashed color width on off` 的线宽、短划长度与空隙均以 pt 计。`dashed len style` 将虚线模式设为 `[3*len, 2*len]`。圆形线帽会占用部分空隙。
+  - `defaultMat` 的底色 alpha 为 0.56，采用 `Faceted`、`PerSheetGroup`，默认关闭网格线。需要完全遮挡时，请把 `matBaseColor` 的 alpha 设为 1。
   - **`PerSheetGroup` vs `PerFacet` 防白缝规范**：`defaultMat` 已默认使用 `PerSheetGroup`。若对**无网格线（`matMeshEdge = Nothing`）的半透明 `Faceted` 平面/网格**显式设为 `PerFacet`，PDF 抗锯齿合成会在相邻三角公共边处产生白色细缝；此时务必保持 `PerSheetGroup` 或改用 `Gouraud`。
   - PDF 的 `Faceted` 面片在启用防白缝描边时使用等色顶点的 Type 4 网格打底，让抗锯齿边缘与局部面色混合。两种透明分组方式都会保留 `Gouraud` 正反面的 Type 4 着色流和轮廓裁剪。
   - **`WholeObjectGroup`**：将整物体前后壁合入同一独立透明组（PDF Isolated Form XObject / SVG `<g opacity>`），默认禁用，仅在刻意需要剪影效果或不需透视后壁的实心装配体时显式开启。
-  - **隐藏轮廓层级与半透明遮挡**：`hiddenSilhouette` 绘制于背面与正面之间——正面完全不透明时会自然遮挡，半透明时按真实 alpha 透出。网格可见轮廓的 HLR 射线仅由**不透明网格**遮挡（半透明网格仅额外叠加自身做自遮挡），因此位于半透明平面/箱壁后方的不透明物体轮廓线会完整保留并在 PDF/SVG 逐网格绘制阶段被前壁自然叠色；同时 `crates/mathdraw-core/src/scene/order.rs`对平面网格自动执行精确 3D 半空间分离判定，整块大平板无需手动切片即可正确排序。
-  - **`Gouraud` vs `Faceted` 轮廓模式**：完整的 HLR 可见实线 + 隐藏虚线拆分（`silhouetteBoth` / `hiddenSilhouette`）在 `Gouraud` 模式下执行（按 `creaseAngle` 自动提取多面体/棱柱锐边与光滑轮廓）；`Faceted` 模式仅提取轻量可见折痕边，不生成隐藏虚线。如 `extrude` / `polyhedron` 需要自动隐藏虚线，请显式选择 `Gouraud` 并传入 `silhouetteBoth`。`defaultMat` 默认使用 `Faceted`。
+  - 默认外部轮廓使用 `OpaqueOnly`，隔着玻璃保留可见样式并按前壁颜色混合。`outlineVisibility = HiddenLine` 时可改用隐藏样式。自身前壁始终参与轮廓消隐。
+  - `Gouraud` 通常提取平滑轮廓。对于沿母线法向恒定的环形网格，内核沿相邻面朝向变号的实际边提取轮廓，让两侧描边到达锥尖，同时保留平滑着色。`Faceted` 始终按面朝向提取轮廓。两者共享真实折角、开边与可见性判断。`silhouetteBoth` 提供显隐两种样式，线条策略见 `renderWith`。
   - **`Gouraud` Type 4 抗锯齿外轮廓裁剪与细分建议**：`Gouraud` 模式下（`crates/mathdraw-core/src/visibility/clip_contour.rs`），内核会自动对每个网格的背面/正面三角流通过 `i_overlay` 精确溶解出闭合 2D 外轮廓与孔洞环，在底层垫入 `0.5 pt` 外扩同色 Type 4 微裙边后套用 PDF `W* n` / SVG `<clipPath clip-rule="evenodd">` 裁剪，彻底消除无描边 Type 4 网格的 1px 阶梯锯齿与半透明缝隙。由于裁剪严格贴合真实几何外轮廓而不做启发式弯曲，曲面轮廓本身的圆润度仍取决于网格细分，建议无描边 Gouraud 曲面保持足够分段（例如 `cone` 取 `uSegs >= 28`、`sphere` 取 `48×32`、环面取 `64×32`）。
 
 ### 9.4 场景级底层数值与导出调优：`TuningSpec` / `defaultTuning` / `tuning`
@@ -826,24 +880,29 @@
 - **注意事项**：
   - `(|||)` 优先级（`6`）高于 `(===)`（`5`），因此水平并排默认比垂直堆叠结合更紧。
 
-### 10.2 `renderViewport` / `render2d` / `outputPdf` / `outputSvg` / `outputGlb`
-- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-daemon/src/dispatch/{render,export}.rs`、`crates/mathdraw-export/src/{pdf,svg}/mod.rs` 和 `crates/mathdraw-export/src/glb.rs`，RPC：`Render2D` / `ExportPdf` / `ExportSvg` / `ExportGlb`。
-- **作用简介**：`renderViewport` 和 `render2d` 将 `Scene3D` 投影并消隐，生成固定物理宽高的 `Diagram2D` 面板，供 PDF 和 SVG 导出。`outputGlb` 直接将三维场景中的网格写成单文件二进制 glTF 2.0（`.glb`）。
+### 10.2 `renderWith` / `outputPdf` / `outputSvg` / `outputGlb`
+- **声明位置**：`haskell/src/MathDraw/Core.hs`；Rust：`crates/mathdraw-daemon/src/dispatch/{render,export}.rs`、`crates/mathdraw-export/src/{pdf,svg}/mod.rs` 和 `crates/mathdraw-export/src/glb.rs`，RPC：`RenderWith` / `ExportPdf` / `ExportSvg` / `ExportGlb`。
+- **作用简介**：`renderWith` 将 `Scene3D` 投影并消隐，生成固定物理宽高的 `Diagram2D` 面板，供 PDF 和 SVG 导出。`outputGlb` 直接将三维场景中的网格写成单文件二进制 glTF 2.0（`.glb`）。
 - **参数格式**：
   ```haskell
-  renderViewport :: Viewport -> Scene3D -> Draw Diagram2D
-  render2d       :: (Double, Double) -> Scene3D -> Draw Diagram2D
+  data LineVisibility = HiddenLine | OpaqueOnly
+  data RenderOptions = RenderOptions
+    { curveVisibility :: LineVisibility, outlineVisibility :: LineVisibility }
+  defaultRenderOptions :: RenderOptions
+  renderWith :: RenderOptions -> Viewport -> Scene3D -> Draw Diagram2D
   outputPdf      :: FilePath -> Diagram2D -> Draw ()
   outputSvg      :: FilePath -> Diagram2D -> Draw ()
   outputGlb      :: FilePath -> Scene3D   -> Draw ()
   ```
 - **示例用法**：
   ```haskell
-  p1 <- renderViewport (viewport 220 195) scene
+  p1 <- renderWith defaultRenderOptions (viewport 220 195) scene
   outputPdf  "review/demo.pdf" p1
   outputSvg  "review/demo.svg" p1
   outputGlb  "review/demo.glb" scene
   ```
 - **注意事项**：
-  - `outputPdf` 与 `outputSvg` 接收**排版后的 `Diagram2D`**，而 `outputGlb` 直接接收**原始 3D `Scene3D`**（保留真实 3D 顶点、法向与 PBR 透明材质）。
+  - `defaultRenderOptions = RenderOptions HiddenLine OpaqueOnly`。透明度按填充 alpha 判断。全透明不挡，完全不透明遮住后方内容。半透明前景下，`HiddenLine` 改用隐藏样式（未指定时省略），`OpaqueOnly` 保留可见样式，两者都接受前景混合。轮廓自身前壁仍参与消隐。
+  - 需要隔着玻璃显示虚线轮廓时，同时指定 `silhouetteBoth` 和 `defaultRenderOptions { outlineVisibility = HiddenLine }`。仅改变虚线样式不会切换遮挡物。参见[调优示例](../haskell/app/Phase39TuningDemo.hs)首个面板。点标记按锚点测深，关闭测深的标记和屏幕标签置顶。
+  - `outputPdf` 与 `outputSvg` 接收**排版后的 `Diagram2D`**，而 `outputGlb` 直接接收**原始 3D `Scene3D`**，只导出网格、法向与材质等三维数据，不烘入相机消隐、贴花、曲线或屏幕标注。
   - 同一脚本中可对同一 `Diagram2D` 连续调用 `outputPdf` 与 `outputSvg`，不会重复触发 3D 消隐计算。

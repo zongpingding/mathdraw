@@ -179,12 +179,12 @@ pub struct CameraRef {
     pub far: Option<f64>,
 }
 
-/// Wire 3D scene description sent to Render2D or ExportGlb.
+/// Wire 3D scene description sent to RenderWith or ExportGlb.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Scene3DRef {
     pub meshes: Vec<SceneMeshRef>,
     pub curves: Vec<Curve3DRef>,
-    pub wrapped_polys: Vec<GeomHandle>,
+    pub decals: Vec<GeomHandle>,
     #[serde(default)]
     pub labels: Vec<Label3DRef>,
     #[serde(default)]
@@ -238,10 +238,34 @@ pub struct ConeParams {
     pub apex_eps_ratio: Option<f64>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum WrapSource {
+    Polygon { points: Vec<[f64; 2]>, color: ColorRgba },
+    Asset { asset: GeomHandle },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum UVItemRef {
+    Curve { curve: Curve3DRef },
+    Decal { decal: GeomHandle },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UVViewRef {
+    pub scene: Scene3DRef,
+    pub options: mathdraw_core::RenderOptions,
+    pub viewport_pt: [f64; 2],
+}
+
 /// Immediate Unix Domain Socket RPC request (MessagePack).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op")]
 pub enum RpcRequest {
+    RequireProtocol {
+        version: u32,
+    },
     RegisterPrimitive {
         spec: PrimitiveSpec,
     },
@@ -279,12 +303,11 @@ pub enum RpcRequest {
         #[serde(default)]
         dir: Option<[f64; 3]>,
     },
-    UnwrapUv {
+    UnwrapItems {
         host: GeomInput,
-        curves: Vec<Curve3DRef>,
-        #[serde(default)]
-        wrapped_polys: Vec<GeomHandle>,
+        items: Vec<UVItemRef>,
         viewport_pt: [f64; 2],
+        view: Option<Box<UVViewRef>>,
     },
     FormulaLayout {
         backend: mathdraw_core::FormulaBackend,
@@ -320,23 +343,12 @@ pub enum RpcRequest {
         doc: GeomHandle,
         page: usize,
     },
-    WrapOnto {
+    WrapWith {
         host: GeomInput,
         rect: UVRect,
         opts: RpcWrapOptions,
-        path: Vec<[f64; 2]>,
-        fill_visible: ColorRgba,
-        fill_hidden: Option<ColorRgba>,
-    },
-    WrapAssetOnto {
-        host: GeomInput,
-        rect: UVRect,
-        opts: RpcWrapOptions,
-        asset: GeomHandle,
-        #[serde(default)]
-        fill_visible: Option<ColorRgba>,
-        #[serde(default)]
-        fill_hidden: Option<ColorRgba>,
+        style: mathdraw_core::WrapStyle,
+        source: WrapSource,
     },
     Sweep {
         spine: Vec<[f64; 3]>,
@@ -419,7 +431,8 @@ pub enum RpcRequest {
         viewport_pt: [f64; 2],
         layer: Overlay2DLayerRef,
     },
-    Render2D {
+    RenderWith {
+        options: mathdraw_core::RenderOptions,
         viewport_pt: [f64; 2],
         scene: Scene3DRef,
     },

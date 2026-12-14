@@ -34,13 +34,13 @@ fn avg_tri_color(tri: &ProjectedTri2D) -> ColorRgba {
 
 fn stroke_attrs(style: &StrokeStyle) -> String {
     let mut s = format!(
-        "fill=\"none\" stroke=\"{}\" stroke-opacity=\"{:.3}\" stroke-width=\"{:.2}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"",
+        "fill=\"none\" stroke=\"{}\" stroke-opacity=\"{}\" stroke-width=\"{:.2}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"",
         fmt_rgb(style.color),
         style.color.a,
         style.width_pt
     );
     if !style.dash_pt.is_empty() {
-        let dash_list: Vec<String> = style.dash_pt.iter().map(|d| format!("{:.2}", d)).collect();
+        let dash_list: Vec<String> = style.dash_pt.iter().map(f32::to_string).collect();
         let _ = write!(s, " stroke-dasharray=\"{}\"", dash_list.join(" "));
     }
     s
@@ -91,13 +91,13 @@ fn emit_svg_tris(
         return;
     }
     let has_clip = emit_svg_clip_contours(out, clip_id, clip_contours, ox, oy, page_h);
-    let grouped = per_sheet && alpha < 0.999;
+    let grouped = per_sheet && alpha < 1.0;
     if has_clip && grouped {
-        let _ = writeln!(out, "<g clip-path=\"url(#{})\" opacity=\"{:.3}\">", clip_id, alpha);
+        let _ = writeln!(out, "<g clip-path=\"url(#{})\" opacity=\"{}\">", clip_id, alpha);
     } else if has_clip {
         let _ = writeln!(out, "<g clip-path=\"url(#{})\">", clip_id);
     } else if grouped {
-        let _ = writeln!(out, "<g opacity=\"{:.3}\">", alpha);
+        let _ = writeln!(out, "<g opacity=\"{}\">", alpha);
     }
     let tri_alpha = if grouped { 1.0 } else { alpha };
     for tri in tris {
@@ -111,15 +111,14 @@ fn emit_svg_tris(
         let y2 = page_h - (oy + tri.p[2].y as f32);
         if let Some(edge) = mesh_edge {
             let e_col = fmt_rgb(edge.color);
-            let e_op =
-                if edge.color.a < 0.999 { format!(" stroke-opacity=\"{:.3}\"", edge.color.a) } else { String::new() };
-            let f_op = if tri_alpha < 0.999 { format!(" fill-opacity=\"{:.3}\"", tri_alpha) } else { String::new() };
+            let e_op = if edge.color.a < 1.0 { format!(" stroke-opacity=\"{}\"", edge.color.a) } else { String::new() };
+            let f_op = if tri_alpha < 1.0 { format!(" fill-opacity=\"{}\"", tri_alpha) } else { String::new() };
             let _ = writeln!(
                 out,
                 "<path d=\"M{:.2} {:.2}L{:.2} {:.2}L{:.2} {:.2}Z\" fill=\"{}\"{} stroke=\"{}\" stroke-width=\"{:.3}\"{} stroke-linejoin=\"bevel\"/>",
                 x0, y0, x1, y1, x2, y2, fill, f_op, e_col, edge.width_pt, e_op
             );
-        } else if tri_alpha >= 0.999 && bevel_pt > 0.0 {
+        } else if tri_alpha >= 1.0 && bevel_pt > 0.0 {
             let _ = writeln!(
                 out,
                 "<path d=\"M{:.2} {:.2}L{:.2} {:.2}L{:.2} {:.2}Z\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{:.3}\" stroke-linejoin=\"bevel\"/>",
@@ -128,7 +127,7 @@ fn emit_svg_tris(
         } else {
             let _ = writeln!(
                 out,
-                "<path d=\"M{:.2} {:.2}L{:.2} {:.2}L{:.2} {:.2}Z\" fill=\"{}\" fill-opacity=\"{:.3}\"/>",
+                "<path d=\"M{:.2} {:.2}L{:.2} {:.2}L{:.2} {:.2}Z\" fill=\"{}\" fill-opacity=\"{}\"/>",
                 x0, y0, x1, y1, x2, y2, fill, tri_alpha
             );
         }
@@ -167,15 +166,15 @@ fn emit_svg_wrapped_polys(
             if !d.is_empty() {
                 let _ = writeln!(
                     out,
-                    r#"<path d="{}" fill="{}" fill-opacity="{:.3}" fill-rule="evenodd"/>"#,
+                    r#"<path d="{}" fill="{}" fill-opacity="{}" fill-rule="evenodd"/>"#,
                     d, fill, poly.color.a
                 );
             }
             continue;
         }
-        let grouped = poly.color.a < 0.999;
+        let grouped = poly.color.a < 1.0;
         if grouped {
-            let _ = writeln!(out, "<g opacity=\"{:.3}\">", poly.color.a);
+            let _ = writeln!(out, "<g opacity=\"{}\">", poly.color.a);
         }
         let mut d = String::new();
         for tri in &poly.tris {
@@ -240,18 +239,6 @@ fn emit_svg_mesh_visible_silhouettes(out: &mut String, mesh: &ProjectedMesh2D, o
     let Some(ref sil) = mesh.silhouette_stroke else {
         return;
     };
-    let attrs = stroke_attrs(sil);
-    for e in &mesh.silhouette_edges {
-        let _ = writeln!(
-            out,
-            "<path d=\"M{:.2} {:.2}L{:.2} {:.2}\" {}/>",
-            ox + e.a.x as f32,
-            page_h - (oy + e.a.y as f32),
-            ox + e.b.x as f32,
-            page_h - (oy + e.b.y as f32),
-            attrs
-        );
-    }
     emit_svg_chained_beziers(out, &mesh.smooth_silhouettes, sil, ox, oy, page_h);
 }
 
@@ -273,49 +260,73 @@ fn emit_svg_polyline(out: &mut String, points: &[glam::DVec2], attrs: &str, ox: 
     let _ = writeln!(out, "<path d=\"{}\" {}/>", d, attrs);
 }
 
-fn emit_svg_curves(
-    out: &mut String,
-    idx: usize,
-    panel: &ViewportPanel<'_>,
-    ox: f32,
-    oy: f32,
-    page_h: f32,
-    visible_only: bool,
-) {
-    for (ci, curve) in panel.scene.curves.iter().enumerate() {
-        let style = if visible_only {
-            &curve.visible_stroke
-        } else if let Some(ref h) = curve.hidden_stroke {
-            h
-        } else {
+fn curve_attrs(style: &StrokeStyle, offset: f64) -> String {
+    let mut attrs = stroke_attrs(style);
+    if !style.dash_pt.is_empty() {
+        let _ = write!(attrs, r#" stroke-dashoffset="{}""#, style.dash_phase(offset));
+    }
+    attrs
+}
+
+fn emit_svg_curve(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, ox: f32, oy: f32, page_h: f32, ci: usize) {
+    let curve = &panel.scene.curves[ci];
+    let style = &curve.visible_stroke;
+    let clipped = !curve.visible_clip.is_empty();
+    if clipped {
+        let id = format!("curve_{idx}_{ci}");
+        emit_svg_clip_contours(out, &id, &curve.visible_clip, ox, oy, page_h);
+        let _ = writeln!(out, r#"<g clip-path="url(#{id})">"#);
+    }
+    for seg in curve.segments.iter().filter(|s| s.visible) {
+        let mut offset = seg.dash_offset_pt;
+        let Some(cols) = &seg.colors else {
+            emit_svg_polyline(out, &seg.points, &curve_attrs(style, offset), ox, oy, page_h);
             continue;
         };
-        let clipped = visible_only && !curve.visible_clip.is_empty();
-        if clipped {
-            let id = format!("curve_{idx}_{ci}");
-            emit_svg_clip_contours(out, &id, &curve.visible_clip, ox, oy, page_h);
-            let _ = writeln!(out, r#"<g clip-path="url(#{id})">"#);
+        for i in 0..(seg.points.len().saturating_sub(1)) {
+            let c0 = cols[i];
+            let c1 = cols[i + 1];
+            let mut seg_st = style.clone();
+            seg_st.color.r = 0.5 * (c0.r + c1.r);
+            seg_st.color.g = 0.5 * (c0.g + c1.g);
+            seg_st.color.b = 0.5 * (c0.b + c1.b);
+            let seg_attrs = curve_attrs(&seg_st, offset);
+            offset += seg.points[i].distance(seg.points[i + 1]);
+            emit_svg_polyline(out, &seg.points[i..=i + 1], &seg_attrs, ox, oy, page_h);
         }
-        let attrs = stroke_attrs(style);
-        for seg in curve.segments.iter().filter(|s| s.visible == visible_only) {
-            let Some(cols) = &seg.colors else {
-                emit_svg_polyline(out, &seg.points, &attrs, ox, oy, page_h);
-                continue;
-            };
-            for i in 0..(seg.points.len().saturating_sub(1)) {
-                let c0 = cols[i];
-                let c1 = cols[i + 1];
-                let mut seg_st = style.clone();
-                seg_st.color.r = 0.5 * (c0.r + c1.r);
-                seg_st.color.g = 0.5 * (c0.g + c1.g);
-                seg_st.color.b = 0.5 * (c0.b + c1.b);
-                let seg_attrs = stroke_attrs(&seg_st);
-                emit_svg_polyline(out, &seg.points[i..=i + 1], &seg_attrs, ox, oy, page_h);
-            }
+    }
+    if clipped {
+        let _ = writeln!(out, "</g>");
+    }
+}
+
+fn raster_source(rasters: &[ProjectedRaster2D], index: usize) -> usize {
+    let wr = &rasters[index];
+    rasters[..index]
+        .iter()
+        .position(|r| std::sync::Arc::ptr_eq(&r.rgb, &wr.rgb) && std::sync::Arc::ptr_eq(&r.alpha, &wr.alpha))
+        .unwrap_or(index)
+}
+
+fn define_raster(out: &mut String, panel_idx: usize, rasters: &[ProjectedRaster2D], index: usize) {
+    let wr = &rasters[index];
+    let first = raster_source(rasters, index);
+    let id = format!("img_{panel_idx}_{first}");
+    if first == index {
+        let rgba =
+            wr.rgb.as_chunks::<3>().0.iter().zip(wr.alpha.iter()).flat_map(|(c, &a)| [c[0], c[1], c[2], a]).collect();
+        let Some(img) = RgbaImage::from_raw(wr.width, wr.height, rgba) else {
+            return;
+        };
+        let mut bytes = Vec::new();
+        if img.write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png).is_err() {
+            return;
         }
-        if clipped {
-            let _ = writeln!(out, "</g>");
-        }
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let _ = writeln!(
+            out,
+            r#"<defs><image id="{id}" width="1" height="1" preserveAspectRatio="none" href="data:image/png;base64,{b64}"/></defs>"#
+        );
     }
 }
 
@@ -323,36 +334,27 @@ fn emit_svg_wrapped_rasters(
     out: &mut String,
     panel_idx: usize,
     rasters: &[ProjectedRaster2D],
+    index: usize,
     ox: f32,
     oy: f32,
     page_h: f32,
 ) {
-    for (ri, wr) in rasters.iter().enumerate() {
-        if wr.clip_rings.is_empty() || wr.width == 0 || wr.height == 0 {
-            continue;
-        }
-        let rgba = wr.rgb.as_chunks::<3>().0.iter().zip(&wr.alpha).flat_map(|(c, &a)| [c[0], c[1], c[2], a]).collect();
-        let Some(img_buf) = RgbaImage::from_raw(wr.width, wr.height, rgba) else {
-            continue;
-        };
-        let mut png_bytes = Vec::new();
-        if img_buf.write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png).is_err() {
-            continue;
-        }
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
-        let cid = format!("rc_{}_{}", panel_idx, ri);
-        let d = ring_path(&wr.clip_rings, ox, oy, page_h);
-        let x = ox + wr.bbox_min.x as f32;
-        let w = (wr.bbox_max.x - wr.bbox_min.x) as f32;
-        let h = (wr.bbox_max.y - wr.bbox_min.y) as f32;
-        let y = page_h - (oy + wr.bbox_max.y as f32);
-        let _ = writeln!(out, "<clipPath id=\"{}\"><path d=\"{}\"/></clipPath>", cid, d);
-        let _ = writeln!(
-            out,
-            "<image x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" preserveAspectRatio=\"none\" clip-path=\"url(#{})\" href=\"data:image/png;base64,{}\"/>",
-            x, y, w, h, cid, b64
-        );
+    let wr = &rasters[index];
+    if wr.clip_rings.is_empty() || wr.width == 0 || wr.height == 0 {
+        return;
     }
+    let first = raster_source(rasters, index);
+    let cid = format!("rc_{panel_idx}_{index}");
+    let id = format!("img_{panel_idx}_{first}");
+    let d = ring_path(&wr.clip_rings, ox, oy, page_h);
+    let x = ox + wr.bbox_min.x as f32;
+    let w = (wr.bbox_max.x - wr.bbox_min.x) as f32;
+    let h = (wr.bbox_max.y - wr.bbox_min.y) as f32;
+    let y = page_h - (oy + wr.bbox_max.y as f32);
+    let _ = writeln!(
+        out,
+        r##"<clipPath id="{cid}"><path d="{d}" clip-rule="evenodd"/></clipPath><g clip-path="url(#{cid})"><use href="#{id}" transform="translate({x} {y}) scale({w} {h})"/></g>"##
+    );
 }
 
 fn panel_border(out: &mut String, panel: &ViewportPanel<'_>, page_h_pt: f32) {
@@ -370,14 +372,45 @@ fn panel_border(out: &mut String, panel: &ViewportPanel<'_>, page_h_pt: f32) {
         );
     }
 }
+fn paint(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page: f32, slot: usize) {
+    paint_layers(out, idx, panel, page, panel.scene.paint_at(slot));
+}
+
+fn paint_layers(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page: f32, layers: &[mathdraw_core::Paint]) {
+    use mathdraw_core::Ink;
+    let (ox, oy) = (panel.offset_x_pt, panel.offset_y_pt);
+    let scene = panel.scene;
+    for layer in layers {
+        if layer.opacity < 1. {
+            let _ = writeln!(out, r#"<g opacity="{}">"#, layer.opacity);
+        }
+        match &layer.ink {
+            Ink::Polys(r) => {
+                let ps = &scene.wrapped_polys[r.clone()];
+                emit_svg_wrapped_polys(out, ps, ps[0].front_facing, ox, oy, page, scene.tuning.anti_seam_bevel_pt);
+            }
+            Ink::Raster(i) => emit_svg_wrapped_rasters(out, idx, &scene.wrapped_rasters, *i, ox, oy, page),
+            Ink::Group(children) => paint_layers(out, idx, panel, page, children),
+            Ink::Curve(i) => emit_svg_curve(out, idx, panel, ox, oy, page, *i),
+        }
+        if layer.opacity < 1. {
+            out.push_str("</g>");
+        }
+    }
+}
+
 fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_h_pt: f32) {
     let ox = panel.offset_x_pt;
     let oy = panel.offset_y_pt;
     panel_border(out, panel, page_h_pt);
+    for i in 0..panel.scene.wrapped_rasters.len() {
+        define_raster(out, idx, &panel.scene.wrapped_rasters, i);
+    }
     let bevel_pt = panel.scene.tuning.anti_seam_bevel_pt.max(0.);
     let _ = writeln!(out, "<g clip-path=\"url(#vp_{})\">", idx);
     for (mi, mesh) in panel.scene.meshes.iter().enumerate() {
-        if mesh.material.transparency == TransparencyMode::WholeObjectGroup && mesh.material.base_color.a < 0.999 {
+        paint(out, idx, panel, page_h_pt, mi);
+        if mesh.material.transparency == TransparencyMode::WholeObjectGroup && mesh.material.base_color.a < 1.0 {
             continue;
         }
         let per_sheet = mesh.material.transparency == TransparencyMode::PerSheetGroup;
@@ -399,15 +432,13 @@ fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_
     for mesh in &panel.scene.meshes {
         emit_svg_mesh_hidden_silhouettes(out, mesh, ox, oy, page_h_pt);
     }
-    emit_svg_wrapped_polys(out, &panel.scene.wrapped_polys, false, ox, oy, page_h_pt, bevel_pt);
-    emit_svg_wrapped_polys(out, &panel.scene.hidden_markers, false, ox, oy, page_h_pt, bevel_pt);
-    emit_svg_curves(out, idx, panel, ox, oy, page_h_pt, false);
+
     for (mi, mesh) in panel.scene.meshes.iter().enumerate() {
-        emit_svg_wrapped_polys(out, &mesh.underlays, true, ox, oy, page_h_pt, bevel_pt);
+        paint(out, idx, panel, page_h_pt, panel.scene.meshes.len() + mi);
         let whole_obj =
-            mesh.material.transparency == TransparencyMode::WholeObjectGroup && mesh.material.base_color.a < 0.999;
+            mesh.material.transparency == TransparencyMode::WholeObjectGroup && mesh.material.base_color.a < 1.0;
         if whole_obj {
-            let _ = writeln!(out, "<g opacity=\"{:.3}\">", mesh.material.base_color.a);
+            let _ = writeln!(out, "<g opacity=\"{}\">", mesh.material.base_color.a);
             let cid_b = format!("mc_{}_{}_b", idx, mi);
             let cid_f = format!("mc_{}_{}_f", idx, mi);
             emit_svg_tris(
@@ -456,9 +487,7 @@ fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_
         }
         emit_svg_mesh_visible_silhouettes(out, mesh, ox, oy, page_h_pt);
     }
-    emit_svg_wrapped_rasters(out, idx, &panel.scene.wrapped_rasters, ox, oy, page_h_pt);
-    emit_svg_wrapped_polys(out, &panel.scene.wrapped_polys, true, ox, oy, page_h_pt, bevel_pt);
-    emit_svg_curves(out, idx, panel, ox, oy, page_h_pt, true);
+    paint(out, idx, panel, page_h_pt, panel.scene.meshes.len() * 2);
     emit_svg_wrapped_polys(out, &panel.scene.labels, true, ox, oy, page_h_pt, bevel_pt);
     for (li, layer) in panel.scene.overlays_2d.iter().enumerate() {
         overlay::emit_layer(out, idx, li, layer, ox, oy, page_h_pt);

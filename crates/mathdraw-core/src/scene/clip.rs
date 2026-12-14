@@ -3,7 +3,7 @@ use crate::geometry::clip::mix;
 use std::borrow::Cow;
 
 /// Preserve shared geometry on the common path where the whole object is in range.
-pub(super) fn clipped<'a>(sm: &'a SceneMesh, cam: &CameraSpec) -> Cow<'a, SceneMesh> {
+pub(crate) fn clipped<'a>(sm: &'a SceneMesh, cam: &CameraSpec) -> Cow<'a, SceneMesh> {
     let view = cam.view_matrix();
     let inside = |v: &MeshVertex| {
         let d = -view.transform_point3(v.pos).z;

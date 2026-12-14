@@ -4,9 +4,9 @@ use std::path::PathBuf;
 
 use glam::{DVec2, DVec3};
 use mathdraw_core::{
-    cut_by_plane, wrap_onto_cylinder, CameraSpec, ColorRgba, Curve3D, CutOptions, CylinderSpec, LightingSpec,
-    MaterialSpec, Polygon2D, Scene3D, SceneMesh, SceneWrappedPoly, ShadingMode, StrokeStyle, TransparencyMode,
-    TriMesh3D, UVRect, WrapOptions,
+    cut_by_plane, wrap_onto_host, CameraSpec, ColorRgba, Curve3D, CutOptions, CylinderSpec, Decal, LightingSpec,
+    MaterialSpec, Polygon2D, Scene3D, SceneMesh, ShadingMode, StrokeStyle, TransparencyMode, TriMesh3D, UVRect,
+    WrapOptions,
 };
 use mathdraw_export::{write_vector_pdf, ViewportPanel};
 
@@ -21,7 +21,7 @@ fn sample_viviani_curve(samples: usize) -> Vec<DVec3> {
         .collect()
 }
 
-/// Builds a crisp 2D glyph-like "V" polygon in normalized [0, 1]^2 for wrapOnto testing.
+/// Builds a crisp 2D glyph-like "V" polygon in normalized [0, 1]^2 for wrapWith testing.
 fn sample_badge_polygon_2d() -> Polygon2D {
     Polygon2D {
         holes: Vec::new(),
@@ -57,14 +57,13 @@ fn build_benchmark_scene(material: MaterialSpec) -> Scene3D {
     let cyl_lower = cut.lower;
     let cyl_upper = cut.upper.translate(DVec3::new(0.0, 0.0, 0.65));
 
-    // 3. wrapOnto: map 2D vector polygon onto the front UV patch of cyl_lower.
-    let wrapped = wrap_onto_cylinder(
+    // 3. wrapWith: map 2D vector polygon onto the front UV patch of cyl_lower.
+    let wrapped = wrap_onto_host(
         cyl_lower.host.as_ref().expect("cylinder has ParametricHost"),
         UVRect { u_min: 0.15, u_max: 1.25, v_min: -1.15, v_max: -0.15 },
         WrapOptions { wrap_lift: 0.015, max_subdiv_step: 0.04 },
         &sample_badge_polygon_2d(),
         ColorRgba::rgb(0.11, 0.14, 0.19),
-        Some(ColorRgba::new(0.35, 0.38, 0.42, 0.30)),
     );
 
     // 4. Viviani curve with HLR solid-visible and dashed-hidden styles.
@@ -89,11 +88,10 @@ fn build_benchmark_scene(material: MaterialSpec) -> Scene3D {
             SceneMesh { mesh: cyl_upper, material, silhouette_stroke: sil_stroke, hidden_silhouette_stroke: None },
         ],
         curves: vec![viviani],
-        wrapped_rasters: Vec::new(),
         labels: Vec::new(),
         markers_3d: Vec::new(),
         overlays_2d: Vec::new(),
-        wrapped_polys: vec![SceneWrappedPoly { poly: wrapped }],
+        decals: vec![Decal { back: Some(0.30), ..Decal::from(wrapped) }.into()],
         lighting: LightingSpec { dir: DVec3::new(1.2, 1.0, 2.0).normalize(), ambient: 0.34, diffuse: 0.66 },
         camera: CameraSpec::perspective(DVec3::new(7.4, 5.4, 3.6), DVec3::new(0.95, 0.0, 0.32), 35.0),
         tuning: mathdraw_core::TuningSpec::default(),

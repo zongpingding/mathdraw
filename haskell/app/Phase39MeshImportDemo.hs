@@ -49,7 +49,7 @@ buildDemo = do
         <> t1
         ) |> lighting (LightingSpec (1.4, 1.3, 2.4) 0.38 0.62)
         |> camera (CameraSpec (3.4, 3.6, 2.5) (0.0, 0.0, 0.12) 34.0 Nothing)
-  p1 <- renderViewport vp sc1
+  p1 <- renderWith defaultRenderOptions vp sc1
 
   -- Panel 2: External Binary .stl (10-Tooth Spur Gear with crease-angle smooth normals)
   gearStl <- importMesh3d "assets/meshes/bevel_gear.stl" (defaultMeshImportOpts { importCreaseAngleDeg = 35.0 })
@@ -67,7 +67,7 @@ buildDemo = do
         <> t2
         ) |> lighting (LightingSpec (1.3, 1.5, 2.4) 0.38 0.62)
         |> camera (CameraSpec (3.2, 3.3, 2.6) (0.0, 0.0, 0.10) 34.0 Nothing)
-  p2 <- renderViewport vp sc2
+  p2 <- renderWith defaultRenderOptions vp sc2
 
   let page = p1 ||| strutX 12.0 ||| p2
   outputPdf "review/phase39_mesh_import_demo.pdf" page

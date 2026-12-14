@@ -95,7 +95,7 @@ impl GlbBuilder {
         }));
 
         let c = sm.material.base_color;
-        let alpha_mode = if c.a < 0.999 { "BLEND" } else { "OPAQUE" };
+        let alpha_mode = if c.a < 1.0 { "BLEND" } else { "OPAQUE" };
         let mat_id = self.materials.len();
         self.materials.push(json!({
             "pbrMetallicRoughness": {
@@ -190,8 +190,7 @@ mod tests {
                 hidden_silhouette_stroke: None,
             }],
             curves: Vec::new(),
-            wrapped_polys: Vec::new(),
-            wrapped_rasters: Vec::new(),
+            decals: vec![],
             labels: Vec::new(),
             markers_3d: Vec::new(),
             overlays_2d: Vec::new(),

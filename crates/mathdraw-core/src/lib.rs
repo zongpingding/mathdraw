@@ -31,17 +31,16 @@ pub use markers::{eval_polyline_point_tangent, CurveMarker, Marker3D, MarkerKind
 pub use mesh::{intersect_curve_surface, CylinderSpec, MeshVertex, ParamSurfaceGrid, SphereSpec, TriMesh3D};
 pub use mesh_io::{load_mesh_file, parse_obj_bytes, parse_stl_bytes, MeshImportOpts};
 pub use newell::{sort_newell_scc, tarjan_scc, NewellTri};
+pub use operations::unwrap::{unwrap_items, UVItem, UVView};
 pub use path2d::{
     build_path2d_asset, flatten_cmd_to_pdf_ops, parse_svg_path_asset, parse_svg_path_asset_with_opts,
     path_cmds_to_svg_d, Overlay2DLayer, Path2DItem, PathCmd, StampedAsset2D,
 };
-pub use project::{project_curve_onto_plane, project_mesh_onto_plane, unwrap_uv_scene};
-pub use raster_proj::{
-    project_label_3d, project_wrapped_raster_2d, project_wrapped_raster_2d_with_max_px, Label3D, ProjectedRaster2D,
-};
+pub use project::{project_curve_onto_plane, project_mesh_onto_plane};
+pub use raster_proj::{project_label_3d, Label3D, ProjectedRaster2D};
 pub use scene::{
-    Curve3D, LightingSpec, ProjectedCurve2D, ProjectedPoly2D, ProjectedTri2D, RenderedScene2D, Scene3D, SceneMesh,
-    SceneWrappedPoly,
+    Curve3D, Ink, LightingSpec, Paint, ProjectedCurve2D, ProjectedPoly2D, ProjectedTri2D, RenderedScene2D, Scene3D,
+    SceneMesh,
 };
 pub use silhouette::{
     extract_crease_edges_hlr, extract_crease_edges_hlr_with_tuning, extract_smooth_silhouettes,
@@ -59,7 +58,8 @@ pub use types::{
     ParametricHost, PeriodicRange, PrimitiveSpec, RasterImage2D, RevolveOptions, ShadingMode, StrokeStyle,
     TransparencyMode, TuningSpec, UVRect, VectorShape2D,
 };
+pub use visibility::{LineVisibility, Opacity, RenderOptions};
 pub use wrap::{
-    wrap_asset_onto_host, wrap_onto_cylinder, wrap_onto_host, wrap_raster_onto_host, Polygon2D, WrapOptions,
+    wrap_asset_onto_host, wrap_onto_host, wrap_raster_onto_host, Decal, Polygon2D, WrapOptions, WrapStyle,
     WrappedAsset3D, WrappedPolygon3D, WrappedRaster3D,
 };

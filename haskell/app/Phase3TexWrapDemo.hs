@@ -6,14 +6,6 @@ import MathDraw.Core.Dual (constD)
 import System.Environment (getArgs, lookupEnv)
 import System.Exit (exitFailure)
 
--- Normalizes formula glyph contours from physical pt into [0, 1]^2 UV box.
-normalizeFormulaPaths :: FormulaLayout2D -> [[Pt2]]
-normalizeFormulaPaths layout =
-  let w = max 1e-4 (formulaWidthPt layout)
-      h = max 1e-4 (formulaHeightPt layout)
-      normPt (x, y) = (x / w, y / h)
-  in [ map normPt contour | contour <- formulaPaths layout, length contour >= 3 ]
-
 buildTexWrapPanel :: Draw Diagram2D
 buildTexWrapPanel = do
   let cyl = cylinder defaultCyl
@@ -26,13 +18,11 @@ buildTexWrapPanel = do
               }
 
   -- Vectorize LaTeX formula on-demand via DvisvgmProvider (cached in DaemonCache).
-  formula <- texLayout "$\\mathcal{M} = S^2 \\setminus C$"
-  let normContours = normalizeFormulaPaths formula
-      rect = uvRect (-1.40, 0.40) (-0.28, 0.28)
+  formula <- texAsset "$\\mathcal{M} = S^2 \\setminus C$"
+  let rect = uvRect (-1.40, 0.40) (-0.28, 0.28)
       visCol = Color 0.80 0.12 0.18 0.96
-      hidCol = Just (Color 0.80 0.12 0.18 0.25)
-
-  wrappedGlyphs <- mapM (wrapOnto cyl rect defaultWrap visCol hidCol) normContours
+      style = defaultWrapStyle { wrapTint = Just visCol, wrapBack = FadeBack (0.25 / 0.96) }
+  glyphs <- wrapWith cyl rect defaultWrap style (WrapAsset formula)
 
   -- Foreground swept bar crossing in front of the cylinder to trigger i_overlay 2D clipping.
   let barSpine = curve3d
@@ -49,7 +39,7 @@ buildTexWrapPanel = do
                 (stroke (Color 0.14 0.22 0.32 0.92) |> strokeWidthPt 0.80)
                 (stroke (Color 0.98 0.88 0.36 0.90) |> strokeWidthPt 0.68 |> dashed 1.15)
       barStyle =
-        material defaultMat { matBaseColor = withAlpha 0.95 coral, matSpecular = 0.28 }
+        material defaultMat { matBaseColor = coral, matSpecular = 0.28 }
           >>> transparency PerSheetGroup
           >>> shading Gouraud
           >>> silhouette (stroke (rgb 0.45 0.16 0.14) |> strokeWidthPt 0.75)
@@ -60,12 +50,12 @@ buildTexWrapPanel = do
               }
 
   ( meshNode cyl |> cylStyle
-    <> mconcat (map wrappedNode wrappedGlyphs)
+    <> wrappedNode glyphs
     <> meshNode fgBar |> barStyle
     )
     |> lighting defaultLight
     |> camera cam
-    |> renderViewport (viewport 245.0 215.0)
+    |> renderWith defaultRenderOptions (viewport 245.0 215.0)
 
 buildTiltedPlaneProjPanel :: Draw Diagram2D
 buildTiltedPlaneProjPanel = do
@@ -108,7 +98,7 @@ buildTiltedPlaneProjPanel = do
     )
     |> lighting defaultLight
     |> camera cam
-    |> renderViewport (viewport 245.0 215.0)
+    |> renderWith defaultRenderOptions (viewport 245.0 215.0)
 
 buildTexWrapDemo :: FilePath -> FilePath -> Draw ()
 buildTexWrapDemo outPdf outSvg = do

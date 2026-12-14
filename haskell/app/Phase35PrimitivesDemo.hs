@@ -98,7 +98,7 @@ buildDemo = do
         <> lblTex
         ) |> lighting (LightingSpec (1.3, 1.2, 2.2) 0.36 0.64)
         |> camera (CameraSpec (5.1, 4.7, 2.45) (0.0, 0.0, -0.16) 34.0 Nothing)
-  pLeft <- renderViewport vp leftScene
+  pLeft <- renderWith defaultRenderOptions vp leftScene
 
   -- Panel 2: 1x1 planar paramSurface (planar fast-path) + compound-hole text & TeX wrapping
   planePatch <- paramSurface tiltedPlane (-1.45, 1.45) (-1.0, 1.0) (1, 1) (False, False)
@@ -106,29 +106,26 @@ buildDemo = do
   texEq    <- texAsset "\\iint K\\,dA = 2\\pi\\chi"
   svgBadge <- input "assets/p35_samples/badge_multicolor.svg"
 
-  wrappedTxt <- wrapOntoAsset
+  wrappedTxt <- wrapWith
     planePatch
     (uvRect (-1.28, 1.28) (0.35, 0.82))
     (WrapOptions 0.015 0.05)
-    (Just (rgb 0.10 0.18 0.34))
-    Nothing
-    plainTxt
+    (defaultWrapStyle { wrapTint = (Just (rgb 0.10 0.18 0.34)) })
+    (WrapAsset plainTxt)
 
-  wrappedTex <- wrapOntoAsset
+  wrappedTex <- wrapWith
     planePatch
     (uvRect (-1.20, 1.20) (-0.30, 0.22))
     (WrapOptions 0.015 0.05)
-    (Just (rgb 0.72 0.14 0.18))
-    Nothing
-    texEq
+    (defaultWrapStyle { wrapTint = (Just (rgb 0.72 0.14 0.18)) })
+    (WrapAsset texEq)
 
-  wrappedLogo <- wrapOntoAsset
+  wrappedLogo <- wrapWith
     planePatch
     (uvRect (-0.55, 0.55) (-0.90, -0.38))
     (WrapOptions 0.015 0.05)
-    Nothing
-    Nothing
-    svgBadge
+    defaultWrapStyle
+    (WrapAsset svgBadge)
 
   lblPlanar <- textLabel3d (0.0, 0.0, 1.25) "Planar 1x1 Fast-Path" 9.0 (rgb 0.14 0.20 0.28)
   let planeMat = defaultMat
@@ -144,7 +141,7 @@ buildDemo = do
         <> lblPlanar
         ) |> lighting (LightingSpec (1.1, 1.2, 2.4) 0.45 0.55)
         |> camera (CameraSpec (3.6, -3.4, 2.7) (0.0, 0.0, 0.30) 34.0 Nothing)
-  pRight <- renderViewport vp rightScene
+  pRight <- renderWith defaultRenderOptions vp rightScene
 
   let page = pLeft ||| strutX 12.0 ||| pRight
   outputPdf "review/phase35_primitives_demo.pdf" page

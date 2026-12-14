@@ -17,8 +17,7 @@ fn test_sphere_scene() -> Scene3D {
     Scene3D {
         meshes: vec![SceneMesh { mesh, material, silhouette_stroke: None, hidden_silhouette_stroke: None }],
         curves: vec![],
-        wrapped_polys: vec![],
-        wrapped_rasters: vec![],
+        decals: vec![],
         labels: vec![],
         markers_3d: vec![],
         overlays_2d: vec![],
@@ -122,21 +121,34 @@ fn raster_keeps_alpha_in_both_exports() {
     use glam::DVec2 as V;
     let mut s = test_sphere_scene();
     s.meshes.clear();
-    s.wrapped_rasters.push(WrappedRaster3D {
-        host_id: None,
-        vertices_3d: vec![P::ZERO, P::X, P::X + P::Y, P::Y],
-        normals_3d: vec![P::Z; 4],
-        uv_norm: vec![V::ZERO, V::X, V::ONE, V::Y],
-        triangles: vec![[0, 1, 2], [0, 2, 3]],
-        image: RasterImage2D { width: 1, height: 1, rgba: vec![200, 20, 0, 128] },
-    });
-    let panel = s.render_2d(VP);
+    s.decals.push(
+        Decal::from(WrappedAsset3D::Raster(WrappedRaster3D {
+            host_id: None,
+            vertices_3d: vec![P::ZERO, P::X, P::X + P::Y, P::Y],
+            normals_3d: vec![P::Z; 4],
+            uv_norm: vec![V::ZERO, V::X, V::ONE, V::Y],
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+            image: RasterImage2D { width: 1, height: 1, rgba: vec![200, 20, 0, 128] },
+        }))
+        .into(),
+    );
+    let mut panel = s.render_2d(VP);
+    let layer = panel.paint.pop().unwrap();
+    panel.wrapped_rasters.push(panel.wrapped_rasters[0].clone());
+    let next = Paint { ink: Ink::Raster(1), ..layer.clone() };
+    panel.paint.push(Paint { before: 0, opacity: 0.25, ink: Ink::Group(vec![layer, next]) });
     assert!(panel.wrapped_rasters[0].alpha.contains(&128));
     let panels = [ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene: &panel }];
     let pdf = write_vector_pdf(200., 200., &panels);
     assert!(String::from_utf8_lossy(&pdf).contains("/SMask"));
     let svg = write_vector_svg(200., 200., &panels);
-    assert!(svg.contains("image/png"));
+    assert_eq!(svg.matches("image/png").count(), 1);
+    println!("shared image, two masks: PDF {} bytes, SVG {} bytes", pdf.len(), svg.len());
+    assert!(svg.contains(r#"<g opacity="0.25">"#));
+    let txt = String::from_utf8_lossy(&pdf);
+    assert!(txt.contains("/ca 0.25"));
+    assert_eq!(txt.matches("/IM0 ").count(), 2);
+    assert_eq!(txt.matches("/Subtype /Image").count(), 2);
 }
 
 #[test]
@@ -159,8 +171,8 @@ fn independent_sphere_occludes_decal_interior() {
     let poly = Polygon2D::simple(vec![glam::DVec2::ZERO, glam::DVec2::X, glam::DVec2::ONE, glam::DVec2::Y]);
     let rect = UVRect { u_min: -0.6, u_max: 0.6, v_min: 1., v_max: 2. };
     s.camera = CameraSpec::orthographic(P::X * 5., P::ZERO, 2.);
-    let w = wrap_onto_host(&host, rect, WrapOptions::default(), &poly, ColorRgba::rgb(1., 0., 0.), None);
-    s.wrapped_polys.push(SceneWrappedPoly { poly: w });
+    let w = wrap_onto_host(&host, rect, WrapOptions::default(), &poly, ColorRgba::rgb(1., 0., 0.));
+    s.decals.push(Decal::from(w).into());
 
     s.meshes[0].mesh = TriMesh3D::sphere(SphereSpec { center: 2. * P::X, radius: 0.15, u_segs: 24, v_segs: 12 });
     s.meshes[0].material.base_color.a = 1.;
@@ -168,20 +180,18 @@ fn independent_sphere_occludes_decal_interior() {
     assert_eq!(panel.wrapped_polys[0].contours.len(), 2);
 }
 
-fn wrapped_square() -> SceneWrappedPoly {
+fn wrapped_square() -> std::sync::Arc<Decal> {
     let corners = vec![P::new(-1., -1., 0.), P::new(1., -1., 0.), P::new(1., 1., 0.), P::new(-1., 1., 0.)];
-    SceneWrappedPoly {
-        poly: WrappedPolygon3D {
-            vertices_3d: corners,
-            normals_3d: vec![P::Z; 4],
-            uv_vertices: vec![],
-            triangles: vec![[0, 1, 2], [0, 2, 3]],
-            boundary_loop: vec![0, 1, 2, 3],
-            fill_visible: ColorRgba::new(0., 1., 0., 0.96),
-            fill_hidden: None,
-            host_id: None,
-        },
-    }
+    Decal::from(WrappedPolygon3D {
+        vertices_3d: corners,
+        normals_3d: vec![P::Z; 4],
+        uv_vertices: vec![],
+        triangles: vec![[0, 1, 2], [0, 2, 3]],
+        boundary_loop: vec![0, 1, 2, 3],
+        fill_visible: ColorRgba::new(0., 1., 0., 0.96),
+        host_id: None,
+    })
+    .into()
 }
 
 #[test]
@@ -189,21 +199,21 @@ fn vector_decal_straddling_a_translucent_surface_changes_layer_at_the_intersecti
     let mut scene = crossing(0.95);
     scene.meshes.truncate(1);
     scene.meshes[0].material.transparency = TransparencyMode::PerSheetGroup;
-    scene.wrapped_polys.push(wrapped_square());
+    scene.decals.push(wrapped_square());
     for cam in [scene.camera, CameraSpec::perspective(P::Z * 5., P::ZERO, 36.)] {
         scene.camera = cam;
         let panel = scene.render_2d(VP);
-        let under = &panel.meshes[0].underlays;
-        assert_eq!(under.len(), 1);
-        let behind = &under[0].contours;
+        assert_eq!(panel.paint.len(), 2);
+        assert_eq!(panel.paint[0].before, 1);
+        let behind = &panel.wrapped_polys[0].contours;
         assert!(!behind.is_empty() && behind.iter().flatten().all(|p| p.x >= 100. - 1e-5));
-        let visible = &panel.wrapped_polys[0].contours;
+        let visible = &panel.wrapped_polys[1].contours;
         assert!(visible.iter().flatten().any(|p| p.x < 99.));
         let panels = [ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene: &panel }];
         let svg = write_vector_svg(200., 200., &panels);
-        let ink: Vec<_> = svg.match_indices("fill-opacity=\"0.960\"").map(|(i, _)| i).collect();
+        let ink: Vec<_> = svg.match_indices("fill-opacity=\"0.96\"").map(|(i, _)| i).collect();
         assert_eq!(ink.len(), 2);
-        let surface = svg.find("opacity=\"0.950\"").unwrap();
+        let surface = svg.find("opacity=\"0.95\"").unwrap();
         assert!(ink[0] < surface && surface < ink[1]);
     }
 }
@@ -211,7 +221,7 @@ fn vector_decal_straddling_a_translucent_surface_changes_layer_at_the_intersecti
 #[test]
 fn multiple_translucent_layers_do_not_duplicate_vector_decal_ink() {
     let mut scene = crossing(0.95);
-    scene.wrapped_polys.push(wrapped_square());
+    scene.decals.push(wrapped_square());
     for (i, m) in scene.meshes.iter_mut().enumerate() {
         for v in &mut m.mesh.vertices {
             v.pos.z = 1. + i as f64
@@ -219,9 +229,112 @@ fn multiple_translucent_layers_do_not_duplicate_vector_decal_ink() {
     }
     for _ in 0..2 {
         let panel = scene.render_2d(VP);
-        assert_eq!(panel.meshes[0].underlays.len(), 1);
-        assert!(panel.meshes[1].underlays.is_empty());
-        assert!(panel.wrapped_polys[0].contours.is_empty());
+        assert_eq!(panel.paint.len(), 1);
+        assert_eq!(panel.paint[0].before, 2);
         scene.meshes.reverse();
     }
+}
+
+#[test]
+fn glb_contains_exact_cone_geometry_without_camera_baking() {
+    let mut s = test_sphere_scene();
+    s.meshes[0].mesh = build_cone(P::ZERO, 1., 0., 2., 24, 2, true);
+    let glb = mathdraw_export::write_scene_glb(&s);
+    let n = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + n]).unwrap();
+    let prim = &doc["meshes"][0]["primitives"][0];
+    for name in ["POSITION", "NORMAL"] {
+        let i = prim["attributes"][name].as_u64().unwrap() as usize;
+        assert_eq!(doc["accessors"][i]["count"], s.meshes[0].mesh.vertices.len());
+    }
+    s.camera = CameraSpec::perspective(P::X * 4., P::ZERO, 45.);
+    assert_eq!(glb, mathdraw_export::write_scene_glb(&s));
+}
+
+#[test]
+fn hidden_dash_phase_survives_glass_layer_changes_and_color_samples() {
+    use std::io::Read;
+    let mut s = test_sphere_scene();
+    let pane = |w: f64, z: f64| {
+        build_polyhedron(
+            &[P::new(-w, -1., z), P::new(w, -1., z), P::new(w, 1., z), P::new(-w, 1., z)],
+            &[vec![0, 1, 2, 3]],
+        )
+        .unwrap()
+    };
+    s.meshes[0].mesh = pane(1., 2.);
+    let mut narrow = s.meshes[0].clone();
+    narrow.mesh = pane(0.25, 1.);
+    s.meshes.push(narrow);
+    let red = ColorRgba::rgb(1., 0., 0.);
+    let blue = ColorRgba::rgb(0., 0., 1.);
+    s.curves.push(Curve3D {
+        points: vec![-P::X * 0.8, P::ZERO, P::X * 0.8],
+        visible_stroke: StrokeStyle::solid(blue, 1.),
+        hidden_stroke: Some(StrokeStyle::dashed(red, 1., 4., 3.)),
+        markers: vec![],
+        vertex_colors: None,
+    });
+    for colored in [false, true] {
+        s.curves[0].vertex_colors = colored.then(|| vec![blue, red, blue]);
+        let panel = s.render_2d(VP);
+        let mut offsets =
+            panel.curves.iter().flat_map(|c| c.segments.iter().map(|seg| seg.dash_offset_pt)).collect::<Vec<_>>();
+        offsets.sort_by(f64::total_cmp);
+        assert_eq!(offsets, vec![0., 27.5, 52.5]);
+        let ps = [ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene: &panel }];
+        let svg = write_vector_svg(200., 200., &ps);
+        let pdf = write_vector_pdf(200., 200., &ps);
+        let start = pdf.windows(8).rposition(|s| s == b"\nstream\n").unwrap() + 8;
+        let mut content = String::new();
+        flate2::read::ZlibDecoder::new(&pdf[start..]).read_to_string(&mut content).unwrap();
+        for phase in ["6.5", "3.5"] {
+            assert!(content.contains(&format!("[4 3] {phase} d")));
+            assert!(svg.contains(&format!(r#"stroke-dashoffset="{phase}""#)));
+        }
+        if colored {
+            assert!(content.contains("[4 3] 5 d"));
+            assert!(svg.contains(r#"stroke-dashoffset="5""#));
+        }
+    }
+}
+
+#[test]
+fn translucent_color_samples_share_one_stroke_opacity() {
+    use std::io::Read;
+    let mut s = test_sphere_scene();
+    s.meshes.clear();
+    let red = ColorRgba::rgb(1., 0., 0.);
+    let blue = ColorRgba::rgb(0., 0., 1.);
+    let ink = ColorRgba::new(0., 0., 0., 0.5);
+    s.curves.push(Curve3D {
+        points: vec![-P::X * 0.02, P::ZERO, P::X * 0.02],
+        visible_stroke: StrokeStyle::dashed(ink, 1.25, 2.8, 2.2),
+        hidden_stroke: None,
+        markers: vec![],
+        vertex_colors: Some(vec![red, red, blue]),
+    });
+    let panel = s.render_2d(VP);
+    let ps = [ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene: &panel }];
+    let svg = write_vector_svg(200., 200., &ps);
+    assert_eq!(svg.matches(r#"<g opacity="0.5">"#).count(), 1);
+    assert_eq!(svg.matches(r#"stroke-opacity="1""#).count(), 2);
+    assert!(!svg.contains(r#"stroke-opacity="0.5""#));
+    let pdf = write_vector_pdf(200., 200., &ps);
+    let streams = pdf
+        .windows(8)
+        .enumerate()
+        .filter(|(_, w)| *w == b"\nstream\n")
+        .map(|(i, _)| {
+            let mut text = String::new();
+            flate2::read::ZlibDecoder::new(&pdf[i + 8..]).read_to_string(&mut text).unwrap();
+            text
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(streams.len(), 2);
+    let half = format!("/GS{} gs", 0.5_f32.to_bits());
+    assert!(!streams[0].contains(&half));
+    assert_eq!(streams[0].matches(" RG").count(), 2);
+    assert_eq!(streams[1].matches(&half).count(), 1);
+    assert_eq!(streams[1].matches(" Do").count(), 1);
 }

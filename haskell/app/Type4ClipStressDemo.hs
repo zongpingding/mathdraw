@@ -52,7 +52,7 @@ buildDemo = do
              <> overlay2d (Overlay2DLayer Nothing []
                   [stampAsset2d 10.0 168.0 200.0 9.5 (Just (rgb 0.10 0.16 0.24)) t1])
            ) |> lighting lit |> camera cam1
-  p1 <- renderViewport vp s1
+  p1 <- renderWith defaultRenderOptions vp s1
 
   -- Panel 2: Coarse translucent torus with inner hole (PerSheetGroup + Back/Front sheets)
   t2 <- textLayout "2. Translucent Torus (Inner Hole + Back/Front Clip)" 8.2
@@ -62,7 +62,7 @@ buildDemo = do
              <> overlay2d (Overlay2DLayer Nothing []
                   [stampAsset2d 10.0 168.0 200.0 9.5 (Just (rgb 0.10 0.16 0.24)) t2])
            ) |> lighting lit |> camera cam2
-  p2 <- renderViewport vp s2
+  p2 <- renderWith defaultRenderOptions vp s2
 
   -- Panel 3: Sharp C0 polyhedron corners vs open curved saddle sheet
   t3 <- textLayout "3. Sharp C0 Cube Corners + Open Curved Saddle" 8.2
@@ -76,7 +76,7 @@ buildDemo = do
              <> overlay2d (Overlay2DLayer Nothing []
                   [stampAsset2d 10.0 168.0 200.0 9.5 (Just (rgb 0.10 0.16 0.24)) t3])
            ) |> lighting lit |> camera cam3
-  p3 <- renderViewport vp s3
+  p3 <- renderWith defaultRenderOptions vp s3
 
   -- Panel 4: Extreme grazing needle cones (sharp apex + narrow elliptical bases)
   t4 <- textLayout "4. Extreme Grazing Needle Cones (InstancedMesh)" 8.2
@@ -100,7 +100,7 @@ buildDemo = do
              <> overlay2d (Overlay2DLayer Nothing []
                   [stampAsset2d 10.0 168.0 200.0 9.5 (Just (rgb 0.10 0.16 0.24)) t4])
            ) |> lighting lit |> camera cam4
-  p4 <- renderViewport vp s4
+  p4 <- renderWith defaultRenderOptions vp s4
 
   let topRow = p1 ||| strutX 10.0 ||| p2
       botRow = p3 ||| strutX 10.0 ||| p4

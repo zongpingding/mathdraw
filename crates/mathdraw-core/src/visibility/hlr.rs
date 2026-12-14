@@ -10,6 +10,8 @@ use crate::types::{ColorRgba, TuningSpec};
 
 #[derive(Clone, Debug)]
 pub struct CurveSegment2D {
+    /// Projected arc length before this fragment in the same stroke run.
+    pub dash_offset_pt: f64,
     pub points: Vec<DVec2>,
     pub colors: Option<Vec<ColorRgba>>,
     pub visible: bool,
@@ -216,15 +218,14 @@ pub(crate) fn is_midpoint_visible(
         return true;
     }
 
-    let wtol = WorldTolerance::from_scale(*scale, tuning);
-    let ray_eps = wtol.hlr_ray_bias;
+    let ray_eps = WorldTolerance::from_scale(*scale, tuning).hlr_ray_bias;
     let start = mid_3d + view_dir * ray_eps;
     let max_toi = (dist_to_cam - ray_eps).max(0.0);
     let ray = Ray::new(Point3::new(start.x, start.y, start.z), Vector3::new(view_dir.x, view_dir.y, view_dir.z));
     bvh.cast_local_ray(&ray, max_toi, false).is_none()
 }
 
-fn screen_s_to_world_t(s: f64, z0: f64, z1: f64, is_ortho: bool) -> f64 {
+pub(crate) fn screen_s_to_world_t(s: f64, z0: f64, z1: f64, is_ortho: bool) -> f64 {
     if is_ortho {
         return s.clamp(0.0, 1.0);
     }
@@ -249,7 +250,7 @@ fn world_t_to_screen_s(t: f64, z0: f64, z1: f64, is_ortho: bool) -> f64 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn split_curve_segment(
+pub(crate) fn split_curve_segment(
     p0: DVec3,
     p1: DVec3,
     grid: &EdgeTileGrid,
@@ -295,12 +296,12 @@ fn split_curve_segment(
     }
 }
 
-fn lerp_rgba(a: ColorRgba, b: ColorRgba, t: f64) -> ColorRgba {
+pub(crate) fn lerp_rgba(a: ColorRgba, b: ColorRgba, t: f64) -> ColorRgba {
     let f = t.clamp(0.0, 1.0) as f32;
     ColorRgba::new(a.r + (b.r - a.r) * f, a.g + (b.g - a.g) * f, a.b + (b.b - a.b) * f, a.a + (b.a - a.a) * f)
 }
 
-fn try_append_piece(
+pub(crate) fn try_append_piece(
     polylines: &mut [CurveSegment2D],
     a: DVec2,
     b: DVec2,
@@ -316,7 +317,7 @@ fn try_append_piece(
     let Some(&tail) = last.points.last() else {
         return false;
     };
-    if tail.distance(a) >= 0.25 {
+    if tail.distance(a) >= crate::ScreenTolerancePt::CONTOUR_SNAP_PT {
         return false;
     }
     last.points.push(b);
@@ -327,14 +328,14 @@ fn try_append_piece(
 }
 
 /// Chains consecutive sub-segments with identical visibility to preserve PDF dash phase.
-type HlrColorPiece = (DVec2, DVec2, bool, Option<(ColorRgba, ColorRgba)>);
+pub(crate) type HlrColorPiece = (DVec2, DVec2, bool, Option<(ColorRgba, ColorRgba)>);
 
-fn chain_curve_pieces(pieces: Vec<HlrColorPiece>) -> Vec<CurveSegment2D> {
+pub(crate) fn chain_curve_pieces(pieces: Vec<HlrColorPiece>) -> Vec<CurveSegment2D> {
     let mut polylines: Vec<CurveSegment2D> = Vec::new();
     for (a, b, visible, col_pair) in pieces {
         if !try_append_piece(&mut polylines, a, b, visible, col_pair) {
             let colors = col_pair.map(|(ca, cb)| vec![ca, cb]);
-            polylines.push(CurveSegment2D { points: vec![a, b], colors, visible });
+            polylines.push(CurveSegment2D { points: vec![a, b], colors, visible, dash_offset_pt: 0. });
         }
     }
     polylines

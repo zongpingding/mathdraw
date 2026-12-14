@@ -123,13 +123,13 @@ flowchart LR
 
     * `input :: FilePath -> Draw Asset2D`（按扩展名 `.svg` / `.pdf` / `.png` / `.jpg` / `.jpeg` 自动分发，`.pdf` 默认取第 1 页；不支持的格式返回结构化 `DrawError` `UNSUPPORTED_ASSET_FORMAT`）；
 
-    * 显式格式入口：`inputSvg :: FilePath -> Draw Asset2D`（纯 Rust `usvg` 展开全部 `transform`、保留多色与外环+内孔洞拓扑）、`inputPdfPage :: FilePath -> Int -> Draw Asset2D`（1-based，纯 Rust `hayro-svg`/`hayro-interpret` 提取单页纯矢量，不依赖 `dvisvgm`/`pdf2svg`）、多页复用 `inputPdfDoc :: FilePath -> Draw PdfDoc` + `pdfPage :: Int -> PdfDoc -> Draw Asset2D`（选页在导入阶段完成，不侵入 `wrapOnto` 签名）、`inputImage :: FilePath -> Draw Asset2D`（纯 Rust `image` crate 读取 PNG/JPG）；以及可选 3D 网格导入 `inputMesh :: FilePath -> Draw Geometry3D`（OBJ/STL）；
+    * 显式格式入口：`inputSvg :: FilePath -> Draw Asset2D`（纯 Rust `usvg` 展开全部 `transform`、保留多色与外环+内孔洞拓扑）、`inputPdfPage :: FilePath -> Int -> Draw Asset2D`（1-based，纯 Rust `hayro-svg`/`hayro-interpret` 提取单页纯矢量，不依赖 `dvisvgm`/`pdf2svg`）、多页复用 `inputPdfDoc :: FilePath -> Draw PdfDoc` + `pdfPage :: Int -> PdfDoc -> Draw Asset2D`（选页在导入阶段完成，不侵入 `wrapWith` 签名）、`inputImage :: FilePath -> Draw Asset2D`（纯 Rust `image` crate 读取 PNG/JPG）；以及可选 3D 网格导入 `inputMesh :: FilePath -> Draw Geometry3D`（OBJ/STL）；
 
-  * 曲面 UV 参数域互转：`wrapOnto` 统一接收 `Asset2D`（单环/带孔洞多边形、LaTeX `texLayout`、普通文本 `textLayout`、SVG/PDF/位图），宿主覆盖 `cylinder` / `sphere` / `paramSurface` / `sweep` 开放带状曲面；空间任意平面贴字/贴图直接复用 `1×1` `paramSurface`（内核不单设 `planePatch` 原语，Rust 端对共面宿主自动启用零细分仿射快路径）；`unwrapUV` 同步支持展开宿主上的 3D 曲线与贴面多边形，跨周期边界自动断链；
+  * 曲面 UV 参数域互转：`wrapWith` 接收 `WrapSource`，以 `WrapPolygon` 提供单环或以 `WrapAsset` 提供 `Asset2D`（带孔洞多边形、公式 `texAsset` / `typstAsset`、普通文本 `textLayout`、SVG/PDF/位图），宿主覆盖 `cylinder` 和 `cone` 侧面、`sphere`、`paramSurface`、`revolve`、`loft` 与 `sweep` 的参数曲面；空间任意平面贴字/贴图直接复用 `1×1` `paramSurface`（内核不单设 `planePatch` 原语，Rust 端对共面宿主自动启用零细分仿射快路径）；`unwrapUVItems` 同步支持展开宿主上的 3D 曲线、矢量与位图贴面，跨周期边界自动断链；
 
   * 曲线查询、普通文本与悬浮标注：`segment3d :: Pt3 -> Pt3 -> Curve3D`、`evalCurveAtArc :: Curve3D -> Double -> Pt3`、`textLayout :: String -> Draw Asset2D`（纯 Rust `ttf-parser` 将普通文本转为纯矢量轮廓，离线零 TeX 依赖）、`texLabel3d :: Pt3 -> String -> Draw SceneElement` 与 `textLabel3d :: Pt3 -> String -> Draw SceneElement`（均为 3D 锚点屏幕对齐 Billboard 标注，始终正对相机保持 1:1 物理 `pt` 字号）；
 
-  * 公式与渲染：`texLayout :: String -> Draw VectorLayout2D`、`render2d :: Viewport -> Scene3D -> Draw Diagram2D`、`outputPdf` / `outputSvg` / `outputGlb`。
+  * 公式与渲染：`texLayout` 和 `typstLayout` 均为 `String -> Draw FormulaLayout2D`，`renderWith :: RenderOptions -> Viewport -> Scene3D -> Draw Diagram2D`、`outputPdf` / `outputSvg` / `outputGlb`。
 
 #### B. 独立上层用户库（`MathDraw.Std.*`）
 
@@ -247,7 +247,7 @@ evalSurfaceWithNormal f u v =
 
 * **强制约定**：`Diagram2D` 内部的全部坐标、线宽与间隔（包括 `strutX 12`、`strutY 14`、`strokeWidth 0.8`）统一以印刷物理排版单位 **`pt`**（PostScript Point，提供 `mm x = x * 2.83464567`、`cm x = x * 28.3464567` 转换函数）度量。
 
-* **显式视口映射**：`render2d` 与 `axes2d` 必须接收物理目标宽高（如 `viewport 190 145`、`axesSize = (392, 130)`）。由此，`texLayout "\\Gamma = S^2 \\cap C"` 生成的 `10pt` 公式在任意子图中均保持精确的 `1:1` 印刷字号，彻底杜绝字号缩放连坐。
+* **显式视口映射**：`renderWith` 与 `axes2d` 必须接收物理目标宽高（如 `viewport 190 145`、`axesSize = (392, 130)`）。由此，`texLayout "\\Gamma = S^2 \\cap C"` 生成的 `10pt` 公式在任意子图中均保持精确的 `1:1` 印刷字号，彻底杜绝字号缩放连坐。
 
 ### 3.3 特性边界与纯矢量取舍
 
@@ -257,13 +257,13 @@ evalSurfaceWithNormal f u v =
 
    * 传入 `ClosedProfile`（如 `circle 0.35`）时，扫掠生成管状壳体，可选 `sweepCap = True` 封口为水密实体（`WatertightSolid`）；
 
-   * 传入 `OpenProfile`（如圆弧、抛物线、折线）时，扫掠生成开放带状曲面（`OpenSheet`），附带解析/RMF 平滑法向量与规则 $(u, v)$ 参数坐标，可直接 `wrapOnto`。
+   * 传入 `OpenProfile`（如圆弧、抛物线、折线）时，扫掠生成开放带状曲面（`OpenSheet`），附带解析/RMF 平滑法向量与规则 $(u, v)$ 参数坐标，可直接 `wrapWith`。
 
-3. **`ParametricHost` 宿主元数据保留与 `unwrapUV` 边界**：
+3. **`ParametricHost` 宿主元数据保留与 `unwrapUVItems` 边界**：
 
    * 参数曲面经 `cutByPlane` 或 `Manifold` 布尔后，Rust 端保留原解析宿主正逆映射 `ParametricHost`、有效裁剪域及周期边界（如柱面 `uPeriodic = Just (-pi, pi)`）；
 
-   * `unwrapUV` 仅展开落在宿主参数域上的几何片段，在跨周期边界时自动插值切断折线，不产生横贯全图的伪影连线；**放弃**对无 UV 外部 OBJ 复杂网格做自动低畸变 UV 展开。
+   * `unwrapUVItems` 仅展开落在宿主参数域上的几何片段，在跨周期边界时自动插值切断折线，不产生横贯全图的伪影连线；**放弃**对无 UV 外部 OBJ 复杂网格做自动低畸变 UV 展开。
 
 4. **独立渲染层（`lighting` & `material`）的纯矢量取舍**：
 
@@ -271,7 +271,9 @@ evalSurfaceWithNormal f u v =
 
    * **纯矢量 PDF 下放弃物理 PBR 金属度（如 `metallic = 0.8`）**：真实金属反射与尖锐菲涅尔高光超出 PDF Type 4 顶点级 Gouraud 插值物理极限；若需 PBR，应通过 `outputGlb` 交由外部光栅/光追引擎。
 
-### 3.4 零 `LANGUAGE` 扩展完整样例 `VivianiDemo`（纯 Haskell2010）
+### 3.4 零 `LANGUAGE` 扩展样例 `VivianiDemo`（纯 Haskell2010）
+
+本节展示目标接口的组合方式，含 Phase 4 规划中的 `MathDraw.Std.Plot` 和 `MathDraw.Std.Surfaces`。当前可编译的三维渲染、贴面和展开示例见 [VivianiM0b](haskell/app/VivianiM0b.hs) 与 [UnwrapVisibilityDemo](haskell/app/UnwrapVisibilityDemo.hs)。
 
 ```
 module VivianiDemo (main) where
@@ -354,12 +356,10 @@ buildScene = do
           , camProjection = Perspective 35
           }
 
-  -- 公式排版走抽象 FormulaProvider 接口，wrapOnto 只依赖其 2D 矢量轮廓
-  formulaPaths <- texLayout "(x - 1)^2 + y^2 = 1"
-  formulaOnCyl <-
-    formulaPaths
-      |> wrapOnto cylLower (uvRect (-0.3, 1.4) (-0.6, -0.1)) defaultWrap { wrapLift = 0.015 }
-      |> fmap (fill3d black (Just (withAlpha 0.25 gray)))
+  formula <- texAsset "(x - 1)^2 + y^2 = 1"
+  decal <- wrapWith cylLower (uvRect (-0.3, 1.4) (-0.6, -0.1)) defaultWrap
+    (defaultWrapStyle { wrapTint = Just black, wrapBack = FadeBack 0.25 }) (WrapAsset formula)
+  let formulaOnCyl = wrappedNode decal
 
   mainLabel <- texLabel3d (evalCurveAtArc vivianiPrimary 0.33) "\\Gamma = S^2 \\cap C"
 
@@ -381,7 +381,7 @@ buildScene = do
     )
       |> sceneLight
       |> camMain
-      |> render2d (viewport 190 145)
+      |> renderWith defaultRenderOptions (viewport 190 145)
 
   -- 视图 B：封闭管道与开放带状扫掠曲面（注意 |> 绑定紧于 <>，各子项均免括号）
   viewB <-
@@ -390,10 +390,10 @@ buildScene = do
     )
       |> sceneLight
       |> camera defaultCamera { camEye = (4, -3, 3), camTarget = (1, 0, 2) }
-      |> render2d (viewport 190 145)
+      |> renderWith defaultRenderOptions (viewport 190 145)
 
   -- 视图 C：UV -> 2D 参数域展开（保留 ParametricHost，跨越 u = ±pi 时自动切断折线，无横穿伪影）
-  unwrapped <- unwrapUV cylLower (curve3dNode <> formulaOnCyl)
+  unwrapped <- unwrapUVItems cylLower (viewport 190 145) (map UVCurve (sceneCurves curve3dNode) ++ [UVDecal decal])
   let uvAxes =
         axes2d defaultAxes
           { axesXRange = (-pi, pi)
@@ -431,14 +431,17 @@ main = runMathDrawWithDefaultDaemon $ do
 
   2. **导出阶段自动分流**：纯色、虚线、沿路径渐变、2D 线性/径向/网格渐变按 $(u, v)$ 采样输出纯矢量或 **PDF Shading Type 4**；高斯模糊、滤镜、位图贴图自动走「曲面可见投影区逆向 UV 采样 + 纯矢量外轮廓 PDF Clipping」兜底。
 
-* **`ParametricHost` 保留与跨周期 `unwrapUV`**：
-  经过平面切分或布尔后的参数曲面保留原解析映射句柄 `ParametricHost` 及周期性边界标记（如圆柱 `uPeriodic = Just (-pi, pi)`）。`unwrapUV` 仅映射落入宿主裁剪域内的片段，在检测到相邻采样点 $|\Delta u| > \pi$ 时自动计算边界交点并切断折线，根除维维安尼曲线等跨越接缝处产生的横贯全图水平伪影。
+* **`ParametricHost` 保留与跨周期 `unwrapUVItems`**：
+  经过平面切分或布尔后的参数曲面保留原解析映射句柄 `ParametricHost` 及周期性边界标记（如圆柱 `uPeriodic = Just (-pi, pi)`）。`unwrapUVItems` 仅映射落入宿主裁剪域内的片段，在 U、V 各周期方向上按最短跨度连接相邻曲线采样点，跨缝时插值切断折线，根除维维安尼曲线等跨越接缝处产生的横贯全图水平伪影。
 
 * **2D 悬浮标注双轨输出（Phase 4）**：
 
   * 独立 PDF 模式（`krilla` 字体子集嵌入，开箱即用）；
 
   * `.pdf`（纯矢量图形）+ `.pdf_tex`（LaTeX `picture`/`\put` 原生文本覆盖层）双文件导出模式，使普通 2D 悬浮标签（`texLabel3d`、坐标轴刻度）零成本复用主论文自定义宏与数学字体。
+
+* **贴面和展开**。统一使用 `wrapWith`。几何选项与样式分离。多色资产内按源顺序绘制，整组只施加一次 `wrapOpacity`。背面由 `HideBack`、`ShowBack`、`FadeBack` 控制。先按未抬升宿主裁剪，再抬升。矢量与位图遵循相同的深度和分组规则。
+* **按视角展开**。`unwrapUVItems` 按序展开有效域内的曲线和贴花。`unwrapVisibleUV` 额外接收观察场景和视口，按来源三角形、透视修正权重回映正面覆盖区。对目标图案只乘前景透射率，不混入前景颜色。
 
 ### 4.2 3D 实体切分与透明求解器路由
 
@@ -464,11 +467,11 @@ main = runMathDrawWithDefaultDaemon $ do
 
    * **贴面曲线 Z-fighting 防抖细节**：对于本身贴合在曲面上的交线（如 `cylLower` 上的维维安尼曲线），① 3D 穿透求交要求子段两端到三角形平面的有符号距离真正跨越容差带 $[-\epsilon, +\epsilon]$（过滤共面抖动）；② 对打断后可见性恒定的每个子段，取其 3D 中点并沿视线向相机微移 $\epsilon_{\text{ray}}$（例如 $10^{-4} \times \text{包围盒尺度}$）再向相机射出 1 条 `parry3d` 射线。命中次数 `== 0` 归入 `visible` 实线，命中 `> 0` 归入 `hidden` 虚线（正面贴面线不被自身微抖动误挡，背面曲线仍被前壁稳稳挡住）。
 
-2. **曲面映射 2D 填充字形可见性（`wrapOnto`）**：
+2. **曲面映射 2D 填充字形可见性（`wrapWith`）**：
 
-   * 先沿宿主曲面的视线轮廓折痕（$\mathbf{n}\cdot\mathbf{v}=0$）裁除转入背面的自折叠部分；
-
-   * 仅收集深度严格居前的遮挡三角形投影，调用 `i_overlay` 做 2D 精确布尔差，配合宿主正面豁免（Host Front-Face Bias）消除掠射角自遮挡闪烁。
+   * 矢量和位图共享折痕、投影与局部深度比较。只有同一贴附局部可豁免，宿主其他部分仍须参与遮挡。不透明前景用布尔差裁除，半透明前景按深度分层，在覆盖层前绘制一次。
+   * 所有路径按填充 alpha 的 0、开区间 (0,1)、1 区分不遮挡、透射和完全遮挡。曲线默认 `HiddenLine`，外部轮廓默认 `OpaqueOnly`，由 `RenderOptions` 显式选择。隐藏线样式不改变几何判断。屏幕标注置顶，笔画裁剪考虑实际宽度。
+   * 旋转环带共用极点扇、绕序和边分类。标准锥使用真实尖顶，显式微截顶按有效半径封盖。光滑侧面和周期缝不产生自动折痕，保留真实折角和显式网格。
 
 3. **2.5D 面片消隐与非接触循环遮挡（Newell 偏序 + Tarjan SCC）**：
 
@@ -487,6 +490,8 @@ main = runMathDrawWithDefaultDaemon $ do
    * **混合鲁棒管线**。对隐式表达式进行体素播种、梯度叉积追踪和 Gauss-Newton 校正。CAS 提供满足两个零水平集且梯度叉积为零的孤立候选点。验证后将候选点用于奇点锚定。符号辅助失败时保留数值交线并报告降级。
 
 ### 4.4 独立渲染层、PDF 抗锯齿白缝根治与三种透明度模式
+
+PDF 和 SVG 共用内核的有序局部分层。材质分组与贴花分组独立，导出端只负责裁剪、消缝和原生透明组。
 
 「理工科网格片轮廓风格」与「平滑渐变风格」完全共享上游几何与 `Lighting` + `Material` 着色计算，仅在 PDF 写入末端按 `ShadingMode` 分发：
 
@@ -515,7 +520,7 @@ main = runMathDrawWithDefaultDaemon $ do
 | 自研桥接子模块 | 预估 Rust 代码量 | 实现策略要点 | 
 | ----- | ----- | ----- | 
 | **PDF 防白缝、外轮廓裁剪与共享边去重** | \~240 行 | 合并 Type 4 流 + `i_overlay` 精确 `W* n` 抗锯齿裁剪与 `0.5pt` 微裙边 + 分档 `0.18pt` bevel + 无向边去重 | 
-| **`unwrapUV` 跨周期切断 & 近平面裁剪** | \~120 行 | 检测 $\vert{}\Delta u\vert{} > \pi$ 插值切缝 + 齐次 Clip-Space 近平面裁剪 | 
+| **`unwrapUVItems` 跨周期切断 & 近平面裁剪** | \~120 行 | 按 U、V 各自周期插值切缝 + 齐次 Clip-Space 近平面裁剪 |
 | **Gauss-Newton SSI 投影收敛器** | \~150 行 | `parry3d` 网格种子 + $2\times 3$ 伪逆迭代 + 奇点锚定 | 
 | **光滑轮廓零等值贝塞尔提取** | \~180 行 | 三角形内部 $\mathbf{n}\cdot\mathbf{v}=0$ 等值线段连结与拟合 | 
 | **1D 曲线完备 HLR 切分** | \~320 行 | 2D 轮廓/投影边交点 $\cup$ 3D 穿透点联合打断 + 贴面 $\epsilon$ 防抖中点射线判定 | 
@@ -555,7 +560,7 @@ pub struct DaemonCacheConfig {
     pub max_bytes: usize,       // 默认 512 * 1024 * 1024 (512 MB)
 }
 
-/// 周期性参数域标记（用于 unwrapUV 自动切缝）
+/// 周期性参数域标记（用于 unwrapUVItems 和 unwrapVisibleUV 自动切缝）
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PeriodicRange {
     pub min: f64,
@@ -640,11 +645,12 @@ pub enum RpcRequest {
     ImportPdfDoc { path: String },
     ExtractPdfPage { doc_handle: u64, page: u32 },
     TextLayout { text: String, font_path: Option<String>, size_pt: f64 },
-    WrapOnto { host: GeomInput, rect: UVRect, opts: WrapOptions, asset: Asset2DInput },
-    UnwrapUV { host: GeomInput, content: SceneContent },
+    RequireProtocol { version: u32 },
+    WrapWith { host: GeomInput, rect: UVRect, opts: WrapOptions, style: WrapStyle, source: WrapSource },
+    UnwrapItems { host: GeomInput, viewport_pt: [f64; 2], items: Vec<UVItem>, view: Option<UVView> },
     TexLabel3D { anchor: [f64; 3], source: String },
     TextLabel3D { anchor: [f64; 3], text: String, font_path: Option<String>, size_pt: f64 },
-    Render2D { viewport_pt: (f64, f64), scene: Scene3DRef },
+    RenderWith { options: RenderOptions, viewport_pt: (f64, f64), scene: Scene3DRef },
     ExportPdf { path: String, diagram: Diagram2DRef, emit_pdf_tex: bool },
     ExportSvg { path: String, diagram: Diagram2DRef },
     ExportGlb { path: String, scene: Scene3DRef },
@@ -746,6 +752,8 @@ pub enum RpcResponse {
 | `scripts/build_all_demos.py` 在 `ghcup`/`cabal` 环境报 `Could not find module 'Network.Socket'`；在仓库根目录 `cabal run` 找不到 `.cabal`；`--test` 目标名错误 | `network` 装在 `~/.cabal/store` 而非全局 `ghc-pkg`；`mathdraw.cabal` 位于 `haskell/` 且部分旧示例输出路径为 `../review/`；test-suite 实际名为 `mathdraw-test` | 脚本检测 `PATH` 中有 `cabal` 时默认启用 `cabal` 模式：在 `haskell/` 下一次性并行 `cabal build exe:<...>`，用 `cabal -v0 list-bin` 取二进制路径后按源码路径自动切换 `cwd`（`haskell/` 或仓库根目录）直接执行；无 `cabal` 环境自动回退共享对象缓存的裸 `ghc`（支持 `--use-cabal`/`--use-ghc` 覆盖）；修正 `cabal test mathdraw-test`，并由脚本自动托管单一 `mathdraw-daemon` 启停与套接字清理 | 
 
 ## 7. 分阶段推进路线（从 M0a/M0b 到 Phase 4）
+
+**Phase 4 前 Core 修订**。按[可见性推进手册](docs/PRIMITIVE_VISIBILITY_PLAN.md)批准更新冻结接口。Haskell 会话先用 `RequireProtocol` 校验版本 1，再使用 `WrapWith`、`UnwrapItems`、`RenderWith`，删除对应旧入口，Haskell 和 daemon 同版本升级。历史阶段中的 API 名称以当时版本为准。
 
 为降低早期跨模块联调风险，将启动阶段拆分为 **Milestone 0a（纯 Rust 渲染验真）** 与 **Milestone 0b（协议与 Haskell 闭环）**，随后按四阶段递进：
 

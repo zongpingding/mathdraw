@@ -25,7 +25,7 @@ pub struct WrapOptions {
 
 impl Default for WrapOptions {
     fn default() -> Self {
-        Self { wrap_lift: 0.015, max_subdiv_step: 0.05 }
+        Self { wrap_lift: 0.015, max_subdiv_step: 0.04 }
     }
 }
 
@@ -38,7 +38,6 @@ pub struct WrappedPolygon3D {
     pub triangles: Vec<[usize; 3]>,
     pub boundary_loop: Vec<usize>,
     pub fill_visible: ColorRgba,
-    pub fill_hidden: Option<ColorRgba>,
     pub host_id: Option<u64>,
 }
 
@@ -60,7 +59,7 @@ pub enum WrappedAsset3D {
     Raster(WrappedRaster3D),
 }
 
-fn subdivide_ring_2d(pts: &[DVec2], max_step: f64) -> Vec<DVec2> {
+fn clean_ring(pts: &[DVec2]) -> Vec<DVec2> {
     let mut ring: Vec<DVec2> = Vec::with_capacity(pts.len());
     for &p in pts {
         if ring.last().is_none_or(|&q| p.distance_squared(q) > 1e-14) {
@@ -70,27 +69,31 @@ fn subdivide_ring_2d(pts: &[DVec2], max_step: f64) -> Vec<DVec2> {
     while ring.len() > 2 && ring[0].distance_squared(*ring.last().unwrap()) <= 1e-14 {
         ring.pop();
     }
-    let n = ring.len();
-    if n < 3 || max_step > 1e6 {
-        return ring;
-    }
-
-    let mut out = Vec::new();
-    for i in 0..n {
-        let a = ring[i];
-        let b = ring[(i + 1) % n];
-        let dist = a.distance(b);
-        if dist < 1e-9 {
-            continue;
-        }
-        let steps = (dist / max_step).ceil().max(1.0) as usize;
-        for s in 0..steps {
-            out.push(a.lerp(b, s as f64 / steps as f64));
-        }
-    }
-    out
+    ring
 }
 
+// Triangulate the original contour first to avoid a fan of long thin triangles.
+// Shared edge midpoints then refine both the contour and the interior.
+fn refine(points: &mut Vec<DVec2>, tris: &[[usize; 3]], step: f64) -> Vec<[usize; 3]> {
+    let mut stack = tris.to_vec();
+    let mut result = Vec::with_capacity(tris.len());
+    let mut mids = std::collections::HashMap::new();
+    while let Some([a, b, c]) = stack.pop() {
+        let edges = [(a, b, c), (b, c, a), (c, a, b)];
+        let len = |(i, j, _): (usize, usize, usize)| points[i].distance_squared(points[j]);
+        let (i, j, k) = edges.into_iter().max_by(|x, y| len(*x).total_cmp(&len(*y))).unwrap();
+        if len((i, j, k)) <= step * step * 2.01 || points.len() > 500_000 {
+            result.push([a, b, c]);
+            continue;
+        }
+        let mid = *mids.entry((i.min(j), i.max(j))).or_insert_with(|| {
+            points.push(points[i].lerp(points[j], 0.5));
+            points.len() - 1
+        });
+        stack.extend([[i, mid, k], [mid, j, k]]);
+    }
+    result
+}
 /// Maps a 2D polygon (with optional holes) onto any ParametricHost within `rect`.
 /// Automatically uses a zero-subdivision planar fast-path when `host.is_planar()`.
 pub fn wrap_onto_host(
@@ -99,17 +102,16 @@ pub fn wrap_onto_host(
     opts: WrapOptions,
     poly: &Polygon2D,
     fill_visible: ColorRgba,
-    fill_hidden: Option<ColorRgba>,
 ) -> WrappedPolygon3D {
     let eff_step = if host.is_planar() { 1e9 } else { opts.max_subdiv_step.max(1e-3) };
 
-    let ext_2d = subdivide_ring_2d(&poly.exterior, eff_step);
+    let ext_2d = clean_ring(&poly.exterior);
     let boundary_len = ext_2d.len();
     let mut all_2d = ext_2d;
     let mut hole_indices: Vec<usize> = Vec::new();
 
     for hole in &poly.holes {
-        let h_sub = subdivide_ring_2d(hole, eff_step);
+        let h_sub = clean_ring(hole);
         if h_sub.len() >= 3 {
             hole_indices.push(all_2d.len());
             all_2d.extend(h_sub);
@@ -123,7 +125,7 @@ pub fn wrap_onto_host(
     }
 
     let tri_raw = earcutr::earcut(&flat_2d, &hole_indices, 2).unwrap_or_default();
-    let triangles = tri_raw.as_chunks::<3>().0.iter().map(|c| [c[0], c[1], c[2]]).collect();
+    let triangles = refine(&mut all_2d, tri_raw.as_chunks::<3>().0, eff_step);
 
     let mut vertices_3d = Vec::with_capacity(all_2d.len());
     let mut normals_3d = Vec::with_capacity(all_2d.len());
@@ -145,21 +147,8 @@ pub fn wrap_onto_host(
         triangles,
         boundary_loop: (0..boundary_len).collect(),
         fill_visible,
-        fill_hidden,
         host_id: Some(host.host_id),
     }
-}
-
-/// Backward-compatible alias for wrapping onto a cylindrical (or any) ParametricHost.
-pub fn wrap_onto_cylinder(
-    host: &ParametricHost,
-    rect: UVRect,
-    opts: WrapOptions,
-    poly: &Polygon2D,
-    fill_visible: ColorRgba,
-    fill_hidden: Option<ColorRgba>,
-) -> WrappedPolygon3D {
-    wrap_onto_host(host, rect, opts, poly, fill_visible, fill_hidden)
 }
 
 /// Maps a RasterImage2D onto a ParametricHost grid (planar fast-path uses 1x1 quad).
@@ -210,29 +199,115 @@ pub fn wrap_raster_onto_host(
     WrappedRaster3D { host_id: Some(host.host_id), vertices_3d, normals_3d, uv_norm, triangles, image }
 }
 
-/// Wraps any Asset2D (multi-color SVG/PDF/text vector or PNG/JPG raster) onto a ParametricHost.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct WrapStyle {
+    pub opacity: f32,
+    pub tint: Option<ColorRgba>,
+    /// None hides the back. Otherwise multiply group opacity by this factor.
+    pub back: Option<f32>,
+}
+impl Default for WrapStyle {
+    fn default() -> Self {
+        Self { opacity: 1., tint: None, back: None }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Decal {
+    pub asset: WrappedAsset3D,
+    pub opacity: f32,
+    pub back: Option<f32>,
+    pub rect: UVRect,
+    pub lift: f64,
+    pub planes: Vec<[f64; 4]>,
+    pub transform: [f64; 16],
+    pub domain: [(f64, f64); 2],
+    pub periodic: [bool; 2],
+}
+
+impl Decal {
+    pub fn new(
+        host: &ParametricHost,
+        rect: UVRect,
+        opts: WrapOptions,
+        style: WrapStyle,
+        asset: WrappedAsset3D,
+    ) -> Self {
+        let (u, v) = host.uv_bounds();
+        Self {
+            domain: [u, v],
+            periodic: [host.u_periodic.is_some(), host.v_periodic.is_some()],
+            asset,
+            opacity: style.opacity * style.tint.map_or(1., |c| c.a),
+            back: style.back,
+            rect,
+            lift: opts.wrap_lift,
+            planes: host.clip_planes.clone(),
+            transform: host.transform,
+        }
+    }
+    pub fn host_id(&self) -> Option<u64> {
+        match &self.asset {
+            WrappedAsset3D::Polys(ps) => ps.first().and_then(|p| p.host_id),
+            WrappedAsset3D::Raster(r) => r.host_id,
+        }
+    }
+}
+
 pub fn wrap_asset_onto_host(
     host: &ParametricHost,
     rect: UVRect,
     opts: WrapOptions,
     asset: &Asset2D,
-    override_visible: Option<ColorRgba>,
-    override_hidden: Option<ColorRgba>,
-) -> WrappedAsset3D {
-    match asset {
+    style: WrapStyle,
+) -> Decal {
+    let wrapped = match asset {
         Asset2D::Vector { shapes, .. } => {
-            let mut out = Vec::with_capacity(shapes.len());
-            for s in shapes {
-                let poly = Polygon2D {
-                    exterior: s.exterior.iter().map(|p| DVec2::from_array(*p)).collect(),
-                    holes: s.holes.iter().map(|hr| hr.iter().map(|p| DVec2::from_array(*p)).collect()).collect(),
-                };
-                let fill_vis = override_visible.or(s.fill).unwrap_or_else(|| ColorRgba::rgb(0.12, 0.14, 0.18));
-                let fill_hid = override_hidden.or_else(|| Some(fill_vis.with_alpha(0.20)));
-                out.push(wrap_onto_host(host, rect, opts, &poly, fill_vis, fill_hid));
-            }
-            WrappedAsset3D::Polys(out)
+            let polys = shapes
+                .iter()
+                .map(|s| {
+                    let poly = Polygon2D {
+                        exterior: s.exterior.iter().map(|p| DVec2::from_array(*p)).collect(),
+                        holes: s.holes.iter().map(|h| h.iter().map(|p| DVec2::from_array(*p)).collect()).collect(),
+                    };
+                    let fill = s.fill.unwrap_or_else(|| ColorRgba::rgb(0.12, 0.14, 0.18));
+                    let color = style.tint.unwrap_or(fill).with_alpha(fill.a);
+                    wrap_onto_host(host, rect, opts, &poly, color)
+                })
+                .collect();
+            WrappedAsset3D::Polys(polys)
         }
-        Asset2D::Raster { image, .. } => WrappedAsset3D::Raster(wrap_raster_onto_host(host, rect, opts, image.clone())),
+        Asset2D::Raster { image, .. } => {
+            let mut image = image.clone();
+            if let Some(tint) = style.tint {
+                let rgb = [tint.r, tint.g, tint.b].map(|x| (x * 255.).round() as u8);
+                for px in image.rgba.as_chunks_mut::<4>().0 {
+                    px[..3].copy_from_slice(&rgb);
+                }
+            }
+            WrappedAsset3D::Raster(wrap_raster_onto_host(host, rect, opts, image))
+        }
+    };
+    Decal::new(host, rect, opts, style, wrapped)
+}
+
+impl From<WrappedAsset3D> for Decal {
+    fn from(asset: WrappedAsset3D) -> Self {
+        Self {
+            asset,
+            opacity: 1.,
+            back: None,
+            lift: 0.,
+            domain: [(f64::NEG_INFINITY, f64::INFINITY); 2],
+            periodic: [false; 2],
+            planes: vec![],
+            transform: glam::DMat4::IDENTITY.to_cols_array(),
+            rect: UVRect { u_min: 0., u_max: 1., v_min: 0., v_max: 1. },
+        }
+    }
+}
+impl From<WrappedPolygon3D> for Decal {
+    fn from(poly: WrappedPolygon3D) -> Self {
+        Self::from(WrappedAsset3D::Polys(vec![poly]))
     }
 }

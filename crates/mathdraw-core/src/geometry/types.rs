@@ -39,14 +39,14 @@ pub enum GeomInput {
     Inline(PrimitiveSpec),
 }
 
-/// Periodic parameter range used for seam splitting in unwrapUV and wrapOnto.
+/// Periodic parameter range used for seam splitting in unwrapUVItems and wrapWith.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct PeriodicRange {
     pub min: f64,
     pub max: f64,
 }
 
-/// Surface representation backing a ParametricHost for generalized wrapOnto and unwrapUV.
+/// Surface representation backing a ParametricHost for generalized wrapWith and unwrapUVItems.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum HostKind {
     Cylinder {
@@ -72,6 +72,12 @@ pub enum HostKind {
     },
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum RingAxis {
+    U,
+    V,
+}
+
 fn identity_mat4() -> [f64; 16] {
     DMat4::IDENTITY.to_cols_array()
 }
@@ -79,6 +85,9 @@ fn identity_mat4() -> [f64; 16] {
 /// Analytic or grid parametric host metadata preserved across transforms, plane cuts, and booleans.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ParametricHost {
+    /// Parameter running around smooth rings, independent of seam closure.
+    #[serde(default)]
+    pub ring_axis: Option<RingAxis>,
     pub host_id: u64,
     pub kind: HostKind,
     pub u_periodic: Option<PeriodicRange>,
@@ -144,6 +153,7 @@ impl ParametricHost {
     pub fn cylinder(host_id: u64, center: [f64; 3], radius: f64, z_range: (f64, f64)) -> Self {
         Self {
             host_id,
+            ring_axis: Some(RingAxis::U),
             kind: HostKind::Cylinder { center, radius, z_range },
             u_periodic: Some(PeriodicRange { min: -PI, max: PI }),
             v_periodic: None,
@@ -155,6 +165,7 @@ impl ParametricHost {
     pub fn sphere(host_id: u64, center: [f64; 3], radius: f64) -> Self {
         Self {
             host_id,
+            ring_axis: Some(RingAxis::U),
             kind: HostKind::Sphere { center, radius },
             u_periodic: Some(PeriodicRange { min: -PI, max: PI }),
             v_periodic: None,
@@ -197,6 +208,16 @@ impl ParametricHost {
                 (DVec3::from_array(*center) + n * *radius, n)
             }
             HostKind::ParamGrid { u_count, v_count, u_range, v_range, points, normals, .. } => {
+                let wrap = |x: f64, range: Option<PeriodicRange>| {
+                    range.map_or(x, |r| {
+                        let span = r.max - r.min;
+                        if span == 0. {
+                            return x;
+                        }
+                        r.min + ((x - r.min) / span).rem_euclid(1.) * span
+                    })
+                };
+                let (u, v) = (wrap(u, self.u_periodic), wrap(v, self.v_periodic));
                 eval_grid_bilinear(*u_count, *v_count, *u_range, *v_range, points, normals, u, v)
             }
         };
@@ -211,45 +232,48 @@ impl ParametricHost {
 
     /// Maps a world-space 3D point back into the host's (u, v) parameter space.
     pub fn inverse_uv(&self, world_p: DVec3) -> DVec2 {
-        self.inverse_uv_seeded(world_p, None)
+        self.recover_uv(world_p, None, false).unwrap_or(DVec2::ZERO)
     }
 
-    pub(crate) fn inverse_uv_seeded(&self, world_p: DVec3, hint: Option<DVec2>) -> DVec2 {
-        let inv = DMat4::from_cols_array(&self.transform).inverse();
-        if !inv.is_finite() || !world_p.is_finite() {
-            return DVec2::ZERO;
+    pub(crate) fn curve_uv(&self, world: DVec3, hint: Option<DVec2>) -> Result<DVec2, &'static str> {
+        self.recover_uv(world, hint, true)
+    }
+
+    // Only curves without source UVs need a second search for ambiguous projections.
+    fn recover_uv(&self, world: DVec3, hint: Option<DVec2>, check_unique: bool) -> Result<DVec2, &'static str> {
+        let p = DMat4::from_cols_array(&self.transform).inverse().transform_point3(world);
+        if !p.is_finite() {
+            return Err("MISSING_UV");
         }
-        let p = inv.transform_point3(world_p);
         match &self.kind {
-            HostKind::Cylinder { center, .. } => {
-                let u = (p.y - center[1]).atan2(p.x - center[0]);
-                DVec2::new(u, p.z - center[2])
-            }
-            HostKind::Sphere { center, .. } => {
+            HostKind::Cylinder { center, radius, .. } | HostKind::Sphere { center, radius } => {
                 let d = p - DVec3::from_array(*center);
-                let r = d.length().max(1e-12);
-                let theta = d.y.atan2(d.x);
-                let phi = (d.z / r).clamp(-1.0, 1.0).acos();
-                DVec2::new(theta, phi)
+                if check_unique && d.truncate().length() <= radius.abs() * 1e-12 {
+                    return Err("AMBIGUOUS_UV");
+                }
+                let v = match self.kind {
+                    HostKind::Sphere { .. } => (d.z / d.length().max(1e-12)).clamp(-1., 1.).acos(),
+                    _ => d.z,
+                };
+                Ok(DVec2::new(d.y.atan2(d.x), v))
             }
-            HostKind::ParamGrid { u_count, v_count, u_range, v_range, points, index, .. } => {
+            HostKind::ParamGrid { u_count, v_count, u_range, v_range, points, normals, index, .. } => {
                 let (n, m) = (*u_count, *v_count);
                 if n < 2 || m < 2 || n.checked_mul(m) != Some(points.len()) {
-                    return DVec2::ZERO;
+                    return Err("MISSING_UV");
                 }
                 let tree = index.get_or_init(|| std::sync::Arc::new(super::grid::GridIndex::build(points, n)));
-                let mut best = hint.map_or((f64::INFINITY, DVec2::ZERO), |uv| {
-                    let cell = DVec2::new(
-                        (uv.x - u_range.0) * (n - 1) as f64 / (u_range.1 - u_range.0),
-                        (uv.y - v_range.0) * (m - 1) as f64 / (v_range.1 - v_range.0),
-                    );
-                    super::grid::GridIndex::seed(points, n, p, cell)
-                });
-                tree.search(points, n, p, &mut best);
-                DVec2::new(
-                    u_range.0 + best.1.x * (u_range.1 - u_range.0) / (n - 1) as f64,
-                    v_range.0 + best.1.y * (v_range.1 - v_range.0) / (m - 1) as f64,
-                )
+                let origin = DVec2::new(u_range.0, v_range.0);
+                let extent = DVec2::new(u_range.1 - u_range.0, v_range.1 - v_range.0);
+                let size = DVec2::new((n - 1) as f64, (m - 1) as f64);
+                let best = tree.nearest(points, n, p, hint.map(|uv| (uv - origin) * size / extent));
+                let cell = if check_unique {
+                    let periodic = [self.u_periodic.is_some(), self.v_periodic.is_some()];
+                    super::grid::CurveGrid { points, normals, n, periodic }.resolve(tree, p, best)?
+                } else {
+                    best.1
+                };
+                Ok(origin + cell * extent / size)
             }
         }
     }
@@ -336,6 +360,17 @@ pub struct StrokeStyle {
 }
 
 impl StrokeStyle {
+    /// Distance into the dash cycle. Odd-length patterns repeat twice.
+    pub fn dash_phase(&self, length_pt: f64) -> f32 {
+        let period = self.dash_pt.iter().map(|&d| f64::from(d)).sum::<f64>()
+            * if self.dash_pt.len().is_multiple_of(2) { 1. } else { 2. };
+        if period > 0. {
+            length_pt.rem_euclid(period) as f32
+        } else {
+            0.
+        }
+    }
+
     pub fn solid(color: ColorRgba, width_pt: f32) -> Self {
         Self { color, width_pt, dash_pt: Vec::new() }
     }
@@ -431,7 +466,7 @@ impl Default for RevolveOptions {
     }
 }
 
-/// Parametric UV target rectangle for wrapOnto.
+/// Parametric UV target rectangle for wrapWith.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct UVRect {
     pub u_min: f64,

@@ -178,3 +178,24 @@ executable formula-backends-demo
   default-language: Haskell2010
   ghc-options: -Wall -Werror
   build-depends: base >= 4.14 && < 5, mathdraw
+
+executable revolution-edges-demo
+  hs-source-dirs: app
+  main-is: RevolutionEdgesDemo.hs
+  default-language: Haskell2010
+  ghc-options: -Wall -Werror
+  build-depends: base >= 4.14 && < 5, mathdraw
+
+executable decal-visibility-demo
+  hs-source-dirs: app
+  main-is: DecalVisibilityDemo.hs
+  default-language: Haskell2010
+  ghc-options: -Wall -Werror
+  build-depends: base >= 4.14 && < 5, mathdraw
+
+executable unwrap-visibility-demo
+  hs-source-dirs: app
+  main-is: UnwrapVisibilityDemo.hs
+  default-language: Haskell2010
+  ghc-options: -Wall -Werror
+  build-depends: base >= 4.14 && < 5, mathdraw

@@ -40,7 +40,7 @@ buildVivianiPanel = do
     )
     |> lighting defaultLight
     |> camera cam
-    |> renderViewport (viewport 250.0 230.0)
+    |> renderWith defaultRenderOptions (viewport 250.0 230.0)
 
 buildSweepPanel :: Draw Diagram2D
 buildSweepPanel = do
@@ -83,7 +83,7 @@ buildSweepPanel = do
     )
     |> lighting defaultLight
     |> camera cam
-    |> renderViewport (viewport 250.0 230.0)
+    |> renderWith defaultRenderOptions (viewport 250.0 230.0)
 
 buildPhase2Demo :: FilePath -> Draw ()
 buildPhase2Demo outPdf = do

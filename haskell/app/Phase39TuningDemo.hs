@@ -66,7 +66,7 @@ buildRevolveGlossPanel = do
     |> lighting defaultLight
     |> camera cam
     |> cameraClip (0.1, 120.0)
-    |> renderViewport (viewport 230.0 190.0)
+    |> renderWith (defaultRenderOptions { outlineVisibility = HiddenLine }) (viewport 230.0 190.0)
 
 -- Panel 2: Explicit sweepClosed override (Just True seamless loop vs Just False capped open loop).
 buildSweepClosurePanel :: Draw Diagram2D
@@ -126,7 +126,7 @@ buildSweepClosurePanel = do
     |> lighting defaultLight
     |> camera cam
     |> cameraClip (0.15, 180.0)
-    |> renderViewport (viewport 230.0 190.0)
+    |> renderWith defaultRenderOptions (viewport 230.0 190.0)
 
 -- Panel 3: Fixed scalar domain colormap + borderless TuningSpec (panelBorderWidthPt = 0).
 buildFixedColormapPanel :: Draw Diagram2D
@@ -168,7 +168,7 @@ buildFixedColormapPanel = do
     |> lighting defaultLight
     |> camera cam
     |> tuning borderlessTuning
-    |> renderViewport (viewport 230.0 190.0)
+    |> renderWith defaultRenderOptions (viewport 230.0 190.0)
 
 -- Panel 4: boolOpWithCrease + svgPathWith + custom silhouette & HLR TuningSpec.
 buildCreaseBoolPanel :: Draw Diagram2D
@@ -208,7 +208,7 @@ buildCreaseBoolPanel = do
     |> lighting defaultLight
     |> camera cam
     |> tuning fineTuning
-    |> renderViewport (viewport 230.0 190.0)
+    |> renderWith defaultRenderOptions (viewport 230.0 190.0)
 
 buildTuningDemo :: FilePath -> FilePath -> Draw ()
 buildTuningDemo outPdf outSvg = do

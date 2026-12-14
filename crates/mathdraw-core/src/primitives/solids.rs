@@ -2,8 +2,8 @@ use std::f64::consts::PI;
 
 use glam::{DMat4, DVec2, DVec3};
 
+use crate::geometry::rotation;
 use crate::mesh::{MeshVertex, ParamSurfaceGrid, TriMesh3D};
-use crate::types::{HostKind, ParametricHost, PeriodicRange};
 
 /// Built-in perceptual colormaps for scalar-field per-vertex shading.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -55,41 +55,6 @@ pub fn eval_colormap(palette: Colormap, t: f64) -> [f32; 3] {
     [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f]
 }
 
-fn push_disk_cap(
-    verts: &mut Vec<MeshVertex>,
-    indices: &mut Vec<[usize; 3]>,
-    center: DVec3,
-    radius: f64,
-    u_segs: usize,
-    normal_z: f64,
-) {
-    if radius <= 1e-9 {
-        return;
-    }
-    let n = DVec3::new(0.0, 0.0, normal_z);
-    let c_idx = verts.len();
-    verts.push(MeshVertex { pos: center, normal: n, uv: DVec2::ZERO });
-    let ring_start = verts.len();
-    for iu in 0..u_segs {
-        let u = -PI + 2.0 * PI * (iu as f64) / (u_segs as f64);
-        let (su, cu) = u.sin_cos();
-        verts.push(MeshVertex {
-            pos: DVec3::new(center.x + radius * cu, center.y + radius * su, center.z),
-            normal: n,
-            uv: DVec2::new(cu, su),
-        });
-    }
-    for iu in 0..u_segs {
-        let i0 = ring_start + iu;
-        let i1 = ring_start + (iu + 1) % u_segs;
-        if normal_z > 0.0 {
-            indices.push([c_idx, i0, i1]);
-        } else {
-            indices.push([c_idx, i1, i0]);
-        }
-    }
-}
-
 /// Builds a cone or frustum with exact analytical slant normals (no apex normal degeneracy).
 pub fn build_cone(
     center: DVec3,
@@ -100,7 +65,7 @@ pub fn build_cone(
     v_segs: usize,
     capped: bool,
 ) -> TriMesh3D {
-    build_cone_with_apex_eps(center, r_bottom, r_top, height, u_segs, v_segs, capped, 1e-4)
+    build_cone_with_apex_eps(center, r_bottom, r_top, height, u_segs, v_segs, capped, 0.)
 }
 
 /// Builds a cone or frustum with a configurable micro-radius apex closure ratio.
@@ -115,77 +80,25 @@ pub fn build_cone_with_apex_eps(
     capped: bool,
     apex_eps_ratio: f64,
 ) -> TriMesh3D {
-    let us = u_segs.max(8);
-    let vs = v_segs.max(2);
-    let h = height.max(1e-6);
-    let rb = r_bottom.max(0.0);
-    let rt = r_top.max(0.0);
-    let eps_r = apex_eps_ratio.clamp(1e-7, 1e-1);
-    let rt_eff = if rt <= 1e-9 { (rb * eps_r).max(1e-5) } else { rt };
-    let dr = rb - rt;
-    let slant = (dr * dr + h * h).sqrt().max(1e-12);
-    let nr = h / slant;
-    let nz = dr / slant;
-
-    let mut verts = Vec::with_capacity((vs + 1) * (us + 1));
-    let mut grid_pts = Vec::with_capacity((vs + 1) * (us + 1));
-    let mut grid_nrm = Vec::with_capacity((vs + 1) * (us + 1));
-
-    for iv in 0..=vs {
-        let tv = (iv as f64) / (vs as f64);
-        let r = rb + (rt_eff - rb) * tv;
-        let z = center.z + h * tv;
-        for iu in 0..=us {
-            let u = -PI + 2.0 * PI * (iu as f64) / (us as f64);
-            let (su, cu) = u.sin_cos();
-            let p = DVec3::new(center.x + r * cu, center.y + r * su, z);
-            let n = DVec3::new(nr * cu, nr * su, nz).normalize_or_zero();
-            verts.push(MeshVertex { pos: p, normal: n, uv: DVec2::new(u, h * tv) });
-            grid_pts.push(p.to_array());
-            grid_nrm.push(n.to_array());
-        }
+    if !center.is_finite()
+        || ![height, r_bottom, r_top, apex_eps_ratio].iter().all(|x| x.is_finite())
+        || height <= 0.
+        || r_bottom.min(r_top) < 0.
+        || r_bottom.max(r_top) == 0.
+        || !(0.0..=0.1).contains(&apex_eps_ratio)
+    {
+        return TriMesh3D::new();
     }
-
-    let stride = us + 1;
-    let mut indices = Vec::with_capacity(us * vs * 2);
-    for iv in 0..vs {
-        for iu in 0..us {
-            let a = iv * stride + iu;
-            let b = a + 1;
-            let c = (iv + 1) * stride + iu;
-            let d = c + 1;
-            indices.push([a, b, d]);
-            indices.push([a, d, c]);
-        }
-    }
-
-    if capped {
-        push_disk_cap(&mut verts, &mut indices, center, rb, us, -1.0);
-        push_disk_cap(&mut verts, &mut indices, DVec3::new(center.x, center.y, center.z + h), rt, us, 1.0);
-    }
-
-    let host = ParametricHost {
-        host_id: crate::types::fresh_host_id(),
-        kind: HostKind::ParamGrid {
-            index: Default::default(),
-            u_count: us + 1,
-            v_count: vs + 1,
-            u_range: (-PI, PI),
-            v_range: (0.0, h),
-            points: grid_pts,
-            normals: grid_nrm,
-            is_planar: false,
-        },
-        u_periodic: Some(PeriodicRange { min: -PI, max: PI }),
-        v_periodic: None,
-        clip_planes: Vec::new(),
-        transform: DMat4::IDENTITY.to_cols_array(),
-    };
-
-    TriMesh3D { vertices: verts, indices, vertex_colors: None, host: Some(host) }
+    let effective = |r: f64| if r == 0. { r_bottom.max(r_top) * apex_eps_ratio } else { r };
+    let spec =
+        crate::CylinderSpec { center, radius: effective(r_bottom), z_min: 0., z_max: height, u_segs, v_segs, capped };
+    rotation::frustum(spec, effective(r_top), None)
 }
 
 fn resample_section(pts: &[DVec3], count: usize, closed: bool) -> Vec<DVec3> {
+    if pts.len() == 1 {
+        return vec![pts[0]; count];
+    }
     if pts.len() < 2 || count < 2 {
         return pts.to_vec();
     }
@@ -233,14 +146,21 @@ pub fn build_loft(
     if sections.len() < 2 {
         return Err("loft requires at least 2 cross-section curves".to_string());
     }
+    let is_pole = |sec: &[DVec3]| sec.iter().all(|p| *p == sec[0]);
     for (idx, sec) in sections.iter().enumerate() {
-        if sec.len() < 2 {
-            return Err(format!("loft section {} requires at least 2 points", idx));
+        if sec.is_empty() || (is_pole(sec) && (!closed_u || (idx > 0 && idx + 1 < sections.len()))) {
+            return Err(format!("loft section {idx} is invalid: only closed end sections may collapse"));
         }
         if sec.iter().any(|pt| !pt.is_finite()) {
             return Err(format!("loft section {} contains non-finite coordinates", idx));
         }
     }
+    let poles = [is_pole(&sections[0]), is_pole(sections.last().unwrap())];
+    if sections.len() == 2 && poles == [true, true] {
+        return Err("loft requires a non-collapsed section".into());
+    }
+    let circular =
+        closed_u && poles.contains(&true) && sections.iter().filter(|s| !is_pole(s)).all(|s| rotation::circular(s));
     let u_count = u_segs.max(8) + 1;
     let resampled: Vec<Vec<DVec3>> = sections.iter().map(|s| resample_section(s, u_count, closed_u)).collect();
 
@@ -269,20 +189,28 @@ pub fn build_loft(
     let mut points = Vec::with_capacity(u_count * v_count);
     let mut normals = Vec::with_capacity(u_count * v_count);
     for iv in 0..v_count {
+        // At a collapsed endpoint, use the limiting tangent from the adjoining ring.
+        let ring = if iv == 0 && poles[0] {
+            1
+        } else if iv + 1 == v_count && poles[1] {
+            iv - 1
+        } else {
+            iv
+        };
         for iu in 0..u_count {
             points.push(rows[iv][iu].to_array());
             let iu_prev = if closed_u && iu == 0 { u_count - 2 } else { iu.saturating_sub(1) };
             let iu_next = if closed_u && iu + 1 == u_count { 1 } else { (iu + 1).min(u_count - 1) };
             let iv_prev = iv.saturating_sub(1);
             let iv_next = (iv + 1).min(v_count - 1);
-            let du = rows[iv][iu_next] - rows[iv][iu_prev];
+            let du = rows[ring][iu_next] - rows[ring][iu_prev];
             let dv = rows[iv_next][iu] - rows[iv_prev][iu];
             let n = du.cross(dv).normalize_or_zero();
             normals.push(if n.length_squared() > 1e-12 { n.to_array() } else { [0.0, 0.0, 1.0] });
         }
     }
 
-    Ok(TriMesh3D::from_param_grid(
+    let mut mesh = TriMesh3D::from_param_grid(
         ParamSurfaceGrid {
             u_count,
             v_count,
@@ -294,7 +222,11 @@ pub fn build_loft(
             v_periodic: false,
         },
         crate::types::fresh_host_id(),
-    ))
+    );
+    if circular {
+        mesh.host.as_mut().ok_or("invalid loft grid")?.ring_axis = Some(crate::types::RingAxis::U);
+    }
+    Ok(mesh)
 }
 
 fn newell_face_normal(pts: &[DVec3]) -> DVec3 {
@@ -395,6 +327,12 @@ pub fn build_revolve_with_opts(
     } else {
         (angle_range, (raw_span.abs() - 2.0 * PI).abs() < 1e-4)
     };
+    if !raw_span.is_finite()
+        || raw_span.abs() < 1e-12
+        || profile_rz.iter().any(|&(r, z)| !r.is_finite() || !z.is_finite() || r < 0.)
+    {
+        return Err("invalid angle or revolution profile".into());
+    }
     let closed_v = opts.closed_v && profile_rz.len() >= 3;
     let mut prof: Vec<(f64, f64)> = profile_rz.to_vec();
     if closed_v {
@@ -403,6 +341,13 @@ pub fn build_revolve_with_opts(
         if (first.0 - last.0).hypot(first.1 - last.1) > 1e-9 {
             prof.push(first);
         }
+    }
+    prof.dedup();
+    if prof.len() < 2
+        || prof.windows(2).any(|w| w[0].0 == 0. && w[1].0 == 0.)
+        || prof[1..prof.len() - 1].iter().any(|p| p.0 == 0.)
+    {
+        return Err("degenerate or non-manifold revolution at the axis".into());
     }
     let v_count = prof.len();
     let mut points = Vec::with_capacity(u_count * v_count);
@@ -441,7 +386,7 @@ pub fn build_revolve_with_opts(
         }
     }
 
-    Ok(TriMesh3D::from_param_grid(
+    let mut mesh = TriMesh3D::from_param_grid(
         ParamSurfaceGrid {
             u_count,
             v_count,
@@ -453,7 +398,14 @@ pub fn build_revolve_with_opts(
             v_periodic: closed_v,
         },
         crate::types::fresh_host_id(),
-    ))
+    );
+    mesh.host.as_mut().unwrap().ring_axis = Some(crate::types::RingAxis::U);
+    if raw_span < 0. {
+        for tri in &mut mesh.indices {
+            tri.swap(1, 2);
+        }
+    }
+    Ok(mesh)
 }
 
 /// Extrudes a 2D (x, y) profile along +Z with optional earcutr-triangulated end caps.

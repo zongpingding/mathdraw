@@ -16,6 +16,12 @@ pub struct VisibilityContext {
 }
 
 impl VisibilityContext {
+    // Match the HLR ray origin when selecting the first foreground paint layer.
+    pub(crate) fn ray_origin(&self, p: glam::DVec3) -> glam::DVec3 {
+        let Some((_, scale)) = &self.all_bvh else { return p };
+        p + self.camera.view_dir_from(p) * crate::WorldTolerance::from_scale(*scale, &self.tuning).hlr_ray_bias
+    }
+
     pub fn point_visible(&self, p: glam::DVec3) -> bool {
         crate::hlr::is_midpoint_visible(p, self.all_bvh.as_ref(), &self.camera, &self.tuning)
     }

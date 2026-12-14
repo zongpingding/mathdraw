@@ -42,8 +42,8 @@ pub struct CachedCurveBranches {
 
 pub enum CachedPayload {
     Mesh(TriMesh3D),
-    WrappedPoly(WrappedPolygon3D),
-    WrappedAsset(WrappedAsset3D),
+
+    WrappedAsset(std::sync::Arc<mathdraw_core::Decal>),
     Asset2D(Asset2D),
     PdfDoc(PdfDocData),
     RenderedPanel(RenderedScene2D),
@@ -81,15 +81,21 @@ fn estimate_mesh_bytes(mesh: &TriMesh3D) -> usize {
 }
 
 fn estimate_wrapped_bytes(poly: &WrappedPolygon3D) -> usize {
-    let v_bytes = poly.vertices_3d.len() * 48;
-    let t_bytes = poly.triangles.len() * 24;
+    let v_bytes =
+        bytes(&poly.vertices_3d) + bytes(&poly.normals_3d) + bytes(&poly.uv_vertices) + bytes(&poly.boundary_loop);
+    let t_bytes = bytes(&poly.triangles);
     (v_bytes + t_bytes).max(128)
 }
 
 fn estimate_wrapped_asset_bytes(wa: &WrappedAsset3D) -> usize {
     match wa {
         WrappedAsset3D::Polys(ps) => ps.iter().map(estimate_wrapped_bytes).sum::<usize>().max(128),
-        WrappedAsset3D::Raster(r) => (r.image.rgba.len() + r.vertices_3d.len() * 48).max(256),
+        WrappedAsset3D::Raster(r) => (bytes(&r.image.rgba)
+            + bytes(&r.vertices_3d)
+            + bytes(&r.normals_3d)
+            + bytes(&r.uv_norm)
+            + bytes(&r.triangles))
+        .max(256),
     }
 }
 
@@ -122,21 +128,31 @@ fn shapes_bytes(shapes: &Vec<mathdraw_core::VectorShape2D>) -> usize {
             .sum::<usize>()
 }
 
+fn paint_bytes(items: &Vec<mathdraw_core::Paint>) -> usize {
+    bytes(items)
+        + items
+            .iter()
+            .map(|p| match &p.ink {
+                mathdraw_core::Ink::Group(children) => paint_bytes(children),
+                _ => 0,
+            })
+            .sum::<usize>()
+}
+
 fn estimate_panel_bytes(p: &RenderedScene2D) -> usize {
     let mut size = std::mem::size_of_val(p)
         + bytes(&p.meshes)
+        + paint_bytes(&p.paint)
         + bytes(&p.curves)
         + bytes(&p.wrapped_rasters)
         + bytes(&p.labels)
         + bytes(&p.wrapped_polys)
-        + bytes(&p.hidden_markers)
         + bytes(&p.overlays_2d);
     for m in &p.meshes {
         size += bytes(&m.front_tris)
             + bytes(&m.back_tris)
             + bytes(&m.front_mesh_edges)
             + bytes(&m.back_mesh_edges)
-            + bytes(&m.silhouette_edges)
             + bytes(&m.smooth_silhouettes)
             + bytes(&m.hidden_smooth_silhouettes)
             + bytes(&m.front_clip_contours)
@@ -153,11 +169,15 @@ fn estimate_panel_bytes(p: &RenderedScene2D) -> usize {
             size += bytes(&seg.points) + seg.colors.as_ref().map_or(0, bytes);
         }
     }
-    for poly in p.labels.iter().chain(&p.wrapped_polys).chain(&p.hidden_markers) {
+    for poly in p.labels.iter().chain(&p.wrapped_polys) {
         size += bytes(&poly.tris) + bytes(&poly.contours) + poly.contours.iter().map(bytes).sum::<usize>();
     }
+    let mut images = std::collections::HashSet::new();
     for r in &p.wrapped_rasters {
-        size += bytes(&r.rgb) + bytes(&r.alpha) + bytes(&r.clip_rings) + r.clip_rings.iter().map(bytes).sum::<usize>();
+        if images.insert(r.rgb.as_ptr()) {
+            size += r.rgb.len() + r.alpha.len();
+        }
+        size += bytes(&r.clip_rings) + r.clip_rings.iter().map(bytes).sum::<usize>();
     }
     for layer in &p.overlays_2d {
         size += bytes(&layer.items) + bytes(&layer.stamped_assets) + layer.clip_cmds.as_ref().map_or(0, bytes);
@@ -206,15 +226,7 @@ impl DaemonCache {
         }
     }
 
-    pub fn get_wrapped(&mut self, handle: GeomHandle) -> Option<&WrappedPolygon3D> {
-        self.touch(handle);
-        match self.entries.get(&handle) {
-            Some(CachedPayload::WrappedPoly(p)) => Some(p),
-            _ => None,
-        }
-    }
-
-    pub fn get_wrapped_asset(&mut self, handle: GeomHandle) -> Option<&WrappedAsset3D> {
+    pub fn get_wrapped_asset(&mut self, handle: GeomHandle) -> Option<&std::sync::Arc<mathdraw_core::Decal>> {
         self.touch(handle);
         match self.entries.get(&handle) {
             Some(CachedPayload::WrappedAsset(a)) => Some(a),
@@ -295,24 +307,14 @@ impl DaemonCache {
         self.insert_payload(CachedPayload::Mesh(mesh), bytes, content_hash, session_pins)
     }
 
-    pub fn insert_wrapped(
-        &mut self,
-        poly: WrappedPolygon3D,
-        content_hash: u64,
-        session_pins: &mut HashSet<GeomHandle>,
-    ) -> GeomHandle {
-        let bytes = estimate_wrapped_bytes(&poly);
-        self.insert_payload(CachedPayload::WrappedPoly(poly), bytes, content_hash, session_pins)
-    }
-
     pub fn insert_wrapped_asset(
         &mut self,
-        wa: WrappedAsset3D,
+        wa: mathdraw_core::Decal,
         content_hash: u64,
         session_pins: &mut HashSet<GeomHandle>,
     ) -> GeomHandle {
-        let bytes = estimate_wrapped_asset_bytes(&wa);
-        self.insert_payload(CachedPayload::WrappedAsset(wa), bytes, content_hash, session_pins)
+        let bytes = estimate_wrapped_asset_bytes(&wa.asset) + bytes(&wa.planes);
+        self.insert_payload(CachedPayload::WrappedAsset(wa.into()), bytes, content_hash, session_pins)
     }
 
     pub fn insert_asset(

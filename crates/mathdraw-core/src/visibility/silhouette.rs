@@ -89,7 +89,7 @@ fn find_connected_seg_3d(remaining: &[(IsoSample3D, IsoSample3D)], end_pos: DVec
 /// Chains silhouette segments in 3D space so crossing branches at different depths never merge.
 fn chain_3d_segments(segments: &[(IsoSample3D, IsoSample3D)], eps: f64) -> Vec<Vec<IsoSample3D>> {
     let mut remaining: Vec<(IsoSample3D, IsoSample3D)> =
-        segments.iter().copied().filter(|(a, b)| a.pos.distance_squared(b.pos) > 1e-12).collect();
+        segments.iter().copied().filter(|(a, b)| a.pos.distance_squared(b.pos) > eps * eps * 1e-4).collect();
     let mut chains = Vec::new();
 
     while let Some((s, e)) = remaining.pop() {
@@ -389,6 +389,10 @@ pub(crate) fn extract_smooth_silhouettes_hlr_with_tuning_cached(
     viewport_pt: (f64, f64),
     tuning: &TuningSpec,
 ) -> (Vec<CubicBezier2D>, Vec<CubicBezier2D>) {
+    if crate::geometry::rotation::straight_generators(mesh) {
+        let horizon = collect_crease_segments_3d(mesh, 180., Some(camera), true);
+        return project_edges(mesh, &horizon, bvhs, camera, viewport_pt, tuning);
+    }
     let mut segs_3d = Vec::new();
     for &[i0, i1, i2] in &mesh.indices {
         let v = [mesh.vertices[i0], mesh.vertices[i1], mesh.vertices[i2]];
@@ -410,7 +414,7 @@ pub(crate) fn extract_smooth_silhouettes_hlr_with_tuning_cached(
         }
     }
 
-    let chains_3d = chain_3d_segments(&segs_3d, 1e-3);
+    let chains_3d = chain_3d_segments(&segs_3d, crate::WorldTolerance::for_mesh(mesh).weld_eps);
     let mut vis_beziers = Vec::new();
     let mut hid_beziers = Vec::new();
     let corner_cos = tuning.sil_corner_split_deg.clamp(0.0, 180.0).to_radians().cos();
@@ -448,12 +452,18 @@ fn polyline_to_linear_beziers(pts: &[DVec2]) -> Vec<CubicBezier2D> {
     out
 }
 
-fn collect_crease_segments_3d(mesh: &TriMesh3D, crease_angle_deg: f64) -> Vec<(IsoSample3D, IsoSample3D)> {
-    use std::collections::HashMap;
+fn collect_crease_segments_3d(
+    mesh: &TriMesh3D,
+    crease_angle_deg: f64,
+    faceted: Option<&CameraSpec>,
+    horizon_only: bool,
+) -> Vec<(IsoSample3D, IsoSample3D)> {
+    use std::collections::BTreeMap;
     type Key = ((i64, i64, i64), (i64, i64, i64));
     let grid = crate::tolerance::PositionGrid::new(mesh.vertices.iter().map(|v| v.pos));
-    type EdgeFace = (DVec3, DVec3, DVec3);
-    let mut edge_faces: HashMap<Key, (DVec3, DVec3, Vec<EdgeFace>)> = HashMap::new();
+    use crate::geometry::rotation::*;
+    type EdgeFace = (DVec3, DVec3, DVec3, EdgeKind);
+    let mut edge_faces: BTreeMap<Key, (DVec3, DVec3, Vec<EdgeFace>)> = BTreeMap::new();
 
     for &[i0, i1, i2] in &mesh.indices {
         let v = [mesh.vertices[i0], mesh.vertices[i1], mesh.vertices[i2]];
@@ -469,7 +479,12 @@ fn collect_crease_segments_3d(mesh: &TriMesh3D, crease_angle_deg: f64) -> Vec<(I
             } else {
                 ((qb, qa), p[b], p[a], v[b].normal, v[a].normal)
             };
-            edge_faces.entry(key).or_insert_with(|| (pa, pb, Vec::new())).2.push((fnrm, na, nb));
+            edge_faces.entry(key).or_insert_with(|| (pa, pb, Vec::new())).2.push((
+                fnrm,
+                na,
+                nb,
+                edge_kind(mesh, v[a], v[b]),
+            ));
         }
     }
 
@@ -478,10 +493,27 @@ fn collect_crease_segments_3d(mesh: &TriMesh3D, crease_angle_deg: f64) -> Vec<(I
         let is_boundary = faces.len() == 1;
         let face_dot = if faces.len() >= 2 { faces[0].0.dot(faces[1].0) } else { 1.0 };
         let crease_cos = crease_angle_deg.clamp(0.0, 180.0).to_radians().cos();
-        let is_crease = faces.len() >= 2
-            && (face_dot < crease_cos
-                || (face_dot < 0.96 && (faces[0].1.dot(faces[1].1) < 0.90 || faces[0].2.dot(faces[1].2) < 0.90)));
-        if !is_boundary && !is_crease {
+        // A single corner can change normal at a pole. A real hard seam
+        // separates the limiting normals at both ends of a smooth ring edge.
+        let kind = faces[0].3;
+        let jump = faces.get(1).is_some_and(|other| {
+            let a = faces[0].1.dot(other.1) < 0.90;
+            let b = faces[0].2.dot(other.2) < 0.90;
+            if kind == EdgeKind::Smooth {
+                a && b
+            } else {
+                a || b
+            }
+        });
+        let is_crease = classify(kind, faces.len(), face_dot, crease_cos, jump) == EdgeKind::Crease;
+        let horizon = faceted.is_some_and(|cam| {
+            let v = cam.view_dir_from(pa);
+            faces.iter().any(|f| f.0.dot(v) >= 0.) && faces.iter().any(|f| f.0.dot(v) < 0.)
+        });
+        if horizon_only && !(horizon && kind == EdgeKind::Smooth) {
+            continue;
+        }
+        if !is_boundary && !is_crease && !horizon {
             continue;
         }
         let (na_out, nb_out) = if is_boundary {
@@ -523,7 +555,7 @@ pub fn extract_crease_edges_hlr_with_tuning(
         owned.extend(build_mesh_bvh(mesh));
     }
     let refs: Vec<_> = owned.iter().collect();
-    extract_crease_edges_hlr_with_tuning_cached(mesh, &refs, camera, viewport_pt, crease_angle_deg, tuning)
+    extract_crease_edges_hlr_with_tuning_cached(mesh, &refs, camera, viewport_pt, crease_angle_deg, tuning, false)
 }
 
 pub(crate) fn extract_crease_edges_hlr_with_tuning_cached(
@@ -533,12 +565,24 @@ pub(crate) fn extract_crease_edges_hlr_with_tuning_cached(
     viewport_pt: (f64, f64),
     crease_angle_deg: f64,
     tuning: &TuningSpec,
+    faceted: bool,
 ) -> (Vec<CubicBezier2D>, Vec<CubicBezier2D>) {
-    let segs = collect_crease_segments_3d(mesh, crease_angle_deg);
+    let segs = collect_crease_segments_3d(mesh, crease_angle_deg, faceted.then_some(camera), false);
+    project_edges(mesh, &segs, bvhs, camera, viewport_pt, tuning)
+}
+
+fn project_edges(
+    mesh: &TriMesh3D,
+    segs: &[(IsoSample3D, IsoSample3D)],
+    bvhs: &[&(ParryTriMesh, f64)],
+    camera: &CameraSpec,
+    viewport_pt: (f64, f64),
+    tuning: &TuningSpec,
+) -> (Vec<CubicBezier2D>, Vec<CubicBezier2D>) {
     if segs.is_empty() {
         return (Vec::new(), Vec::new());
     }
-    let chains = chain_3d_segments(&segs, 1e-3);
+    let chains = chain_3d_segments(segs, crate::WorldTolerance::for_mesh(mesh).weld_eps);
     let mut vis_out = Vec::new();
     let mut hid_out = Vec::new();
     for chain in &chains {

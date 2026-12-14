@@ -13,8 +13,7 @@ fn scene(eye: P, span: f64) -> Scene3D {
     Scene3D {
         meshes: vec![],
         curves: vec![],
-        wrapped_polys: vec![],
-        wrapped_rasters: vec![],
+        decals: vec![],
         labels: vec![],
         markers_3d: vec![],
         overlays_2d: vec![],

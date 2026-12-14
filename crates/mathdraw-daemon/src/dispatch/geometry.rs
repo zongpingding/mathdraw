@@ -153,7 +153,15 @@ pub(super) fn register_cone(
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
     let ConeParams { center, r_bottom, r_top, height, u_segs, v_segs, capped, apex_eps_ratio } = params;
-    let eps = apex_eps_ratio.unwrap_or(1e-4);
+    let eps = apex_eps_ratio.unwrap_or(0.);
+    if !center.iter().chain([&height, &r_bottom, &r_top, &eps]).all(|x| x.is_finite())
+        || height <= 0.
+        || r_bottom.min(r_top) < 0.
+        || r_bottom.max(r_top) == 0.
+        || !(0.0..=0.1).contains(&eps)
+    {
+        return RpcResponse::Err { error: EngineError::new("SOLIDS_ERROR", "invalid cone dimensions or apex ratio") };
+    }
     let params_hash = hash_serde(&(center, r_bottom, r_top, height, u_segs, v_segs, capped, eps));
     cache_mesh_with_key(
         "RegisterCone",

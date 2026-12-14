@@ -4,7 +4,6 @@ mod overlay;
 mod resources;
 
 use crate::ViewportPanel;
-use glam::DVec2;
 use mathdraw_core::scene::RenderedScene2D;
 use mathdraw_core::TransparencyMode;
 use pdf_writer::{Content, Filter, Name, Pdf, Rect, Ref};
@@ -23,8 +22,9 @@ fn draw_panel_back_pass(
     vp: (f32, f32),
     ctx: &mut PdfRenderCtx,
 ) {
-    for mesh in &scene.meshes {
-        if mesh.material.transparency == TransparencyMode::WholeObjectGroup && mesh.material.base_color.a < 0.999 {
+    for (i, mesh) in scene.meshes.iter().enumerate() {
+        paint(content, scene, i, ox, oy, vp, ctx);
+        if mesh.material.transparency == TransparencyMode::WholeObjectGroup && mesh.material.base_color.a < 1.0 {
             continue;
         }
         emit_sheet_tris(content, mesh, &mesh.back_tris, &mesh.back_clip_contours, ox, oy, vp, ctx);
@@ -34,40 +34,11 @@ fn draw_panel_back_pass(
     }
 }
 
-fn draw_panel_hidden_pass(
-    content: &mut Content,
-    scene: &RenderedScene2D,
-    ox: f32,
-    oy: f32,
-    vp: (f32, f32),
-    ctx: &mut PdfRenderCtx,
-) {
+fn draw_panel_hidden_pass(content: &mut Content, scene: &RenderedScene2D, ox: f32, oy: f32, ctx: &mut PdfRenderCtx) {
     for mesh in &scene.meshes {
         if let Some(ref hid_sil) = mesh.hidden_silhouette_stroke {
             draw_beziers_stream(content, &mesh.hidden_smooth_silhouettes, hid_sil, ox, oy, ctx);
         }
-    }
-    for wp in &scene.wrapped_polys {
-        if !wp.front_facing {
-            draw_filled_poly_stream(content, wp, ox, oy, vp, ctx);
-        }
-    }
-    for hm in &scene.hidden_markers {
-        draw_filled_poly_stream(content, hm, ox, oy, vp, ctx);
-    }
-    for curve in &scene.curves {
-        let Some(ref h_style) = curve.hidden_stroke else {
-            continue;
-        };
-        let mut plain_lines: Vec<&[DVec2]> = Vec::new();
-        for seg in curve.segments.iter().filter(|s| !s.visible) {
-            if let Some(ref cols) = seg.colors {
-                draw_colored_curve_segment(content, &seg.points, cols, h_style, ox, oy, ctx);
-            } else {
-                plain_lines.push(seg.points.as_slice());
-            }
-        }
-        draw_polylines_stream(content, &plain_lines, h_style, ox, oy, ctx);
     }
 }
 
@@ -79,11 +50,9 @@ fn draw_panel_front_pass(
     vp: (f32, f32),
     ctx: &mut PdfRenderCtx,
 ) {
-    for mesh in &scene.meshes {
-        for poly in &mesh.underlays {
-            draw_filled_poly_stream(content, poly, ox, oy, vp, ctx);
-        }
-        if mesh.material.transparency == TransparencyMode::WholeObjectGroup && mesh.material.base_color.a < 0.999 {
+    for (i, mesh) in scene.meshes.iter().enumerate() {
+        paint(content, scene, scene.meshes.len() + i, ox, oy, vp, ctx);
+        if mesh.material.transparency == TransparencyMode::WholeObjectGroup && mesh.material.base_color.a < 1.0 {
             if !mesh.front_tris.is_empty() || !mesh.back_tris.is_empty() {
                 let x_name = whole_object(mesh, vp, ctx);
                 let gs = ctx.gs_name_for(mesh.material.base_color.a);
@@ -100,10 +69,118 @@ fn draw_panel_front_pass(
             draw_edges_stream(content, &mesh.front_mesh_edges, style, ox, oy, ctx);
         }
         if let Some(ref sil) = mesh.silhouette_stroke {
-            draw_edges_stream(content, &mesh.silhouette_edges, sil, ox, oy, ctx);
             draw_beziers_stream(content, &mesh.smooth_silhouettes, sil, ox, oy, ctx);
         }
     }
+}
+
+fn paint_curve(
+    content: &mut Content,
+    curve: &mathdraw_core::ProjectedCurve2D,
+    ox: f32,
+    oy: f32,
+    ctx: &mut PdfRenderCtx,
+) {
+    if !curve.visible_clip.is_empty() {
+        content.save_state();
+        emit_clip_contours_pdf(content, &curve.visible_clip, ox, oy);
+    }
+    let mut plain_lines = Vec::new();
+    for seg in curve.segments.iter().filter(|s| s.visible) {
+        if let Some(ref cols) = seg.colors {
+            draw_colored_curve_segment(content, seg, cols, &curve.visible_stroke, ox, oy, ctx);
+        } else {
+            plain_lines.push(seg);
+        }
+    }
+    draw_polylines_stream(content, &plain_lines, &curve.visible_stroke, ox, oy, ctx);
+    if !curve.visible_clip.is_empty() {
+        content.restore_state();
+    }
+}
+
+fn paint(
+    content: &mut Content,
+    scene: &RenderedScene2D,
+    slot: usize,
+    ox: f32,
+    oy: f32,
+    vp: (f32, f32),
+    ctx: &mut PdfRenderCtx,
+) {
+    paint_layers(content, scene, scene.paint_at(slot), ox, oy, vp, ctx);
+}
+
+fn paint_layers(
+    content: &mut Content,
+    scene: &RenderedScene2D,
+    layers: &[mathdraw_core::Paint],
+    ox: f32,
+    oy: f32,
+    vp: (f32, f32),
+    ctx: &mut PdfRenderCtx,
+) {
+    use mathdraw_core::Ink;
+    for layer in layers {
+        match &layer.ink {
+            Ink::Polys(r) => paint_polys(content, &scene.wrapped_polys[r.clone()], layer.opacity, ox, oy, vp, ctx),
+            Ink::Raster(i) => {
+                content.save_state();
+                let gs = ctx.gs_name_for(layer.opacity);
+                content.set_parameters(Name(gs.as_bytes()));
+                draw_wrapped_raster_stream(content, &scene.wrapped_rasters[*i], ox, oy, ctx);
+                content.restore_state();
+            }
+            Ink::Group(children) => {
+                let mut group = Content::new();
+                ctx.begin_group();
+                paint_layers(&mut group, scene, children, 0., 0., vp, ctx);
+                composite(content, group, layer.opacity, ox, oy, vp, ctx);
+            }
+            Ink::Curve(i) => paint_curve(content, &scene.curves[*i], ox, oy, ctx),
+        }
+    }
+}
+
+fn paint_polys(
+    content: &mut Content,
+    polys: &[mathdraw_core::ProjectedPoly2D],
+    opacity: f32,
+    ox: f32,
+    oy: f32,
+    vp: (f32, f32),
+    ctx: &mut PdfRenderCtx,
+) {
+    if opacity >= 1. {
+        for poly in polys {
+            draw_filled_poly_stream(content, poly, ox, oy, vp, ctx);
+        }
+        return;
+    }
+    ctx.begin_group();
+    let mut group = Content::new();
+    for poly in polys {
+        draw_filled_poly_stream(&mut group, poly, 0., 0., vp, ctx);
+    }
+    composite(content, group, opacity, ox, oy, vp, ctx);
+}
+
+fn composite(
+    content: &mut Content,
+    group: Content,
+    opacity: f32,
+    ox: f32,
+    oy: f32,
+    vp: (f32, f32),
+    ctx: &mut PdfRenderCtx,
+) {
+    let name = ctx.finish_group(Rect::new(0., 0., vp.0, vp.1), group.finish());
+    let gs = ctx.gs_name_for(opacity);
+    content.save_state();
+    content.set_parameters(Name(gs.as_bytes()));
+    content.transform([1., 0., 0., 1., ox, oy]);
+    content.x_object(Name(name.as_bytes()));
+    content.restore_state();
 }
 
 fn draw_panel_visible_pass(
@@ -114,32 +191,7 @@ fn draw_panel_visible_pass(
     vp: (f32, f32),
     ctx: &mut PdfRenderCtx,
 ) {
-    for wr in &scene.wrapped_rasters {
-        draw_wrapped_raster_stream(content, wr, ox, oy, ctx);
-    }
-    for wp in &scene.wrapped_polys {
-        if wp.front_facing {
-            draw_filled_poly_stream(content, wp, ox, oy, vp, ctx);
-        }
-    }
-    for curve in &scene.curves {
-        if !curve.visible_clip.is_empty() {
-            content.save_state();
-            emit_clip_contours_pdf(content, &curve.visible_clip, ox, oy);
-        }
-        let mut plain_lines: Vec<&[DVec2]> = Vec::new();
-        for seg in curve.segments.iter().filter(|s| s.visible) {
-            if let Some(ref cols) = seg.colors {
-                draw_colored_curve_segment(content, &seg.points, cols, &curve.visible_stroke, ox, oy, ctx);
-            } else {
-                plain_lines.push(seg.points.as_slice());
-            }
-        }
-        draw_polylines_stream(content, &plain_lines, &curve.visible_stroke, ox, oy, ctx);
-        if !curve.visible_clip.is_empty() {
-            content.restore_state();
-        }
-    }
+    paint(content, scene, scene.meshes.len() * 2, ox, oy, vp, ctx);
     for lbl in &scene.labels {
         draw_filled_poly_stream(content, lbl, ox, oy, vp, ctx);
     }
@@ -176,7 +228,7 @@ fn draw_viewport_panel(content: &mut Content, panel: &ViewportPanel<'_>, ctx: &m
     content.end_path();
 
     draw_panel_back_pass(content, panel.scene, ox, oy, vp, ctx);
-    draw_panel_hidden_pass(content, panel.scene, ox, oy, vp, ctx);
+    draw_panel_hidden_pass(content, panel.scene, ox, oy, ctx);
     draw_panel_front_pass(content, panel.scene, ox, oy, vp, ctx);
     draw_panel_visible_pass(content, panel.scene, ox, oy, vp, ctx);
 

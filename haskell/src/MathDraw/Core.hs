@@ -25,7 +25,7 @@ module MathDraw.Core
   , SweepOptions (..)
   , ImplicitEq (..)
   , Geometry3D
-  , WrappedPoly3D
+  , Wrapped3D
   , Curve3D (..)
   , Curve3DData (..)
   , SceneItem (..)
@@ -81,12 +81,18 @@ module MathDraw.Core
   , firstBranch
   , requireSingleBranch
   , cutByPlane
-  , wrapOnto
+  , WrapSource (..)
+  , WrapBack (..)
+  , WrapStyle (..)
+  , defaultWrapStyle
+  , wrapWith
   , sweep
   , intersectSurfaces
   , intersectSurfacesIn
-  , render2d
-  , renderViewport
+  , LineVisibility (..)
+  , RenderOptions (..)
+  , defaultRenderOptions
+  , renderWith
   , Plane3D
   , BoolOp (..)
   , FormulaLayout2D (..)
@@ -106,8 +112,10 @@ module MathDraw.Core
   , boolUnion
   , boolIntersect
   , boolDiff
-  , unwrapUV
-  , unwrapUVCurves
+  , UVItem (..)
+  , UVView (..)
+  , unwrapUVItems
+  , unwrapVisibleUV
   , texLayout
   , typstLayout
   , intersectSurfacesWithTimeout
@@ -154,8 +162,6 @@ module MathDraw.Core
   , textLabel3d
   , texLabel3d
   , typstLabel3d
-  , wrapOntoAsset
-  , unwrapUVWithPolys
   , intersectCurveSurface
   , segment3d
   , evalCurveAtArc
@@ -546,7 +552,7 @@ data Geometry3D = Geometry3D
   , geomSolver    :: GeometrySolver
   } deriving (Show, Eq)
 
-newtype WrappedPoly3D = WrappedPoly3D Word64 deriving (Show, Eq)
+newtype Wrapped3D = Wrapped3D Word64 deriving (Show, Eq)
 
 data CutResult = CutResult
   { cutLower :: Geometry3D
@@ -694,7 +700,7 @@ data Scene3D = Scene3D
   { sceneMeshes       :: [SceneItem]
   , sceneCurves       :: [Curve3D]
   , sceneMarkedCurves :: [(Curve3D, [CurveMarker])]
-  , sceneWrapped      :: [WrappedPoly3D]
+  , sceneWrapped      :: [Wrapped3D]
   , sceneLabels       :: [Label3D]
   , sceneMarkers3d    :: [Marker3D]
   , sceneOverlays2d   :: [Overlay2DLayer]
@@ -732,7 +738,7 @@ sphere spec = Geometry3D (GeomInlineSphere spec) (0.0, 0.0, 0.0) SolverAuto
 meshNode :: Geometry3D -> Scene3D
 meshNode g = mempty { sceneMeshes = [SceneMeshItem g defaultMat Nothing Nothing] }
 
-wrappedNode :: WrappedPoly3D -> Scene3D
+wrappedNode :: Wrapped3D -> Scene3D
 wrappedNode wp = mempty { sceneWrapped = [wp] }
 
 updateMeshItems :: (SceneItem -> SceneItem) -> Scene3D -> Scene3D
@@ -980,27 +986,43 @@ cutByPlane (a, b, c, d) opts targetRaw = do
                          (Geometry3D (GeomHandleRef hi) (0, 0, 0) SolverAuto))
   rpcDraw req parse
 
-wrapOnto
-  :: Geometry3D
-  -> UVRect
-  -> WrapOptions
-  -> Color
-  -> Maybe Color
-  -> [Pt2]
-  -> Draw WrappedPoly3D
-wrapOnto hostRaw (UVRect u0 u1 v0 v1) opts visCol hidCol polyPts = do
-  host <- bakeTranslate hostRaw
+data WrapSource = WrapPolygon [Pt2] Color | WrapAsset Asset2D deriving (Show, Eq)
+data WrapBack = HideBack | ShowBack | FadeBack Double deriving (Show, Eq)
+data WrapStyle = WrapStyle
+  { wrapOpacity :: Double
+  , wrapTint :: Maybe Color
+  , wrapBack :: WrapBack
+  } deriving (Show, Eq)
+
+defaultWrapStyle :: WrapStyle
+defaultWrapStyle = WrapStyle 1 Nothing HideBack
+
+encSource :: WrapSource -> MpVal
+encSource (WrapPolygon ps color) = MpMap
+  [ ("kind", MpStr "Polygon")
+  , ("points", MpArr [MpArr [MpFloat x, MpFloat y] | (x,y) <- ps])
+  , ("color", encColor color)
+  ]
+encSource (WrapAsset a) = MpMap [("kind", MpStr "Asset"), ("asset", MpUInt (assetHandle a))]
+
+encBack :: WrapBack -> MpVal
+encBack HideBack = MpNil
+encBack ShowBack = MpFloat 1
+encBack (FadeBack k) = MpFloat k
+
+wrapWith :: Geometry3D -> UVRect -> WrapOptions -> WrapStyle -> WrapSource -> Draw Wrapped3D
+wrapWith raw (UVRect u0 u1 v0 v1) opts style source = do
+  host <- bakeTranslate raw
   let req = MpMap
-        [ ("op", MpStr "WrapOnto")
+        [ ("op", MpStr "WrapWith")
         , ("host", encGeomInput host)
         , ("rect", MpMap [("u_min", MpFloat u0), ("u_max", MpFloat u1), ("v_min", MpFloat v0), ("v_max", MpFloat v1)])
         , ("opts", MpMap [("wrap_lift", MpFloat (wrapLift opts)), ("max_subdiv_step", MpFloat (wrapSubdivMax opts))])
-        , ("path", MpArr [MpArr [MpFloat x, MpFloat y] | (x, y) <- polyPts])
-        , ("fill_visible", encColor visCol)
-        , ("fill_hidden", encMaybe encColor hidCol)
+        , ("style", MpMap [("opacity", MpFloat (wrapOpacity style)), ("tint", encMaybe encColor (wrapTint style))
+                          , ("back", encBack (wrapBack style))])
+        , ("source", encSource source)
         ]
-      parse kvs = fmap WrappedPoly3D (lookupKey "handle" kvs >>= expectUInt)
-  rpcDraw req parse
+  rpcDraw req (\kvs -> fmap Wrapped3D (lookupKey "handle" kvs >>= expectUInt))
 
 sweep :: Profile2D -> SweepOptions -> Curve3DData -> Draw Geometry3D
 sweep prof opts spine =
@@ -1109,27 +1131,6 @@ projectMeshAlong (a, b, c, d) dir targetRaw = do
         Right (Geometry3D (GeomHandleRef h) (0.0, 0.0, 0.0) SolverAuto)
   rpcDraw req parse
 
-unwrapUV :: Geometry3D -> Viewport -> [Curve3D] -> Draw Diagram2D
-unwrapUV hostRaw (Viewport vw vh) curves = do
-  host <- bakeTranslate hostRaw
-  let req = MpMap
-        [ ("op", MpStr "UnwrapUv")
-        , ("host", encGeomInput host)
-        , ("curves", MpArr (map encCurve curves))
-        , ("viewport_pt", MpArr [MpFloat vw, MpFloat vh])
-        ]
-      parse kvs = do
-        dMap <- lookupKey "diagram" kvs >>= expectMap
-        pid  <- lookupKey "id" dMap >>= expectUInt
-        w    <- lookupKey "width_pt" dMap >>= expectDouble
-        h    <- lookupKey "height_pt" dMap >>= expectDouble
-        Right (Panel2D pid w h)
-  rpcDraw req parse
-
-unwrapUVCurves :: Geometry3D -> Viewport -> StrokeStyle -> [Curve3DData] -> Draw Diagram2D
-unwrapUVCurves host vp sty curves =
-  unwrapUV host vp [ Curve3D (curveDataPts c) sty Nothing Nothing | c <- curves ]
-
 texLayout :: String -> Draw FormulaLayout2D
 texLayout = formulaLayout "LaTeX"
 
@@ -1172,7 +1173,7 @@ encScene3D :: Scene3D -> MpVal
 encScene3D scene = MpMap
   [ ("meshes", MpArr (map encSceneItem (sceneMeshes scene)))
   , ("curves", MpArr (map encCurve (sceneCurves scene) ++ map (uncurry encMarkedCurve) (sceneMarkedCurves scene)))
-  , ("wrapped_polys", MpArr [MpUInt h | WrappedPoly3D h <- sceneWrapped scene])
+  , ("decals", MpArr [MpUInt h | Wrapped3D h <- sceneWrapped scene])
   , ("labels", MpArr (map encLabel3D (sceneLabels scene)))
   , ("markers_3d", MpArr (map encMarker3D (sceneMarkers3d scene)))
   , ("overlays_2d", MpArr (map encOverlay2D (sceneOverlays2d scene)))
@@ -1200,23 +1201,72 @@ encCurve c = MpMap
   , ("vertex_colors", encMaybe (MpArr . map encColor) (curveVertexColors c))
   ]
 
-renderViewport :: Viewport -> Scene3D -> Draw Diagram2D
-renderViewport (Viewport vw vh) = render2d (vw, vh)
+data LineVisibility = HiddenLine | OpaqueOnly deriving (Show, Eq)
+data RenderOptions = RenderOptions
+  { curveVisibility :: LineVisibility
+  , outlineVisibility :: LineVisibility
+  } deriving (Show, Eq)
 
-render2d :: (Double, Double) -> Scene3D -> Draw Diagram2D
-render2d (vw, vh) scene =
-  let req = MpMap
-        [ ("op", MpStr "Render2D")
-        , ("viewport_pt", MpArr [MpFloat vw, MpFloat vh])
-        , ("scene", encScene3D scene)
-        ]
-      parse kvs = do
-        dMap <- lookupKey "diagram" kvs >>= expectMap
-        pid  <- lookupKey "id" dMap >>= expectUInt
-        w    <- lookupKey "width_pt" dMap >>= expectDouble
-        h    <- lookupKey "height_pt" dMap >>= expectDouble
-        Right (Panel2D pid w h)
-  in rpcDraw req parse
+defaultRenderOptions :: RenderOptions
+defaultRenderOptions = RenderOptions HiddenLine OpaqueOnly
+
+data UVItem = UVCurve Curve3D | UVDecal Wrapped3D deriving (Show, Eq)
+data UVView = UVView RenderOptions Viewport Scene3D deriving (Show, Eq)
+
+encUVItem :: UVItem -> MpVal
+encUVItem (UVCurve c) = MpMap [("kind", MpStr "Curve"), ("curve", encCurve c)]
+encUVItem (UVDecal (Wrapped3D h)) = MpMap [("kind", MpStr "Decal"), ("decal", MpUInt h)]
+
+encRenderOptions :: RenderOptions -> MpVal
+encRenderOptions opts = MpMap
+  [ ("curve_visibility", MpStr (show (curveVisibility opts)))
+  , ("outline_visibility", MpStr (show (outlineVisibility opts)))
+  ]
+
+encViewport :: Viewport -> MpVal
+encViewport (Viewport w h) = MpArr [MpFloat w, MpFloat h]
+
+encView :: UVView -> MpVal
+encView (UVView opts vp scene) = MpMap
+  [ ("options", encRenderOptions opts)
+  , ("viewport_pt", encViewport vp)
+  , ("scene", encScene3D scene)
+  ]
+
+panelRequest :: [(String, MpVal)] -> Draw Diagram2D
+panelRequest fields = rpcDraw (MpMap fields) parse
+  where
+    parse kvs = do
+      d <- lookupKey "diagram" kvs >>= expectMap
+      pid <- lookupKey "id" d >>= expectUInt
+      w <- lookupKey "width_pt" d >>= expectDouble
+      h <- lookupKey "height_pt" d >>= expectDouble
+      Right (Panel2D pid w h)
+
+renderWith :: RenderOptions -> Viewport -> Scene3D -> Draw Diagram2D
+renderWith opts vp scene = panelRequest
+  [ ("op", MpStr "RenderWith")
+  , ("viewport_pt", encViewport vp)
+  , ("scene", encScene3D scene)
+  , ("options", encRenderOptions opts)
+  ]
+
+unwrapUVItems :: Geometry3D -> Viewport -> [UVItem] -> Draw Diagram2D
+unwrapUVItems host vp = unwrapItems host vp Nothing
+
+unwrapVisibleUV :: Geometry3D -> Viewport -> UVView -> [UVItem] -> Draw Diagram2D
+unwrapVisibleUV host vp view = unwrapItems host vp (Just view)
+
+unwrapItems :: Geometry3D -> Viewport -> Maybe UVView -> [UVItem] -> Draw Diagram2D
+unwrapItems raw vp view items = do
+  host <- bakeTranslate raw
+  panelRequest
+    [ ("op", MpStr "UnwrapItems")
+    , ("host", encGeomInput host)
+    , ("viewport_pt", encViewport vp)
+    , ("items", MpArr (map encUVItem items))
+    , ("view", encMaybe encView view)
+    ]
 
 -- Resolves relative output paths against the client CWD before sending to mathdraw-daemon.
 outputPdf :: FilePath -> Diagram2D -> Draw ()
@@ -1252,12 +1302,21 @@ outputGlb path scene = Draw $ \conn -> do
 
 -- Connects to mathdraw-daemon, executes the Draw session, and guarantees EndSession unpinning.
 runMathDraw :: FilePath -> Draw a -> IO (Either DrawError a)
-runMathDraw sockPath (Draw action) =
+runMathDraw sockPath action =
   bracket
     (connectDaemon sockPath)
     (\conn -> callRpc conn (MpMap [("op", MpStr "EndSession")])
               `finally` closeDaemon conn)
-    action
+    (unDraw (requireProtocol >> action))
+
+requireProtocol :: Draw ()
+requireProtocol = Draw $ \conn -> do
+  let request = MpMap [("op", MpStr "RequireProtocol"), ("version", MpUInt 1)]
+  result <- unDraw (rpcDraw request (const (Right ()))) conn
+  pure $ case result of
+    Left (DrawError "DECODE_ERROR" _) ->
+      Left (DrawError "PROTOCOL_MISMATCH" "Rebuild mathdraw-daemon and the Haskell client together")
+    _ -> result
 
 -- Connects using MATHDRAW_SOCKET env var or the default /tmp/mathdraw-daemon.sock.
 runMathDrawDefault :: Draw a -> IO (Either DrawError a)
@@ -1592,61 +1651,6 @@ formulaLabel3d makeAsset anchor src heightPt col = do
   a <- makeAsset src
   pure (label3dAt anchor (4.0, 4.0) heightPt (Just col) a)
 
-wrapOntoAsset
-  :: Geometry3D
-  -> UVRect
-  -> WrapOptions
-  -> Maybe Color
-  -> Maybe Color
-  -> Asset2D
-  -> Draw WrappedPoly3D
-wrapOntoAsset hostRaw (UVRect u0 u1 v0 v1) opts mVis mHid asset = do
-  host <- bakeTranslate hostRaw
-  let req = MpMap
-        [ ("op", MpStr "WrapAssetOnto")
-        , ("host", encGeomInput host)
-        , ("rect", MpMap
-            [ ("u_min", MpFloat u0)
-            , ("u_max", MpFloat u1)
-            , ("v_min", MpFloat v0)
-            , ("v_max", MpFloat v1)
-            ])
-        , ("opts", MpMap
-            [ ("wrap_lift", MpFloat (wrapLift opts))
-            , ("max_subdiv_step", MpFloat (wrapSubdivMax opts))
-            ])
-        , ("asset", MpUInt (assetHandle asset))
-        , ("fill_visible", encMaybe encColor mVis)
-        , ("fill_hidden", encMaybe encColor mHid)
-        ]
-      parse kvs = do
-        h <- lookupKey "handle" kvs >>= expectUInt
-        Right (WrappedPoly3D h)
-  rpcDraw req parse
-
-unwrapUVWithPolys
-  :: Geometry3D
-  -> Viewport
-  -> [Curve3D]
-  -> [WrappedPoly3D]
-  -> Draw Diagram2D
-unwrapUVWithPolys hostRaw (Viewport vw vh) curves polys = do
-  host <- bakeTranslate hostRaw
-  let req = MpMap
-        [ ("op", MpStr "UnwrapUv")
-        , ("host", encGeomInput host)
-        , ("curves", MpArr (map encCurve curves))
-        , ("wrapped_polys", MpArr [MpUInt h | WrappedPoly3D h <- polys])
-        , ("viewport_pt", MpArr [MpFloat vw, MpFloat vh])
-        ]
-      parse kvs = do
-        dMap <- lookupKey "diagram" kvs >>= expectMap
-        pid  <- lookupKey "id" dMap >>= expectUInt
-        w    <- lookupKey "width_pt" dMap >>= expectDouble
-        h    <- lookupKey "height_pt" dMap >>= expectDouble
-        Right (Panel2D pid w h)
-  rpcDraw req parse
-
 intersectCurveSurface :: Curve3DData -> Geometry3D -> Draw [Pt3]
 intersectCurveSurface c gRaw = do
   g <- bakeTranslate gRaw
@@ -1891,7 +1895,7 @@ marker3d pos a w h col dt =
   mempty { sceneMarkers3d = [Marker3D pos a w h col dt] }
 
 cone :: Pt3 -> Double -> Double -> Double -> Int -> Int -> Bool -> Draw Geometry3D
-cone = coneWithApexEps 1.0e-4
+cone = coneWithApexEps 0
 
 coneWithApexEps :: Double -> Pt3 -> Double -> Double -> Double -> Int -> Int -> Bool -> Draw Geometry3D
 coneWithApexEps apexEps center rb rt h uSegs vSegs capped =

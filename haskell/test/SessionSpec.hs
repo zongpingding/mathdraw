@@ -22,6 +22,26 @@ sessionChecks = do
   pure (a == b && extent a == (9,11) && extent c == (9,11)
         && extent x == (-2,2) && extent y == (-4,4))
 
+mappingChecks :: Draw Bool
+mappingChecks = do
+  let host = cylinder (CylinderSpec (0,0,0) 1 (-1) 1 24 4 True)
+      rect = uvRect (pi - 0.5,pi + 0.5) (-0.5,0.5)
+      source = WrapPolygon [(0,0),(1,0),(0,1)] coral
+      vp = viewport 160 120
+      style = defaultWrapStyle { wrapOpacity = 0.4 }
+  ink <- wrapWith host rect defaultWrap style source
+  again <- wrapWith host rect defaultWrap style source
+  let scene = (meshNode host <> wrappedNode ink) |> camera (orthoCamera (-6,0,0) (0,0,0) 1.25)
+      view = UVView defaultRenderOptions vp scene
+      items = [UVDecal ink]
+      observe v = unwrapVisibleUV host vp v items
+  flat <- unwrapUVItems host vp items
+  seen <- observe view
+  cached <- observe view
+  resized <- observe (UVView defaultRenderOptions (viewport 120 160) scene)
+  changed <- observe (UVView (RenderOptions OpaqueOnly HiddenLine) vp scene)
+  pure (ink == again && seen == cached && flat /= seen && resized /= seen && changed /= seen)
+
 checkGlb :: IO ()
 checkGlb = do
   tmp <- getTemporaryDirectory
@@ -37,10 +57,10 @@ checkGlb = do
 
 checkSession :: IO ()
 checkSession = do
-  result <- runMathDrawDefault sessionChecks
+  result <- runMathDrawDefault ((&&) <$> sessionChecks <*> mappingChecks)
   case result of
     Left err -> die (show err)
-    Right ok -> unless ok (die "Translation or instance cache regression")
+    Right ok -> unless ok (die "Geometry or mapping cache regression")
 
 main :: IO ()
 main = replicateM_ 2 checkSession >> checkGlb

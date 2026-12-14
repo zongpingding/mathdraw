@@ -46,8 +46,7 @@ fn scene() -> Scene3D {
     Scene3D {
         meshes: vec![SceneMesh { mesh: sphere(), material, silhouette_stroke: None, hidden_silhouette_stroke: None }],
         curves: vec![],
-        wrapped_polys: vec![],
-        wrapped_rasters: vec![],
+        decals: vec![],
         labels: vec![],
         markers_3d: vec![],
         overlays_2d: vec![],

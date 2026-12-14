@@ -214,6 +214,7 @@ fn build_sweep_host(
     let is_planar = detect_planar_grid(&points, &normals);
     ParametricHost {
         host_id: crate::types::fresh_host_id(),
+        ring_axis: None,
         kind: HostKind::ParamGrid {
             index: Default::default(),
             u_count,
@@ -228,6 +229,31 @@ fn build_sweep_host(
         v_periodic: closed_spine.then_some(PeriodicRange { min: 0.0, max: 1.0 }),
         clip_planes: Vec::new(),
         transform: DMat4::IDENTITY.to_cols_array(),
+    }
+}
+
+// A straight profile carried around a circle can meet the rotation axis.
+// Snap roundoff-equivalent endpoint positions in the mesh and the UV host.
+fn collapse_sweep_poles(mesh: &mut TriMesh3D, host: &mut ParametricHost, frames: &[RmfFrame], m: usize) {
+    let HostKind::ParamGrid { points, .. } = &mut host.kind else { return };
+    let path: Vec<_> = frames.iter().map(|f| f.pos).collect();
+    if !crate::geometry::rotation::circular(&path) {
+        return;
+    }
+    let scale = path[0].distance(path[path.len() / 2]);
+    let eps = scale * 1e-10;
+    for j in [0, m - 1] {
+        let pos = mesh.vertices[j].pos;
+        if mesh.vertices.iter().skip(j).step_by(m).any(|p| p.pos.distance(pos) > eps) {
+            continue;
+        }
+        for p in points.iter_mut().skip(j).step_by(m) {
+            *p = pos.to_array();
+        }
+        for vertex in mesh.vertices.iter_mut().skip(j).step_by(m) {
+            vertex.pos = pos;
+        }
+        host.ring_axis = Some(crate::types::RingAxis::V);
     }
 }
 
@@ -255,6 +281,10 @@ fn build_sweep_surface(
         }
     }
 
+    let mut host = build_sweep_host(frames, prof_pts, &prof_norms, closed_profile, closed_spine);
+    if closed_spine && !closed_profile {
+        collapse_sweep_poles(&mut mesh, &mut host, frames, m);
+    }
     let seg_count = if closed_profile { m } else { m - 1 };
     let span_count = if closed_spine { ring_count } else { ring_count - 1 };
     for i in 0..span_count {
@@ -263,8 +293,7 @@ fn build_sweep_surface(
         for j in 0..seg_count {
             let j_next = (j + 1) % m;
             let (a, b, c, d) = (row0 + j, row0 + j_next, row1 + j, row1 + j_next);
-            mesh.indices.push([a, d, c]);
-            mesh.indices.push([a, b, d]);
+            crate::mesh::append_cell(&mesh.vertices, &mut mesh.indices, [a, b, c, d]);
         }
     }
 
@@ -273,7 +302,7 @@ fn build_sweep_surface(
         append_sweep_cap(&mut mesh, frames[frames.len() - 1], prof_pts, true);
     }
 
-    mesh.host = Some(build_sweep_host(frames, prof_pts, &prof_norms, closed_profile, closed_spine));
+    mesh.host = Some(host);
     mesh
 }
 

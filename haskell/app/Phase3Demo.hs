@@ -102,7 +102,7 @@ buildOrthoHlrPanel = do
     )
     |> lighting defaultLight
     |> camera cam
-    |> renderViewport (viewport 230.0 205.0)
+    |> renderWith defaultRenderOptions (viewport 230.0 205.0)
 
 buildTopDownOrthoPanel :: Geometry3D -> [Curve3DData] -> Draw Diagram2D
 buildTopDownOrthoPanel drilled branches = do
@@ -124,7 +124,7 @@ buildTopDownOrthoPanel drilled branches = do
     )
     |> lighting defaultLight
     |> camera cam
-    |> renderViewport (viewport 230.0 205.0)
+    |> renderWith defaultRenderOptions (viewport 230.0 205.0)
 
 buildPhase3Demo :: FilePath -> FilePath -> FilePath -> Draw ()
 buildPhase3Demo outPdf outSvg outGlb = do
@@ -137,13 +137,14 @@ buildPhase3Demo outPdf outSvg outGlb = do
     (sym "(x - 1)^2 + y^2 == 1")
   _ <- firstBranch branches
 
-  topLeft  <- boolScene |> renderViewport (viewport 230.0 205.0)
+  topLeft  <- boolScene |> renderWith defaultRenderOptions (viewport 230.0 205.0)
   topRight <- buildOrthoHlrPanel
   botLeft  <- buildTopDownOrthoPanel drilled branches
 
   let cylHost = cylinder defaultCyl { cylZMin = -2.2, cylZMax = 2.2 }
       uvStyle = stroke crimson |> strokeWidthPt 1.35
-  botRight <- unwrapUVCurves cylHost (viewport 230.0 205.0) uvStyle branches
+  botRight <- unwrapUVItems cylHost (viewport 230.0 205.0)
+    [UVCurve (Curve3D (curveDataPts c) uvStyle Nothing Nothing) | c <- branches]
 
   let row1 = topLeft ||| strutX 12.0 ||| topRight
       row2 = botLeft ||| strutX 12.0 ||| botRight

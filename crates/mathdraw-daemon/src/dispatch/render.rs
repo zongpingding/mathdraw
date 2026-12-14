@@ -9,6 +9,7 @@ use super::scene::{build_scene_from_ref, resolve_camera, resolve_overlay_layer, 
 pub(super) fn render_2d(
     viewport_pt: [f64; 2],
     scene_ref: &Scene3DRef,
+    options: mathdraw_core::RenderOptions,
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
@@ -17,7 +18,7 @@ pub(super) fn render_2d(
         Err(error) => return RpcResponse::Err { error },
     };
 
-    let params_hash = hash_serde(&(viewport_pt, scene_ref));
+    let params_hash = hash_serde(&(viewport_pt, scene_ref, options, &inputs.hashes));
     let key = OpCacheKey { op_name: "render_2d", input_hashes: inputs.hashes, params_hash };
     if let Some(cached) = cache.lookup_op(&key, pins) {
         return RpcResponse::Diagram {
@@ -29,7 +30,7 @@ pub(super) fn render_2d(
         Ok(s) => s,
         Err(error) => return RpcResponse::Err { error },
     };
-    let rendered = scene.render_2d((viewport_pt[0], viewport_pt[1]));
+    let rendered = scene.render_with((viewport_pt[0], viewport_pt[1]), options);
     let handle = cache.insert_panel(rendered, params_hash, pins);
     cache.insert_op_result(key, vec![handle]);
     RpcResponse::Diagram {
@@ -54,10 +55,11 @@ pub(super) fn render_2d_overlay(
         viewport_pt: (viewport_pt[0], viewport_pt[1]),
         meshes: Vec::new(),
         curves: Vec::new(),
+        paint: vec![],
         wrapped_polys: Vec::new(),
         wrapped_rasters: Vec::new(),
         labels: Vec::new(),
-        hidden_markers: Vec::new(),
+
         overlays_2d: vec![layer],
         tuning: TuningSpec::default(),
     };

@@ -70,13 +70,12 @@ buildVillarceau = do
   let lblStripCenter = addV (scaleV 0.016 nVec) (scaleV 4.05 e1)
   lblHost <- planeQuadCenter lblStripCenter e2 (scaleV (-1.0) e1) (-3.6, 3.6) (-0.36, 0.36) 2 2
   planeTextAsset <- texAsset "\\textrm{bitangent plane to the torus}"
-  planeTextWrapped <- wrapOntoAsset
+  planeTextWrapped <- wrapWith
     lblHost
     (uvRect (-3.45, 3.45) (-0.32, 0.32))
     defaultWrap
-    (Just (rgb 0.08 0.10 0.10))
-    Nothing
-    planeTextAsset
+    (defaultWrapStyle { wrapTint = (Just (rgb 0.08 0.10 0.10)) })
+    (WrapAsset planeTextAsset)
 
   -- 3. Stealth arrows (for 2D dimension bars) & dot markers
   stealthBlackFwd <- path2d
@@ -219,7 +218,7 @@ buildVillarceau = do
         |> camera cam
         |> tuning tune
 
-  diag <- renderViewport (viewport 340.0 275.0) scene
+  diag <- renderWith defaultRenderOptions (viewport 340.0 275.0) scene
   outputPdf "review/luadraw_villarceau.pdf" diag
   outputSvg "review/luadraw_villarceau.svg" diag
 

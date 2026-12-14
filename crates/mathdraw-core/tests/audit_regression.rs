@@ -84,7 +84,8 @@ fn mesh_uv_concave_lightcut_sweep_and_panics() {
         vertex_colors: None,
         markers: vec![],
     };
-    let unwrapped = unwrap_uv_scene(cut1.lower.host.as_ref().unwrap(), &[removed_curve], &[], (200.0, 200.0));
+    let unwrapped =
+        unwrap_items(cut1.lower.host.as_ref().unwrap(), &[UVItem::Curve(removed_curve)], (200.0, 200.0), None).unwrap();
     assert_eq!(unwrapped.curves.len(), 0);
 
     // 5. Forced-closed sweep of 4 distinct square corners must keep all 4 rings & 0 seam gap
@@ -159,14 +160,12 @@ fn ssi_bbox_clamp_and_interior_wrapped_occlusion() {
         triangles: vec![[0, 1, 2], [0, 2, 3]],
         boundary_loop: vec![0, 1, 2, 3],
         fill_visible: ColorRgba::rgb(0.0, 0.0, 1.0),
-        fill_hidden: None,
         host_id: None,
     };
     let scene = Scene3D {
         meshes: vec![sm],
         curves: vec![],
-        wrapped_polys: vec![SceneWrappedPoly { poly }],
-        wrapped_rasters: vec![],
+        decals: vec![Decal::from(poly).into()],
         labels: vec![],
         markers_3d: vec![],
         overlays_2d: vec![],

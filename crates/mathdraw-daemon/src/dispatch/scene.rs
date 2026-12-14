@@ -5,7 +5,7 @@ use crate::protocol::{
 use glam::{DVec2, DVec3};
 use mathdraw_core::{
     Asset2D, CameraSpec, Curve3D, CurveMarker, GeomHandle, Label3D, LightingSpec, Marker3D, MarkerKind, Overlay2DLayer,
-    Scene3D, SceneMesh, SceneWrappedPoly, StampedAsset2D, WrappedAsset3D,
+    Scene3D, SceneMesh, StampedAsset2D,
 };
 use std::collections::HashSet;
 
@@ -38,7 +38,7 @@ pub(super) fn scene_inputs(
         .chain(scene.markers_3d.iter().map(|m| m.asset))
         .chain(scene.overlays_2d.iter().flat_map(|l| l.stamps.iter().map(|s| s.asset)))
         .chain(markers);
-    for h in scene.wrapped_polys.iter().copied().chain(assets) {
+    for h in scene.decals.iter().copied().chain(assets) {
         let hash = cache.content_hash_of(h).ok_or_else(|| EngineError::new("INVALID_HANDLE", "missing scene asset"))?;
         cache.pin_handle(h, pins);
         inputs.hashes.push(hash);
@@ -53,6 +53,9 @@ pub(super) fn build_scene_from_ref(
 ) -> Result<Scene3D, EngineError> {
     let mut meshes = Vec::with_capacity(handles.len());
     for (sm, h) in scene_ref.meshes.iter().zip(handles) {
+        if !(0.0..=1.0).contains(&sm.material.base_color.a) {
+            return Err(EngineError::new("INVALID_OPACITY", "material alpha must be in [0,1]"));
+        }
         let base_mesh =
             cache.get_mesh(h).ok_or_else(|| EngineError::new("INVALID_HANDLE", "scene mesh handle missing"))?;
         let delta = DVec3::from_array(sm.translate);
@@ -65,23 +68,13 @@ pub(super) fn build_scene_from_ref(
         });
     }
 
-    let mut wrapped_polys = Vec::with_capacity(scene_ref.wrapped_polys.len());
-    let mut wrapped_rasters = Vec::new();
-    for &wh in &scene_ref.wrapped_polys {
-        if let Some(poly) = cache.get_wrapped(wh).cloned() {
-            wrapped_polys.push(SceneWrappedPoly { poly });
-        } else if let Some(wa) = cache.get_wrapped_asset(wh).cloned() {
-            match wa {
-                WrappedAsset3D::Polys(ps) => {
-                    wrapped_polys.extend(ps.into_iter().map(|poly| SceneWrappedPoly { poly }));
-                }
-                WrappedAsset3D::Raster(r) => wrapped_rasters.push(r),
-            }
-        } else {
-            return Err(EngineError::new("INVALID_HANDLE", "handle is not a wrapped poly or asset"));
-        }
-    }
-
+    let decals = scene_ref
+        .decals
+        .iter()
+        .map(|h| {
+            cache.get_wrapped_asset(*h).cloned().ok_or_else(|| EngineError::new("INVALID_HANDLE", "expected decal"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let mut labels = Vec::with_capacity(scene_ref.labels.len());
     for lr in &scene_ref.labels {
         let asset = cache
@@ -98,15 +91,14 @@ pub(super) fn build_scene_from_ref(
         });
     }
 
-    let scene = assemble_scene_3d(scene_ref, meshes, wrapped_polys, wrapped_rasters, labels, cache);
+    let scene = assemble_scene_3d(scene_ref, meshes, decals, labels, cache);
     Ok(scene)
 }
 
 fn assemble_scene_3d(
     scene_ref: &Scene3DRef,
     meshes: Vec<SceneMesh>,
-    wrapped_polys: Vec<SceneWrappedPoly>,
-    wrapped_rasters: Vec<mathdraw_core::WrappedRaster3D>,
+    decals: Vec<std::sync::Arc<mathdraw_core::Decal>>,
     labels: Vec<Label3D>,
     cache: &mut DaemonCache,
 ) -> Scene3D {
@@ -124,8 +116,7 @@ fn assemble_scene_3d(
     Scene3D {
         meshes,
         curves,
-        wrapped_polys,
-        wrapped_rasters,
+        decals,
         labels,
         markers_3d: resolve_markers_3d(&scene_ref.markers_3d, cache),
         overlays_2d: scene_ref.overlays_2d.iter().map(|l| resolve_overlay_layer(l, cache)).collect(),

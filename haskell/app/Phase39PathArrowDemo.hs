@@ -119,7 +119,7 @@ buildDemo = do
               , stampAsset2d 180.0 30.0 18.0 18.0 Nothing svgDiamond
               ])
         )
-  pLeft <- renderViewport vp leftScene
+  pLeft <- renderWith defaultRenderOptions vp leftScene
 
   -- Panel 2: 3D Scene with custom Path2D/svgPath 2D markers, 3D ConeMarker3D, marker3d, and projectPoint callout
   let camR = CameraSpec (4.5, 4.0, 2.5) (0.0, 0.0, 0.0) 34.0 Nothing
@@ -179,7 +179,7 @@ buildDemo = do
         <> overlay2d calloutLayer
         ) |> lighting (LightingSpec (1.3, 1.3, 2.2) 0.36 0.64)
         |> camera camR
-  pRight <- renderViewport vp rightScene
+  pRight <- renderWith defaultRenderOptions vp rightScene
 
   let page = pLeft ||| strutX 12.0 ||| pRight
   outputPdf "review/phase39_path_arrow_demo.pdf" page

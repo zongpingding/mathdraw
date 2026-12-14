@@ -218,6 +218,7 @@ fn build_ring_bleed_skirt(ring: &[DVec2], orig_tris: &[ProjectedTri2D], out: &mu
         let ca = colors[i];
         let cb = colors[j];
         out.push(ProjectedTri2D {
+            source_face: u32::MAX,
             p: [a, b, bo],
             depth: base_depth,
             depth_key: glam::DVec3::ZERO,
@@ -226,6 +227,7 @@ fn build_ring_bleed_skirt(ring: &[DVec2], orig_tris: &[ProjectedTri2D], out: &mu
             front_facing,
         });
         out.push(ProjectedTri2D {
+            source_face: u32::MAX,
             p: [a, bo, ao],
             depth: base_depth,
             depth_key: glam::DVec3::ZERO,
@@ -293,6 +295,7 @@ mod tests {
             let a0 = 2.0 * std::f64::consts::PI * (i as f64) / (n as f64);
             let a1 = 2.0 * std::f64::consts::PI * ((i + 1) as f64) / (n as f64);
             tris.push(ProjectedTri2D {
+                source_face: u32::MAX,
                 p: [DVec2::ZERO, DVec2::new(r * a0.cos(), r * a0.sin()), DVec2::new(r * a1.cos(), r * a1.sin())],
                 depth: 1.0,
                 depth_key: glam::DVec3::splat(-1.),
@@ -316,6 +319,7 @@ mod tests {
         let c = ColorRgba::new(0.2, 0.4, 0.8, 1.0);
         let mut tris = vec![
             ProjectedTri2D {
+                source_face: u32::MAX,
                 p: [DVec2::new(0.0, 0.0), DVec2::new(10.0, 0.0), DVec2::new(10.0, 10.0)],
                 depth: 1.0,
                 depth_key: glam::DVec3::splat(-1.),
@@ -324,6 +328,7 @@ mod tests {
                 front_facing: true,
             },
             ProjectedTri2D {
+                source_face: u32::MAX,
                 p: [DVec2::new(0.0, 0.0), DVec2::new(10.0, 10.0), DVec2::new(0.0, 10.0)],
                 depth: 1.0,
                 depth_key: glam::DVec3::splat(-1.),

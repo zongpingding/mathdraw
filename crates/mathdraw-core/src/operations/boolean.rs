@@ -50,20 +50,62 @@ fn weld_vertices(mesh: &TriMesh3D) -> (Vec<DVec3>, Vec<[usize; 3]>, Vec<usize>) 
     (positions, tris, sources)
 }
 
-/// Checks whether a triangle mesh is closed (each welded edge has exactly two incident faces).
+// Every welded vertex needs one connected link, even when all edge counts are two.
+fn connected_link(pairs: &[(usize, usize)]) -> bool {
+    let Some(&(start, mut next)) = pairs.first() else { return true };
+    // Index large fans such as the pole of a high-resolution cone.
+    let mut links = HashMap::new();
+    if pairs.len() > 16 {
+        for &(a, b) in pairs {
+            links.entry(a).or_insert_with(Vec::new).push(b);
+            links.entry(b).or_insert_with(Vec::new).push(a);
+        }
+    }
+    let mut prev = start;
+    for length in 1..=pairs.len() {
+        if next == start {
+            return length == pairs.len();
+        }
+        let step = if let Some(neighbors) = links.get(&next) {
+            neighbors.iter().copied().find(|&v| v != prev)
+        } else {
+            pairs.iter().find_map(|&(a, b)| {
+                if a == next && b != prev {
+                    Some(b)
+                } else if b == next && a != prev {
+                    Some(a)
+                } else {
+                    None
+                }
+            })
+        };
+        let Some(end) = step else {
+            return false;
+        };
+        prev = next;
+        next = end;
+    }
+    false
+}
+
+/// Require two faces per welded edge and one incident fan per vertex.
 pub fn is_watertight_mesh(mesh: &TriMesh3D) -> bool {
-    let (_, tris, _) = weld_vertices(mesh);
+    let (positions, tris, _) = weld_vertices(mesh);
+    let mut links = vec![Vec::new(); positions.len()];
     if tris.len() < 4 {
         return false;
     }
     let mut edge_counts: HashMap<(usize, usize), u32> = HashMap::new();
     for &[a, b, c] in &tris {
+        links[a].push((b, c));
+        links[b].push((c, a));
+        links[c].push((a, b));
         for (u, v) in [(a, b), (b, c), (c, a)] {
             let key = if u < v { (u, v) } else { (v, u) };
             *edge_counts.entry(key).or_insert(0) += 1;
         }
     }
-    !edge_counts.is_empty() && edge_counts.values().all(|&cnt| cnt == 2)
+    !edge_counts.is_empty() && edge_counts.values().all(|&cnt| cnt == 2) && links.iter().all(|v| connected_link(v))
 }
 
 fn to_manifold(mesh: &TriMesh3D) -> Result<Manifold, String> {

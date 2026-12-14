@@ -22,7 +22,7 @@ buildCsgPanel col geom =
   in (meshNode geom |> style)
        |> lighting defaultLight
        |> camera cam
-       |> renderViewport (viewport 210.0 210.0)
+       |> renderWith defaultRenderOptions (viewport 210.0 210.0)
 
 buildCsgDemo :: FilePath -> FilePath -> FilePath -> Draw ()
 buildCsgDemo outPdf outSvg outGlb = do
@@ -71,7 +71,7 @@ buildCsgDemo outPdf outSvg outGlb = do
           |> lighting defaultLight
           |> camera camCut
 
-  pCut <- cutScene |> renderViewport (viewport 210.0 210.0)
+  pCut <- cutScene |> renderWith defaultRenderOptions (viewport 210.0 210.0)
 
   let page = pUnion ||| strutX 12.0 ||| pInter ||| strutX 12.0 ||| pCut
   outputPdf outPdf page

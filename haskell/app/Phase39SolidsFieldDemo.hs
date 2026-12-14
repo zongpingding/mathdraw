@@ -110,7 +110,7 @@ buildDemo = do
         <> lbl1
         ) |> lighting (LightingSpec (1.3, 1.4, 2.2) 0.36 0.64)
         |> camera (CameraSpec (0.1, 6.4, 2.3) (0.0, 0.0, 0.12) 32.0 Nothing)
-  p1 <- renderViewport vp sc1
+  p1 <- renderWith defaultRenderOptions vp sc1
 
   -- Panel 2: Smooth circle-to-square-to-circle Loft + svgPath emblem centered on front face
   loftObj <- loft
@@ -124,14 +124,13 @@ buildDemo = do
     "M50 8 L63 36 L94 40 L71 61 L77 92 L50 76 L23 92 L29 61 L6 40 L37 36 Z"
     (Just (rgb 0.88 0.20 0.22))
     (Just (strokeSolid (rgb 0.98 0.92 0.42) 3.0))
-  wrappedLoft <- wrapOntoAsset
+  wrappedLoft <- wrapWith
     loftObj
     (uvRect (0.02, 0.26) (0.28, 0.72))
     (WrapOptions 0.02 0.05)
-    Nothing
-    Nothing
-    badgeSvg
-  lbl2 <- panelTitle "loft + ParametricHost wrapOnto" 160.0
+    defaultWrapStyle
+    (WrapAsset badgeSvg)
+  lbl2 <- panelTitle "loft + ParametricHost wrapWith" 160.0
   let loftMat = defaultMat
         { matBaseColor = rgb 0.76 0.86 0.84 |> withAlpha 0.86
         , matSpecular = 0.26
@@ -144,7 +143,7 @@ buildDemo = do
         <> lbl2
         ) |> lighting (LightingSpec (1.4, 1.2, 2.2) 0.36 0.64)
         |> camera (CameraSpec (3.6, 3.8, 2.0) (0.0, 0.0, 0.14) 32.0 Nothing)
-  p2 <- renderViewport vp sc2
+  p2 <- renderWith defaultRenderOptions vp sc2
 
   -- Panel 3: polyhedron (icosahedron) + revolve (vase) + extrude (star prism)
   let (icoV, icoF) = icosahedronData
@@ -170,7 +169,7 @@ buildDemo = do
         <> lbl3
         ) |> lighting (LightingSpec (1.2, 1.4, 2.2) 0.36 0.64)
         |> camera (CameraSpec (0.0, 7.2, 2.5) (0.0, 0.0, 0.12) 32.0 Nothing)
-  p3 <- renderViewport vp sc3
+  p3 <- renderWith defaultRenderOptions vp sc3
 
   -- Panel 4: instancedMesh 3D swirling vector field + Frenet frame + boundingBox
   arrowProto <- cone (0.0, 0.0, 0.0) 0.075 0.0 0.28 28 2 True
@@ -211,7 +210,7 @@ buildDemo = do
         <> lbl4
         ) |> lighting (LightingSpec (1.3, 1.4, 2.2) 0.40 0.60)
         |> camera (CameraSpec (4.5, 4.3, 2.7) (0.0, 0.0, 0.15) 34.0 Nothing)
-  p4 <- renderViewport vp sc4
+  p4 <- renderWith defaultRenderOptions vp sc4
 
   let page = (p1 ||| strutX 10.0 ||| p2) === strutY 10.0 === (p3 ||| strutX 10.0 ||| p4)
   outputPdf "review/phase39_solids_field_demo.pdf" page

@@ -2,6 +2,8 @@
 
 原语稳定性重构以 `13c4e6a` 为对照。随后在 `f2f9ae6` 基础上整理了守护进程和导出后端，并统一了 GLB 接口名称。两轮工作均在 Phase 4 之前完成。复核依据为 [AGENTS.md](../AGENTS.md)、[ARCHITECTURE.md](../ARCHITECTURE.md) 和[原语手册](PRIMITIVES.md)。
 
+最新接口和诊断见[旋转曲面、遮挡与 UV 展开](#旋转曲面遮挡与-uv-展开)。下文各轮验收记录对应当时的版本。
+
 ## 守护进程和导出后端重构
 
 ### GLB 接口迁移
@@ -197,3 +199,94 @@ python3 scripts/build_all_demos.py --test
 2026-12-14，维护者运行 `python3 scripts/build_all_demos.py --test`，审阅全部 20 份 PDF 并确认通过。产物同时包含 15 份 SVG 和 2 份 GLB。维护者另运行 `cargo clippy --workspace --all-targets -- -D warnings` 和 Haskell 目录下的 `cabal test`，均通过。最终审阅包含半透明红棒前后的公式叠色和 LaTeX、Typst 混排示例。
 
 本次提交的验收范围为源码、工作区测试和示例。打包演练记录对应修复前的构建，最终版本的打包流程留待后续验证。
+
+
+## 旋转曲面、遮挡与 UV 展开
+
+2026-12-14，基线 `a8934e3`。本节记录[推进手册](PRIMITIVE_VISIBILITY_PLAN.md)的实施结果。本轮在原有 20 份示例上新增 3 份。维护者已重新生成并逐份审阅全部 23 份 PDF，确认通过。
+
+### 接口与迁移
+
+按审阅决定，删除旧 Haskell 入口和对应的旧 RPC。Haskell 会话先发送 `RequireProtocol`，要求版本 1。请同步构建客户端和 daemon，重启旧的常驻进程。三维图、两种展开和示例的调用方式见[原语手册](PRIMITIVES.md)。
+
+| 基线调用 | 本轮调用 |
+| --- | --- |
+| `renderViewport vp scene`，`render2d (w,h) scene` | `renderWith defaultRenderOptions vp scene`，宽高由 `viewport w h` 构造 |
+| `wrapOnto` 单环、`wrapOntoAsset` 资产 | `wrapWith host rect defaultWrap style (WrapPolygon ps color)` 或 `wrapWith host rect defaultWrap style (WrapAsset asset)` |
+| `WrappedPoly3D` | `Wrapped3D`，通过 `wrappedNode` 加入场景 |
+| `unwrapUV`、`unwrapUVCurves`、`unwrapUVWithPolys` | `unwrapUVItems host vp [UVDecal ink, UVCurve curve]`，按列表顺序叠放 |
+| 从三维图提取指定视角的贡献 | `unwrapVisibleUV host vp (UVView opts cameraViewport scene) items` |
+
+RPC 使用 `RenderWith`、`WrapWith` 和 `UnwrapItems`。daemon 先解析和固定输入再查缓存。贴面键包含几何、资产和样式，普通展开键包含宿主、有序目标和输出尺寸。按视角展开另含观察场景、相机、观察尺寸和线条策略。场景中的贴花按提交顺序存放，缓存计入嵌套分组、来源 UV 与裁剪域，共享图像按缓冲区去重。
+
+### 锥面与极点
+
+[旋转曲面](../crates/mathdraw-core/src/geometry/rotation.rs)区分环向参数、母线方向与真实边界。共享单元三角化按边长尺度剔除退化面。焊接后同时检查每条边的邻面数和每个顶点的连通扇，避免把只在锥尖相接的两个实体判成流形。自动折痕保留底缘、母线折角和真实切口，极点单个角的法向差异不触发整条棱线。显式网格仍可汇聚到顶点。
+
+| 构造 | 诊断及处理 |
+| --- | --- |
+| `cone` | 默认精确尖顶。`coneWithApexEps` 用同一个有效半径生成侧壁、宿主和封盖。锥体箭头共用构造器 |
+| `revolve` | 端点上轴形成扇形，负角修正绕序。连续轴上点与内部触轴返回错误。完整旋转和母线闭合分别处理 |
+| `loft` | 复现了收缩截面法向全指向 +Z、低采样误画放射线。闭合放样允许首尾单点或重复点，按相邻环的切向计算各扇区极限法向。开放截面和内部截面不接受点退化 |
+| `sweep` | 圆脊线扫过斜线可以生成锥面。原来 8 段生成 16 个面，轴上端点因浮点误差略有分离。现在同步对齐网格和宿主，8 段只保留 8 个侧面。该路径的圆周参数是 V，放样和旋转体为 U |
+| `extrude` | 沿 +Z 保持截面，无法产生收缩锥顶。方柱应保留纵向棱线，单独验证其封盖与闭合性 |
+
+[几何回归](../crates/mathdraw-core/tests/boundaries.rs)对同一底半径 1、高 2 的开放锥面比较四种构造。圆周 8、24、48、96 段分别配合 5°、32° 折角，自动放射棱线均为零。另测倒锥、微截顶、圆台、方锥、投影、Manifold 切割与求交、点接触、负角和不同尺度。本轮通过等角、共面、等半径且至少 8 段的样本识别圆环。等角圆环与规则多边形的数据可能完全相同，刻意制作硬棱锥请用 `polyhedron`。任意非均匀离散轮廓仍由折角决定。
+
+### 遮挡、贴面和展开
+
+- `visibility` 按填充 alpha 分为 0、中间值和 1。曲线默认 `HiddenLine`，外部轮廓默认 `OpaqueOnly`，改变隐藏线颜色和有无不会切换候选集。平滑与分面轮廓共用折角和可见性判断。轴杆保留按锥头尺寸退让，`scene/stroke.rs` 在实际接触处按笔宽、圆帽和遮挡边缘处理裁剪。
+- `scene/order.rs` 在抗锯齿裙边生成前建立覆盖索引，结合来源网格、面片和周期参数单元判断宿主局部。正交比较线性视深，透视比较倒深度。同宿主其他区域仍会参与遮挡。只分割存在局部覆盖的区域。投影缓存按网格顶点建立，避免相邻面重复计算。
+- `scene/decal.rs` 保留正背、抬升前的宿主裁剪和素材 UV。整张资产先合成再施加组不透明度。`wrapTint` 的 alpha 是附加倍率。位图按预乘 alpha 采样，多层像素按深度合成。PDF 和 SVG 消费同一有序内容，复用图像并保留透明组，GLB 不烘入相机可见性。
+- `operations/unwrap.rs` 将普通展开与按视角展开分开。前者保留原图分辨率、曲线逐点色和背面区域，后者在轮廓溶解前沿来源三角形回映，按透射率分组，避免对重叠选中项重复衰减。两层各 0.5 的玻璃使组贡献为 0.25。三维视图由前景自然混合，不提前乘透射率。
+- `Phase35WrapDemo` 的环面经线沿法向抬高 0.015。内圈相邻网格面出现等距投影，原判断误报 `AMBIGUOUS_UV`。[网格反求](../crates/mathdraw-core/src/geometry/grid.rs)现复用最近点搜索的原始误差，仅在抬高点出现局部等距候选时，分别沿插值法向反求。两侧必须收敛到同一个局部 UV。缺省法向在周期端点使用跨缝中心差分。回归覆盖示例的三条经线、三条纬线及两条波浪线，同时验证极点、折叠面及其抬高曲线仍报错。
+- [可见性回归](../crates/mathdraw-core/tests/visibility.rs)覆盖零、非零、接近 1 和完全不透明的前景、正交和透视、双周期环面、贴花顺序、透射率与错误路径。[导出回归](../crates/mathdraw-export/tests/export_regression.rs)在内存检查透明组、相机无关的 GLB、遮挡、图像和蒙版。
+
+### PDF 首轮审阅与修正
+
+| 复现场景 | 原因与处理 |
+| --- | --- |
+| `luadraw_villarceau.pdf` 的轴箭头、`revolution_edges.pdf` 的锥顶 | 同一极点有多个极限法向，单个三角形内插值求零点可在母线中途结束。对沿母线法向恒定的环形参数网格，改用相邻面朝向发生变化的实际边提取轮廓，保持 Gouraud 填充。正交和透视测试验证四种构造及三个轴向的箭头各有两条轮廓到达尖顶。 |
+| `phase1_demo.pdf` 和 `phase2_demo.pdf` 中的红色交线 | 消隐射线跳过了局部支撑面，分层查询却将其当成前景。反复切层使短路径的虚线相位反复归零，圆端帽互相覆盖。现在两次判断使用相同的射线起点，按投影弧长保留跨层相位。导出回归覆盖两块玻璃、返回原层与逐点色，检查 PDF 和 SVG 的实际虚线偏移。前景层数或颜色变化仍会改变线条颜色。 |
+| `phase3_tex_wrap_demo.pdf` 的红棒 | 原示例不透明度为 0.95，圆柱轮廓仍能透出。更深处的黄色虚线还会受到圆柱前壁衰减。此处改用完全不透明的红棒展示彻底遮挡，保留独立的透明玻璃示例及内核透明度规则。 |
+| `phase39_tuning_demo.pdf` 的环面 | 首个面板显式使用 `outlineVisibility = HiddenLine`，金色圆锥保持 0.65 不透明度。隔着圆锥观察到的环面轮廓改用虚线。其他面板沿用默认策略。 |
+| 方柱与跨缝展开 | `extrude` 保持截面，边长 2 的正方形拉伸 2 得到正方体。`unwrap_visibility.pdf` 在整个圆柱参数域展开以 π 为中心、宽度 2.64 弧度的贴面。两端相接，中间约 58% 的周向范围没有图案。 |
+
+通过 Poppler 放大核对上述箭头、锥顶、交线、红棒与环面。下文另记逐点变色曲线的修正与最终验收。
+
+### 逐点变色曲线的透明度复核
+
+`phase39_colorfunction_demo.pdf` 的球面螺旋线在每条短划内出现深色圆斑。首轮修正保留了虚线相位，但相邻采样段的圆头仍各自以 0.5 不透明度绘制，两段重叠时局部不透明度升至 0.75。现在三维投影和 UV 展开共用曲线绘制入口。同一曲线在同一绘制层内先合成逐段 RGB，再由 PDF 隔离透明组或 SVG 分组施加一次描边不透明度。不同前景的透射率和曲线自身的色带渐变保持不变。
+
+[导出回归](../crates/mathdraw-export/tests/export_regression.rs) 中的 `translucent_color_samples_share_one_stroke_opacity` 用两个相邻采样段组成同一短划，检查 PDF 内容流与 SVG 分组，保证 0.5 不透明度只作用一次。
+
+### 性能与验收记录
+
+以下数据测于 PDF 首轮审阅修正前。在同机 release 模式下交替运行基线和本轮的 [primitive_bench](../crates/mathdraw-core/examples/primitive_bench.rs)。每项先预热再取 5 次中位数，表中为 5 轮的中位数，耗时单位为毫秒。使用 200 × 200 pt 视口、48 × 24 球面网格。`--base-only` 跳过新增映射负载。内核计时不含 RPC 和文件导出。
+
+| 工作负载 | 基线 | 本轮 |
+| --- | ---: | ---: |
+| 单独建立可见性上下文 | 0.626 | 0.617 |
+| 2208 片，无贴面 | 0.762 | 0.590 |
+| 100 条曲线 | 1.771 | 1.509 |
+| 100 个标记，关闭测深 | 0.735 | 0.626 |
+| 100 个标记，开启测深 | 1.063 | 0.925 |
+| 1000 次逆映射，32 / 64 / 128 格 | 1.880 / 1.939 / 2.154 | 1.857 / 1.945 / 2.034 |
+| 基础负载进程峰值 RSS 中位数，KiB | 6520 | 7740 |
+
+中间版本因保留来源信息，基础渲染一度慢于基线。改为记录来源面索引、按需提取 UV 单元，并复用共享顶点投影后，基础渲染和测深标记耗时下降。进程峰值 RSS 仍增加约 1.2 MiB，包含可执行文件和运行库，无法据此直接推断堆分配量。
+
+新功能单列测量。多色 SVG 贴合及首次绘制 16.910 ms，复用贴合结果绘制 16.279 ms。Typst 矩阵公式绘制 12.541 ms（不含排版），三张 PNG 为 24.073 ms。两块错位透明板加 SVG 和 PNG 为 25.506 ms，普通展开 3.587 ms，按视角展开 28.271 ms。完整负载峰值 RSS 中位数 21128 KiB。首次实现按视角展开约 225 ms，去除耳切前的冗余边界细分、复用中点、跳过整片在视口内的裁剪后显著降低。
+
+在临时源码副本中对空间索引返回的候选和合并前的覆盖多边形分别计数。混合场景单次渲染有 2212 个投影面，累计 177849 次候选面比较（同一面可被不同来源三角形命中），得到 943 个有效覆盖片段，最终输出 4 个绘制项，两个图像裁剪区共用一份 RGB 缓冲。计数构建与计时构建分开。双裁剪区导出测试得到 3250 字节 PDF 和 4675 字节 SVG，分别包含一份 RGB 图和一份软蒙版、一个内嵌 PNG。文件大小只描述该测试样本。
+
+本地调试版 daemon 联调以圆柱上的 SVG 和 PNG 为目标，Unix socket 往返含序列化。普通展开首次 77.61 ms，重复 11 次中位数 0.075 ms。按视角展开首次 287.85 ms，重复请求中位数 0.469 ms。已核对协议不匹配、缺失实例、重复实例、相机变化、视口变化和缓存命中。调试版数据不与 release 内核耗时直接比较。
+
+- 通过 `cargo fmt --all -- --check`、`cargo test --workspace --offline`（90 项）、`cargo clippy --workspace --all-targets --offline -- -D warnings`、`python3 scripts/check_hygiene.py` 及 `git diff --check`。
+- 通过 Cabal 离线构建、`cabal test --offline`、[SessionSpec](../haskell/test/SessionSpec.hs) 和临时真实 daemon 联调。
+- `python3 scripts/build_all_demos.py --test` 全部 28 项任务通过。3 个 Rust 示例和 20 个 Haskell 示例合计生成 23 份单页 PDF、18 份 SVG 和 2 份 GLB。PDF 均通过 `pdfinfo` 可读性检查。Git 按二进制处理 `review/*.pdf`，避免把压缩流或交叉引用表当作文本检查行尾空格。
+- 2026-12-14，维护者在上述修正完成后清空 `review/`，再次运行 `python3 scripts/build_all_demos.py --test`。全部 23 份 PDF 人工审阅通过，包括[逐点变色曲线](../review/phase39_colorfunction_demo.pdf)及新增的[锥面构造](../review/revolution_edges.pdf)、[贴花遮挡](../review/decal_visibility.pdf)和[两种 UV 展开](../review/unwrap_visibility.pdf)。SVG 和 GLB 计入产物检查，未纳入此次 PDF 视觉验收。
+
+### 适用范围
+
+导入仅保留 `Asset2D` 能表达的信息，复杂滤镜、蒙版或嵌套透明组可能简化。深度标记按锚点判断，屏幕标签置顶。曲线使用采样点逆映射，极点或检测到多解时返回 `AMBIGUOUS_UV`，建议保留原始贴面的 UV。按视角展开面向可追溯的曲线与贴花，外部遮挡来自三维表面。闭合透明实体仍受所选透明分组语义限制。本次视觉验收覆盖仓库示例，不保证所有阅读器在任意缩放下的抗锯齿结果相同。

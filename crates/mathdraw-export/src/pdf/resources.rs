@@ -12,6 +12,7 @@ struct FormXObjEntry {
     bbox: Rect,
     stream: Vec<u8>,
     shading_refs: Vec<(String, Ref)>,
+    children: Vec<(String, Ref)>,
 }
 
 struct ImageXObjEntry {
@@ -32,7 +33,8 @@ struct ShadingEntry {
 
 pub(super) struct PdfRenderCtx {
     next_id: i32,
-    alpha_map: HashMap<u16, (String, Ref)>,
+    scopes: Vec<HashMap<String, Ref>>,
+    alpha_map: HashMap<u32, (String, Ref)>,
     xobjects: Vec<FormXObjEntry>,
     images: Vec<ImageXObjEntry>,
     shadings: Vec<ShadingEntry>,
@@ -43,6 +45,7 @@ impl PdfRenderCtx {
     pub(super) fn new(first_dynamic_id: i32) -> Self {
         Self {
             next_id: first_dynamic_id,
+            scopes: Vec::new(),
             alpha_map: HashMap::new(),
             xobjects: Vec::new(),
             images: Vec::new(),
@@ -58,7 +61,7 @@ impl PdfRenderCtx {
     }
 
     pub(super) fn gs_name_for(&mut self, alpha: f32) -> String {
-        let key = (alpha.clamp(0.0, 1.0) * 1000.0).round() as u16;
+        let key = alpha.clamp(0.0, 1.0).to_bits();
         if let Some((name, _)) = self.alpha_map.get(&key) {
             return name.clone();
         }
@@ -68,18 +71,46 @@ impl PdfRenderCtx {
         name
     }
 
-    pub(super) fn register_xobject(&mut self, bbox: Rect, stream: Vec<u8>, shading_refs: Vec<(String, Ref)>) -> String {
-        let name = format!("XO{}", self.xobjects.len());
-        let obj_ref = self.alloc_ref();
-        self.xobjects.push(FormXObjEntry { name: name.clone(), obj_ref, bbox, stream, shading_refs });
+    pub(super) fn begin_group(&mut self) {
+        self.scopes.push(HashMap::new());
+    }
+
+    pub(super) fn finish_group(&mut self, bbox: Rect, stream: Vec<u8>) -> String {
+        let children = self.scopes.pop().expect("balanced transparency group");
+        let name = self.register_xobject(bbox, stream, vec![]);
+        self.xobjects.last_mut().unwrap().children = children.into_iter().collect();
         name
     }
 
-    pub(super) fn register_image(&mut self, width: u32, height: u32, rgb: Vec<u8>, alpha: &[u8]) -> String {
+    pub(super) fn register_xobject(&mut self, bbox: Rect, stream: Vec<u8>, shading_refs: Vec<(String, Ref)>) -> String {
+        let name = format!("XO{}", self.xobjects.len());
+        let obj_ref = self.alloc_ref();
+        if let Some(group) = self.scopes.last_mut() {
+            group.insert(name.clone(), obj_ref);
+        }
+        self.xobjects.push(FormXObjEntry { name: name.clone(), obj_ref, bbox, stream, shading_refs, children: vec![] });
+        name
+    }
+
+    pub(super) fn register_image(&mut self, width: u32, height: u32, rgb: &[u8], alpha: &[u8]) -> String {
+        if let Some(im) = self.images.iter().find(|i| {
+            i.width == width
+                && i.height == height
+                && i.rgb == rgb
+                && i.mask.as_ref().map_or_else(|| alpha.iter().all(|a| *a == 255), |(_, m)| m == alpha)
+        }) {
+            if let Some(group) = self.scopes.last_mut() {
+                group.insert(im.name.clone(), im.obj_ref);
+            }
+            return im.name.clone();
+        }
         let name = format!("IM{}", self.images.len());
         let obj_ref = self.alloc_ref();
         let mask = alpha.iter().any(|a| *a != 255).then(|| (self.alloc_ref(), alpha.to_vec()));
-        self.images.push(ImageXObjEntry { mask, name: name.clone(), obj_ref, width, height, rgb });
+        if let Some(group) = self.scopes.last_mut() {
+            group.insert(name.clone(), obj_ref);
+        }
+        self.images.push(ImageXObjEntry { mask, name: name.clone(), obj_ref, width, height, rgb: rgb.to_vec() });
         name
     }
 
@@ -129,7 +160,7 @@ pub(super) fn write_page_resources(
 
 pub(super) fn write_pdf_indirect_objects(pdf: &mut Pdf, ctx: &PdfRenderCtx) {
     for (&key, (_, gs_ref)) in &ctx.alpha_map {
-        let a = key as f32 / 1000.0;
+        let a = f32::from_bits(key);
         let mut gs = pdf.ext_graphics(*gs_ref);
         gs.non_stroking_alpha(a);
         gs.stroking_alpha(a);
@@ -164,7 +195,18 @@ pub(super) fn write_pdf_indirect_objects(pdf: &mut Pdf, ctx: &PdfRenderCtx) {
         form.filter(Filter::FlateDecode);
         form.bbox(xo.bbox);
         form.group().transparency().isolated(true);
-        if !xo.shading_refs.is_empty() {
+        if xo.shading_refs.is_empty() {
+            let mut res = form.resources();
+            let mut objects = res.x_objects();
+            for (name, id) in &xo.children {
+                objects.pair(Name(name.as_bytes()), *id);
+            }
+            drop(objects);
+            let mut states = res.ext_g_states();
+            for (name, id) in ctx.alpha_map.values() {
+                states.pair(Name(name.as_bytes()), *id);
+            }
+        } else {
             let mut res = form.resources();
             let mut shs = res.shadings();
             for (name, sref) in &xo.shading_refs {
