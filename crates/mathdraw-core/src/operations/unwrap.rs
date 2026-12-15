@@ -22,7 +22,7 @@ pub enum UVItem {
 pub struct UVView<'a> {
     pub scene: &'a Scene3D,
     pub viewport: (f64, f64),
-    pub options: RenderOptions,
+    pub options: RenderSpec,
 }
 
 struct View {
@@ -40,7 +40,7 @@ impl View {
         let surfaces = scene.project_meshes(options, &all, vp);
         let active: Vec<_> = all.iter().filter(|m| m.material.base_color.a > 0.).map(|m| &m.mesh).collect();
         Self {
-            cover: Cover::new(&surfaces, &all, &scene.camera, true),
+            cover: Cover::new(&surfaces, &all, scene, true),
             // UV curves are supplied independently of the scene's own curves.
             lines: if has_curves {
                 VisibilityContext::build(&active, scene.camera, vp, scene.tuning)
@@ -210,6 +210,7 @@ impl Chart<'_> {
             }
         }
         ProjectedRaster2D {
+            interpolate: false,
             rgb: rgb.into(),
             alpha: alpha.into(),
             width: img.width,

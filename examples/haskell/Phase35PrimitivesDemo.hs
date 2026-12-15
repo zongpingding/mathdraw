@@ -71,13 +71,13 @@ buildDemo = do
   lblArc <- textLabel3d (let (mx, my, mz) = arcPt in (mx, my, mz - 0.22)) "s = 0.92" 8.5 (rgb 0.10 0.28 0.62)
   lblTex <- texLabel3d (-0.20, 0.0, 1.08) "\\mathcal{S}" 13.0 (rgb 0.10 0.14 0.22)
 
-  let glassMat = defaultMat
+  let glassMat = defaultMaterial
         { matBaseColor = rgb 0.64 0.78 0.93 |> withAlpha 0.48
         , matSpecular = 0.28
         , matTransparency = PerSheetGroup
         , matShading = Gouraud
         }
-      groundMat = defaultMat
+      groundMat = defaultMaterial
         { matBaseColor = rgb 0.93 0.95 0.97 |> withAlpha 0.88
         , matSpecular = 0.0
         , matTransparency = PerSheetGroup
@@ -86,7 +86,7 @@ buildDemo = do
       groundBorder = strokeSolid (rgb 0.56 0.62 0.70 |> withAlpha 0.80) 0.65
       leftScene = (
         (gPlane |> meshNode |> material groundMat |> silhouette groundBorder)
-        <> (ellip |> meshNode |> material glassMat |> silhouetteBoth visSil hidSil)
+        <> (ellip |> meshNode |> material glassMat |> silhouette visSil |> hiddenSilhouette hidSil)
         <> stroke3d (strokeSolid (crimson |> withAlpha 0.96) 1.45)
                     (Just (strokeDashed (crimson |> withAlpha 0.68) 1.05 2.8 2.0))
                     ray
@@ -98,7 +98,7 @@ buildDemo = do
         <> lblTex
         ) |> lighting (LightingSpec (1.3, 1.2, 2.2) 0.36 0.64)
         |> camera (CameraSpec (5.1, 4.7, 2.45) (0.0, 0.0, -0.16) 34.0 Nothing)
-  pLeft <- renderWith defaultRenderOptions vp leftScene
+  pLeft <- renderWith defaultRender vp leftScene
 
   -- Panel 2: 1x1 planar paramSurface (planar fast-path) + compound-hole text & TeX wrapping
   planePatch <- paramSurface tiltedPlane (-1.45, 1.45) (-1.0, 1.0) (1, 1) (False, False)
@@ -109,39 +109,39 @@ buildDemo = do
   wrappedTxt <- wrapWith
     planePatch
     (uvRect (-1.28, 1.28) (0.35, 0.82))
-    (WrapOptions 0.015 0.05)
+    (WrapSpec 0.015 0.05)
     (defaultWrapStyle { wrapTint = (Just (rgb 0.10 0.18 0.34)) })
     (WrapAsset plainTxt)
 
   wrappedTex <- wrapWith
     planePatch
     (uvRect (-1.20, 1.20) (-0.30, 0.22))
-    (WrapOptions 0.015 0.05)
+    (WrapSpec 0.015 0.05)
     (defaultWrapStyle { wrapTint = (Just (rgb 0.72 0.14 0.18)) })
     (WrapAsset texEq)
 
   wrappedLogo <- wrapWith
     planePatch
     (uvRect (-0.55, 0.55) (-0.90, -0.38))
-    (WrapOptions 0.015 0.05)
+    (WrapSpec 0.015 0.05)
     defaultWrapStyle
     (WrapAsset svgBadge)
 
   lblPlanar <- textLabel3d (0.0, 0.0, 1.25) "Planar 1x1 Fast-Path" 9.0 (rgb 0.14 0.20 0.28)
-  let planeMat = defaultMat
+  let planeMat = defaultMaterial
         { matBaseColor = rgb 0.94 0.95 0.97 |> withAlpha 0.92
         , matTransparency = PerSheetGroup
         , matShading = Faceted
         }
       rightScene = (
-        (planePatch |> meshNode |> material planeMat |> silhouetteBoth visSil hidSil)
+        (planePatch |> meshNode |> material planeMat |> silhouette visSil |> hiddenSilhouette hidSil)
         <> wrappedNode wrappedTxt
         <> wrappedNode wrappedTex
         <> wrappedNode wrappedLogo
         <> lblPlanar
         ) |> lighting (LightingSpec (1.1, 1.2, 2.4) 0.45 0.55)
         |> camera (CameraSpec (3.6, -3.4, 2.7) (0.0, 0.0, 0.30) 34.0 Nothing)
-  pRight <- renderWith defaultRenderOptions vp rightScene
+  pRight <- renderWith defaultRender vp rightScene
 
   let page = pLeft ||| strutX 12.0 ||| pRight
   outputPdf "review/phase35_primitives_demo.pdf" page

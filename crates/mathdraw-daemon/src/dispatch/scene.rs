@@ -58,6 +58,14 @@ pub(super) fn build_scene_from_ref(
         }
         let base_mesh =
             cache.get_mesh(h).ok_or_else(|| EngineError::new("INVALID_HANDLE", "scene mesh handle missing"))?;
+        if sm.material.back_color.is_some_and(|back| back.a != sm.material.base_color.a) {
+            return Err(EngineError::new("INVALID_OPACITY", "both sides must share one opacity"));
+        }
+        if base_mesh.grid_edges.is_none()
+            && matches!(sm.material.mesh_edge, Some(mathdraw_core::MeshEdge::ParameterGrid(_)))
+        {
+            return Err(EngineError::new("MISSING_GRID", "missing original parameter grid topology"));
+        }
         let delta = DVec3::from_array(sm.translate);
         let mesh = if delta.length_squared() > 0.0 { base_mesh.translate(delta) } else { base_mesh.clone() };
         meshes.push(SceneMesh {
@@ -109,6 +117,7 @@ fn assemble_scene_3d(
             points: c.points.iter().map(|p| DVec3::from_array(*p)).collect(),
             visible_stroke: c.visible_stroke.clone(),
             hidden_stroke: c.hidden_stroke.clone(),
+            engineering_lines: c.engineering_lines,
             vertex_colors: c.vertex_colors.clone(),
             markers: resolve_curve_markers(&c.markers, cache),
         })
@@ -154,11 +163,12 @@ pub(super) fn resolve_curve_markers(markers: &[CurveMarkerRef], cache: &mut Daem
     let mut out = Vec::new();
     for m in markers {
         match &m.kind {
-            MarkerKindRef::ScreenAsset { asset, width_pt, height_pt, color } => {
+            MarkerKindRef::ScreenAsset { tip, asset, width_pt, height_pt, color } => {
                 if let Some(a) = cache.get_asset(*asset) {
                     out.push(CurveMarker {
                         position: m.position,
                         kind: MarkerKind::ScreenAsset {
+                            tip: *tip,
                             asset: a.clone(),
                             width_pt: *width_pt,
                             height_pt: *height_pt,

@@ -119,7 +119,7 @@ buildDemo = do
               , stampAsset2d 180.0 30.0 18.0 18.0 Nothing svgDiamond
               ])
         )
-  pLeft <- renderWith defaultRenderOptions vp leftScene
+  pLeft <- renderWith defaultRender vp leftScene
 
   -- Panel 2: 3D Scene with custom Path2D/svgPath 2D markers, 3D ConeMarker3D, marker3d, and projectPoint callout
   let camR = CameraSpec (4.5, 4.0, 2.5) (0.0, 0.0, 0.0) 34.0 Nothing
@@ -127,7 +127,7 @@ buildDemo = do
       arcC = curve3d orbitArc (-0.4, 3.85) 140
       visSil = strokeSolid (rgb 0.14 0.19 0.26) 0.85
       hidSil = strokeDashed (rgb 0.20 0.28 0.38 |> withAlpha 0.65) 0.55 2.5 2.0
-      sphMat = defaultMat
+      sphMat = defaultMaterial
         { matBaseColor = rgb 0.72 0.83 0.94 |> withAlpha 0.60
         , matSpecular = 0.28
         , matTransparency = PerSheetGroup
@@ -164,7 +164,7 @@ buildDemo = do
                [stampAsset2d (bx + 6.0) (by + 5.5) 90.0 8.5 (Just (rgb 0.10 0.24 0.42)) calloutTxt]
 
       rightScene = (
-        (sph |> meshNode |> material sphMat |> silhouetteBoth visSil hidSil)
+        (sph |> meshNode |> material sphMat |> silhouette visSil |> hiddenSilhouette hidSil)
         <> ( stroke3d
                (strokeSolid (rgb 0.78 0.14 0.18) 1.45)
                (Just (strokeDashed (rgb 0.78 0.14 0.18 |> withAlpha 0.55) 1.0 2.6 2.0))
@@ -179,7 +179,7 @@ buildDemo = do
         <> overlay2d calloutLayer
         ) |> lighting (LightingSpec (1.3, 1.3, 2.2) 0.36 0.64)
         |> camera camR
-  pRight <- renderWith defaultRenderOptions vp rightScene
+  pRight <- renderWith defaultRender vp rightScene
 
   let page = pLeft ||| strutX 12.0 ||| pRight
   outputPdf "review/phase39_path_arrow_demo.pdf" page

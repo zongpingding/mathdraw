@@ -6,6 +6,7 @@ fn test_sphere_scene() -> Scene3D {
     let mesh = TriMesh3D::sphere(SphereSpec { center: P::ZERO, radius: 1.0, u_segs: 12, v_segs: 8 });
     let material = MaterialSpec {
         base_color: ColorRgba::new(1.0, 0.0, 0.0, 0.5),
+        back_color: None,
         specular: 0.0,
         shininess: 24.0,
         crease_angle_deg: 32.0,
@@ -42,7 +43,8 @@ fn whole_object_group_and_svg_mesh_edge_distinct() {
     assert_ne!(svg_pf, svg_wo, "WholeObjectGroup must differ from PerFacet in SVG");
     assert_ne!(pdf_pf, pdf_wo, "WholeObjectGroup must differ from PerFacet in PDF");
 
-    scene.meshes[0].material.mesh_edge = Some(StrokeStyle::solid(ColorRgba::rgb(0.0, 1.0, 0.0), 1.0));
+    scene.meshes[0].material.mesh_edge =
+        Some(mathdraw_core::MeshEdge::TriangleEdges(StrokeStyle::solid(ColorRgba::rgb(0.0, 1.0, 0.0), 1.0)));
     let (svg_edge, pdf_edge) = render(&scene);
     assert_ne!(svg_wo, svg_edge, "mesh_edge toggle must affect SVG output");
     assert_ne!(pdf_wo, pdf_edge, "mesh_edge toggle must affect PDF output");
@@ -171,7 +173,7 @@ fn independent_sphere_occludes_decal_interior() {
     let poly = Polygon2D::simple(vec![glam::DVec2::ZERO, glam::DVec2::X, glam::DVec2::ONE, glam::DVec2::Y]);
     let rect = UVRect { u_min: -0.6, u_max: 0.6, v_min: 1., v_max: 2. };
     s.camera = CameraSpec::orthographic(P::X * 5., P::ZERO, 2.);
-    let w = wrap_onto_host(&host, rect, WrapOptions::default(), &poly, ColorRgba::rgb(1., 0., 0.));
+    let w = wrap_onto_host(&host, rect, WrapSpec::default(), &poly, ColorRgba::rgb(1., 0., 0.));
     s.decals.push(Decal::from(w).into());
 
     s.meshes[0].mesh = TriMesh3D::sphere(SphereSpec { center: 2. * P::X, radius: 0.15, u_segs: 24, v_segs: 12 });
@@ -230,7 +232,8 @@ fn multiple_translucent_layers_do_not_duplicate_vector_decal_ink() {
     for _ in 0..2 {
         let panel = scene.render_2d(VP);
         assert_eq!(panel.paint.len(), 1);
-        assert_eq!(panel.paint[0].before, 2);
+        // Place the decal before the first pane, after its empty back sheet.
+        assert_eq!(panel.paint[0].before, 1);
         scene.meshes.reverse();
     }
 }
@@ -281,6 +284,7 @@ fn hidden_dash_phase_survives_glass_layer_changes_and_color_samples() {
         points: vec![-P::X * 0.8, P::ZERO, P::X * 0.8],
         visible_stroke: StrokeStyle::solid(blue, 1.),
         hidden_stroke: Some(StrokeStyle::dashed(red, 1., 4., 3.)),
+        engineering_lines: false,
         markers: vec![],
         vertex_colors: None,
     });
@@ -320,6 +324,7 @@ fn translucent_color_samples_share_one_stroke_opacity() {
         points: vec![-P::X * 0.02, P::ZERO, P::X * 0.02],
         visible_stroke: StrokeStyle::dashed(ink, 1.25, 2.8, 2.2),
         hidden_stroke: None,
+        engineering_lines: false,
         markers: vec![],
         vertex_colors: Some(vec![red, red, blue]),
     });
@@ -346,4 +351,68 @@ fn translucent_color_samples_share_one_stroke_opacity() {
     assert_eq!(streams[0].matches(" RG").count(), 2);
     assert_eq!(streams[1].matches(&half).count(), 1);
     assert_eq!(streams[1].matches(" Do").count(), 1);
+}
+
+#[test]
+fn svg_hairlines_are_visible_and_background_precedes_ink() {
+    let mut scene = test_sphere_scene();
+    let hairline = StrokeStyle::solid(ColorRgba::rgb(0., 0., 0.), 0.);
+    scene.meshes[0].material.mesh_edge = Some(MeshEdge::ParameterGrid(hairline));
+    let panel =
+        scene.render_with(VP, RenderSpec { background: Some(ColorRgba::rgb(0., 1., 0.)), ..Default::default() });
+    let panels = [ViewportPanel { scene: &panel, offset_x_pt: 0., offset_y_pt: 0. }];
+    let svg = write_vector_svg(200., 200., &panels);
+    let bg = svg.find("fill=\"#00ff00\"").unwrap();
+    let edge = svg.find("stroke-width=\"1px\" vector-effect=\"non-scaling-stroke\"").unwrap();
+    assert!(bg < edge);
+    assert!(svg.contains("@media screen and (min-resolution:"));
+    for width in ["0.50000", "0.25000", "0.12500"] {
+        assert!(svg.contains(&format!(r#"[vector-effect="non-scaling-stroke"] {{stroke-width:{width}px"#)));
+    }
+    assert!(!svg.contains("stroke-width=\"0.00\""));
+}
+
+#[test]
+fn identical_panels_share_forms_only_for_the_same_drawing() {
+    let mut scene = test_sphere_scene();
+    scene.meshes[0].material.shading = ShadingMode::Gouraud;
+    let drawing = scene.render_2d((80., 80.));
+    let copy = drawing.clone();
+    let panels = [
+        ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene: &drawing },
+        ViewportPanel { offset_x_pt: 90., offset_y_pt: 15., scene: &drawing },
+        ViewportPanel { offset_x_pt: 180., offset_y_pt: 0., scene: &copy },
+    ];
+    let svg = write_vector_svg(270., 100., &panels);
+    assert!(svg.contains(r##"<use href="#panel_0" x="90" y="-15"/>"##));
+    assert!(svg.contains("vp_2") && !svg.contains("vp_1"));
+    let pdf = write_vector_pdf(270., 100., &panels);
+    let data = String::from_utf8_lossy(&pdf);
+    let single = write_vector_pdf(270., 100., &panels[..1]);
+    let one = String::from_utf8_lossy(&single);
+    assert_eq!(data.matches("/Subtype /Form").count(), one.matches("/Subtype /Form").count() * 2 + 1);
+    assert_eq!(data.matches("/ShadingType 4").count(), one.matches("/ShadingType 4").count() * 2);
+}
+
+#[test]
+fn back_facing_wall_is_painted_after_the_floor_behind_it() {
+    let mut scene = crossing(1.);
+    for v in &mut scene.meshes[0].mesh.vertices {
+        v.pos.z = 0.;
+    }
+    let wall = &mut scene.meshes[1];
+    for v in &mut wall.mesh.vertices {
+        v.pos.z = 1.;
+    }
+    for t in &mut wall.mesh.indices {
+        t.swap(1, 2);
+    }
+    wall.material.back_color = Some(ColorRgba::rgb(0., 1., 0.));
+    for _ in 0..2 {
+        let panel = scene.render_2d(VP);
+        let ps = [ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene: &panel }];
+        let svg = write_vector_svg(200., 200., &ps);
+        assert!(svg.find("#ff0000").unwrap() < svg.find("#00ff00").unwrap());
+        scene.meshes.reverse();
+    }
 }

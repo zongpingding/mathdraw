@@ -19,7 +19,7 @@ pub enum ConeAlign {
 /// Kind of marker attached to a 3D curve endpoint or midpoint.
 #[derive(Clone, Debug)]
 pub enum MarkerKind {
-    ScreenAsset { asset: Asset2D, width_pt: f64, height_pt: f64, color: Option<ColorRgba> },
+    ScreenAsset { tip: bool, asset: Asset2D, width_pt: f64, height_pt: f64, color: Option<ColorRgba> },
     Cone3D { radius: f64, length: f64, color: ColorRgba, align: ConeAlign },
 }
 
@@ -167,6 +167,7 @@ pub fn build_curve_cone_mesh_from_base(
         mesh,
         material: MaterialSpec {
             base_color: color,
+            back_color: None,
             specular: 0.25,
             shininess: 24.0,
             crease_angle_deg: 32.0,
@@ -192,6 +193,7 @@ pub fn build_curve_cone_mesh(pos: DVec3, tangent: DVec3, radius: f64, length: f6
 
 /// Input specification for projecting a 2D vector marker onto screen space.
 pub struct ScreenMarkerSpec<'a> {
+    pub tip: bool,
     pub pos: DVec3,
     pub tangent: Option<DVec3>,
     pub asset: &'a Asset2D,
@@ -210,7 +212,7 @@ pub fn project_screen_marker(
 ) {
     let visible = !depth_test || ctx.point_visible(spec.pos);
     let (camera, viewport_pt) = (&ctx.camera, ctx.viewport_pt);
-    let ScreenMarkerSpec { pos, tangent: tangent_opt, asset, width_pt, height_pt, color_override } = *spec;
+    let ScreenMarkerSpec { tip, pos, tangent: tangent_opt, asset, width_pt, height_pt, color_override } = *spec;
     let Asset2D::Vector { shapes, .. } = asset else {
         return;
     };
@@ -223,9 +225,13 @@ pub fn project_screen_marker(
             let d = tip_2d - anchor_2d;
             if d.length_squared() > ScreenTolerancePt::SEG_LEN_SQ_MIN_PT2 {
                 d.y.atan2(d.x)
+            } else if tip {
+                return;
             } else {
                 0.0
             }
+        } else if tip {
+            return;
         } else {
             0.0
         }
@@ -242,7 +248,7 @@ pub fn project_screen_marker(
         let map_ring = |ring: &[[f64; 2]]| -> Vec<DVec2> {
             ring.iter()
                 .map(|&p| {
-                    let lx = (p[0] - 0.5) * width_pt;
+                    let lx = (p[0] - if tip { 1.0 } else { 0.5 }) * width_pt;
                     let ly = (p[1] - 0.5) * height_pt;
                     DVec2::new(anchor_2d.x + lx * ca - ly * sa, anchor_2d.y + lx * sa + ly * ca)
                 })
@@ -286,6 +292,85 @@ pub fn trim_polyline_for_cone_markers(
             }
         }
     }
+    trim_range(points, colors, trim_start, trim_end)
+}
+
+// A tip-anchored asset has its nose at (1, 0.5). Find where the shaft
+// enters the filled contour on its centerline, including a concave notch.
+fn shaft_inset(asset: &Asset2D, width_pt: f64, radius: f64) -> f64 {
+    let Asset2D::Vector { shapes, .. } = asset else { return 0. };
+    let mut entry = 1.0_f64;
+    for shape in shapes {
+        let pts = &shape.exterior;
+        for (&[x, y], &[u, v]) in pts.iter().zip(pts.iter().cycle().skip(1)) {
+            if (y > 0.5) != (v > 0.5) {
+                entry = entry.min(x + (u - x) * (0.5 - y) / (v - y));
+            }
+        }
+    }
+    if entry >= 1. {
+        return 0.;
+    }
+    ((1. - entry) * width_pt).max(radius)
+}
+
+// Measure the setback in screen space but cut the original 3D polyline
+// so depth events and vertex colors continue to use world parameters.
+fn world_setback<'a>(
+    points: impl Iterator<Item = &'a DVec3>,
+    mut remaining: f64,
+    ctx: &crate::VisibilityContext,
+) -> f64 {
+    let mut it = points.copied();
+    let Some(mut a) = it.next() else { return 0. };
+    let project = |p| ctx.camera.project_point(p, ctx.viewport_pt);
+    let Some((mut pa, mut za)) = project(a) else { return 0. };
+    let mut length = 0.;
+    for b in it {
+        let Some((pb, zb)) = project(b) else { break };
+        let segment = pa.distance(pb);
+        if segment > ScreenTolerancePt::ARC_LENGTH_MIN_PT && segment >= remaining {
+            let t = crate::hlr::screen_s_to_world_t(remaining / segment, za, zb, ctx.camera.is_orthographic());
+            return length + a.distance(b) * t;
+        }
+        length += a.distance(b);
+        remaining -= segment;
+        (a, pa, za) = (b, pb, zb);
+    }
+    length
+}
+
+pub(crate) fn trim_shaft(
+    curve: &crate::Curve3D,
+    ctx: &crate::VisibilityContext,
+) -> (Vec<DVec3>, Option<Vec<ColorRgba>>) {
+    let (mut start, mut end) = (0.0_f64, 0.0_f64);
+    let radius = 0.5 * f64::from(curve.visible_stroke.width_pt);
+    for m in &curve.markers {
+        let MarkerKind::ScreenAsset { tip: true, ref asset, width_pt, .. } = m.kind else { continue };
+        let inset = shaft_inset(asset, width_pt, radius);
+        if m.position == 0. {
+            start = start.max(inset);
+        } else if m.position == 1. {
+            end = end.max(inset);
+        }
+    }
+    let (points, colors) =
+        trim_polyline_for_cone_markers(&curve.points, curve.vertex_colors.as_deref(), &curve.markers);
+    if start <= 0. && end <= 0. || points.len() < 2 {
+        return (points, colors);
+    }
+    let a = if start > 0. { world_setback(points.iter(), start, ctx) } else { 0. };
+    let b = if end > 0. { world_setback(points.iter().rev(), end, ctx) } else { 0. };
+    trim_range(&points, colors.as_deref(), a, b)
+}
+
+fn trim_range(
+    points: &[DVec3],
+    colors: Option<&[ColorRgba]>,
+    trim_start: f64,
+    trim_end: f64,
+) -> (Vec<DVec3>, Option<Vec<ColorRgba>>) {
     if trim_start <= 0.0 && trim_end <= 0.0 {
         return (points.to_vec(), colors.map(|c| c.to_vec()));
     }

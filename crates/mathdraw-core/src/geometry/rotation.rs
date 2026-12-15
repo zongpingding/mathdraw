@@ -28,7 +28,13 @@ pub(crate) fn frustum(spec: CylinderSpec, top: f64, cylinder_id: Option<u64>) ->
     let mut mesh = if let Some(id) = cylinder_id {
         let host = ParametricHost::cylinder(id, spec.center.to_array(), spec.radius, (spec.z_min, spec.z_max));
         let indices = super::mesh::triangulate_param_grid(n + 1, m + 1, &vertices);
-        TriMesh3D { vertices, indices, host: Some(host), vertex_colors: None }
+        TriMesh3D {
+            grid_edges: Some(super::mesh::grid_masks(&indices, n + 1)),
+            vertices,
+            indices,
+            host: Some(host),
+            vertex_colors: None,
+        }
     } else {
         let grid = ParamSurfaceGrid {
             u_count: n + 1,
@@ -57,6 +63,9 @@ pub(crate) fn frustum(spec: CylinderSpec, top: f64, cylinder_id: Option<u64>) ->
                 );
             }
         }
+    }
+    if let Some(bits) = &mut mesh.grid_edges {
+        bits.resize(mesh.indices.len(), 0);
     }
     mesh
 }

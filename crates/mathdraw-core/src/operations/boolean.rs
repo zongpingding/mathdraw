@@ -226,24 +226,29 @@ fn from_manifold(m: &Manifold, host: Option<ParametricHost>, crease_angle_deg: f
         .map(|([a, b, c], [ca, cb, cc])| [base_offsets[a] + ca, base_offsets[b] + cb, base_offsets[c] + cc])
         .collect();
 
-    TriMesh3D { vertices, indices, vertex_colors: colors, host }
+    TriMesh3D { grid_edges: None, vertices, indices, vertex_colors: colors, host }
 }
 
-/// Performs a watertight 3D boolean operation using Manifold with transparent solver routing.
-pub fn boolean_meshes(op: BoolOp, a: &TriMesh3D, b: &TriMesh3D, solver: GeometrySolver) -> Result<TriMesh3D, String> {
-    boolean_meshes_with_crease(op, a, b, solver, 32.0)
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct BoolSpec {
+    pub solver: GeometrySolver,
+    pub crease_angle_deg: f64,
 }
 
-/// Runs a 3D boolean operation with a configurable crease angle threshold (degrees) for vertex normals.
-pub fn boolean_meshes_with_crease(
-    op: BoolOp,
-    a: &TriMesh3D,
-    b: &TriMesh3D,
-    solver: GeometrySolver,
-    crease_angle_deg: f64,
-) -> Result<TriMesh3D, String> {
-    if solver == GeometrySolver::Cgal {
-        return Err("SOLVER_UNAVAILABLE: CGAL backend is reserved as an optional plugin in Phase 3".to_string());
+impl Default for BoolSpec {
+    fn default() -> Self {
+        Self { solver: GeometrySolver::Auto, crease_angle_deg: 32. }
+    }
+}
+
+pub fn boolean_meshes(op: BoolOp, a: &TriMesh3D, b: &TriMesh3D) -> Result<TriMesh3D, String> {
+    boolean_meshes_with(BoolSpec::default(), op, a, b)
+}
+
+pub fn boolean_meshes_with(spec: BoolSpec, op: BoolOp, a: &TriMesh3D, b: &TriMesh3D) -> Result<TriMesh3D, String> {
+    let BoolSpec { solver, crease_angle_deg } = spec;
+    if !(0.0..=180.0).contains(&crease_angle_deg) {
+        return Err("invalid crease angle".into());
     }
     if solver == GeometrySolver::LightCut {
         return Err("SOLVER_INCOMPATIBLE: LightCut only supports plane cuts; use Auto or Manifold".to_string());
@@ -306,17 +311,8 @@ mod tests {
             },
             7,
         );
-        let diff = boolean_meshes(BoolOp::Difference, &sph, &cyl, GeometrySolver::Manifold)
-            .expect("manifold difference should succeed");
+        let diff = boolean_meshes(BoolOp::Difference, &sph, &cyl).expect("manifold difference should succeed");
         assert!(diff.indices.len() > 20);
         assert!(is_watertight_mesh(&diff));
-    }
-
-    #[test]
-    fn cgal_solver_returns_structured_unavailable_error() {
-        let sph = TriMesh3D::sphere(SphereSpec { center: DVec3::ZERO, radius: 1.0, u_segs: 16, v_segs: 10 });
-        let err = boolean_meshes(BoolOp::Union, &sph, &sph, GeometrySolver::Cgal)
-            .expect_err("CGAL must return unavailable error");
-        assert!(err.contains("SOLVER_UNAVAILABLE"));
     }
 }

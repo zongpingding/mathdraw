@@ -2,8 +2,8 @@ use crate::tolerance::ScreenTolerancePt;
 use glam::DVec2;
 use serde::{Deserialize, Serialize};
 
-use crate::asset::{load_svg_bytes, load_svg_bytes_with_opts};
-use crate::types::{Asset2D, AssetFlattenOpts, VectorShape2D};
+use crate::asset::{load_svg_bytes, load_svg_bytes_with};
+use crate::types::{Asset2D, AssetFlattenSpec, VectorShape2D};
 use crate::types::{ColorRgba, StrokeStyle};
 
 /// PDF-native 2D path command (1:1 mapping to PDF m/l/c/h operators plus quad/arc helpers).
@@ -113,15 +113,15 @@ pub fn build_path2d_asset(items: &[Path2DItem]) -> Result<Asset2D, String> {
 
 /// Parses an SVG path `d` string with optional fill & stroke directly into an Asset2D via usvg.
 pub fn parse_svg_path_asset(d: &str, fill: Option<ColorRgba>, stroke: Option<StrokeStyle>) -> Result<Asset2D, String> {
-    parse_svg_path_asset_with_opts(d, fill, stroke, &AssetFlattenOpts::default())
+    parse_svg_path_asset_with(d, fill, stroke, &AssetFlattenSpec::default())
 }
 
 /// Parses an SVG path `d` string with optional fill, stroke, and flatten options into an Asset2D.
-pub fn parse_svg_path_asset_with_opts(
+pub fn parse_svg_path_asset_with(
     d: &str,
     fill: Option<ColorRgba>,
     stroke: Option<StrokeStyle>,
-    flatten: &AssetFlattenOpts,
+    flatten: &AssetFlattenSpec,
 ) -> Result<Asset2D, String> {
     let (fill_attr, fill_op) = match fill {
         Some(c) => (color_to_hex(c), c.a),
@@ -140,7 +140,7 @@ pub fn parse_svg_path_asset_with_opts(
         "<svg xmlns=\"http://www.w3.org/2000/svg\"><path d=\"{}\" fill=\"{}\" fill-opacity=\"{:.3}\" {}/></svg>",
         d, fill_attr, fill_op, stroke_attrs
     );
-    load_svg_bytes_with_opts(svg.as_bytes(), flatten)
+    load_svg_bytes_with(svg.as_bytes(), flatten)
 }
 
 /// Flattens a PathCmd sequence into PDF-native cubic/line segments (converting QuadTo and ArcTo).

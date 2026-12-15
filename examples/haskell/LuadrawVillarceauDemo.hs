@@ -175,7 +175,7 @@ buildVillarceau = do
   lblMr <- texLabel3d (0.48, -rMin - 0.45, -0.62) "$-r$" 6.8 lblCol
   lblPr <- texLabel3d (0.48, rMin - 0.08, -0.60) "$r$" 6.8 lblCol
 
-  let torusMat = defaultMat
+  let torusMat = defaultMaterial
         { matBaseColor = rgb 0.24 0.56 0.62 |> withAlpha 0.65
         , matSpecular = 0.36
         , matShininess = 28.0
@@ -185,7 +185,7 @@ buildVillarceau = do
       torusSilVis = strokeSolid (rgb 0.12 0.32 0.38 |> withAlpha 0.60) 0.55
       torusSilHid = strokeDashed (rgb 0.14 0.34 0.40 |> withAlpha 0.30) 0.45 2.4 2.0
 
-      planeMat = defaultMat
+      planeMat = defaultMaterial
         { matBaseColor = rgb 0.46 0.72 0.58 |> withAlpha 0.40
         , matSpecular = 0.06
         , matTransparency = PerSheetGroup
@@ -202,7 +202,7 @@ buildVillarceau = do
       tune = defaultTuning { tunPanelBorderWidthPt = 0.0 }
 
       scene =
-        ( (torusClipped |> meshNode |> material torusMat |> silhouetteBoth torusSilVis torusSilHid)
+        ( (torusClipped |> meshNode |> material torusMat |> silhouette torusSilVis |> hiddenSilhouette torusSilHid)
           <> (planeMesh |> meshNode |> material planeMat)
           <> planeEdges
           <> wrappedNode planeTextWrapped
@@ -218,7 +218,7 @@ buildVillarceau = do
         |> camera cam
         |> tuning tune
 
-  diag <- renderWith defaultRenderOptions (viewport 340.0 275.0) scene
+  diag <- renderWith defaultRender (viewport 340.0 275.0) scene
   outputPdf "review/luadraw_villarceau.pdf" diag
   outputSvg "review/luadraw_villarceau.svg" diag
 

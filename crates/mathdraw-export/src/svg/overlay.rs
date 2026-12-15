@@ -76,10 +76,10 @@ pub(super) fn emit_layer(
                     format!(" stroke-dasharray=\"{}\"", parts.join(","))
                 };
                 format!(
-                    "stroke=\"{}\" stroke-opacity=\"{:.3}\" stroke-width=\"{:.2}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"{}",
+                    "stroke=\"{}\" stroke-opacity=\"{:.3}\" {} stroke-linecap=\"round\" stroke-linejoin=\"round\"{}",
                     svg_hex(st.color),
                     st.color.a,
-                    st.width_pt,
+                    super::width_attrs(st.width_pt),
                     dash
                 )
             }

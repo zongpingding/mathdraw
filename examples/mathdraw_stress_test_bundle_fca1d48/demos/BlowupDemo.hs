@@ -1,7 +1,9 @@
-module Main where
+module BlowupDemo where
 
 import Data.List (foldl')
 import MathDraw.Core
+import MathDraw.Std.Decorations
+import MathDraw.Std.Plot
 
 -- =========================================================================
 -- Blow-up of P^2 at a point (reproducing Charles Staats's Asymptote figure)
@@ -44,15 +46,10 @@ projPt r v =
   in (x, y, baseZ)
 
 poly3d :: StrokeStyle -> Maybe StrokeStyle -> [Pt3] -> Scene3D
-poly3d vis hid pts = stroke3d vis hid (Curve3DData pts [])
+poly3d vis hid pts = stroke3d vis hid (polyline3d pts)
 
--- Tiny 1e-3 lift in Z for straight rulings so they don't trigger hlr.rs:201
--- coplanar ray-marching spin (T_SEG_MIN = 1e-10) on ruled surface triangles.
-liftZ :: Double -> Pt3 -> Pt3
-liftZ dz (x, y, z) = (x, y, z + dz)
-
-buildScene :: Draw ()
-buildScene = do
+buildScene :: Bool -> Draw Diagram2D
+buildScene native = do
   -- 1. Single unified semi-transparent blow-up surface (NO manual sBack/sFront split!)
   surfMesh <- paramSurfaceNum
     blowupPt
@@ -61,7 +58,7 @@ buildScene = do
     (32, 48)
     (False, False)
 
-  let surfMat = defaultMat
+  let surfMat = defaultMaterial
         { matBaseColor      = Color 0.91 0.91 0.93 0.48
         , matSpecular       = 0.14
         , matShininess      = 18.0
@@ -71,6 +68,7 @@ buildScene = do
         }
 
       surfNode = meshNode surfMesh |> material surfMat
+        { matMeshEdge = if native then Just (ParameterGrid (strokeSolid (rgb 0.24 0.24 0.26) 0.34)) else Nothing }
 
   -- 2. Surface UV mesh isolines (exact Asymptote nu=10 per half => 20 u-intervals, 20 v-intervals)
   let meshVis = strokeSolid (rgb 0.24 0.24 0.26) 0.34
@@ -85,9 +83,9 @@ buildScene = do
           in poly3d meshVis (Just meshHid) pts
         | u <- uVals, abs u > 1.0e-6
         ]
-      -- Constant-v rulings (straight lines in 3D, tiny 1e-3 Z-lift to avoid coplanar HLR spin)
+      -- Constant-v rulings (straight lines in 3D, exactly on the surface)
       vCurves =
-        [ let pts = [liftZ 1.0e-3 (blowupPt (-rMax + 2.0 * rMax * fromIntegral k / 32.0) v) | k <- [0 .. 32 :: Int]]
+        [ let pts = [blowupPt (-rMax + 2.0 * rMax * fromIntegral k / 32.0) v | k <- [0 .. 32 :: Int]]
           in poly3d meshVis (Just meshHid) pts
         | v <- vVals
         ]
@@ -103,20 +101,7 @@ buildScene = do
       zBot = baseZ + 0.6
       arrowPen = strokeSolid (rgb 0.04 0.04 0.05) 1.05
       arrowShaft = poly3d arrowPen Nothing [(0.0, 0.0, zTop), (0.0, 0.0, zBot)]
-      -- Open TeX-style V-barb arrowhead oriented perpendicular to camera view direction (5, -10, 4)
-      (rx, ry) = (0.894427, 0.447214)
-      headLen = 0.72
-      headW   = 0.34
-      barbL = poly3d arrowPen Nothing
-        [ (-headW * rx, -headW * ry, zBot + headLen)
-        , (-0.35 * headW * rx, -0.35 * headW * ry, zBot + 0.32 * headLen)
-        , (0.0, 0.0, zBot)
-        ]
-      barbR = poly3d arrowPen Nothing
-        [ (headW * rx, headW * ry, zBot + headLen)
-        , (0.35 * headW * rx, 0.35 * headW * ry, zBot + 0.32 * headLen)
-        , (0.0, 0.0, zBot)
-        ]
+  arrow <- screenArrow OpenTexArrow2D 9 8 (strokeColor arrowPen)
 
   -- 5. Bottom plane P^2: square outline, 10 concentric circles, 20 radial lines
   let planePen = strokeSolid (rgb 0.08 0.08 0.10) 0.36
@@ -157,7 +142,7 @@ buildScene = do
       cx = pr - 1.65
       cy = pr - 1.55
       p2Rect = uvRect (cx - 0.5 * p2W, cx + 0.5 * p2W) (cy - 0.5 * p2H, cy + 0.5 * p2H)
-  p2Wrapped <- wrapWith planePatch p2Rect (WrapOptions 0.02 0.25) (WrapStyle 1.0 (Just (rgb 0.06 0.06 0.08)) HideBack) (WrapAsset p2Asset)
+  p2Wrapped <- wrapWith planePatch p2Rect (WrapSpec 0.02 0.25) (WrapStyle 1.0 (Just (rgb 0.06 0.06 0.08)) HideBack) (WrapAsset p2Asset)
   let p2Node = wrappedNode p2Wrapped
 
   -- 7. Orthographic camera matching Asymptote's orthographic(5, -10, 4)
@@ -166,10 +151,9 @@ buildScene = do
 
       scene =
         ( surfNode
-        <> foldl' (<>) mempty uCurves
-        <> foldl' (<>) mempty vCurves
+        <> (if native then mempty else mconcat (uCurves ++ vCurves))
         <> excNode
-        <> arrowShaft <> barbL <> barbR
+        <> (arrowShaft |> endMarker arrow)
         <> planeOutline
         <> foldl' (<>) mempty circleNodes
         <> foldl' (<>) mempty radialNodes
@@ -179,12 +163,5 @@ buildScene = do
         |> camera cam
         |> lighting (LightingSpec (0.45, -0.85, 0.55) 0.62 0.38)
 
-  diag <- renderWith defaultRenderOptions (viewport (mm 135) (mm 188)) scene
-  outputPdf "/tmp/blowup_repro.pdf" diag
-
-main :: IO ()
-main = do
-  res <- runMathDrawDefault buildScene
-  case res of
-    Left err -> putStrLn ("ERROR: " ++ show err)
-    Right () -> putStrLn "Rendered /tmp/blowup_repro.pdf"
+  diag <- renderWith defaultRender (viewport (mm 135) (mm 188)) scene
+  pure diag

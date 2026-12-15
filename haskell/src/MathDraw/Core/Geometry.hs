@@ -67,8 +67,6 @@ curve3dFromPts :: [Pt3] -> Curve3DData
 curve3dFromPts pts = Curve3DData pts []
 
 
-planeZ :: Double -> Plane3D
-planeZ z = (0.0, 0.0, 1.0, -z)
 
 planeXY :: Double -> Plane3D
 planeXY z = (0.0, 0.0, 1.0, -z)
@@ -327,5 +325,3 @@ evalColormapHs pal tIn =
       (r0, g0, b0) = stops !! i0
       (r1, g1, b1) = stops !! (i0 + 1)
   in rgb (r0 + (r1 - r0) * f) (g0 + (g1 - g0) * f) (b0 + (b1 - b0) * f)
-
--- | Renders a 3D curve with explicit per-vertex colors (interpolated across HLR splits).

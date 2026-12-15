@@ -77,7 +77,7 @@ fn estimate_mesh_bytes(mesh: &TriMesh3D) -> usize {
     let v_bytes = mesh.vertices.len() * std::mem::size_of::<mathdraw_core::MeshVertex>();
     let i_bytes = mesh.indices.len() * std::mem::size_of::<[usize; 3]>();
     // Include approximate BVH overhead factor.
-    (v_bytes + i_bytes).saturating_mul(2).max(256)
+    (v_bytes + i_bytes + mesh.grid_edges.as_ref().map_or(0, Vec::len)).saturating_mul(2).max(256)
 }
 
 fn estimate_wrapped_bytes(poly: &WrappedPolygon3D) -> usize {
@@ -236,6 +236,10 @@ impl DaemonCache {
 
     pub fn get_asset(&mut self, handle: GeomHandle) -> Option<&Asset2D> {
         self.touch(handle);
+        self.asset_ref(handle)
+    }
+
+    pub fn asset_ref(&self, handle: GeomHandle) -> Option<&Asset2D> {
         match self.entries.get(&handle) {
             Some(CachedPayload::Asset2D(a)) => Some(a),
             _ => None,
@@ -289,6 +293,9 @@ impl DaemonCache {
         }
         for &h in &handles {
             self.pin_handle(h, session_pins);
+        }
+        if std::env::var_os("MATHDRAW_PROFILE").is_some() {
+            eprintln!("profile cache_hits=1");
         }
         Some(handles)
     }

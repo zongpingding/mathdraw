@@ -1,7 +1,8 @@
 module MathDraw.Core.Encode where
 
 import MathDraw.Core.Types
-import MathDraw.Std.Layout (Diagram2D (..), Viewport (..))
+import MathDraw.Std.Layout (Viewport (..))
+import MathDraw.Std.Layout.Internal (Diagram2D (..))
 import MathDraw.Wire.MsgPack (MpVal (..), expectDouble, expectUInt, lookupKey)
 
 
@@ -28,7 +29,6 @@ encSolver s = MpStr $ case s of
   SolverAuto     -> "Auto"
   SolverLightCut -> "LightCut"
   SolverManifold -> "Manifold"
-  SolverCgal     -> "Cgal"
 
 encTransparency :: TransparencyMode -> MpVal
 encTransparency t = MpStr $ case t of
@@ -69,6 +69,12 @@ encProfile (ClosedProfile pts) =
 encProfile (OpenProfile pts) =
   MpMap [("Open", MpMap [("points", MpArr [MpArr [MpFloat x, MpFloat y] | (x, y) <- pts])])]
 
+encEdge :: MeshEdge -> MpVal
+encEdge edge = MpMap [("kind", MpStr tag), ("stroke", encStroke pen)]
+  where (tag, pen) = case edge of
+          TriangleEdges s -> ("TriangleEdges", s)
+          ParameterGrid s -> ("ParameterGrid", s)
+
 encMaterial :: MaterialSpec -> MpVal
 encMaterial m = MpMap
   [ ("base_color", encColor (matBaseColor m))
@@ -76,7 +82,8 @@ encMaterial m = MpMap
   , ("shininess", MpFloat (matShininess m))
   , ("crease_angle_deg", MpFloat (matCreaseAngleDeg m))
   , ("cel_bands", encMaybe (MpUInt . fromIntegral) (matCelBands m))
-  , ("mesh_edge", encMaybe encStroke (matMeshEdge m))
+  , ("back_color", encMaybe encColor (matBackColor m))
+  , ("mesh_edge", encMaybe encEdge (matMeshEdge m))
   , ("transparency", encTransparency (matTransparency m))
   , ("shading", encShading (matShading m))
   ]
@@ -96,8 +103,8 @@ encTuning t = MpMap
   , ("panel_border_width_pt", MpFloat (tunPanelBorderWidthPt t))
   ]
 
-encFlattenOpts :: AssetFlattenOpts -> MpVal
-encFlattenOpts o = MpMap
+encFlattenSpec :: AssetFlattenSpec -> MpVal
+encFlattenSpec o = MpMap
   [ ("curve_steps", MpUInt (fromIntegral (max 2 (flattenCurveSteps o))))
   , ("miter_min_cos", MpFloat (flattenMiterMinCos o))
   ]
@@ -169,6 +176,7 @@ encCurve c = MpMap
   [ ("points", MpArr (map encVec3 (curvePoints c)))
   , ("visible_stroke", encStroke (curveVisible c))
   , ("hidden_stroke", encMaybe encStroke (curveHidden c))
+  , ("engineering_lines", MpBool (curveEngineering c))
   , ("vertex_colors", encMaybe (MpArr . map encColor) (curveVertexColors c))
   ]
 
@@ -177,9 +185,17 @@ encUVItem :: UVItem -> MpVal
 encUVItem (UVCurve c) = MpMap [("kind", MpStr "Curve"), ("curve", encCurve c)]
 encUVItem (UVDecal (Wrapped3D h)) = MpMap [("kind", MpStr "Decal"), ("decal", MpUInt h)]
 
-encRenderOptions :: RenderOptions -> MpVal
-encRenderOptions opts = MpMap
+encFog :: FogSpec -> MpVal
+encFog f = MpMap [("kind", MpStr tag), ("color", encColor col), ("start", MpFloat start), (key, MpFloat value)]
+  where (tag, col, start, key, value) = case f of
+          LinearFog c a b -> ("Linear", c, a, "end", b)
+          ExponentialFog c a k -> ("Exponential", c, a, "density", k)
+
+encRenderSpec :: RenderSpec -> MpVal
+encRenderSpec opts = MpMap
   [ ("curve_visibility", MpStr (show (curveVisibility opts)))
+  , ("background", encMaybe encColor (bgColor opts))
+  , ("fog", encMaybe encFog (renderFog opts))
   , ("outline_visibility", MpStr (show (outlineVisibility opts)))
   ]
 
@@ -188,7 +204,7 @@ encViewport (Viewport w h) = MpArr [MpFloat w, MpFloat h]
 
 encView :: UVView -> MpVal
 encView (UVView opts vp scene) = MpMap
-  [ ("options", encRenderOptions opts)
+  [ ("options", encRenderSpec opts)
   , ("viewport_pt", encViewport vp)
   , ("scene", encScene3D scene)
   ]
@@ -269,13 +285,8 @@ encConeAlign ConeAlignChord       = MpStr "Chord"
 encConeAlign ConeAlignBaseTangent = MpStr "BaseTangent"
 
 encMarkerKind :: MarkerKind -> MpVal
-encMarkerKind (ScreenMarker a w h col) = MpMap
-  [ ("kind", MpStr "ScreenAsset")
-  , ("asset", MpUInt (assetHandle a))
-  , ("width_pt", MpFloat w)
-  , ("height_pt", MpFloat h)
-  , ("color", maybe MpNil encColor col)
-  ]
+encMarkerKind (ArrowMarker a w h col) = encScreen True a w h (Just col)
+encMarkerKind (ScreenMarker a w h col) = encScreen False a w h col
 encMarkerKind (ConeMarker3D r len col) =
   encMarkerKind (ConeMarker3DAligned r len col ConeAlignChord)
 encMarkerKind (ConeMarker3DAligned r len col aln) = MpMap
@@ -297,6 +308,7 @@ encMarkedCurve c mks = MpMap
   [ ("points", MpArr (map encVec3 (curvePoints c)))
   , ("visible_stroke", encStroke (curveVisible c))
   , ("hidden_stroke", maybe MpNil encStroke (curveHidden c))
+  , ("engineering_lines", MpBool (curveEngineering c))
   , ("vertex_colors", encMaybe (MpArr . map encColor) (curveVertexColors c))
   , ("markers", MpArr (map encCurveMarker mks))
   ]
@@ -323,4 +335,11 @@ encCamSpec cam = MpMap
   , ("target", encVec3 (camTarget cam))
   , ("fov_y_deg", MpFloat (camFovDeg cam))
   , ("ortho_half_height", encMaybe MpFloat (camOrthoHalfHeight cam))
+  ]
+
+encScreen :: Bool -> Asset2D -> Double -> Double -> Maybe Color -> MpVal
+encScreen tip a w h col = MpMap
+  [ ("kind", MpStr "ScreenAsset"), ("tip", MpBool tip)
+  , ("asset", MpUInt (assetHandle a)), ("width_pt", MpFloat w)
+  , ("height_pt", MpFloat h), ("color", maybe MpNil encColor col)
   ]

@@ -129,7 +129,7 @@ pub fn project_mesh_onto_plane(mesh: &TriMesh3D, plane: [f64; 4], dir: Option<DV
         triangulate_shape_on_plane(shape, origin, n_hat, u_axis, v_axis, &mut vertices, &mut indices);
     }
 
-    Ok(TriMesh3D { vertices, indices, vertex_colors: None, host: None })
+    Ok(TriMesh3D { grid_edges: None, vertices, indices, vertex_colors: None, host: None })
 }
 
 #[cfg(test)]
@@ -167,6 +167,7 @@ mod tests {
             points,
             visible_stroke: StrokeStyle::solid(ColorRgba::rgb(1., 0., 0.), 1.),
             hidden_stroke: None,
+            engineering_lines: false,
             vertex_colors: None,
             markers: vec![],
         };

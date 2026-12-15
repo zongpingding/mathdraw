@@ -8,6 +8,7 @@ use std::sync::Arc;
 /// Projected raster patch with inverse-UV sampled RGB buffer and pure-vector clip boundary.
 #[derive(Clone, Debug)]
 pub struct ProjectedRaster2D {
+    pub interpolate: bool,
     pub bbox_min: DVec2,
     pub bbox_max: DVec2,
     pub width: u32,
@@ -194,7 +195,16 @@ pub(crate) fn sample_patch(
             blend(&mut rgb[i * 3..i * 3 + 3], &mut alpha[i], c);
         }
     }
-    ProjectedRaster2D { bbox_min, bbox_max, width: bw, height: bh, rgb: rgb.into(), alpha: alpha.into(), clip_rings }
+    ProjectedRaster2D {
+        interpolate: false,
+        bbox_min,
+        bbox_max,
+        width: bw,
+        height: bh,
+        rgb: rgb.into(),
+        alpha: alpha.into(),
+        clip_rings,
+    }
 }
 
 /// Projects a 3D billboard Label3D into screen-space 1:1 physical pt vector polygons.

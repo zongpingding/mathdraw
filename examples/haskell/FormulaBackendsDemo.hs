@@ -5,15 +5,15 @@ import System.Exit (die)
 
 panel :: Color -> Asset2D -> Scene3D -> Draw Diagram2D
 panel color formula title = do
-  let host = cylinder defaultCyl
+  let host = cylinder defaultCylinder
         { cylCenter = (0,0,0), cylRadius = 1, cylZMin = -1.25, cylZMax = 0.75, cylUSegs = 96, cylVSegs = 10 }
       halfHeight = min 0.8 (assetHeightPt formula / assetWidthPt formula)
       rect = uvRect (-pi/2 - 1, -pi/2 + 1) (-0.25 - halfHeight, -0.25 + halfHeight)
-      surface = meshNode host |> material defaultMat { matBaseColor = color } |> shading Gouraud
-  ink <- wrapWith host rect (WrapOptions 0.018 0.04) (defaultWrapStyle { wrapTint = Just (rgb 1 1 1) }) (WrapAsset formula)
+      surface = meshNode host |> material defaultMaterial { matBaseColor = color } |> shading Gouraud
+  ink <- wrapWith host rect (WrapSpec 0.018 0.04) (defaultWrapStyle { wrapTint = Just (rgb 1 1 1) }) (WrapAsset formula)
   (surface <> wrappedNode ink <> title)
     |> camera (orthoCamera (0,-7,0.55) (0,0,0) 1.95)
-    |> renderWith defaultRenderOptions (viewport 205 240)
+    |> renderWith defaultRender (viewport 205 240)
 
 example :: Draw ()
 example = do

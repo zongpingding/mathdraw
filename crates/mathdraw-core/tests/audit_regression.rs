@@ -69,18 +69,19 @@ fn mesh_uv_concave_lightcut_sweep_and_panics() {
         9,
     );
     let colored = cyl.with_vertex_colors(vec![[1.0, 0.0, 0.0]; cyl.vertices.len()]);
-    let cut0 = cut_by_plane(&colored, [0.0, 0.0, 1.0, 0.0], CutOptions::default());
+    let cut0 = cut_by_plane(&colored, [0.0, 0.0, 1.0, 0.0], CutSpec::default());
     assert!(is_watertight_mesh(&cut0.lower));
     assert!(is_watertight_mesh(&cut0.upper));
     assert!(cut0.lower.vertex_colors.is_some());
     assert!(cut0.upper.vertex_colors.is_some());
 
     // 4. Unwrap must ignore curves in clipped-away region
-    let cut1 = cut_by_plane(&colored, [0.0, 0.0, 1.0, -0.1], CutOptions::default());
+    let cut1 = cut_by_plane(&colored, [0.0, 0.0, 1.0, -0.1], CutSpec::default());
     let removed_curve = Curve3D {
         points: vec![P::X + 0.8 * P::Z, P::Y + 0.8 * P::Z],
         visible_stroke: StrokeStyle::solid(ColorRgba::rgb(1.0, 0.0, 0.0), 1.0),
         hidden_stroke: None,
+        engineering_lines: false,
         vertex_colors: None,
         markers: vec![],
     };
@@ -93,7 +94,7 @@ fn mesh_uv_concave_lightcut_sweep_and_panics() {
     let s = sweep_profile(
         &spine,
         &Profile2D::circle(0.05, 8),
-        SweepOptions { closed_spine: Some(true), ..Default::default() },
+        SweepSpec { closed_spine: Some(true), ..Default::default() },
     );
     assert_eq!(s.vertices.len() / 8, 4);
     let sh = s.host.unwrap();
@@ -115,7 +116,7 @@ fn mesh_uv_concave_lightcut_sweep_and_panics() {
 
 #[test]
 fn ssi_bbox_clamp_and_interior_wrapped_occlusion() {
-    let cfg = SsiConfig {
+    let cfg = SsiSpec {
         bbox_min: P::splat(-2.5),
         bbox_max: P::splat(2.5),
         grid_res: 30,
@@ -139,6 +140,7 @@ fn ssi_bbox_clamp_and_interior_wrapped_occlusion() {
     .unwrap();
     let mat = MaterialSpec {
         base_color: ColorRgba::new(1.0, 0.0, 0.0, 1.0),
+        back_color: None,
         specular: 0.0,
         shininess: 24.0,
         crease_angle_deg: 32.0,

@@ -18,6 +18,8 @@ pub struct MeshVertex {
 
 #[derive(Clone, Debug)]
 pub struct TriMesh3D {
+    /// Per-face source edges (bits AB, BC, CA); absent for unstructured geometry.
+    pub grid_edges: Option<Vec<u8>>,
     pub vertices: Vec<MeshVertex>,
     pub indices: Vec<[usize; 3]>,
     pub vertex_colors: Option<Vec<[f32; 3]>>,
@@ -209,9 +211,23 @@ pub(crate) fn triangulate_param_grid(u_count: usize, v_count: usize, vertices: &
     indices
 }
 
+pub(crate) fn grid_masks(indices: &[[usize; 3]], stride: usize) -> Vec<u8> {
+    indices
+        .iter()
+        .map(|&[a, b, c]| {
+            let axis = |i: usize, j: usize| u8::from(i / stride == j / stride || i % stride == j % stride);
+            axis(a, b) | (axis(b, c) << 1) | (axis(c, a) << 2)
+        })
+        .collect()
+}
+
+pub(crate) fn reverse_mask(mask: u8) -> u8 {
+    mask.reverse_bits() >> 5
+}
+
 impl TriMesh3D {
     pub fn new() -> Self {
-        Self { vertices: Vec::new(), indices: Vec::new(), vertex_colors: None, host: None }
+        Self { grid_edges: None, vertices: Vec::new(), indices: Vec::new(), vertex_colors: None, host: None }
     }
 
     /// Generates a parametric cylinder with analytic normals, UV coordinates,
@@ -233,7 +249,13 @@ impl TriMesh3D {
         let mut indices = Vec::new();
         append_sphere_grid(&mut vertices, &mut indices, spec, u_segs, v_segs);
         let host = ParametricHost::sphere(host_id, [spec.center.x, spec.center.y, spec.center.z], spec.radius);
-        Self { vertices, indices, vertex_colors: None, host: Some(host) }
+        Self {
+            grid_edges: Some(grid_masks(&indices, u_segs + 1)),
+            vertices,
+            indices,
+            vertex_colors: None,
+            host: Some(host),
+        }
     }
 
     /// Builds a parametric surface mesh from a (u_count x v_count) grid with ParametricHost.
@@ -315,7 +337,13 @@ impl TriMesh3D {
             transform: DMat4::IDENTITY.to_cols_array(),
         };
 
-        Self { vertices, indices, vertex_colors: None, host: Some(host) }
+        Self {
+            grid_edges: Some(grid_masks(&indices, grid.u_count)),
+            vertices,
+            indices,
+            vertex_colors: None,
+            host: Some(host),
+        }
     }
 
     /// Applies an arbitrary 4x4 affine transform, transforming normals by inverse-transpose
@@ -341,6 +369,13 @@ impl TriMesh3D {
         Self {
             vertices,
             indices,
+            grid_edges: self.grid_edges.as_ref().map(|masks| {
+                if det < 0. {
+                    masks.iter().copied().map(reverse_mask).collect()
+                } else {
+                    masks.clone()
+                }
+            }),
             vertex_colors: self.vertex_colors.clone(),
             host: self.host.as_ref().filter(|_| mat.inverse().is_finite()).map(|h| h.with_transform(mat)),
         }
@@ -441,7 +476,7 @@ impl Default for TriMesh3D {
     }
 }
 
-fn intersect_seg_tri(a: DVec3, d: DVec3, v0: DVec3, v1: DVec3, v2: DVec3) -> Option<f64> {
+pub(crate) fn intersect_seg_tri(a: DVec3, d: DVec3, v0: DVec3, v1: DVec3, v2: DVec3) -> Option<f64> {
     let e1 = v1 - v0;
     let e2 = v2 - v0;
     let h = d.cross(e2);

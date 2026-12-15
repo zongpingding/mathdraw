@@ -26,6 +26,7 @@ fn scene(eye: P, span: f64) -> Scene3D {
 fn object(mesh: TriMesh3D, color: ColorRgba) -> SceneMesh {
     let material = MaterialSpec {
         base_color: color,
+        back_color: None,
         specular: 0.,
         shininess: 24.,
         crease_angle_deg: 32.,
@@ -41,6 +42,7 @@ fn line(points: Vec<P>, color: ColorRgba, width: f32) -> Curve3D {
         points,
         visible_stroke: StrokeStyle::solid(color, width),
         hidden_stroke: None,
+        engineering_lines: false,
         vertex_colors: None,
         markers: vec![],
     }
@@ -86,7 +88,7 @@ fn cut() -> Scene3D {
         1,
     );
     let plane = [0.45, 0., 1., 0.];
-    let cut = cut_by_plane(&cylinder, plane, CutOptions::default());
+    let cut = cut_by_plane(&cylinder, plane, CutSpec::default());
     for (piece, delta, col) in [(cut.lower, -1., GREEN), (cut.upper, 1., BLUE)] {
         assert!(is_watertight_mesh(&piece));
         let colors = piece
@@ -113,7 +115,7 @@ fn singular() -> Scene3D {
     globe.material.shading = ShadingMode::Gouraud;
     globe.silhouette_stroke = Some(StrokeStyle::solid(BLUE, 0.85));
     s.meshes.push(globe);
-    let cfg = SsiConfig { bbox_min: P::splat(-2.5), bbox_max: P::splat(2.5), grid_res: 36, ..Default::default() };
+    let cfg = SsiSpec { bbox_min: P::splat(-2.5), bbox_max: P::splat(2.5), grid_res: 36, ..Default::default() };
     let branches = intersect_implicit_surfaces("x^2+y^2+z^2==4", "(x-1)^2+y^2==1", &[P::X * 2.], cfg).unwrap();
     assert!(!branches.is_empty());
     for pts in branches {

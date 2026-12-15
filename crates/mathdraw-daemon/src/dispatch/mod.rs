@@ -3,6 +3,7 @@ mod export;
 mod geometry;
 mod mapping;
 mod operations;
+mod raster;
 mod render;
 mod scene;
 
@@ -22,9 +23,9 @@ pub(super) fn dispatch_request(
 ) -> RpcResponse {
     use RpcRequest::*;
     match req {
-        RequireProtocol { version: 1 } => RpcResponse::Ok,
+        RequireProtocol { version: 2 } => RpcResponse::Ok,
         RequireProtocol { .. } => RpcResponse::Err {
-            error: crate::protocol::EngineError::new("PROTOCOL_MISMATCH", "expected MathDraw protocol 1"),
+            error: crate::protocol::EngineError::new("PROTOCOL_MISMATCH", "expected MathDraw protocol 2"),
         },
         RegisterPrimitive { spec } => geometry::register_primitive(spec, cache, pins),
         RegisterParamSurface { u_count, v_count, u_range, v_range, points, normals, u_periodic, v_periodic } => {
@@ -43,8 +44,11 @@ pub(super) fn dispatch_request(
         RegisterRevolve { profile_rz, angle_range, u_segs, opts } => {
             geometry::register_revolve(&profile_rz, angle_range, u_segs, opts, cache, pins)
         }
-        RegisterExtrude { profile_xy, height, v_segs, capped } => {
-            geometry::register_extrude(&profile_xy, height, v_segs, capped, cache, pins)
+        ExtrudeAsset { asset, height_world, extrusion } => {
+            assets::extrude_asset(asset, height_world, extrusion, cache, pins)
+        }
+        RegisterRegion { outer, holes, extrusion } => {
+            geometry::register_region(mathdraw_core::ProfileRegion { outer, holes }, extrusion, cache, pins)
         }
         BuildInstancedMesh { target, instances } => geometry::build_instanced_mesh(&target, &instances, cache, pins),
         ApplyScalarColormap { target, scalars, palette, range } => {
@@ -87,10 +91,11 @@ pub(super) fn dispatch_request(
         ImportMesh3D { path, opts } => assets::import_mesh3d(&path, opts, cache, pins),
 
         ProjectPoint { camera, viewport_pt, point } => render::project_point(camera, viewport_pt, point),
+        RenderRaster(r) => raster::render(r, cache, pins),
         Render2DOverlay { viewport_pt, layer } => render::render_2d_overlay(viewport_pt, &layer, cache, pins),
         RenderWith { viewport_pt, scene, options } => render::render_2d(viewport_pt, &scene, options, cache, pins),
 
-        ExportPdf { path, diagram, .. } => export::pdf(&path, &diagram, cache),
+        ExportPdf { path, diagram, tex_labels } => export::pdf(&path, &diagram, tex_labels.as_deref(), cache),
         ExportSvg { path, diagram } => export::svg(&path, &diagram, cache),
         ExportGlb { path, scene } => export::glb(&path, &scene, cache, pins),
         EndSession => {

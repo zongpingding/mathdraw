@@ -1,8 +1,8 @@
-module Main where
+module SignpostDemo where
 
 import Data.List (foldl')
 import MathDraw.Core
-import MathDraw.Std.Layout ((|||))
+import MathDraw.Std.Decorations
 
 -- =========================================================================
 -- Signpost Statics & Mechanics Diagram (Paul Gessler's TikZ figure)
@@ -49,8 +49,20 @@ stampNatural cx cy scale col a =
       hPt = assetHeightPt a * scale
   in stampAsset2d (cx - 0.5 * wPt) (cy - 0.5 * hPt) wPt hPt (Just col) a
 
-buildLeftPanel :: Draw Diagram2D
-buildLeftPanel = do
+-- texAsset scales the DVI outline bounds through the 96 dpi SVG viewport.
+-- Convert those bounds back to the 10 pt Computer Modern baseline used by
+-- the proof. Bearing and descent below come from dvisvgm --exact-bbox.
+labelScale :: Double
+labelScale = 1.15
+
+externalMath :: Int -> Pt2 -> Pt2 -> String -> TexLabel
+externalMath panel (x,y) (bearing,descent) formula =
+  let scale = labelScale * 96 / 72
+      baseline = (x - bearing * scale, y + descent * scale)
+  in TexLabel panel baseline ("\\scalebox{" ++ show scale ++ "}{$" ++ formula ++ "$}")
+
+buildLeftPanel :: Bool -> Draw (Diagram2D, TexLabel)
+buildLeftPanel external = do
   let vpW = mm 62
       vpH = mm 115
       cx  = vpW * 0.50
@@ -81,10 +93,12 @@ buildLeftPanel = do
   doAsset  <- texAsset "d_o"
   capAsset <- texAsset "\\textrm{Signpost Cross Section}"
 
-  let stamps =
-        [ stampNatural cx (cy + 8.0) 1.15 blk diAsset
-        , stampNatural cx (yDimO + 8.5) 1.15 blk doAsset
-        , stampNatural cx (cy - rO - 15.0) 1.15 blk capAsset
+  let diY = cy + 8.0
+      xy = (cx - 0.5 * labelScale * assetWidthPt diAsset, diY - 0.5 * labelScale * assetHeightPt diAsset)
+      stamps =
+        [stampNatural cx diY labelScale blk diAsset | not external] ++
+        [ stampNatural cx (yDimO + 8.5) labelScale blk doAsset
+        , stampNatural cx (cy - rO - 15.0) labelScale blk capAsset
         ]
 
       ov = Overlay2DLayer Nothing
@@ -94,12 +108,13 @@ buildLeftPanel = do
       noBorder = defaultTuning { tunPanelBorderWidthPt = 0.0 }
       leftScene = overlay2d ov |> tuning noBorder
 
-  renderWith defaultRenderOptions (viewport vpW vpH) leftScene
+  diagram <- renderWith defaultRender (viewport vpW vpH) leftScene
+  pure (diagram, externalMath 0 xy (0.398505, 1.564119) "d_i")
 
-buildRightPanel :: Draw Diagram2D
-buildRightPanel = do
+buildRightPanel :: Bool -> Bool -> Draw (Diagram2D, TexLabel)
+buildRightPanel engineering external = do
   -- 1. True 3D Solid Primitives (no manual 2D face splitting!)
-  let fixedSupport = cylinder defaultCyl
+  let fixedSupport = cylinder defaultCylinder
         { cylCenter = (0.0, 0.0, 0.0)
         , cylRadius = 0.50
         , cylZMin   = -0.50
@@ -109,7 +124,7 @@ buildRightPanel = do
         , cylCapped = True
         }
 
-      steelPost = cylinder defaultCyl
+      steelPost = cylinder defaultCylinder
         { cylCenter = (0.0, 0.0, 0.0)
         , cylRadius = 0.20
         , cylZMin   = 0.0
@@ -119,24 +134,24 @@ buildRightPanel = do
         , cylCapped = True
         }
 
-  signRaw <- extrude [(-0.25, -0.25), (4.0, -0.25), (4.0, 0.25), (-0.25, 0.25)] 1.0 1 True
+  signRaw <- extrude defaultExtrude { extrudeHeight = 1.0, extrudeVSegs = 1 } (simpleRegion [(-0.25, -0.25), (4.0, -0.25), (4.0, 0.25), (-0.25, 0.25)])
   let signBoard = translate3d (0.0, 0.0, 4.0) signRaw
 
       edgePen = strokeSolid (rgb 0.08 0.08 0.10) 0.55
 
-      supportMat = defaultMat
+      supportMat = defaultMaterial
         { matBaseColor      = rgb 0.78 0.79 0.80
         , matSpecular       = 0.04
         , matShading        = Gouraud
         , matCreaseAngleDeg = 35.0
         }
-      postMat = defaultMat
+      postMat = defaultMaterial
         { matBaseColor      = rgb 0.96 0.96 0.97
         , matSpecular       = 0.04
         , matShading        = Gouraud
         , matCreaseAngleDeg = 35.0
         }
-      signMat = defaultMat
+      signMat = defaultMaterial
         { matBaseColor      = rgb 0.95 0.95 0.96
         , matSpecular       = 0.04
         , matShading        = Faceted
@@ -155,12 +170,10 @@ buildRightPanel = do
 
       xAxis = poly3d axisPen Nothing [(0.0, 0.0, 0.0), (6.0, 0.0, 0.0)] |> endMarker axisHead
       yAxis = poly3d axisPen Nothing [(0.0, 0.0, 0.0), (0.0, 6.0, 0.0)] |> endMarker axisHead
-      zAxis = poly3d axisPen Nothing [(0.0, 0.0, 0.0), (0.0, 0.0, 6.0)] |> endMarker axisHead
-
-      -- Dashed vertical centerline (placed at y = -0.255 because stroke.rs currently
-      -- drops hidden_stroke when all scene meshes are opaque)
-      centerAxis = poly3d (strokeDashed axisCol 0.55 3.0 2.5) Nothing
-                     [(0.0, -0.255, 0.0), (0.0, -0.255, 5.0)]
+      zAxis = poly3d axisPen (Just (strokeDashed axisCol 0.55 3.0 2.5))
+                [(0.0, 0.0, 0.0), (0.0, 0.0, 6.0)]
+                |> endMarker axisHead
+                |> (if engineering then engineeringLines else id)
 
   -- 3. Point Loads F_z1 and F_y1 (ultra thick black arrows)
   let blk = rgb 0.04 0.04 0.05
@@ -185,7 +198,7 @@ buildRightPanel = do
   let wzEnv    = poly3d thinPen Nothing [(0.0, 0.0, 5.5), (4.0, 0.0, 5.5)]
       wzXs     = [0.25 * fromIntegral i | i <- [0 .. 16 :: Int]]
       wzArrows =
-        [ poly3d thinPen Nothing [(x, 0.0, 5.5), (x, 0.0, 5.02)] |> endMarker smallHd
+        [ poly3d thinPen Nothing [(x, 0.0, 5.5), (x, 0.0, 5.0)] |> endMarker smallHd
         | x <- wzXs
         ]
 
@@ -208,17 +221,20 @@ buildRightPanel = do
       dimX1 = dim2 (2.0, yf, 4.625) (0.0, yf, 4.625)
 
   -- 7. Uniform-scale LaTeX Labels (using natural assetHeightPt * 1.15!)
-  let lblScale = 1.15
-      mkLbl anchor off col tex = do
+  reference <- texAsset "H"
+  let mkLbl anchor off col tex = do
         a <- texAsset tex
-        pure (label3dAt anchor off (assetHeightPt a * lblScale) (Just col) a)
+        labelByReference reference (assetHeightPt reference * labelScale) anchor off (Just col) a
 
   lblX   <- mkLbl (6.0, 0.0, 0.0)    (5.0, -3.0)   axisCol "x"
   lblY   <- mkLbl (0.0, 6.0, 0.0)    (5.0, 3.0)    axisCol "y"
   lblZ   <- mkLbl (0.0, 0.0, 6.0)    (-3.0, 5.0)   axisCol "z"
   lblFix <- mkLbl (0.46, 0.2, -0.5)  (8.0, -8.0)   blk     "\\textrm{Fixed Support}"
   lblPst <- mkLbl (0.20, 0.1, 2.0)   (10.0, -3.0)  blk     "\\textrm{Steel Post}"
-  lblFz1 <- mkLbl (0.0, -0.22, 2.75) (9.0, -3.0)   blk     "F_{z1}"
+  let fzAnchor = (0.0, -0.22, 2.75)
+      fzOffset = (9.0, -3.0)
+      fzFormula = "F_{z1}"
+  lblFz1 <- if external then pure mempty else mkLbl fzAnchor fzOffset blk fzFormula
   lblFy1 <- mkLbl (2.0, -2.45, 4.5)  (7.0, -4.0)   blk     "F_{y1}"
   lblH1  <- mkLbl (4.5, 0.0, 2.0)    (6.0, -3.0)   blk     "h_1"
   lblH2  <- mkLbl (4.5, 0.0, 4.5)    (6.0, -3.0)   blk     "h_2"
@@ -237,7 +253,7 @@ buildRightPanel = do
 
       scene =
         ( solidNodes
-        <> xAxis <> yAxis <> zAxis <> centerAxis
+        <> xAxis <> yAxis <> zAxis
         <> fz1Arrow <> fy1Arrow
         <> wxEnv <> foldl' (<>) mempty wxArrows
         <> wzEnv <> foldl' (<>) mempty wzArrows
@@ -251,17 +267,39 @@ buildRightPanel = do
         |> lighting (LightingSpec (-0.30, -0.90, 0.55) 0.58 0.42)
         |> tuning noBorder
 
-  renderWith defaultRenderOptions (viewport (mm 145) (mm 115)) scene
+  let vp = viewport (mm 145) (mm 115)
+  diagram <- renderWith defaultRender vp scene
+  anchor <- projectPoint cam vp fzAnchor
+  case anchor of
+    Nothing -> drawError (DrawError "INVALID_LABEL" "Load anchor outside the view")
+    Just (x,y) -> pure (diagram, externalMath 1 (x + fst fzOffset, y + snd fzOffset) (0.378580, 1.564119) fzFormula)
 
-buildScene :: Draw ()
-buildScene = do
-  leftP  <- buildLeftPanel
-  rightP <- buildRightPanel
-  outputPdf "/tmp/signpost_repro.pdf" (leftP ||| rightP)
+panels :: Bool -> Bool -> Draw (Diagram2D, [TexLabel])
+panels engineering external = do
+  (leftP, leftLabel) <- buildLeftPanel external
+  (rightP, rightLabel) <- buildRightPanel engineering external
+  pure (leftP ||| rightP, [leftLabel, rightLabel])
 
-main :: IO ()
-main = do
-  res <- runMathDrawDefault buildScene
-  case res of
-    Left err -> putStrLn ("ERROR: " ++ show err)
-    Right () -> putStrLn "Rendered /tmp/signpost_repro.pdf"
+buildScene :: Bool -> Draw Diagram2D
+buildScene engineering = fst <$> panels engineering False
+
+-- Compare geometric cones with an opt-in projected-length fallback.
+markerProof :: Draw Diagram2D
+markerProof = do
+  fallback <- screenArrow LatexArrow2D 10 7 cobalt
+  let vp = viewport 290 90
+      cam = orthoCamera (0,0,6) (0,0,0) 0.8
+      pen = strokeSolid cobalt 1
+      normal = ConeMarker3D 0.08 0.22 cobalt
+      sample (x,angle) = do
+        let start = (x,0.38,0)
+            tip = (x+sin angle,0.38,cos angle)
+            base = (x+0.78*sin angle,0.38,0.78*cos angle)
+            path = stroke3d pen Nothing (segment3d start tip)
+        adaptiveEndMarker cam vp 4 (base,tip) normal fallback path
+      angles = [-0.55,-0.27,-0.08,0,0.08,0.27,0.55]
+  heads <- mapM sample (zip [-1.8,-1.2..] angles)
+  ref <- texAsset "H"
+  let label (x,formula) = texAsset formula >>= labelByReference ref 10 (x,-0.36,0) (0,0) (Just black)
+  labels <- mapM label (zip [-1.8,-0.9..] ["x","H","x_1^2","\\frac{x}{y}","\\sqrt{x}"])
+  renderWith defaultRender vp (mconcat (heads ++ labels) |> camera cam)

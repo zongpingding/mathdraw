@@ -37,37 +37,37 @@ buildDemo = do
   knotObj <- importObj "assets/meshes/trefoil_knot.obj"
   knotBB  <- boundingBox knotObj
   t1      <- panelTitle "importObj (Wavefront .obj)" "trefoil_knot.obj + Gouraud + BBox"
-  let knotMat = defaultMat
+  let knotMat = defaultMaterial
         { matBaseColor = rgb 0.46 0.72 0.90 |> withAlpha 0.92
         , matSpecular = 0.30
         , matTransparency = PerSheetGroup
         , matShading = Gouraud
         }
       sc1 = (
-        (knotObj |> meshNode |> material knotMat |> silhouetteBoth visSil hidSil)
+        (knotObj |> meshNode |> material knotMat |> silhouette visSil |> hiddenSilhouette hidSil)
         <> bboxWireframe knotBB bbStroke
         <> t1
         ) |> lighting (LightingSpec (1.4, 1.3, 2.4) 0.38 0.62)
         |> camera (CameraSpec (3.4, 3.6, 2.5) (0.0, 0.0, 0.12) 34.0 Nothing)
-  p1 <- renderWith defaultRenderOptions vp sc1
+  p1 <- renderWith defaultRender vp sc1
 
   -- Panel 2: External Binary .stl (10-Tooth Spur Gear with crease-angle smooth normals)
-  gearStl <- importMesh3d "assets/meshes/bevel_gear.stl" (defaultMeshImportOpts { importCreaseAngleDeg = 35.0 })
+  gearStl <- importMesh3d "assets/meshes/bevel_gear.stl" (defaultMeshImport { importCreaseAngleDeg = 35.0 })
   gearBB  <- boundingBox gearStl
   t2      <- panelTitle "importStl (Binary .stl)" "bevel_gear.stl + 35 deg crease normals"
-  let gearMat = defaultMat
+  let gearMat = defaultMaterial
         { matBaseColor = rgb 0.88 0.74 0.54 |> withAlpha 0.90
         , matSpecular = 0.26
         , matTransparency = PerSheetGroup
         , matShading = Gouraud
         }
       sc2 = (
-        (gearStl |> meshNode |> material gearMat |> silhouetteBoth visSil hidSil)
+        (gearStl |> meshNode |> material gearMat |> silhouette visSil |> hiddenSilhouette hidSil)
         <> bboxWireframe gearBB bbStroke
         <> t2
         ) |> lighting (LightingSpec (1.3, 1.5, 2.4) 0.38 0.62)
         |> camera (CameraSpec (3.2, 3.3, 2.6) (0.0, 0.0, 0.10) 34.0 Nothing)
-  p2 <- renderWith defaultRenderOptions vp sc2
+  p2 <- renderWith defaultRender vp sc2
 
   let page = p1 ||| strutX 12.0 ||| p2
   outputPdf "review/phase39_mesh_import_demo.pdf" page

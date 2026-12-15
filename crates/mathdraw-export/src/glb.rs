@@ -178,6 +178,7 @@ mod tests {
                 mesh: sph,
                 material: MaterialSpec {
                     base_color: ColorRgba::rgb(0.4, 0.6, 0.8),
+                    back_color: None,
                     specular: 0.25,
                     shininess: 24.0,
                     crease_angle_deg: 32.0,

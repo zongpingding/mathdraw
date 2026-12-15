@@ -7,7 +7,7 @@ use glam::DVec3;
 use mathdraw_cas_worker::{CasRequest, CasResponse, CasWorkerClient};
 use mathdraw_core::{
     intersect_implicit_surfaces, sweep_profile, CameraSpec, ColorRgba, Curve3D, CylinderSpec, LightingSpec,
-    MaterialSpec, Profile2D, Scene3D, SceneMesh, ShadingMode, SphereSpec, SsiConfig, StrokeStyle, SweepOptions,
+    MaterialSpec, Profile2D, Scene3D, SceneMesh, ShadingMode, SphereSpec, SsiSpec, StrokeStyle, SweepSpec,
     TransparencyMode, TriMesh3D,
 };
 use mathdraw_export::{write_vector_pdf, ViewportPanel};
@@ -33,8 +33,7 @@ fn solve_viviani_ssi() -> (Vec<Vec<DVec3>>, Vec<DVec3>) {
         _ => Vec::new(),
     };
 
-    let cfg =
-        SsiConfig { bbox_min: DVec3::splat(-2.5), bbox_max: DVec3::splat(2.5), grid_res: 30, ..SsiConfig::default() };
+    let cfg = SsiSpec { bbox_min: DVec3::splat(-2.5), bbox_max: DVec3::splat(2.5), grid_res: 30, ..SsiSpec::default() };
     let branches = intersect_implicit_surfaces(eq1, eq2, &singularities, cfg).expect("Viviani SSI solver must succeed");
     (branches, singularities)
 }
@@ -56,6 +55,7 @@ fn build_ssi_viviani_scene(branches: &[Vec<DVec3>]) -> Scene3D {
 
     let sphere_mat = MaterialSpec {
         base_color: ColorRgba::new(0.28, 0.54, 0.88, 0.42),
+        back_color: None,
         specular: 0.25,
         shininess: 24.0,
         crease_angle_deg: 32.0,
@@ -66,6 +66,7 @@ fn build_ssi_viviani_scene(branches: &[Vec<DVec3>]) -> Scene3D {
     };
     let cyl_mat = MaterialSpec {
         base_color: ColorRgba::new(0.90, 0.52, 0.22, 0.45),
+        back_color: None,
         specular: 0.20,
         shininess: 24.0,
         crease_angle_deg: 32.0,
@@ -88,6 +89,7 @@ fn build_ssi_viviani_scene(branches: &[Vec<DVec3>]) -> Scene3D {
             vertex_colors: None,
             markers: Vec::new(),
             hidden_stroke: Some(StrokeStyle::dashed(ColorRgba::new(0.84, 0.10, 0.14, 0.75), 1.0, 3.5, 2.5)),
+            engineering_lines: false,
         })
         .collect();
 
@@ -134,19 +136,17 @@ fn build_rmf_sweep_scene() -> Scene3D {
         })
         .collect();
 
-    let pipe_mesh = sweep_profile(
-        &pipe_spine,
-        &Profile2D::circle(0.24, 28),
-        SweepOptions { sweep_cap: true, ..SweepOptions::default() },
-    );
+    let pipe_mesh =
+        sweep_profile(&pipe_spine, &Profile2D::circle(0.24, 28), SweepSpec { sweep_cap: true, ..SweepSpec::default() });
     let ribbon_mesh = sweep_profile(
         &ribbon_spine,
         &Profile2D::arc(0.32, -PI * 0.42, PI * 0.42, 12),
-        SweepOptions { sweep_cap: false, ..SweepOptions::default() },
+        SweepSpec { sweep_cap: false, ..SweepSpec::default() },
     );
 
     let pipe_mat = MaterialSpec {
         base_color: ColorRgba::new(0.22, 0.56, 0.78, 1.0),
+        back_color: None,
         specular: 0.32,
         shininess: 24.0,
         crease_angle_deg: 32.0,
@@ -157,6 +157,7 @@ fn build_rmf_sweep_scene() -> Scene3D {
     };
     let ribbon_mat = MaterialSpec {
         base_color: ColorRgba::new(0.88, 0.38, 0.32, 0.82),
+        back_color: None,
         specular: 0.22,
         shininess: 24.0,
         crease_angle_deg: 32.0,

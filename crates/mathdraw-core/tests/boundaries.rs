@@ -12,6 +12,7 @@ fn curve(a: f64, b: f64) -> Curve3D {
         points: vec![P::X + a * P::Z, P::X + b * P::Z],
         visible_stroke: StrokeStyle::solid(ColorRgba::rgb(1., 0., 0.), 1.),
         hidden_stroke: None,
+        engineering_lines: false,
         vertex_colors: None,
         markers: Vec::new(),
     }
@@ -100,7 +101,7 @@ fn skew_bilinear_inverse_and_singular_transform() {
 }
 #[test]
 fn bounded_ssi_preserves_residual_and_excludes_external_anchor() {
-    let cfg = SsiConfig { bbox_min: -P::ONE, bbox_max: P::ONE, grid_res: 20, tol: 1e-9, ..Default::default() };
+    let cfg = SsiSpec { bbox_min: -P::ONE, bbox_max: P::ONE, grid_res: 20, tol: 1e-9, ..Default::default() };
     let lines = intersect_implicit_surfaces("(x-1.01)*y==0", "z==0", &[1.01 * P::X], cfg).unwrap();
     assert!(!lines.is_empty());
     assert!(lines.iter().flatten().all(|p| p.abs().max_element() <= 1.));
@@ -217,7 +218,7 @@ fn exact_cone_survives_solid_operations_but_touching_poles_are_not_manifold() {
     });
     let cut = split_by_plane_manifold(&c, [0., 0., 1., -0.7]).unwrap();
     assert!(is_watertight_mesh(&cut.lower) && is_watertight_mesh(&cut.upper));
-    let shared = boolean_meshes(BoolOp::Intersect, &c, &c.translate(P::X * 0.25), GeometrySolver::Manifold).unwrap();
+    let shared = boolean_meshes(BoolOp::Intersect, &c, &c.translate(P::X * 0.25)).unwrap();
     assert!(is_watertight_mesh(&shared));
     let up = glam::DMat4::IDENTITY;
     let down = glam::DMat4::from_translation(P::Z * 4.) * glam::DMat4::from_scale(P::new(1., 1., -1.));
@@ -275,7 +276,9 @@ fn same_open_cone_from_four_constructors() {
 #[test]
 fn constant_section_extrusion_is_a_prism_and_keeps_corners() {
     let profile = [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)];
-    let m = build_extrude(&profile, 2., 1, true).unwrap();
+    let m = ProfileRegion { outer: profile.map(|(x, y)| [x, y]).to_vec(), holes: vec![] }
+        .mesh(Some(ExtrudeSpec { height: 2., ..Default::default() }))
+        .unwrap();
     assert!(m.vertices.iter().all(|v| v.pos.truncate().length_squared() == 2.));
     assert!(is_watertight_mesh(&m));
     assert!(radial_count(&m, 32.) >= 4);

@@ -1,8 +1,8 @@
 use crate::tolerance::{angular, ScreenTolerancePt, WorldTolerance};
+use crate::VisibilityContext;
 use glam::{DVec2, DVec3};
 use parry3d_f64::na::{Point3, Vector3};
 use parry3d_f64::query::{Ray, RayCast};
-use parry3d_f64::shape::TriMesh as ParryTriMesh;
 
 use crate::camera::CameraSpec;
 use crate::mesh::TriMesh3D;
@@ -112,29 +112,16 @@ fn chain_3d_segments(segments: &[(IsoSample3D, IsoSample3D)], eps: f64) -> Vec<V
     chains
 }
 
-pub(crate) fn build_mesh_bvh(mesh: &TriMesh3D) -> Option<(ParryTriMesh, f64)> {
-    if mesh.indices.is_empty() {
-        return None;
-    }
-    let mut min_p = DVec3::splat(f64::INFINITY);
-    let mut max_p = DVec3::splat(f64::NEG_INFINITY);
-    let pts: Vec<Point3<f64>> = mesh
-        .vertices
-        .iter()
-        .map(|v| {
-            min_p = min_p.min(v.pos);
-            max_p = max_p.max(v.pos);
-            Point3::new(v.pos.x, v.pos.y, v.pos.z)
-        })
-        .collect();
-    let tris: Vec<[u32; 3]> = mesh.indices.iter().map(|&[a, b, c]| [a as u32, b as u32, c as u32]).collect();
-    let scale = (max_p - min_p).length().max(WorldTolerance::SCALE_FLOOR);
-    Some((ParryTriMesh::new(pts, tris), scale))
+// Only a curve's own support may use the relatively large silhouette biases.
+pub(crate) type Blocker<'a> = (&'a VisibilityContext, bool);
+
+fn cached_blockers<'a>(mesh: &TriMesh3D, meshes: &[&TriMesh3D], owned: &'a [VisibilityContext]) -> Vec<Blocker<'a>> {
+    owned.iter().zip(meshes).map(|(ctx, &m)| (ctx, std::ptr::eq(mesh, m))).collect()
 }
 
 fn is_sample_visible_against(
     sample: IsoSample3D,
-    bvhs: &[&(ParryTriMesh, f64)],
+    bvhs: &[Blocker<'_>],
     camera: &CameraSpec,
     tuning: &TuningSpec,
 ) -> bool {
@@ -145,9 +132,11 @@ fn is_sample_visible_against(
     if dir.length_squared() < angular::DIRECTION_LEN_SQ_MIN {
         return true;
     }
-    for &(bvh, scale) in bvhs {
+    for &(ctx, own) in bvhs {
+        let Some((bvh, scale)) = &ctx.bvh else { continue };
         let tol = crate::WorldTolerance::from_scale(*scale, tuning);
         let (origin, eps_d) = match sample.kind {
+            _ if !own => (sample.pos + dir * tol.position_eps, tol.position_eps),
             SampleKind::Crease => {
                 // Sharp creases (e.g. capped cylinder/cone rims) carry the outward bisector
                 // normal of both adjacent faces; always push outward along it so grazing rims
@@ -188,38 +177,6 @@ fn is_sample_visible_against(
     true
 }
 
-fn find_visibility_split_t(
-    a: IsoSample3D,
-    b: IsoSample3D,
-    a_vis: bool,
-    bvhs: &[&(ParryTriMesh, f64)],
-    camera: &CameraSpec,
-    tuning: &TuningSpec,
-) -> f64 {
-    let mut lo = 0.0_f64;
-    let mut hi = 1.0_f64;
-    for _ in 0..7 {
-        let mid = 0.5 * (lo + hi);
-        if is_sample_visible_against(a.lerp(b, mid), bvhs, camera, tuning) == a_vis {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    0.5 * (lo + hi)
-}
-
-fn push_projected_segment(current: &mut Vec<DVec2>, a: DVec3, b: DVec3, camera: &CameraSpec, viewport_pt: (f64, f64)) {
-    let Some((a, b, _, _)) = camera.clip_segment_near_far(a, b) else { return };
-    if let (Some((a2, _)), Some((b2, _))) = (camera.project_point(a, viewport_pt), camera.project_point(b, viewport_pt))
-    {
-        if current.is_empty() {
-            current.push(a2);
-        }
-        current.push(b2);
-    }
-}
-
 fn flush_run(runs: &mut Vec<Vec<DVec2>>, current: &mut Vec<DVec2>) {
     if current.len() >= 2 {
         runs.push(std::mem::take(current));
@@ -230,47 +187,51 @@ fn flush_run(runs: &mut Vec<Vec<DVec2>>, current: &mut Vec<DVec2>) {
 
 fn split_vis_hid_subchains(
     chain: &[IsoSample3D],
-    bvhs: &[&(ParryTriMesh, f64)],
+    bvhs: &[Blocker<'_>],
     camera: &CameraSpec,
     viewport_pt: (f64, f64),
     tuning: &TuningSpec,
 ) -> (Vec<Vec<DVec2>>, Vec<Vec<DVec2>>) {
-    let vis: Vec<bool> = chain.iter().map(|&s| is_sample_visible_against(s, bvhs, camera, tuning)).collect();
-    let mut vis_runs = Vec::new();
-    let mut hid_runs = Vec::new();
-    let mut cur_vis = Vec::new();
-    let mut cur_hid = Vec::new();
-
-    for i in 0..(chain.len().saturating_sub(1)) {
-        let (a, b) = (chain[i], chain[i + 1]);
-        match (vis[i], vis[i + 1]) {
-            (true, true) => {
-                flush_run(&mut hid_runs, &mut cur_hid);
-                push_projected_segment(&mut cur_vis, a.pos, b.pos, camera, viewport_pt);
+    let mut runs = [Vec::new(), Vec::new()];
+    let mut current = Vec::<DVec2>::new();
+    let mut last = 0;
+    let mut ts = Vec::new();
+    for pair in chain.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let Some((q0, q1, lo, hi)) = camera.clip_segment_near_far(a.pos, b.pos) else { continue };
+        let (Some(s0), Some(s1)) = (camera.project_point(q0, viewport_pt), camera.project_point(q1, viewport_pt))
+        else {
+            continue;
+        };
+        ts.clear();
+        ts.extend([0., 1.]);
+        for (ctx, _) in bvhs {
+            crate::hlr::collect_events(ctx, [q0, q1], [s0, s1], &mut ts);
+        }
+        crate::hlr::sort_events(&mut ts);
+        let screen = |t| s0.0.lerp(s1.0, crate::hlr::world_t_to_screen_s(t, s0.1, s1.1, camera.is_orthographic()));
+        for interval in ts.windows(2) {
+            let (u, v) = (interval[0], interval[1]);
+            let mid = a.lerp(b, lo + (hi - lo) * (u + v) * 0.5);
+            let kind = usize::from(!is_sample_visible_against(mid, bvhs, camera, tuning));
+            let start = screen(u);
+            if kind != last || current.last().is_some_and(|p| p.distance(start) > ScreenTolerancePt::CONTOUR_SNAP_PT) {
+                flush_run(&mut runs[last], &mut current);
             }
-            (false, false) => {
-                flush_run(&mut vis_runs, &mut cur_vis);
-                push_projected_segment(&mut cur_hid, a.pos, b.pos, camera, viewport_pt);
+            if current.is_empty() {
+                current.push(start);
             }
-            (true, false) => {
-                let t = find_visibility_split_t(a, b, true, bvhs, camera, tuning);
-                let cut = a.lerp(b, t).pos;
-                push_projected_segment(&mut cur_vis, a.pos, cut, camera, viewport_pt);
-                flush_run(&mut vis_runs, &mut cur_vis);
-                push_projected_segment(&mut cur_hid, cut, b.pos, camera, viewport_pt);
+            // Omit cuts with no visibility change, preserving original corners.
+            if u > 0. && kind == last && current.len() > 1 {
+                current.pop();
             }
-            (false, true) => {
-                let t = find_visibility_split_t(a, b, false, bvhs, camera, tuning);
-                let cut = a.lerp(b, t).pos;
-                push_projected_segment(&mut cur_hid, a.pos, cut, camera, viewport_pt);
-                flush_run(&mut hid_runs, &mut cur_hid);
-                push_projected_segment(&mut cur_vis, cut, b.pos, camera, viewport_pt);
-            }
+            current.push(screen(v));
+            last = kind;
         }
     }
-    flush_run(&mut vis_runs, &mut cur_vis);
-    flush_run(&mut hid_runs, &mut cur_hid);
-    (vis_runs, hid_runs)
+    flush_run(&mut runs[last], &mut current);
+    let [vis, hid] = runs;
+    (vis, hid)
 }
 
 fn simplify_micro_steps(pts: &[DVec2], min_step_pt: f64) -> Vec<DVec2> {
@@ -383,14 +344,15 @@ pub fn extract_smooth_silhouettes_hlr_with_tuning(
     viewport_pt: (f64, f64),
     tuning: &TuningSpec,
 ) -> (Vec<CubicBezier2D>, Vec<CubicBezier2D>) {
-    let owned: Vec<_> = occluders.iter().filter_map(|m| build_mesh_bvh(m)).collect();
-    let refs: Vec<_> = owned.iter().collect();
+    let owned: Vec<_> =
+        occluders.iter().map(|m| VisibilityContext::build(&[m], *camera, viewport_pt, *tuning)).collect();
+    let refs = cached_blockers(mesh, occluders, &owned);
     extract_smooth_silhouettes_hlr_with_tuning_cached(mesh, &refs, camera, viewport_pt, tuning)
 }
 
 pub(crate) fn extract_smooth_silhouettes_hlr_with_tuning_cached(
     mesh: &TriMesh3D,
-    bvhs: &[&(ParryTriMesh, f64)],
+    bvhs: &[Blocker<'_>],
     camera: &CameraSpec,
     viewport_pt: (f64, f64),
     tuning: &TuningSpec,
@@ -556,17 +518,16 @@ pub fn extract_crease_edges_hlr_with_tuning(
     crease_angle_deg: f64,
     tuning: &TuningSpec,
 ) -> (Vec<CubicBezier2D>, Vec<CubicBezier2D>) {
-    let mut owned: Vec<_> = occluders.iter().filter_map(|m| build_mesh_bvh(m)).collect();
-    if owned.is_empty() {
-        owned.extend(build_mesh_bvh(mesh));
-    }
-    let refs: Vec<_> = owned.iter().collect();
+    let fallback = [mesh];
+    let meshes = if occluders.is_empty() { &fallback } else { occluders };
+    let owned: Vec<_> = meshes.iter().map(|m| VisibilityContext::build(&[m], *camera, viewport_pt, *tuning)).collect();
+    let refs = cached_blockers(mesh, meshes, &owned);
     extract_crease_edges_hlr_with_tuning_cached(mesh, &refs, camera, viewport_pt, crease_angle_deg, tuning, false)
 }
 
 pub(crate) fn extract_crease_edges_hlr_with_tuning_cached(
     mesh: &TriMesh3D,
-    bvhs: &[&(ParryTriMesh, f64)],
+    bvhs: &[Blocker<'_>],
     camera: &CameraSpec,
     viewport_pt: (f64, f64),
     crease_angle_deg: f64,
@@ -580,7 +541,7 @@ pub(crate) fn extract_crease_edges_hlr_with_tuning_cached(
 fn project_edges(
     mesh: &TriMesh3D,
     segs: &[(IsoSample3D, IsoSample3D)],
-    bvhs: &[&(ParryTriMesh, f64)],
+    bvhs: &[Blocker<'_>],
     camera: &CameraSpec,
     viewport_pt: (f64, f64),
     tuning: &TuningSpec,

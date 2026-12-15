@@ -78,15 +78,15 @@ buildDemo = do
       hidSil = strokeDashed (rgb 0.22 0.28 0.36 |> withAlpha 0.60) 0.50 2.4 2.0
 
   -- Panel 1: Cone (analytical apex normal) + Frustum + tilted conic section curve
-  coneObj <- cone (-0.95, 0.0, -0.85) 0.78 0.0 1.75 48 16 True
-  frusObj <- cone (0.95, 0.0, -0.85) 0.78 0.36 1.65 48 12 True
-  let coneMat = defaultMat
+  coneObj <- cone defaultCone { coneCenter = (-0.95, 0.0, -0.85), coneBottomRadius = 0.78, coneTopRadius = 0.0, coneHeight = 1.75, coneUSegs = 48, coneVSegs = 16 }
+  frusObj <- cone defaultCone { coneCenter = (0.95, 0.0, -0.85), coneBottomRadius = 0.78, coneTopRadius = 0.36, coneHeight = 1.65, coneUSegs = 48, coneVSegs = 12 }
+  let coneMat = defaultMaterial
         { matBaseColor = rgb 0.68 0.80 0.94 |> withAlpha 0.78
         , matSpecular = 0.26
         , matTransparency = PerSheetGroup
         , matShading = Gouraud
         }
-      frusMat = defaultMat
+      frusMat = defaultMaterial
         { matBaseColor = rgb 0.92 0.76 0.60 |> withAlpha 0.86
         , matSpecular = 0.22
         , matTransparency = PerSheetGroup
@@ -102,24 +102,23 @@ buildDemo = do
         ]
   lbl1 <- panelTitle "cone & frustum (Analytical Apex)" 166.0
   let sc1 = (
-        (coneObj |> meshNode |> material coneMat |> silhouetteBoth visSil hidSil)
-        <> (frusObj |> meshNode |> material frusMat |> silhouetteBoth visSil hidSil)
+        (coneObj |> meshNode |> material coneMat |> silhouette visSil |> hiddenSilhouette hidSil)
+        <> (frusObj |> meshNode |> material frusMat |> silhouette visSil |> hiddenSilhouette hidSil)
         <> stroke3d (strokeSolid (rgb 0.80 0.14 0.18) 1.45)
                     (Just (strokeDashed (rgb 0.80 0.14 0.18 |> withAlpha 0.55) 0.95 2.4 2.0))
                     conicEllipse
         <> lbl1
         ) |> lighting (LightingSpec (1.3, 1.4, 2.2) 0.36 0.64)
         |> camera (CameraSpec (0.1, 6.4, 2.3) (0.0, 0.0, 0.12) 32.0 Nothing)
-  p1 <- renderWith defaultRenderOptions vp sc1
+  p1 <- renderWith defaultRender vp sc1
 
   -- Panel 2: Smooth circle-to-square-to-circle Loft + svgPath emblem centered on front face
-  loftObj <- loft
+  loftObj <- loft defaultLoft { loftVSubdivs = 8, loftSmoothV = True }
     [ loftSection (-0.95) 0.86 1.0
     , loftSection (-0.25) 0.74 0.52
     , loftSection ( 0.40) 0.68 0.45
     , loftSection ( 1.00) 0.84 1.0
     ]
-    48 8 True True
   badgeSvg <- svgPath
     "M50 8 L63 36 L94 40 L71 61 L77 92 L50 76 L23 92 L29 61 L6 40 L37 36 Z"
     (Just (rgb 0.88 0.20 0.22))
@@ -127,23 +126,23 @@ buildDemo = do
   wrappedLoft <- wrapWith
     loftObj
     (uvRect (0.02, 0.26) (0.28, 0.72))
-    (WrapOptions 0.02 0.05)
+    (WrapSpec 0.02 0.05)
     defaultWrapStyle
     (WrapAsset badgeSvg)
   lbl2 <- panelTitle "loft + ParametricHost wrapWith" 160.0
-  let loftMat = defaultMat
+  let loftMat = defaultMaterial
         { matBaseColor = rgb 0.76 0.86 0.84 |> withAlpha 0.86
         , matSpecular = 0.26
         , matTransparency = PerSheetGroup
         , matShading = Gouraud
         }
       sc2 = (
-        (loftObj |> meshNode |> material loftMat |> silhouetteBoth visSil hidSil)
+        (loftObj |> meshNode |> material loftMat |> silhouette visSil |> hiddenSilhouette hidSil)
         <> wrappedNode wrappedLoft
         <> lbl2
         ) |> lighting (LightingSpec (1.4, 1.2, 2.2) 0.36 0.64)
         |> camera (CameraSpec (3.6, 3.8, 2.0) (0.0, 0.0, 0.14) 32.0 Nothing)
-  p2 <- renderWith defaultRenderOptions vp sc2
+  p2 <- renderWith defaultRender vp sc2
 
   -- Panel 3: polyhedron (icosahedron) + revolve (vase) + extrude (star prism)
   let (icoV, icoF) = icosahedronData
@@ -156,23 +155,23 @@ buildDemo = do
         ]
   vase0 <- revolve vaseProf (0.0, 2.0 * pi) 40
   let vase = translate3d (0.0, 0.0, 0.0) vase0
-  star0 <- extrude (starProfile2D 6 0.56 0.28) 1.25 4 True
+  star0 <- extrude defaultExtrude { extrudeHeight = 1.25, extrudeVSegs = 4 } (simpleRegion (starProfile2D 6 0.56 0.28))
   let star = translate3d (1.28, 0.0, -0.62) star0
   lbl3 <- panelTitle "polyhedron / revolve / extrude" 154.0
-  let icoMat = defaultMat { matBaseColor = rgb 0.66 0.76 0.94 |> withAlpha 0.92, matShading = Faceted }
-      vasMat = defaultMat { matBaseColor = rgb 0.88 0.72 0.74 |> withAlpha 0.86, matShading = Gouraud, matTransparency = PerSheetGroup }
-      strMat = defaultMat { matBaseColor = rgb 0.94 0.82 0.54 |> withAlpha 0.92, matShading = Faceted }
+  let icoMat = defaultMaterial { matBaseColor = rgb 0.66 0.76 0.94 |> withAlpha 0.92, matShading = Faceted }
+      vasMat = defaultMaterial { matBaseColor = rgb 0.88 0.72 0.74 |> withAlpha 0.86, matShading = Gouraud, matTransparency = PerSheetGroup }
+      strMat = defaultMaterial { matBaseColor = rgb 0.94 0.82 0.54 |> withAlpha 0.92, matShading = Faceted }
       sc3 = (
         (ico  |> meshNode |> material icoMat |> silhouette visSil)
-        <> (vase |> meshNode |> material vasMat |> silhouetteBoth visSil hidSil)
+        <> (vase |> meshNode |> material vasMat |> silhouette visSil |> hiddenSilhouette hidSil)
         <> (star |> meshNode |> material strMat |> silhouette visSil)
         <> lbl3
         ) |> lighting (LightingSpec (1.2, 1.4, 2.2) 0.36 0.64)
         |> camera (CameraSpec (0.0, 7.2, 2.5) (0.0, 0.0, 0.12) 32.0 Nothing)
-  p3 <- renderWith defaultRenderOptions vp sc3
+  p3 <- renderWith defaultRender vp sc3
 
   -- Panel 4: instancedMesh 3D swirling vector field + Frenet frame + boundingBox
-  arrowProto <- cone (0.0, 0.0, 0.0) 0.075 0.0 0.28 28 2 True
+  arrowProto <- cone defaultCone { coneCenter = (0.0, 0.0, 0.0), coneBottomRadius = 0.075, coneTopRadius = 0.0, coneHeight = 0.28, coneUSegs = 28, coneVSegs = 2 }
   let fieldInsts =
         [ let vx = -y
               vy = x
@@ -200,7 +199,7 @@ buildDemo = do
         <> (stroke3d (strokeSolid (rgb 0.14 0.38 0.82) 1.5) Nothing (segment3d fp (add3 fp fB frameLen))
           |> endMarker (ConeMarker3D 0.045 0.14 (rgb 0.14 0.38 0.82)))
   lbl4 <- panelTitle "instancedMesh Field + Frenet + BBox" 174.0
-  let fldMat = defaultMat { matBaseColor = rgb 0.85 0.85 0.85, matShading = Gouraud }
+  let fldMat = defaultMaterial { matBaseColor = rgb 0.85 0.85 0.85, matShading = Gouraud }
       bbStroke = strokeDashed (rgb 0.45 0.52 0.62 |> withAlpha 0.55) 0.55 2.5 2.0
       sc4 = (
         (fieldMesh |> meshNode |> material fldMat)
@@ -210,7 +209,7 @@ buildDemo = do
         <> lbl4
         ) |> lighting (LightingSpec (1.3, 1.4, 2.2) 0.40 0.60)
         |> camera (CameraSpec (4.5, 4.3, 2.7) (0.0, 0.0, 0.15) 34.0 Nothing)
-  p4 <- renderWith defaultRenderOptions vp sc4
+  p4 <- renderWith defaultRender vp sc4
 
   let page = (p1 ||| strutX 10.0 ||| p2) === strutY 10.0 === (p3 ||| strutX 10.0 ||| p4)
   outputPdf "review/phase39_solids_field_demo.pdf" page

@@ -1,15 +1,38 @@
 use crate::cache::{hash_bytes, hash_serde, DaemonCache, OpCacheKey};
 use crate::protocol::{AssetImportKind, EngineError, RpcResponse};
 use mathdraw_core::{
-    build_path2d_asset, layout_plain_text, layout_plain_text_with_opts, load_asset_auto, load_mesh_file, load_pdf_doc,
-    load_raster_image, load_svg_file, parse_svg_path_asset_with_opts, Asset2D, AssetFlattenOpts, ColorRgba,
-    FormulaBackend, GeomHandle, MeshImportOpts, Path2DItem, StrokeStyle,
+    build_path2d_asset, layout_plain_text, layout_plain_text_with, load_asset_auto, load_mesh_file, load_pdf_doc,
+    load_raster_image, load_svg_file, parse_svg_path_asset_with, Asset2D, AssetFlattenSpec, ColorRgba, FormulaBackend,
+    GeomHandle, MeshImportSpec, Path2DItem, StrokeStyle,
 };
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
 use super::geometry::cache_mesh_with_key;
+
+pub(super) fn extrude_asset(
+    asset: GeomHandle,
+    height: f64,
+    extrusion: mathdraw_core::ExtrudeSpec,
+    cache: &mut DaemonCache,
+    pins: &mut HashSet<GeomHandle>,
+) -> RpcResponse {
+    let Some(hash) = cache.content_hash_of(asset).filter(|_| cache.get_asset(asset).is_some()) else {
+        return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "unknown vector asset") };
+    };
+    cache_mesh_with_key(
+        "ExtrudeAsset",
+        vec![hash],
+        hash_serde(&(height, extrusion)),
+        |cache| {
+            let source = cache.asset_ref(asset).ok_or("expected a vector asset")?;
+            source.extrude(height, extrusion)
+        },
+        cache,
+        pins,
+    )
+}
 
 fn file_mtime_hash(path: &Path) -> u64 {
     let meta = fs::metadata(path).ok();
@@ -114,7 +137,7 @@ pub(super) fn text_layout(
     font_size_pt: f64,
     font_path: Option<&str>,
     color: ColorRgba,
-    flatten_opts: Option<AssetFlattenOpts>,
+    flatten_opts: Option<AssetFlattenSpec>,
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
@@ -130,7 +153,7 @@ pub(super) fn text_layout(
         }
     }
     let res = match flatten_opts {
-        Some(opts) => layout_plain_text_with_opts(text, font_size_pt, font_path.map(Path::new), color, &opts),
+        Some(opts) => layout_plain_text_with(text, font_size_pt, font_path.map(Path::new), color, &opts),
         None => layout_plain_text(text, font_size_pt, font_path.map(Path::new), color),
     };
     match res {
@@ -229,24 +252,18 @@ pub(super) fn parse_svg_path(
     d: &str,
     fill: Option<ColorRgba>,
     stroke: Option<StrokeStyle>,
-    flatten_opts: Option<AssetFlattenOpts>,
+    flatten_opts: Option<AssetFlattenSpec>,
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
     let opts = flatten_opts.unwrap_or_default();
     let params_hash = hash_serde(&(d, fill, &stroke, opts));
-    cache_asset_with_key(
-        "ParseSvgPath",
-        params_hash,
-        || parse_svg_path_asset_with_opts(d, fill, stroke, &opts),
-        cache,
-        pins,
-    )
+    cache_asset_with_key("ParseSvgPath", params_hash, || parse_svg_path_asset_with(d, fill, stroke, &opts), cache, pins)
 }
 
 pub(super) fn import_mesh3d(
     path: &str,
-    opts: MeshImportOpts,
+    opts: MeshImportSpec,
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {

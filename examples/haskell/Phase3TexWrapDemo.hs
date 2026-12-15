@@ -8,7 +8,7 @@ import System.Exit (exitFailure)
 
 buildTexWrapPanel :: Draw Diagram2D
 buildTexWrapPanel = do
-  let cyl = cylinder defaultCyl
+  let cyl = cylinder defaultCylinder
               { cylCenter = (0.0, 0.0, 0.0)
               , cylRadius = 1.25
               , cylZMin   = -1.85
@@ -32,14 +32,13 @@ buildTexWrapPanel = do
   fgBar <- barSpine |> sweep (circle2d 0.20 20) defaultSweep { sweepCap = True }
 
   let cylStyle =
-        material defaultMat { matBaseColor = Color 0.78 0.84 0.90 0.72, matSpecular = 0.24 }
+        material defaultMaterial { matBaseColor = Color 0.78 0.84 0.90 0.72, matSpecular = 0.24 }
           >>> transparency PerSheetGroup
           >>> shading Gouraud
-          >>> silhouetteBoth
-                (stroke (Color 0.14 0.22 0.32 0.92) |> strokeWidthPt 0.80)
-                (stroke (Color 0.98 0.88 0.36 0.90) |> strokeWidthPt 0.68 |> dashed 1.15)
+          >>> silhouette (stroke (Color 0.14 0.22 0.32 0.92) |> strokeWidthPt 0.80)
+          >>> hiddenSilhouette (stroke (Color 0.98 0.88 0.36 0.90) |> strokeWidthPt 0.68 |> dashed 1.15)
       barStyle =
-        material defaultMat { matBaseColor = coral, matSpecular = 0.28 }
+        material defaultMaterial { matBaseColor = coral, matSpecular = 0.28 }
           >>> transparency PerSheetGroup
           >>> shading Gouraud
           >>> silhouette (stroke (rgb 0.45 0.16 0.14) |> strokeWidthPt 0.75)
@@ -53,9 +52,9 @@ buildTexWrapPanel = do
     <> wrappedNode glyphs
     <> meshNode fgBar |> barStyle
     )
-    |> lighting defaultLight
+    |> lighting defaultLighting
     |> camera cam
-    |> renderWith defaultRenderOptions (viewport 245.0 215.0)
+    |> renderWith defaultRender (viewport 245.0 215.0)
 
 buildTiltedPlaneProjPanel :: Draw Diagram2D
 buildTiltedPlaneProjPanel = do
@@ -77,12 +76,12 @@ buildTiltedPlaneProjPanel = do
   projCurve <- knotSpine |> projectCurveAlong tiltedPlane (0.35, 0.25, -1.0)
 
   let knotStyle =
-        material defaultMat { matBaseColor = withAlpha 0.94 cobalt, matSpecular = 0.30 }
+        material defaultMaterial { matBaseColor = withAlpha 0.94 cobalt, matSpecular = 0.30 }
           >>> transparency PerSheetGroup
           >>> shading Gouraud
           >>> silhouette (stroke (Color 0.08 0.18 0.34 0.90) |> strokeWidthPt 0.75)
       shadowStyle =
-        material defaultMat { matBaseColor = Color 0.48 0.54 0.64 0.42, matSpecular = 0.0 }
+        material defaultMaterial { matBaseColor = Color 0.48 0.54 0.64 0.42, matSpecular = 0.0 }
           >>> transparency PerSheetGroup
           >>> shading Faceted
       obliqueStroke = stroke crimson |> strokeWidthPt 1.15
@@ -96,9 +95,9 @@ buildTiltedPlaneProjPanel = do
     <> projCurve |> stroke3d obliqueStroke Nothing
     <> meshNode knotMesh |> knotStyle
     )
-    |> lighting defaultLight
+    |> lighting defaultLighting
     |> camera cam
-    |> renderWith defaultRenderOptions (viewport 245.0 215.0)
+    |> renderWith defaultRender (viewport 245.0 215.0)
 
 buildTexWrapDemo :: FilePath -> FilePath -> Draw ()
 buildTexWrapDemo outPdf outSvg = do

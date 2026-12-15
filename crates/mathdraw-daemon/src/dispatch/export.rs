@@ -1,9 +1,11 @@
 use crate::cache::DaemonCache;
 use crate::layout::{layout_diagram, measure_diagram};
+use crate::protocol::TexLabel;
 use crate::protocol::{Diagram2DRef, EngineError, RpcResponse, Scene3DRef};
 use mathdraw_core::GeomHandle;
 use mathdraw_export::{write_scene_glb, write_vector_pdf, write_vector_svg, ViewportPanel};
 use std::collections::HashSet;
+use std::fmt::Write;
 use std::fs;
 use std::path::Path;
 
@@ -49,13 +51,60 @@ fn collect_layout_panels<'a>(
     Ok((page_w, page_h, panels))
 }
 
-pub(super) fn pdf(path: &str, diagram: &Diagram2DRef, cache: &mut DaemonCache) -> RpcResponse {
+// Baseline coordinates are panel-local PDF points (TeX bp). The document
+// supplies its own font and math setup. The daemon never executes the TeX.
+fn tex_source(
+    path: &str,
+    w: f32,
+    h: f32,
+    panels: &[ViewportPanel<'_>],
+    labels: &[TexLabel],
+) -> Result<String, EngineError> {
+    let name = Path::new(path).file_name().and_then(|p| p.to_str()).unwrap_or("");
+    if !name.ends_with(".pdf") || !name.chars().all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c)) {
+        return Err(EngineError::new("INVALID_PATH", "expected a simple filename ending in .pdf"));
+    }
+    if labels.iter().any(|l| l.panel >= panels.len() || !l.baseline.iter().all(|v| v.is_finite())) {
+        return Err(EngineError::new("INVALID_LABEL", "expected a valid panel index and finite coordinates"));
+    }
+    let mut tex=format!("\\begingroup%\n\\setlength{{\\unitlength}}{{1bp}}%\n\\begin{{picture}}({w},{h})%\n\\put(0,0){{\\includegraphics{{{name}}}}}%\n");
+    for (index, p) in panels.iter().enumerate() {
+        let (width, height) = p.scene.viewport_pt;
+        let _ = writeln!(
+            tex,
+            "\\put({},{}){{\\clipbox{{0pt 0pt 0pt 0pt}}{{\\begin{{picture}}({width},{height})%",
+            p.offset_x_pt, p.offset_y_pt
+        );
+        for label in labels.iter().filter(|l| l.panel == index) {
+            let [x, y] = label.baseline;
+            let _ = writeln!(tex, "\\put({x},{y}){{\\smash{{\\rlap{{{}}}}}}}%", label.latex);
+        }
+        tex.push_str("\\end{picture}}}%\n");
+    }
+    tex.push_str("\\end{picture}%\n\\endgroup%\n");
+    Ok(tex)
+}
+
+pub(super) fn pdf(
+    path: &str,
+    diagram: &Diagram2DRef,
+    labels: Option<&[TexLabel]>,
+    cache: &mut DaemonCache,
+) -> RpcResponse {
     let (page_w, page_h, panels) = match collect_layout_panels(diagram, cache) {
         Ok(v) => v,
         Err(error) => return RpcResponse::Err { error },
     };
+    let tex = match labels.map(|ls| tex_source(path, page_w, page_h, &panels, ls)).transpose() {
+        Ok(t) => t,
+        Err(error) => return RpcResponse::Err { error },
+    };
     let bytes = write_vector_pdf(page_w, page_h, &panels);
-    write_output_bytes(path, &bytes)
+    let result = write_output_bytes(path, &bytes);
+    if let (RpcResponse::Ok, Some(source)) = (&result, tex) {
+        return write_output_bytes(&format!("{path}_tex"), source.as_bytes());
+    }
+    result
 }
 
 pub(super) fn svg(path: &str, diagram: &Diagram2DRef, cache: &mut DaemonCache) -> RpcResponse {

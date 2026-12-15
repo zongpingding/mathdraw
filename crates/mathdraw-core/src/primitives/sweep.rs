@@ -47,7 +47,7 @@ fn default_sweep_cap() -> bool {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-pub struct SweepOptions {
+pub struct SweepSpec {
     #[serde(default = "default_sweep_cap")]
     pub sweep_cap: bool,
     #[serde(default)]
@@ -56,7 +56,7 @@ pub struct SweepOptions {
     pub closure_eps: f64,
 }
 
-impl Default for SweepOptions {
+impl Default for SweepSpec {
     fn default() -> Self {
         Self { sweep_cap: true, closed_spine: None, closure_eps: WorldTolerance::SWEEP_CLOSURE_EPS }
     }
@@ -298,11 +298,14 @@ fn build_sweep_surface(
         }
     }
 
+    let mut masks = crate::mesh::grid_masks(&mesh.indices, m);
     if closed_profile && cap && !closed_spine {
         append_sweep_cap(&mut mesh, frames[0], prof_pts, false);
         append_sweep_cap(&mut mesh, frames[frames.len() - 1], prof_pts, true);
     }
 
+    masks.resize(mesh.indices.len(), 0);
+    mesh.grid_edges = Some(masks);
     mesh.host = Some(host);
     mesh
 }
@@ -326,7 +329,7 @@ fn spine_tangents(spine: &[DVec3], supplied: &[DVec3], closed: bool) -> Vec<DVec
 }
 
 /// Sweeps a closed or open 2D profile along a 3D spine using a twist-free RMF.
-pub fn sweep_profile(spine: &[DVec3], profile: &Profile2D, opts: SweepOptions) -> TriMesh3D {
+pub fn sweep_profile(spine: &[DVec3], profile: &Profile2D, opts: SweepSpec) -> TriMesh3D {
     sweep_profile_with_tangents(spine, &[], profile, opts)
 }
 
@@ -335,7 +338,7 @@ pub fn sweep_profile_with_tangents(
     spine: &[DVec3],
     tangents: &[DVec3],
     profile: &Profile2D,
-    opts: SweepOptions,
+    opts: SweepSpec,
 ) -> TriMesh3D {
     let tangents = if tangents.len() == spine.len() { tangents } else { &[] };
     if spine.len() < 2 {
@@ -391,7 +394,7 @@ mod tests {
         let dirs = spine_tangents(&pts, &ts, false);
         assert_eq!(dirs[0], DVec3::X);
         assert!(dirs[1].is_normalized());
-        let tube = sweep_profile_with_tangents(&pts, &ts, &Profile2D::circle(0.1, 8), SweepOptions::default());
+        let tube = sweep_profile_with_tangents(&pts, &ts, &Profile2D::circle(0.1, 8), SweepSpec::default());
         assert!(tube.vertices[..8].iter().all(|v| v.pos.x.abs() < 1e-12));
     }
 
@@ -403,11 +406,11 @@ mod tests {
                 DVec3::new(t.cos(), t.sin(), 0.25 * t)
             })
             .collect();
-        let pipe = sweep_profile(&spine, &Profile2D::circle(0.2, 12), SweepOptions::default());
+        let pipe = sweep_profile(&spine, &Profile2D::circle(0.2, 12), SweepSpec::default());
         let ribbon = sweep_profile(
             &spine,
             &Profile2D::arc(0.2, -PI / 3.0, PI / 3.0, 8),
-            SweepOptions { sweep_cap: false, ..SweepOptions::default() },
+            SweepSpec { sweep_cap: false, ..SweepSpec::default() },
         );
         assert!(pipe.indices.len() > 400);
         assert!(ribbon.indices.len() > 200);

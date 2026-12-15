@@ -15,9 +15,15 @@ pub(crate) fn clipped<'a>(sm: &'a SceneMesh, cam: &CameraSpec) -> Cow<'a, SceneM
     }
     let mut mesh = TriMesh3D::new();
     mesh.vertex_colors = sm.mesh.vertex_colors.as_ref().map(|_| Vec::new());
-    for ids in &sm.mesh.indices {
+    mesh.grid_edges = sm.mesh.grid_edges.as_ref().map(|_| Vec::new());
+    for (index, ids) in sm.mesh.indices.iter().enumerate() {
         let pts = ids.map(|i| sm.mesh.vertices[i].pos);
-        cam.clip_triangle(pts, |weights| append(&mut mesh, &sm.mesh, *ids, weights));
+        cam.clip_triangle(pts, |weights| {
+            append(&mut mesh, &sm.mesh, *ids, weights);
+            if let (Some(dst), Some(src)) = (&mut mesh.grid_edges, &sm.mesh.grid_edges) {
+                dst.push(clipped_mask(weights, src[index]));
+            }
+        });
     }
     mesh.host = sm.mesh.host.clone();
     Cow::Owned(SceneMesh {
@@ -26,6 +32,28 @@ pub(crate) fn clipped<'a>(sm: &'a SceneMesh, cam: &CameraSpec) -> Cow<'a, SceneM
         silhouette_stroke: sm.silhouette_stroke.clone(),
         hidden_silhouette_stroke: sm.hidden_silhouette_stroke.clone(),
     })
+}
+
+// On an original edge the barycentric weight of the opposite vertex is zero.
+fn clipped_mask(w: [DVec3; 3], mask: u8) -> u8 {
+    let mut result = 0;
+    for i in 0..3 {
+        for k in 0..3 {
+            if mask & (1 << k) != 0 && w[i][(k + 2) % 3] == 0. && w[(i + 1) % 3][(k + 2) % 3] == 0. {
+                result |= 1 << i;
+            }
+        }
+    }
+    result
+}
+
+#[test]
+fn clipped_grid_rejects_clip_seam_and_fan_diagonal() {
+    let mid = (DVec3::X + DVec3::Y) * 0.5;
+    let cut = (DVec3::X + DVec3::Z) * 0.5;
+    assert_eq!(clipped_mask([mid, DVec3::Y, DVec3::Z], 7), 3);
+    assert_eq!(clipped_mask([mid, DVec3::Z, cut], 7), 2);
+    assert_eq!(clipped_mask([mid, DVec3::Z, cut], 3), 0);
 }
 
 fn append(out: &mut TriMesh3D, src: &TriMesh3D, ids: [usize; 3], weights: [DVec3; 3]) {

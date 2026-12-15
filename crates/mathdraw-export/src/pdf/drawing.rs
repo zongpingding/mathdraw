@@ -417,7 +417,7 @@ pub(super) fn draw_wrapped_raster_stream(
     if wr.clip_rings.is_empty() || wr.width == 0 || wr.height == 0 {
         return;
     }
-    let img_name = ctx.register_image(wr.width, wr.height, &wr.rgb, &wr.alpha);
+    let img_name = ctx.register_image(wr.width, wr.height, &wr.rgb, &wr.alpha, wr.interpolate);
     let bw = (wr.bbox_max.x - wr.bbox_min.x) as f32;
     let bh = (wr.bbox_max.y - wr.bbox_min.y) as f32;
     if bw <= ScreenTolerancePt::PDF_RASTER_MIN_PT || bh <= ScreenTolerancePt::PDF_RASTER_MIN_PT {

@@ -12,13 +12,47 @@ pub enum LineVisibility {
 }
 
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
-pub struct RenderOptions {
+#[serde(tag = "kind")]
+pub enum FogSpec {
+    Linear { color: crate::ColorRgba, start: f64, end: f64 },
+    Exponential { color: crate::ColorRgba, start: f64, density: f64 },
+}
+
+impl FogSpec {
+    pub fn valid(self) -> bool {
+        match self {
+            Self::Linear { start, end, .. } => start.is_finite() && end.is_finite() && end > start,
+            Self::Exponential { start, density, .. } => start.is_finite() && density.is_finite() && density >= 0.,
+        }
+    }
+    pub(crate) fn mix(self, depth: f64, mut shaded: crate::ColorRgba) -> crate::ColorRgba {
+        let (color, amount) = match self {
+            Self::Linear { color, start, end } => (color, (depth - start) / (end - start)),
+            Self::Exponential { color, start, density } => (color, 1. - (-density * (depth - start).max(0.)).exp()),
+        };
+        let t = amount.clamp(0., 1.) as f32;
+        shaded.r += (color.r - shaded.r) * t;
+        shaded.g += (color.g - shaded.g) * t;
+        shaded.b += (color.b - shaded.b) * t;
+        shaded
+    }
+}
+
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct RenderSpec {
+    pub background: Option<crate::ColorRgba>,
+    pub fog: Option<FogSpec>,
     pub curve_visibility: LineVisibility,
     pub outline_visibility: LineVisibility,
 }
-impl Default for RenderOptions {
+impl Default for RenderSpec {
     fn default() -> Self {
-        Self { curve_visibility: LineVisibility::HiddenLine, outline_visibility: LineVisibility::OpaqueOnly }
+        Self {
+            background: None,
+            fog: None,
+            curve_visibility: LineVisibility::HiddenLine,
+            outline_visibility: LineVisibility::OpaqueOnly,
+        }
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

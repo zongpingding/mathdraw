@@ -4,6 +4,7 @@ module MathDraw.Core
   , (===)
   , Draw
   , DrawError (..)
+  , drawError
   , Pt2
   , Pt3
   , Vec3
@@ -12,35 +13,39 @@ module MathDraw.Core
   , TransparencyMode (..)
   , ShadingMode (..)
   , GeometrySolver (..)
+  , MeshEdge (..)
+  , strokeHairline
+  , FogSpec (..)
   , MaterialSpec (..)
   , LightingSpec (..)
   , CameraSpec (..)
   , CylinderSpec (..)
   , SphereSpec (..)
-  , CutOptions (..)
+  , CutSpec (..)
   , CutResult (..)
   , UVRect (..)
-  , WrapOptions (..)
+  , WrapSpec (..)
   , Profile2D (..)
-  , SweepOptions (..)
+  , SweepSpec (..)
   , ImplicitEq (..)
   , Geometry3D
   , Wrapped3D
-  , Curve3D (..)
+  , Curve3D
   , Curve3DData (..)
-  , SceneItem (..)
-  , Scene3D (..)
-  , Diagram2D (..)
+  , styledCurve
+  , Scene3D
+  , sceneCurves
+  , Diagram2D
   , Viewport (..)
   , runMathDraw
   , runMathDrawDefault
-  , defaultCyl
+  , defaultCylinder
   , defaultSphere
   , defaultCut
   , defaultWrap
   , defaultSweep
-  , defaultMat
-  , defaultLight
+  , defaultMaterial
+  , defaultLighting
   , defaultCamera
   , rgb
   , withAlpha
@@ -68,9 +73,8 @@ module MathDraw.Core
   , lighting
   , camera
   , stroke3d
+  , engineeringLines
   , translate3d
-  , withSolver
-  , planeZ
   , uvRect
   , sym
   , curve3d
@@ -88,17 +92,16 @@ module MathDraw.Core
   , wrapWith
   , sweep
   , intersectSurfaces
-  , intersectSurfacesIn
   , LineVisibility (..)
-  , RenderOptions (..)
-  , defaultRenderOptions
+  , RenderSpec (..)
+  , defaultRender
   , renderWith
   , Plane3D
   , BoolOp (..)
   , FormulaLayout2D (..)
   , orthoCamera
   , hiddenSilhouette
-  , silhouetteBoth
+  , silhouetteWith
   , planeXY
   , planeXZ
   , planeYZ
@@ -118,8 +121,9 @@ module MathDraw.Core
   , unwrapVisibleUV
   , texLayout
   , typstLayout
-  , intersectSurfacesWithTimeout
   , outputPdf
+  , TexLabel (..)
+  , outputPdfTex
   , outputSvg
   , outputGlb
   , viewport
@@ -127,8 +131,11 @@ module MathDraw.Core
   , cm
   , strutX
   , strutY
-  , Asset2D (..)
-  , PdfDoc (..)
+  , Asset2D
+  , assetWidthPt
+  , assetHeightPt
+  , PdfDoc
+  , pdfPageCount
   , Quat (..)
   , Label3D (..)
   , celBands
@@ -154,7 +161,6 @@ module MathDraw.Core
   , pdfPage
   , inputImage
   , textLayout
-  , textLayoutWithFont
   , texAsset
   , typstAsset
   , labelNode
@@ -186,24 +192,43 @@ module MathDraw.Core
   , overlay2d
   , clipBy2d
   , stampAsset2d
+  , RasterSpec (..)
+  , PixelFormat (..)
+  , rasterImage2d
   , render2dOverlay
   , startMarker
   , endMarker
   , midMarkers
   , stroke3dMarked
   , marker3d
+  , ConeSpec (..)
+  , defaultCone
+  , LoftSpec (..)
+  , defaultLoft
+  , ExtrudeSpec (..)
+  , defaultExtrude
+  , BoolSpec (..)
+  , defaultBool
+  , SilhouetteSpec (..)
+  , defaultSilhouette
+  , TextLayoutSpec (..)
+  , defaultTextLayout
+  , ProfileRegion (..)
+  , simpleRegion
+  , polygonWithHoles
   , cone
   , loft
   , polyhedron
   , revolve
   , extrude
+  , extrudeAsset
   , instancedMesh
   , mat4FromPosDirScale
   , applyScalarColormap
   , setVertexColors
   , paramSurfaceWithScalar
-  , MeshImportOpts (..)
-  , defaultMeshImportOpts
+  , MeshImportSpec (..)
+  , defaultMeshImport
   , importMesh3d
   , importObj
   , importStl
@@ -220,20 +245,20 @@ module MathDraw.Core
   , cameraClip
   , shininess
   , creaseAngle
-  , RevolveOptions (..)
+  , RevolveSpec (..)
   , defaultRevolve
   , revolveWith
-  , SsiOptions (..)
+  , SsiSpec (..)
   , defaultSsi
   , intersectSurfacesWith
-  , AssetFlattenOpts (..)
-  , defaultFlattenOpts
+  , AssetFlattenSpec (..)
+  , defaultAssetFlatten
   , svgPathWith
-  , textLayoutWithOpts
-  , boolOpWithCrease
-  , coneWithApexEps
-  , applyScalarColormapRange
-  , paramSurfaceWithScalarRange
+  , textLayoutWith
+  , boolOpWith
+  , ScalarRange (..)
+  , ScalarSpec (..)
+  , defaultScalar
   ) where
 
 import MathDraw.Core.Geometry
@@ -242,7 +267,7 @@ import MathDraw.Core.Scene
 import MathDraw.Core.Session
 import MathDraw.Core.Types
 import MathDraw.Std.Layout
-  ( Diagram2D (..)
+  ( Diagram2D
   , Viewport (..)
   , (|||)
   , (===)

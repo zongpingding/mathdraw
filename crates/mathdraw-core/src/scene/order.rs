@@ -11,7 +11,6 @@ struct Face {
     lo: DVec2,
     hi: DVec2,
     area: f64,
-    front: bool,
 }
 
 pub(super) fn depth_key(depths: [f64; 3], perspective: bool) -> DVec3 {
@@ -24,10 +23,10 @@ pub(super) fn depth_key(depths: [f64; 3], perspective: bool) -> DVec3 {
 }
 
 impl Face {
-    fn new(p: [DVec2; 3], z: DVec3, front: bool) -> Self {
+    fn new(p: [DVec2; 3], z: DVec3) -> Self {
         let (lo, hi) = tri_bbox_2d(&p);
         // Larger values are nearer. In perspective, reciprocal depth is affine.
-        Self { p, z, lo, hi, area: (p[1] - p[0]).perp_dot(p[2] - p[0]), front }
+        Self { p, z, lo, hi, area: (p[1] - p[0]).perp_dot(p[2] - p[0]) }
     }
     fn bary(&self, q: DVec2) -> DVec3 {
         let v = q - self.p[0];
@@ -138,18 +137,15 @@ impl Index {
 
 pub(crate) type Region = Vec<Vec<[f64; 2]>>;
 
-fn mask(f: &Face, b: &Index, opaque: bool) -> Region {
-    mask_with_bias(f, b, opaque, |_| WorldTolerance::DEPTH_TIE_REL_EPS)
+fn mask(f: &Face, b: &Index) -> Region {
+    mask_with_bias(f, b, |_| WorldTolerance::DEPTH_TIE_REL_EPS)
 }
-fn mask_with_bias(f: &Face, b: &Index, opaque: bool, bias: impl Fn(usize) -> f64) -> Region {
+fn mask_with_bias(f: &Face, b: &Index, bias: impl Fn(usize) -> f64) -> Region {
     let (mut ids, mut poly) = (Vec::new(), Vec::new());
     let mut result = Vec::new();
     b.candidates(f, &mut ids);
     for id in ids {
         let other = &b.faces[id];
-        if !opaque && f.front != other.front {
-            continue;
-        }
         let Some(d) = f.overlap(other, &mut poly) else { continue };
         if poly.iter().all(|w| w.dot(d) <= f.z.abs().max_element().max(1.) * bias(id)) {
             continue;
@@ -222,7 +218,7 @@ fn split_face(
         if solid && !opaque {
             continue;
         }
-        let cover = mask(f, tree, opaque);
+        let cover = mask(f, tree);
         if cover.is_empty() {
             continue;
         }
@@ -243,6 +239,61 @@ fn split_face(
     }
 }
 
+fn edge_spans(fragments: &[&ProjectedTri2D], start: DVec2, dir: DVec2, length: f64) -> Vec<(f64, f64)> {
+    let eps = ScreenTolerancePt::CONTOUR_SNAP_PT;
+    let mut spans = Vec::new();
+    for t in fragments {
+        let [a, b, c] = t.p.map(|p| p - start);
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            if dir.perp_dot(u).abs().max(dir.perp_dot(v).abs()) > eps {
+                continue;
+            }
+            let (s, t) = (dir.dot(u), dir.dot(v));
+            spans.push((s.min(t).max(0.), s.max(t).min(length)));
+        }
+    }
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut merged: Vec<(f64, f64)> = Vec::new();
+    for (a, b) in spans {
+        if b - a <= eps {
+            continue;
+        }
+        if let Some(prev) = merged.last_mut().filter(|prev| a <= prev.1 + eps) {
+            prev.1 = prev.1.max(b);
+        } else {
+            merged.push((a, b));
+        }
+    }
+    merged
+}
+
+// Only collinear parts of original edges survive a split. Newly created
+// diagonals and occlusion boundaries must not acquire a mesh stroke.
+fn fragment_edges(edges: &[ProjectedEdge2D], tris: &[ProjectedTri2D]) -> Vec<ProjectedEdge2D> {
+    if edges.is_empty() || tris.is_empty() {
+        return Vec::new();
+    }
+    let mut by_face = std::collections::HashMap::<_, Vec<_>>::new();
+    for tri in tris {
+        by_face.entry(tri.source_face).or_default().push(tri);
+    }
+    let mut out = Vec::new();
+    for e in edges {
+        let Some(fragments) = by_face.get(&e.source_face) else { continue };
+        let length = e.a.distance(e.b);
+        let eps = ScreenTolerancePt::CONTOUR_SNAP_PT;
+        if length <= eps {
+            continue;
+        }
+        let dir = (e.b - e.a) / length;
+        let merged = edge_spans(fragments, e.a, dir, length);
+        for (s, t) in merged {
+            out.push(ProjectedEdge2D { a: e.a + dir * s, b: e.a + dir * t, ..*e });
+        }
+    }
+    out
+}
+
 // Split only a mutually dependent component. Opaque blockers remove covered
 // fragments. Translucent fragments are grouped by the number of nearer sheets.
 fn split_component(group: &[usize], slots: &mut [Option<ProjectedMesh2D>], indexes: &[Index]) -> Vec<ProjectedMesh2D> {
@@ -260,12 +311,12 @@ fn split_component(group: &[usize], slots: &mut [Option<ProjectedMesh2D>], index
         for (rank, tris) in buckets {
             let mut m = mesh.clone();
             if rank != 0 {
-                m.front_mesh_edges.clear();
-                m.back_mesh_edges.clear();
                 m.smooth_silhouettes.clear();
                 m.hidden_smooth_silhouettes.clear();
             }
             (m.front_tris, m.back_tris) = tris.into_iter().partition(|t| t.front_facing);
+            m.front_mesh_edges = fragment_edges(&mesh.front_mesh_edges, &m.front_tris);
+            m.back_mesh_edges = fragment_edges(&mesh.back_mesh_edges, &m.back_tris);
             layers.push((!solid[i], std::cmp::Reverse(rank), m));
         }
     }
@@ -299,8 +350,7 @@ pub(super) fn order(projected: Vec<ProjectedMesh2D>, raw: &[&SceneMesh], cam: &C
     let mut indexes = Vec::new();
     let mut slots = Vec::new();
     for m in projected {
-        let faces =
-            m.front_tris.iter().chain(&m.back_tris).map(|t| Face::new(t.p, t.depth_key, t.front_facing)).collect();
+        let faces = m.front_tris.iter().chain(&m.back_tris).map(|t| Face::new(t.p, t.depth_key)).collect();
         indexes.push(Index::new(faces));
         slots.push(Some(m));
     }
@@ -361,6 +411,7 @@ fn local_cell(cell: [glam::Vec2; 2], uv: [DVec2; 3], d: &crate::Decal) -> bool {
 }
 
 struct Blocker {
+    marker: bool,
     cells: Vec<[glam::Vec2; 2]>,
     host: Option<u64>,
     index: Index,
@@ -368,8 +419,22 @@ struct Blocker {
     alpha: f32,
 }
 
+impl Blocker {
+    fn covers(&self, p: DVec2, z: f64, ids: &mut Vec<usize>) -> bool {
+        let f = Face::new([p; 3], DVec3::splat(z));
+        self.index.candidates(&f, ids);
+        ids.iter().any(|&i| {
+            let face = &self.index.faces[i];
+            let w = face.bary(p);
+            w.min_element() >= -parametric::BARY_EPS
+                && w.dot(face.z) > z + WorldTolerance::DEPTH_OCCLUDE_REL_EPS * z.abs().max(1.)
+        })
+    }
+}
+
 pub(crate) struct Cover {
     blockers: Vec<Blocker>,
+    has_markers: bool,
     perspective: bool,
     pub(crate) end: usize,
 }
@@ -380,18 +445,41 @@ pub(crate) struct Piece {
     pub rings: Region,
 }
 
+fn dissolve_mask(mut regions: Region) -> Region {
+    if regions.len() < 2 {
+        return regions;
+    }
+    let step = ScreenTolerancePt::CONTOUR_SNAP_PT;
+    for p in regions.iter_mut().flatten() {
+        *p = p.map(|x| (x / step).round() * step);
+    }
+    // Adjacent intersections share edges. Dissolve them once before
+    // splitting each visible piece by this same mask.
+    i_overlay::float::overlay::FloatOverlay::with_subj(&regions)
+        .overlay(OverlayRule::Union, FillRule::NonZero)
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
 fn combine(a: &Region, b: &Region, op: OverlayRule) -> Region {
     a.overlay(b, op, FillRule::NonZero).into_iter().flatten().collect()
 }
 
 impl Cover {
-    pub(crate) fn new(meshes: &[ProjectedMesh2D], raw: &[&SceneMesh], camera: &CameraSpec, needed: bool) -> Self {
-        let mut cover = Self { blockers: vec![], perspective: !camera.is_orthographic(), end: 2 * meshes.len() };
-        if !needed {
+    pub(crate) fn new(meshes: &[ProjectedMesh2D], raw: &[&SceneMesh], scene: &Scene3D, needed: bool) -> Self {
+        let has_markers = raw.len() > scene.meshes.len();
+        let mut cover =
+            Self { blockers: vec![], has_markers, perspective: !scene.camera.is_orthographic(), end: 2 * meshes.len() };
+        if !needed && !has_markers {
             return cover;
         }
-        for front in [false, true] {
-            for (i, mesh) in meshes.iter().enumerate() {
+        for (i, mesh) in meshes.iter().enumerate() {
+            let marker = mesh.source_mesh >= scene.meshes.len();
+            if !needed && !marker {
+                continue;
+            }
+            for front in [false, true] {
                 let alpha = mesh.material.base_color.a;
                 if alpha <= 0. {
                     continue;
@@ -410,13 +498,20 @@ impl Cover {
                             cells.push(source_cell(&raw[mesh.source_mesh].mesh, t.source_face));
                         }
                     })
-                    .map(|t| Face::new(t.p, t.depth_key, front))
+                    .map(|t| Face::new(t.p, t.depth_key))
                     .collect();
                 if faces.is_empty() {
                     continue;
                 }
-                let before = if front { i + meshes.len() } else { i };
-                cover.blockers.push(Blocker { cells, host: mesh.host_id, index: Index::new(faces), before, alpha });
+                let before = 2 * i + usize::from(front);
+                cover.blockers.push(Blocker {
+                    marker,
+                    cells,
+                    host: mesh.host_id,
+                    index: Index::new(faces),
+                    before,
+                    alpha,
+                });
             }
         }
         cover
@@ -437,7 +532,7 @@ impl Cover {
             let uv = decal.host_uv(tri.uv);
             let Some(t) = ccw_tri_2d(p[0], p[1], p[2]) else { continue };
             subject.push(t);
-            let face = Face::new(p, depth_key(z, self.perspective), true);
+            let face = Face::new(p, depth_key(z, self.perspective));
             for b in &self.blockers {
                 let bias = |id| {
                     if host.is_some() && b.host == host && local_cell(b.cells[id], uv, decal) {
@@ -446,7 +541,7 @@ impl Cover {
                         WorldTolerance::DEPTH_TIE_REL_EPS
                     }
                 };
-                let covered = mask_with_bias(&face, &b.index, true, bias);
+                let covered = mask_with_bias(&face, &b.index, bias);
                 if covered.is_empty() {
                     continue;
                 }
@@ -471,6 +566,7 @@ impl Cover {
         }
         let mut parts = vec![Piece { before: self.end, transmission: 1., rings: visible }];
         for (before, (alpha, mask)) in layers {
+            let mask = dissolve_mask(mask);
             let mut next = Vec::new();
             for mut part in parts {
                 if !attenuate && part.before < before {
@@ -495,21 +591,25 @@ impl Cover {
         parts
     }
 
+    // Curve bias compensates for chord error on sampled hosts. It can exceed
+    // the entire thickness of a small arrowhead, which has no such error.
+    pub(super) fn behind_marker(&self, p: DVec3, ctx: &crate::VisibilityContext) -> bool {
+        if !self.has_markers {
+            return false;
+        }
+        let Some((q, depth)) = ctx.camera.project_point(p, ctx.viewport_pt) else { return false };
+        let z = if self.perspective { depth.recip() } else { -depth };
+        let mut ids = Vec::new();
+        self.blockers.iter().rev().find(|b| b.alpha >= 1. && b.covers(q, z, &mut ids)).is_some_and(|b| b.marker)
+    }
+
     pub(crate) fn at(&self, p: DVec2, depth: f64) -> (usize, f32) {
         let mut slot = self.end;
         let mut transmission = 1.;
         let z = if self.perspective { depth.recip() } else { -depth };
         let mut ids = Vec::new();
         for b in &self.blockers {
-            let f = Face::new([p; 3], DVec3::splat(z), true);
-            b.index.candidates(&f, &mut ids);
-            let hit = ids.iter().any(|&i| {
-                let face = &b.index.faces[i];
-                let w = face.bary(p);
-                w.min_element() >= -parametric::BARY_EPS
-                    && w.dot(face.z) > z + WorldTolerance::DEPTH_OCCLUDE_REL_EPS * z.abs().max(1.)
-            });
-            if hit {
+            if b.covers(p, z, &mut ids) {
                 slot = slot.min(b.before);
                 transmission *= 1. - b.alpha;
             }
@@ -523,7 +623,7 @@ pub(super) struct DecalIndex(Index);
 
 impl DecalIndex {
     pub(super) fn build(tris: impl Iterator<Item = WrappedTriDepth>, cam: &CameraSpec) -> Self {
-        let faces = tris.map(|(p, z)| Face::new(p, depth_key(z, !cam.is_orthographic()), true)).collect();
+        let faces = tris.map(|(p, z)| Face::new(p, depth_key(z, !cam.is_orthographic()))).collect();
         Self(Index::new(faces))
     }
 
@@ -534,9 +634,9 @@ impl DecalIndex {
         }
         let mut regions = Vec::new();
         for f in &a.faces {
-            regions.extend(mask(f, b, true));
+            regions.extend(mask(f, b));
         }
-        regions
+        dissolve_mask(regions)
     }
 }
 

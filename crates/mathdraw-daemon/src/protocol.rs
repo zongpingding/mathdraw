@@ -1,9 +1,36 @@
 use mathdraw_core::{
-    AssetFlattenOpts, BoolOp, ColorRgba, Colormap, GeometrySolver, MaterialSpec, MeshImportOpts, Path2DItem, PathCmd,
-    PrimitiveSpec, Profile2D, RevolveOptions, StrokeStyle, SweepOptions, TuningSpec, UVRect,
+    AssetFlattenSpec, BoolOp, ColorRgba, Colormap, GeometrySolver, MaterialSpec, MeshImportSpec, Path2DItem, PathCmd,
+    PrimitiveSpec, Profile2D, RevolveSpec, StrokeStyle, SweepSpec, TuningSpec, UVRect,
 };
 use mathdraw_core::{GeomHandle, GeomInput};
 use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum RpcSolver {
+    Auto,
+    LightCut,
+    Manifold,
+    Cgal,
+}
+
+impl RpcSolver {
+    pub fn resolve(self) -> Result<GeometrySolver, EngineError> {
+        match self {
+            Self::Auto => Ok(GeometrySolver::Auto),
+            Self::LightCut => Ok(GeometrySolver::LightCut),
+            Self::Manifold => Ok(GeometrySolver::Manifold),
+            Self::Cgal => Err(EngineError::new("SOLVER_UNAVAILABLE", "CGAL is not installed")),
+        }
+    }
+}
+
+#[test]
+fn unavailable_solver_cannot_route_to_auto() {
+    let encoded = rmp_serde::to_vec("Cgal").unwrap();
+    let solver: RpcSolver = rmp_serde::from_slice(&encoded).unwrap();
+    assert_eq!(solver.resolve().unwrap_err().code, "SOLVER_UNAVAILABLE");
+    assert_eq!(RpcSolver::Auto.resolve().unwrap(), GeometrySolver::Auto);
+}
 
 /// Error payload returned by mathdraw-daemon on failed RPC execution.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -19,15 +46,15 @@ impl EngineError {
 }
 
 fn default_cut_plane_eps() -> f64 {
-    mathdraw_core::CutOptions::default().plane_eps
+    mathdraw_core::CutSpec::default().plane_eps
 }
 fn default_cut_cap_weld_eps() -> f64 {
-    mathdraw_core::CutOptions::default().cap_weld_eps
+    mathdraw_core::CutSpec::default().cap_weld_eps
 }
 
 /// Wire options for plane cutting.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-pub struct RpcCutOptions {
+pub struct RpcCutSpec {
     pub cut_cap: bool,
     #[serde(default = "default_cut_plane_eps")]
     pub plane_eps: f64,
@@ -37,7 +64,7 @@ pub struct RpcCutOptions {
 
 /// Wire options for 2D-to-3D surface wrapping.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-pub struct RpcWrapOptions {
+pub struct RpcWrapSpec {
     pub wrap_lift: f64,
     pub max_subdiv_step: f64,
 }
@@ -66,6 +93,8 @@ pub enum ConeAlignRef {
 #[serde(tag = "kind")]
 pub enum MarkerKindRef {
     ScreenAsset {
+        #[serde(default)]
+        tip: bool,
         asset: GeomHandle,
         width_pt: f64,
         height_pt: f64,
@@ -129,6 +158,7 @@ pub struct Curve3DRef {
     pub points: Vec<[f64; 3]>,
     pub visible_stroke: StrokeStyle,
     pub hidden_stroke: Option<StrokeStyle>,
+    pub engineering_lines: bool,
     #[serde(default)]
     pub vertex_colors: Option<Vec<ColorRgba>>,
     #[serde(default)]
@@ -255,8 +285,52 @@ pub enum UVItemRef {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UVViewRef {
     pub scene: Scene3DRef,
-    pub options: mathdraw_core::RenderOptions,
+    pub options: mathdraw_core::RenderSpec,
     pub viewport_pt: [f64; 2],
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RasterRequest {
+    pub viewport_pt: [f64; 2],
+    pub width: u32,
+    pub height: u32,
+    pub rgba: bool,
+    pub interpolate: bool,
+    #[serde(with = "binary")]
+    pub pixels: Vec<u8>,
+}
+
+mod binary {
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_bytes(bytes)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        // Use MessagePack bin, never an array of numeric nodes.
+        struct Bytes;
+        impl<'de> serde::de::Visitor<'de> for Bytes {
+            type Value = Vec<u8>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("binary pixels")
+            }
+            fn visit_bytes<E>(self, bytes: &[u8]) -> Result<Vec<u8>, E> {
+                Ok(bytes.to_vec())
+            }
+            fn visit_byte_buf<E>(self, bytes: Vec<u8>) -> Result<Vec<u8>, E> {
+                Ok(bytes)
+            }
+        }
+        d.deserialize_byte_buf(Bytes)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TexLabel {
+    pub panel: usize,
+    pub baseline: [f64; 2],
+    pub latex: String,
 }
 
 /// Immediate Unix Domain Socket RPC request (MessagePack).
@@ -286,14 +360,14 @@ pub enum RpcRequest {
     CutByPlane {
         target: GeomInput,
         plane: [f64; 4],
-        solver: GeometrySolver,
-        opts: RpcCutOptions,
+        solver: RpcSolver,
+        opts: RpcCutSpec,
     },
     BoolOp {
         bool_op: BoolOp,
         a: GeomInput,
         b: GeomInput,
-        solver: GeometrySolver,
+        solver: RpcSolver,
         #[serde(default)]
         crease_angle_deg: Option<f64>,
     },
@@ -330,7 +404,7 @@ pub enum RpcRequest {
         font_path: Option<String>,
         color: ColorRgba,
         #[serde(default)]
-        flatten_opts: Option<AssetFlattenOpts>,
+        flatten_opts: Option<AssetFlattenSpec>,
     },
     ImportAsset {
         path: String,
@@ -346,7 +420,7 @@ pub enum RpcRequest {
     WrapWith {
         host: GeomInput,
         rect: UVRect,
-        opts: RpcWrapOptions,
+        opts: RpcWrapSpec,
         style: mathdraw_core::WrapStyle,
         source: WrapSource,
     },
@@ -355,7 +429,7 @@ pub enum RpcRequest {
         #[serde(default)]
         tangents: Vec<[f64; 3]>,
         profile: Profile2D,
-        opts: SweepOptions,
+        opts: SweepSpec,
     },
     IntersectSurfaces(SurfaceIntersection),
     IntersectCurveSurface {
@@ -372,7 +446,7 @@ pub enum RpcRequest {
         #[serde(default)]
         stroke: Option<StrokeStyle>,
         #[serde(default)]
-        flatten_opts: Option<AssetFlattenOpts>,
+        flatten_opts: Option<AssetFlattenSpec>,
     },
     RegisterCone(ConeParams),
     RegisterLoft {
@@ -391,13 +465,17 @@ pub enum RpcRequest {
         angle_range: (f64, f64),
         u_segs: usize,
         #[serde(default)]
-        opts: RevolveOptions,
+        opts: RevolveSpec,
     },
-    RegisterExtrude {
-        profile_xy: Vec<[f64; 2]>,
-        height: f64,
-        v_segs: usize,
-        capped: bool,
+    ExtrudeAsset {
+        asset: GeomHandle,
+        height_world: f64,
+        extrusion: mathdraw_core::ExtrudeSpec,
+    },
+    RegisterRegion {
+        outer: Vec<[f64; 2]>,
+        holes: Vec<Vec<[f64; 2]>>,
+        extrusion: Option<mathdraw_core::ExtrudeSpec>,
     },
     BuildInstancedMesh {
         target: GeomInput,
@@ -417,7 +495,7 @@ pub enum RpcRequest {
     ImportMesh3D {
         path: String,
         #[serde(default)]
-        opts: MeshImportOpts,
+        opts: MeshImportSpec,
     },
     BoundingBox {
         target: GeomInput,
@@ -427,19 +505,20 @@ pub enum RpcRequest {
         viewport_pt: [f64; 2],
         point: [f64; 3],
     },
+    RenderRaster(RasterRequest),
     Render2DOverlay {
         viewport_pt: [f64; 2],
         layer: Overlay2DLayerRef,
     },
     RenderWith {
-        options: mathdraw_core::RenderOptions,
+        options: mathdraw_core::RenderSpec,
         viewport_pt: [f64; 2],
         scene: Scene3DRef,
     },
     ExportPdf {
         path: String,
         diagram: Diagram2DRef,
-        emit_pdf_tex: bool,
+        tex_labels: Option<Vec<TexLabel>>,
     },
     ExportSvg {
         path: String,
@@ -473,7 +552,7 @@ pub enum RpcResponse {
 #[cfg(test)]
 mod tests {
     use super::RpcRequest;
-    use mathdraw_core::{MaterialSpec, RevolveOptions, SweepOptions, TuningSpec};
+    use mathdraw_core::{MaterialSpec, RevolveSpec, SweepSpec, TuningSpec};
     use serde::Serialize;
 
     #[derive(Serialize)]
@@ -534,12 +613,12 @@ mod tests {
         assert!((pt.hlr_ray_bias - 0.0025).abs() < 1e-9);
 
         let sw_buf = rmp_serde::to_vec_named(&LegacySweep { sweep_cap: true }).unwrap();
-        let sw: SweepOptions = rmp_serde::from_slice(&sw_buf).expect("legacy sweep deserializes");
+        let sw: SweepSpec = rmp_serde::from_slice(&sw_buf).expect("legacy sweep deserializes");
         assert!(sw.sweep_cap);
         assert_eq!(sw.closed_spine, None);
         assert!((sw.closure_eps - 1e-4).abs() < 1e-9);
 
-        let rev: RevolveOptions = rmp_serde::from_slice(&empty_buf).expect("default revolve");
+        let rev: RevolveSpec = rmp_serde::from_slice(&empty_buf).expect("default revolve");
         assert!(rev.clamp_full_turn);
         assert!(!rev.closed_v);
 

@@ -14,20 +14,20 @@ strip :: Double -> Double -> Double -> Color -> Draw Scene3D
 strip x y width color = do
   let p d z = (x,y+d+0.27*z,z)
   patch <- polyhedron [p 0 (-0.94), p width (-0.94), p width 0.94, p 0 0.94] [[0,1,2,3]]
-  pure (meshNode patch |> material defaultMat { matBaseColor = color, matSpecular = 0 })
+  pure (meshNode patch |> material defaultMaterial { matBaseColor = color, matSpecular = 0 })
 
 panel :: Asset2D -> String -> WrapStyle -> Bool -> Scene3D -> Draw Diagram2D
 panel source label style back walls = do
   heading <- title label
   let host = cylinder (CylinderSpec (0,0,0) 1 (-0.84) 0.84 80 10 True)
-      mat = defaultMat { matBaseColor = withAlpha 0.35 cobalt, matShading = Gouraud }
+      mat = defaultMaterial { matBaseColor = withAlpha 0.35 cobalt, matShading = Gouraud }
       body = meshNode host |> material mat
       u = if back then pi else 0
       rect = uvRect (u-1.13,u+1.13) (-0.56,0.56)
   ink <- wrapWith host rect defaultWrap style (WrapAsset source)
   (body <> wrappedNode ink <> walls <> heading)
     |> camera (orthoCamera (6,0,0.55) (0,0,0.1) 1.26)
-    |> renderWith defaultRenderOptions (viewport 200 170)
+    |> renderWith defaultRender (viewport 200 170)
 
 row :: Asset2D -> String -> Scene3D -> Draw Diagram2D
 row source tag walls = do

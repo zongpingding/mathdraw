@@ -83,7 +83,7 @@ buildDemo = do
 
   -- Panel 1: Curve3D ColorFunction (height-colored spherical spiral with HLR hidden dashed gradient)
   let sph = sphere (SphereSpec (0.0, 0.0, 0.0) 0.96 60 40)
-      sphMat = defaultMat
+      sphMat = defaultMaterial
         { matBaseColor = rgb 0.80 0.86 0.93 |> withAlpha 0.58
         , matSpecular = 0.28
         , matTransparency = PerSheetGroup
@@ -95,19 +95,19 @@ buildDemo = do
       hidCurve = Just (strokeDashed (rgb 0.0 0.0 0.0 |> withAlpha 0.50) 1.25 2.8 2.2)
   ov1 <- colorbarOverlay Turbo "-z" "+z" "Curve3D ColorFunction" "Spherical spiral (Turbo + HLR)"
   let sc1 = (
-        (sph |> meshNode |> material sphMat |> silhouetteBoth visSil hidSil)
+        (sph |> meshNode |> material sphMat |> silhouette visSil |> hiddenSilhouette hidSil)
         <> colorFunctionCurve spiralColFn visCurve hidCurve spiral
         <> overlay2d ov1
         ) |> lighting (LightingSpec (1.4, 1.3, 2.3) 0.38 0.62)
         |> camera (CameraSpec (3.9, 3.5, 2.0) (0.18, 0.0, 0.06) 34.0 Nothing)
-  p1 <- renderWith defaultRenderOptions vp sc1
+  p1 <- renderWith defaultRender vp sc1
 
   -- Panel 2: Combined Surface ColorFunction (Plasma) + Curve ColorFunction (Viridis)
-  waveM <- paramSurfaceWithScalar
+  waveM <- paramSurfaceWithScalar (ScalarSpec Plasma AutoRange)
     waveSurf
     waveZ
-    (-1.55, 1.55) (-1.55, 1.55) (52, 52) (False, False) Plasma
-  let surfMat = defaultMat
+    (-1.55, 1.55) (-1.55, 1.55) (52, 52) (False, False)
+  let surfMat = defaultMaterial
         { matBaseColor = rgb 1.0 1.0 1.0 |> withAlpha 0.94
         , matSpecular = 0.20
         , matTransparency = PerFacet
@@ -124,7 +124,7 @@ buildDemo = do
         <> overlay2d ov2
         ) |> lighting (LightingSpec (1.3, 1.4, 2.5) 0.46 0.54)
         |> camera (CameraSpec (4.5, 4.1, 3.2) (0.24, 0.0, 0.14) 34.0 Nothing)
-  p2 <- renderWith defaultRenderOptions vp sc2
+  p2 <- renderWith defaultRender vp sc2
 
   let page = p1 ||| strutX 12.0 ||| p2
   outputPdf "review/phase39_colorfunction_demo.pdf" page

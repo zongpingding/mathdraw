@@ -17,14 +17,14 @@ impl Polygon2D {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct WrapOptions {
+pub struct WrapSpec {
     /// Small offset along the surface normal to prevent surface Z-fighting.
     pub wrap_lift: f64,
     /// Maximum normalized 2D edge subdivision step to conform to curvature.
     pub max_subdiv_step: f64,
 }
 
-impl Default for WrapOptions {
+impl Default for WrapSpec {
     fn default() -> Self {
         Self { wrap_lift: 0.015, max_subdiv_step: 0.04 }
     }
@@ -100,7 +100,7 @@ fn refine(points: &mut Vec<DVec2>, tris: &[[usize; 3]], step: f64) -> Vec<[usize
 pub fn wrap_onto_host(
     host: &ParametricHost,
     rect: UVRect,
-    opts: WrapOptions,
+    opts: WrapSpec,
     poly: &Polygon2D,
     fill_visible: ColorRgba,
 ) -> WrappedPolygon3D {
@@ -136,7 +136,7 @@ pub fn wrap_onto_host(
         let u = rect.u_min + p.x * (rect.u_max - rect.u_min);
         let v = rect.v_min + p.y * (rect.v_max - rect.v_min);
         let (pos, n) = host.eval_uv(u, v);
-        vertices_3d.push(pos + n * opts.wrap_lift);
+        vertices_3d.push(pos);
         normals_3d.push(n);
         uv_vertices.push(DVec2::new(u, v));
     }
@@ -156,7 +156,7 @@ pub fn wrap_onto_host(
 pub fn wrap_raster_onto_host(
     host: &ParametricHost,
     rect: UVRect,
-    opts: WrapOptions,
+    opts: WrapSpec,
     image: RasterImage2D,
 ) -> WrappedRaster3D {
     let (nu, nv) = if host.is_planar() {
@@ -178,7 +178,7 @@ pub fn wrap_raster_onto_host(
             let tx = iu as f64 / nu as f64;
             let u = rect.u_min + tx * (rect.u_max - rect.u_min);
             let (pos, n) = host.eval_uv(u, v);
-            vertices_3d.push(pos + n * opts.wrap_lift);
+            vertices_3d.push(pos);
             normals_3d.push(n);
             uv_norm.push(DVec2::new(tx, ty));
         }
@@ -227,13 +227,7 @@ pub struct Decal {
 }
 
 impl Decal {
-    pub fn new(
-        host: &ParametricHost,
-        rect: UVRect,
-        opts: WrapOptions,
-        style: WrapStyle,
-        asset: WrappedAsset3D,
-    ) -> Self {
+    pub fn new(host: &ParametricHost, rect: UVRect, opts: WrapSpec, style: WrapStyle, asset: WrappedAsset3D) -> Self {
         let (u, v) = host.uv_bounds();
         Self {
             domain: [u, v],
@@ -258,7 +252,7 @@ impl Decal {
 pub fn wrap_asset_onto_host(
     host: &ParametricHost,
     rect: UVRect,
-    opts: WrapOptions,
+    opts: WrapSpec,
     asset: &Asset2D,
     style: WrapStyle,
 ) -> Decal {

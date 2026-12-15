@@ -15,16 +15,16 @@ panel label obj grid zoom = do
   heading <- title label
   let ink = rgb 0.08 0.17 0.30
       edges = if grid then Just (stroke ink |> strokeWidthPt 0.3) else Nothing
-      mat = defaultMat { matBaseColor = cobalt, matMeshEdge = edges
+      mat = defaultMaterial { matBaseColor = cobalt, matMeshEdge = fmap TriangleEdges edges
                        , matCreaseAngleDeg = 5, matShading = Gouraud }
       body = meshNode obj |> material mat |> silhouette (stroke ink |> strokeWidthPt 1.0)
       z = if zoom < 1 then 1.8 else 1.07
   (body <> heading) |> camera (orthoCamera (4,-5,z+1.1) (0,0,z) zoom)
-                    |> renderWith defaultRenderOptions (viewport 200 170)
+                    |> renderWith defaultRender (viewport 200 170)
 
 row :: Int -> Draw Diagram2D
 row n = do
-  solid <- cone (0,0,0) 1 0 2 n 3 True
+  solid <- cone defaultCone { coneCenter = (0,0,0), coneBottomRadius = 1, coneTopRadius = 0, coneHeight = 2, coneUSegs = n, coneVSegs = 3 }
   wall <- revolve [(1,0),(0,2)] (-pi,pi) n
   let suffix = "  /  " ++ show n
   a <- panel ("Cone" ++ suffix) solid False 1.5
@@ -39,9 +39,9 @@ construction = do
       ring = curve3d (\t -> (cos t, sin t, 0)) (0,2*pi) n
       square = [(-1,-1),(1,-1),(1,1),(-1,1)]
   spun <- revolve [(1,0),(0,2)] (0,2*pi) n
-  lofted <- loft [curveDataPts ring, [(0,0,2)]] n 1 True False
+  lofted <- loft defaultLoft { loftUSegs = n } [curveDataPts ring, [(0,0,2)]]
   swept <- sweep (OpenProfile [(-1,-2),(0,0)]) defaultSweep ring
-  prism <- extrude square 2 1 True
+  prism <- extrude defaultExtrude { extrudeHeight = 2, extrudeVSegs = 1 } (simpleRegion square)
   a <- panel "Revolve" spun False 1.5
   b <- panel "Loft to point" lofted False 1.5
   c <- panel "Circular sweep" swept False 1.5

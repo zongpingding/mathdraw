@@ -127,6 +127,7 @@ pub(super) fn render(
     translucent: bool,
 ) {
     let rims = std::sync::OnceLock::new();
+    let mut foreground = Vec::new();
     for curve in curves {
         let slots = route(curve, ctx, cover, policy, translucent);
         for ((before, hidden), segments) in slots {
@@ -143,8 +144,16 @@ pub(super) fn render(
             } else {
                 stroke_clip(rims.get_or_init(|| boundaries(meshes, true)), curve, &segments, panel.viewport_pt)
             };
-            panel.curve(before, ProjectedCurve2D { segments, visible_clip, visible_stroke });
+            let projected = ProjectedCurve2D { segments, visible_clip, visible_stroke };
+            if before == cover.end && !hidden {
+                foreground.push(projected);
+            } else {
+                panel.curve(before, projected);
+            }
         }
+    }
+    for projected in foreground {
+        panel.curve(cover.end, projected);
     }
 }
 
@@ -190,7 +199,7 @@ fn route(
     translucent: bool,
 ) -> Runs {
     use crate::hlr::{lerp_rgba, split_curve_segment};
-    let (points, cols) = trim_polyline_for_cone_markers(&curve.points, curve.vertex_colors.as_deref(), &curve.markers);
+    let (points, cols) = crate::markers::trim_shaft(curve, ctx);
     let mut pieces = Vec::new();
     let mut slots = Runs::new();
     let mut run = StrokeRun::default();
@@ -203,6 +212,10 @@ fn route(
                 (c(lo), c(hi))
             });
             let mid = pair[0].lerp(pair[1], (lo + hi) * 0.5);
+            if (vis || curve.engineering_lines) && cover.behind_marker(mid, ctx) {
+                run.push(&mut slots, (cover.end, false), (a, b, false, color));
+                continue;
+            }
             let (slot, t) = if translucent && !vis {
                 ctx.camera
                     .project_point(ctx.ray_origin(mid), ctx.viewport_pt)
@@ -211,7 +224,9 @@ fn route(
                 (cover.end, 0.)
             };
             let visible = vis || (policy == LineVisibility::OpaqueOnly && t > 0. && slot < cover.end);
-            let routed = !visible && slot < cover.end && t > 0.;
+            let engineering = curve.engineering_lines && t == 0. && curve.hidden_stroke.is_some();
+            let routed = !visible && ((slot < cover.end && t > 0.) || engineering);
+            let color = if engineering && routed { None } else { color };
             let layer = (if t > 0. { slot } else { cover.end }, routed);
             run.push(&mut slots, layer, (a, b, visible || routed, color));
         }

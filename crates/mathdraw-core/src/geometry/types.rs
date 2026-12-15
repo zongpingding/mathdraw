@@ -310,7 +310,6 @@ pub enum GeometrySolver {
     Auto,
     LightCut,
     Manifold,
-    Cgal,
 }
 
 /// Three transparency rendering modes defined in docs/ARCHITECTURE.md (PDF and SVG compositing).
@@ -391,17 +390,33 @@ fn default_crease_angle_deg() -> f64 {
     32.0
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "stroke")]
+pub enum MeshEdge {
+    TriangleEdges(StrokeStyle),
+    ParameterGrid(StrokeStyle),
+}
+
+impl MeshEdge {
+    pub fn style(&self) -> &StrokeStyle {
+        match self {
+            Self::TriangleEdges(s) | Self::ParameterGrid(s) => s,
+        }
+    }
+}
+
 /// Rendering material decoupled from underlying geometry.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MaterialSpec {
     pub base_color: ColorRgba,
+    pub back_color: Option<ColorRgba>,
     pub specular: f32,
     #[serde(default = "default_shininess")]
     pub shininess: f32,
     #[serde(default = "default_crease_angle_deg")]
     pub crease_angle_deg: f64,
     pub cel_bands: Option<u8>,
-    pub mesh_edge: Option<StrokeStyle>,
+    pub mesh_edge: Option<MeshEdge>,
     pub transparency: TransparencyMode,
     pub shading: ShadingMode,
 }
@@ -444,12 +459,12 @@ impl Default for TuningSpec {
 /// Options controlling Bezier curve flattening and stroke miter clamping for 2D vector assets.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(default)]
-pub struct AssetFlattenOpts {
+pub struct AssetFlattenSpec {
     pub curve_steps: usize,
     pub miter_min_cos: f64,
 }
 
-impl Default for AssetFlattenOpts {
+impl Default for AssetFlattenSpec {
     fn default() -> Self {
         Self { curve_steps: 10, miter_min_cos: 0.35 }
     }
@@ -458,12 +473,12 @@ impl Default for AssetFlattenOpts {
 /// Boundary closure options for surfaces of revolution (`revolve`).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(default)]
-pub struct RevolveOptions {
+pub struct RevolveSpec {
     pub clamp_full_turn: bool,
     pub closed_v: bool,
 }
 
-impl Default for RevolveOptions {
+impl Default for RevolveSpec {
     fn default() -> Self {
         Self { clamp_full_turn: true, closed_v: false }
     }

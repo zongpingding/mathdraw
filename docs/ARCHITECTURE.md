@@ -18,7 +18,7 @@ flowchart LR
 
 | 组件 | 职责 |
 | --- | --- |
-| [haskell/](../haskell) | 维持纯 Haskell2010。使用具体的 `Double` 坐标类型和 `Dual` 严格采样。公开 `MathDraw.Core` 门面，类型、几何、编码、会话、算子、场景及容差实现留在内部模块。现有排版模块为 `MathDraw.Std.Layout`。 |
+| [haskell/](../haskell) | 维持纯 Haskell2010。使用具体的 `Double` 坐标类型和 `Dual` 严格采样。公开 `MathDraw.Core` 门面，类型、几何、编码、会话、算子、场景及容差实现留在内部模块。排版与领域组合由 `MathDraw.Std` 下的公开模块提供。 |
 | [mathdraw-core](../crates/mathdraw-core) | 按 geometry、primitives、operations、visibility、mapping 和 scene 划分。维护几何、映射、容差和画序，网格投影与着色集中在 `scene/mesh.rs`。 |
 | [mathdraw-daemon](../crates/mathdraw-daemon) | 管理 Unix Socket、内容缓存、会话与句柄，分派运算、布局与导出。统一 CLI `mathdraw` 也由该 crate 提供。 |
 | [mathdraw-export](../crates/mathdraw-export) | PDF 和 SVG 消费相同的有序二维绘制内容，分别写原生路径、裁剪、图像和透明组。GLB 从三维场景导出网格，采用独立路径。 |
@@ -30,20 +30,9 @@ flowchart LR
 
 Haskell 的轻量构造、变换和样式可以纯值表达。数值闭包在 Haskell 中严格采样，重算子在 `Draw` 中立即发送请求并返回句柄、数值或结构化错误。`Geometry3D` 的纯值和远端句柄通过协议的内联值和句柄分支归一。发送前合并纯值平移，派生缓存键由操作类型、输入内容哈希和参数哈希组成。
 
-`runMathDraw` 管理套接字的异常释放。连接开始时以 `RequireProtocol` 校验 Core RPC v1。会话引用的几何会被钉住，连接结束或断开后解除。守护进程默认以 512 MB 字节预算管理 LRU，未改动的绘图可在热重载后命中原有缓存。协议和数据结构以 [Rust 请求定义](../crates/mathdraw-daemon/src/protocol.rs) 与 [Haskell 编解码](../haskell/src/MathDraw/Core/Encode.hs) 为准。发布时 Haskell 库、daemon 和 Worker 使用配套版本，内部 Rust API 可随重构调整。
+`runMathDraw` 管理套接字的异常释放。连接开始时以 `RequireProtocol` 校验 Core RPC v2。会话引用的几何会被钉住，连接结束或断开后解除。守护进程默认以 512 MB 字节预算管理 LRU，未改动的绘图可在热重载后命中原有缓存。协议和数据结构以 [Rust 请求定义](../crates/mathdraw-daemon/src/protocol.rs) 与 [Haskell 编解码](../haskell/src/MathDraw/Core/Encode.hs) 为准。发布时 Haskell 库、daemon 和 Worker 使用配套版本，内部 Rust API 可随重构调整。
 
-### 接口迁移
-
-旧项目升级时同时更新 Haskell 客户端和 Rust 守护进程，并重启常驻服务。
-
-| 旧入口 | 当前入口 |
-| --- | --- |
-| `renderViewport` / `render2d` | `renderWith defaultRenderOptions vp scene` |
-| `wrapOnto` / `wrapOntoAsset` / `WrappedPoly3D` | `wrapWith host rect options style source`，返回经 `wrappedNode` 使用的 `Wrapped3D` |
-| `unwrapUV` / `unwrapUVCurves` / `unwrapUVWithPolys` | `unwrapUVItems host vp items`。按视角展开改用 `unwrapVisibleUV host vp view items`。 |
-| `outputGltf`、`ExportGltf`、`mathdraw_export::gltf_export` | `outputGlb`、`ExportGlb`、`mathdraw_export::glb`。GLB 容器格式保持不变。 |
-| Rust `build_cone` 位置参数和 `build_cone_with_apex_eps` | `build_cone(ConeSpec)`，真实尖顶用 `apex_eps_ratio = 0.0`。 |
-| Rust 曲线消隐、屏幕标记分别传入索引与相机数据 | 通过 `VisibilityContext::build(meshes, camera, viewport_pt, tuning)` 构建一次，传给 `clip_curve_hlr_with_ctx` 和 `project_screen_marker`。 |
+每个 Core RPC 请求帧最多 256 MiB，读取端先检查长度再分配。协议、发行清单、CLI 和 Haskell 库配套更新。外部 CAS 独立使用 JSON Lines v1。
 
 ### CAS 和公式
 
@@ -55,21 +44,25 @@ Haskell 的轻量构造、变换和样式可以纯值表达。数值闭包在 Ha
 
 ### 构造、求交与容差
 
-- `LightCut` 处理平面切分和开放网格，封盖使用耳切。Manifold 处理可用的封闭实体布尔。按操作和拓扑自动路由，并支持显式求解器选择。CGAL 属于候选后端。
+- `LightCut` 处理平面切分和开放网格，封盖使用耳切。Manifold 处理可用的封闭实体布尔。按操作和拓扑自动路由，并支持显式求解器选择。公开求解器为 Auto、LightCut、Manifold。Auto 在平面切分时使用 LightCut，在二元布尔时使用 Manifold。协议层显式拒绝不可用的 CGAL 请求。
 - 旋转曲面共用环带三角化、绕序、极点扇和端盖策略。默认锥尖汇聚为一个拓扑极点，法向和 UV 仍可按扇区保留属性。Rust 用 `build_cone(ConeSpec)`，微截顶通过显式比例配置。光滑环带和周期缝不应产生自动折痕。保留真实开边、折角、端盖边和显式网格线。
 - 闭合扫掠通过 RMF 的扭转回摊让首尾相接，闭合脊线忽略端盖。开放截面可生成带参数域的薄片。SSI 用体素变号播种、梯度叉积追踪与 Gauss-Newton 校正，由 CAS 提供孤立奇点候选。候选需要通过方程残差和梯度关系检查，结果遵循求解包围盒。
 - [容差定义](../crates/mathdraw-core/src/geometry/tolerance.rs) 区分尺度相关的世界空间、方向与角度、参数和 UV、素材坐标、标量残差、屏幕物理 pt。几何距离、平方距离和深度比各自命名。位置量化先取局部原点，避免大平移压缩有效精度。
 
+`ProfileRegion` 统一平面、带孔封盖、拉伸和矢量字形。每个轮廓先检查有限坐标、自交和包含关系，再规范化绕序并三角化。参数网格的每个源三角形使用一个字节记录三个原边标志。镜像和实例化重排位，视锥裁剪通过重心坐标继承原边，临时对角线和封盖辐条不画。布尔或切面重建不推测新参数网格。
+
 ### 曲线可见性与局部画序
 
-1. 相机先统一近平面和远平面裁剪。曲线切分取屏幕投影边相交与三维穿透点的并集。段中点向相机微移后用 BVH 判定遮挡，可避免误裁前景线与贴面抖动。透视投影需将屏幕参数换回三维参数。曲线和屏幕标记可共用 `VisibilityContext` 的相机、视口与遮挡数据。
+1. 相机先统一近平面和远平面裁剪。曲线、折痕、开边及光滑轮廓共享屏幕投影边与三维穿透事件。有限线段只遍历一次候选 BVH，过滤共面与相切命中，再按参数排序去重。轮廓只对自身使用支撑面偏置。段中点向相机微移后用 BVH 判定遮挡，可避免误裁前景线与贴面抖动。透视投影需将屏幕参数换回三维参数。曲线和屏幕标记可共用 `VisibilityContext` 的相机、视口与遮挡数据。
 2. 面片按局部深度和空间平面比较构建 Newell 依赖关系，用 Tarjan 找出循环遮挡簇并局部切分。全局质心排序无法解决空间不接触却投影交错的面。正交比较线性视深，透视比较倒深度。切分产生的临时边与原有几何边分别处理。
-3. 在空间关系上判断填充 alpha。零 alpha 的填充不遮挡，半透明透射，不透明完全遮挡。曲线默认 `HiddenLine`，外部轮廓默认 `OpaqueOnly`，同宿主仍做自身遮挡。虚线等样式只控制隐藏段画法。屏幕标记可按锚点测深，悬浮标签置顶。曲线笔画评估其宽度、端帽及前景轮廓。
-4. 渲染层输出有序局部内容、裁剪域和分组。一个大图元可以在不同局部分别位于前景和背景。半透明前景后的内容按实际深度合成。
+3. 在空间关系上判断填充 alpha。零 alpha 的填充不遮挡，半透明透射，不透明完全遮挡。曲线默认 `HiddenLine`，外部轮廓默认 `OpaqueOnly`，同宿主仍做自身遮挡。默认虚线样式只控制隐藏段画法。曲线显式启用 `engineeringLines` 后，另将不透明遮挡区间用隐藏样式叠绘。屏幕标记可按锚点测深，悬浮标签置顶。曲线笔画评估其宽度、端帽及前景轮廓。实体锥形标记单独比较遮挡深度，避免消隐偏置使线段穿过小锥体。屏幕箭头按矢量轮廓计算端点退让距离，沿投影弧长定位后换回原曲线参数，保留深度和顶点色插值。
+4. 渲染层输出有序局部内容、裁剪域和分组。一个大图元可以在不同局部分别位于前景和背景。半透明前景后的内容按实际深度合成。PDF、SVG 和遮挡计算共用局部顺序，每个已排序网格或切分片的背面和正面相邻，先背后正。若把所有背面集中在全场景的底层，前景墙的背面会被远处正面盖住。
 
 ### 贴面与 UV 展开
 
-`wrapWith` 统一单环、公式、多色矢量与位图，分开控制宿主几何和样式。宿主以未抬升位置裁剪，再沿法向抬升。只有相符的局部支撑面可豁免自遮挡。宿主其他部分、切分后产生的相邻实体和移位副本仍能参与比较。背面选样式之后仍遵守正常画序。
+`wrapWith` 统一单环、公式、多色矢量与位图，分开控制宿主几何和样式。宿主以未抬升位置裁剪，再逐局部面选择正反侧并沿该侧法向抬升。只有相符的局部支撑面可豁免自遮挡。宿主其他部分、切分后产生的相邻实体和移位副本仍能参与比较。背面选样式之后仍遵守正常画序。
+
+构建遮挡掩模时，按 `ScreenTolerancePt::CONTOUR_SNAP_PT` 对齐相邻交点，再一次合并覆盖区，避免对零抬升贴带的每个碎片重复求并。
 
 同一贴花先保留源内容顺序，再施加整组不透明度。两个不透明色块重叠且设置整组 alpha 0.4 时，重叠处仍为 0.4。前景透射由合成步骤负责，每个实际分组合成一次。位图保留像素 alpha，矢量保留外环、孔洞与裁剪路径。
 
@@ -86,7 +79,7 @@ Haskell 的轻量构造、变换和样式可以纯值表达。数值闭包在 Ha
 - 密集循环和自交透明壳仍可能增加切分片段。不同透明模式会改变闭合体前后壁的合成效果。检查分层行为时应保留半透明和全不透明两类场景。
 - 每条无向边恰与两面关联只是局部条件。水密性仍需关注朝向、顶点邻域和自交。布尔后的多来源网格没有统一参数域，焊接可能合并不连续的角点属性。
 - 参数面折叠、重叠或极点会造成 UV 反查多解。贴面导入受 `Asset2D` 的表达范围约束，复杂滤镜、蒙版、嵌套透明组可能简化。屏幕标记的锚点测深不覆盖整个标记面积。
-- PDF/SVG 以出版用矢量着色为目标。物理 PBR 和光追由使用 GLB 的下游处理。不同阅读器及缩放设置会影响边缘抗锯齿。
+- PDF/SVG 以出版用矢量着色为目标。物理 PBR 和光追由使用 GLB 的下游处理。不同阅读器及缩放设置会影响边缘抗锯齿。SVG 发丝线以 `non-scaling-stroke` 处理视口变换，并按屏幕分辨率分档补偿 CSS 像素与设备像素之间的比例。打印和不支持媒体查询的查看器使用原始 SVG 笔宽。
 
 ## 回归与性能记录
 
@@ -171,6 +164,24 @@ python3 scripts/build_all_demos.py --skip-rust-build --filter decal-visibility
 
 完整运行生成 23 个 PDF、18 个 SVG 和 2 个 GLB。脚本检查是否刷新且非空，并在测试模式下解析 PDF、SVG 根节点和 GLB 头及数据块。缺少 `pdfinfo` 会提示跳过 PDF 解析。维护者在 [review/](../review) 做视觉复核。
 
+### 九图原语压测
+
+独立 Cabal 目标 `mathdraw-stress` 使用公开 API。原始图与报告保留在压测包，原始示例源码以提交 `805fbf7` 为准。以下命令分别跑轻量集、全尺寸 PDF 和单图重复测量。
+
+```sh
+python3 -B scripts/run_stress.py
+python3 -B scripts/run_stress.py --full
+python3 -B scripts/run_stress.py --figure 3 --format svg --cold 5 --warm 2
+```
+
+每个冷态样本使用独立 daemon，热态重新连接同一服务。输出路径在启动时打印。环境、日志和 JSONL 记录位于 `target/stress/`，首次成功输出复制到 `review/stress/`。客户端采样与编码合并计时，往返包含服务端工作，禁止与内层计时相加。RSS 为 Linux 进程高水位，热态服务端沿用该进程累计高水位。图 4 同时输出默认与工程图模式。图 5 的 `05-relief` 从法语墙取一段文字做平面浮雕特写，PDF 组同时导出实体 GLB。图 7 使用 PSTricks 源文件的几何和配色。
+
+同一页中重复引用同一份不可变的已渲染面板时，PDF 以 Form XObject、SVG 以 `<use>` 复用绘制内容。每个位置仍独立平移，保留视口裁剪与边框。导出器只比较面板引用，不能由三维模板相同推断投影、光照和遮挡相同。
+
+像素场使用 MessagePack bin，单图原始载荷最多 128 MiB。显示尺寸、像素排列、插值和内容共同决定面板缓存键。PDF 与 SVG 分别写图像及 PNG。双文件出版由同一布局结果生成页面和文字坐标，`TexLabel` 在所属面板内裁剪。图 4 的出版校样依赖 `pdflatex`、`graphicx` 和 `trimclip`。
+
+独立实验按输入隔离。运行 `cargo run --release --locked --example data_cost -- instances 1000` 测实例展开。把末两个参数改为 `obj 1000000`、`uv 1000000`、`ascii 1000000` 或 `stl 1000000` 测导入。运行 `cargo test --release --locked -p mathdraw-examples --tests -- --nocapture` 检查折线与隐式网格实验。`python3 scripts/probe_pdf_shader.py` 仅生成离线兼容性样本到 `target/stress/pdf-shader/`，阅读器返回成功也需检查诊断与数值。大网格测试与计时测试分开运行。
+
 ### 发布与安装验收
 
 ```sh
@@ -192,6 +203,6 @@ python3 scripts/test_release.py
 | Phase 1–3 | 建立几何切分、消隐与透明排序，加入即时 RPC、持久缓存、Giac 辅助 SSI 和场景导出。 |
 | Phase 3.5 / 3.9 | 收口绘图原语、资产、标记和逐顶点颜色，扩展展平、扫掠与调优接口。历史阶段的冻结仅记录该阶段验收基线。 |
 | Phase 3.10 与后续收口 | 统一物理容差和核心模块，修正几何、会话、可见性、尖顶及 UV 展开。统一 CLI 与双公式后端，发布 CAS v1 契约，补齐安装自检和回滚。提交 `8fe7279` 记录最近一轮接口精简，维护者完成 23 PDF、18 SVG、2 GLB 的人工验收。 |
-| Phase 4（规划） | 在核心原语之上建设 `MathDraw.Std.{Color,Surfaces,Plot,Fields,Decorations,Spherical,Hyperbolic,Mol}`，补齐 `.pdf` 加 `.pdf_tex` 的 LaTeX 双文件出版与回归。按实际需求发展 `MathDraw.Symbolic`，外部 CAS 协议独立版本化。 |
+| Phase 4（实施中） | 已提供 `MathDraw.Std.{Color,Surfaces,Plot,Fields,Decorations,Spherical,Hyperbolic,Mol}` 的首批组合以及 `.pdf` 加 `.pdf_tex` 的 LaTeX 双文件出口。按实际需求发展 `MathDraw.Symbolic`，外部 CAS 协议独立版本化。 |
 
 早期竞品比较、完整阶段清单、归档示例和旧计划仍可在 `8fe7279` 的根架构及 `docs/PRIMITIVE_RELEASE_PLAN.md`、`docs/PRIMITIVE_VISIBILITY_PLAN.md`、`docs/PRIMITIVE_REFACTOR.md` 中查阅。

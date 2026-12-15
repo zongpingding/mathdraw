@@ -5,7 +5,10 @@ module MathDraw.Wire.Client
   , callRpc
   ) where
 
-import Control.Exception (bracketOnError)
+import Control.Exception (bracketOnError, evaluate)
+import GHC.Clock (getMonotonicTimeNSec)
+import System.IO (hPutStrLn, stderr)
+import System.Environment (lookupEnv)
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as BS
 import Data.Word (Word32)
@@ -63,12 +66,25 @@ recvExact sock remaining = go remaining []
 -- Sends one 4-byte length-prefixed MessagePack request and decodes the response.
 callRpc :: EngineConn -> MpVal -> IO (Either String MpVal)
 callRpc (EngineConn sock) req = do
+  profile <- lookupEnv "MATHDRAW_PROFILE"
+  start <- getMonotonicTimeNSec
   let payload = encodeMp req
       frame = BS.append (encodeLenBe32 (BS.length payload)) payload
-  NSB.sendAll sock frame
-  hdrRes <- recvExact sock 4
-  case hdrRes of
-    Left err -> pure (Left err)
-    Right hdr -> do
-      bodyRes <- recvExact sock (decodeLenBe32 hdr)
-      pure (bodyRes >>= decodeMp)
+  size <- evaluate (4 + BS.length payload)
+  encoded <- getMonotonicTimeNSec
+  if size > 4 + 256 * 1024 * 1024
+    then pure (Left "Request exceeds the 256 MiB frame budget")
+    else do
+      NSB.sendAll sock frame
+      hdrRes <- recvExact sock 4
+      case hdrRes of
+        Left err -> pure (Left err)
+        Right hdr -> do
+          bodyRes <- recvExact sock (decodeLenBe32 hdr)
+          case profile of
+            Nothing -> pure ()
+            Just _ -> do
+              end <- getMonotonicTimeNSec
+              hPutStrLn stderr ("profile frame_bytes=" ++ show size ++ " eval_encode_us=" ++
+                                show ((encoded-start) `div` 1000) ++ " roundtrip_us=" ++ show ((end-encoded) `div` 1000))
+          pure (bodyRes >>= decodeMp)

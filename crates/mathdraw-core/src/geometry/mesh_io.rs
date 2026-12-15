@@ -9,7 +9,7 @@ use crate::mesh::{MeshVertex, TriMesh3D};
 
 /// Options controlling external 3D mesh import (.obj / .stl).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-pub struct MeshImportOpts {
+pub struct MeshImportSpec {
     /// Dihedral angle threshold in degrees below which adjacent faces share smooth normals.
     #[serde(default = "default_crease_angle_deg")]
     pub crease_angle_deg: f64,
@@ -25,7 +25,7 @@ fn default_crease_angle_deg() -> f64 {
     35.0
 }
 
-impl Default for MeshImportOpts {
+impl Default for MeshImportSpec {
     fn default() -> Self {
         Self { crease_angle_deg: default_crease_angle_deg(), recompute_normals: false, normalize_unit: false }
     }
@@ -75,7 +75,7 @@ fn compute_crease_normals(positions: &[DVec3], uvs: &[DVec2], tris: &[[usize; 3]
         indices.push([base, base + 1, base + 2]);
     }
 
-    TriMesh3D { vertices, indices, vertex_colors: None, host: None }
+    TriMesh3D { grid_edges: None, vertices, indices, vertex_colors: None, host: None }
 }
 
 fn normalize_mesh_unit(mesh: &mut TriMesh3D) {
@@ -126,7 +126,7 @@ fn parse_obj_face_vertex(token: &str) -> Result<(i64, Option<i64>, Option<i64>),
 }
 
 /// Parses Wavefront .obj text bytes into a TriMesh3D.
-pub fn parse_obj_bytes(bytes: &[u8], opts: MeshImportOpts) -> Result<TriMesh3D, String> {
+pub fn parse_obj_bytes(bytes: &[u8], opts: MeshImportSpec) -> Result<TriMesh3D, String> {
     let text = std::str::from_utf8(bytes).map_err(|e| format!("OBJ UTF-8 error: {}", e))?;
     let mut raw_pos: Vec<DVec3> = Vec::new();
     let mut raw_uv: Vec<DVec2> = Vec::new();
@@ -135,7 +135,7 @@ pub fn parse_obj_bytes(bytes: &[u8], opts: MeshImportOpts) -> Result<TriMesh3D, 
     let mut out_uv: Vec<DVec2> = Vec::new();
     let mut out_nrm: Vec<DVec3> = Vec::new();
     let mut tris: Vec<[usize; 3]> = Vec::new();
-    let mut all_have_normals = true;
+    let mut all_have_normals = !opts.recompute_normals;
 
     for raw_line in text.lines() {
         let line = raw_line.split('#').next().unwrap_or("").trim();
@@ -185,7 +185,7 @@ pub fn parse_obj_bytes(bytes: &[u8], opts: MeshImportOpts) -> Result<TriMesh3D, 
                         .map_or(DVec3::ZERO, |i| raw_nrm[i]);
                     out_pos.push(p);
                     out_uv.push(uv);
-                    out_nrm.push(n);
+                    out_nrm.extend(all_have_normals.then_some(n));
                 }
                 tris.extend(crate::solids::triangulate_face(&out_pos[base..], base)?);
             }
@@ -197,7 +197,11 @@ pub fn parse_obj_bytes(bytes: &[u8], opts: MeshImportOpts) -> Result<TriMesh3D, 
         return Err("OBJ contains no triangles".to_string());
     }
 
-    let mut mesh = if opts.recompute_normals || !all_have_normals {
+    // Face-corner data is complete. Release the OBJ tables before allocating
+    // adjacency buckets and reconstructed normals for the expanded mesh.
+    drop((raw_pos, raw_nrm, raw_uv));
+    let mut mesh = if !all_have_normals {
+        drop(out_nrm);
         compute_crease_normals(&out_pos, &out_uv, &tris, opts.crease_angle_deg)
     } else {
         let vertices = out_pos
@@ -206,7 +210,7 @@ pub fn parse_obj_bytes(bytes: &[u8], opts: MeshImportOpts) -> Result<TriMesh3D, 
             .zip(out_uv)
             .map(|((pos, normal), uv)| MeshVertex { pos, normal, uv })
             .collect();
-        TriMesh3D { vertices, indices: tris, vertex_colors: None, host: None }
+        TriMesh3D { grid_edges: None, vertices, indices: tris, vertex_colors: None, host: None }
     };
 
     if opts.normalize_unit {
@@ -268,7 +272,7 @@ fn parse_ascii_stl(bytes: &[u8]) -> Result<(Vec<DVec3>, Vec<[usize; 3]>), String
 }
 
 /// Parses ASCII or Binary .stl bytes into a TriMesh3D with crease-angle-aware smooth normals.
-pub fn parse_stl_bytes(bytes: &[u8], opts: MeshImportOpts) -> Result<TriMesh3D, String> {
+pub fn parse_stl_bytes(bytes: &[u8], opts: MeshImportSpec) -> Result<TriMesh3D, String> {
     let is_exact_binary = if bytes.len() >= 84 {
         let count = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
         count > 0 && bytes.len() == 84 + count * 50
@@ -288,7 +292,7 @@ pub fn parse_stl_bytes(bytes: &[u8], opts: MeshImportOpts) -> Result<TriMesh3D, 
 }
 
 /// Loads a 3D mesh file (.obj or .stl) from disk into a TriMesh3D.
-pub fn load_mesh_file(path: &Path, opts: MeshImportOpts) -> Result<TriMesh3D, String> {
+pub fn load_mesh_file(path: &Path, opts: MeshImportSpec) -> Result<TriMesh3D, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("failed to read {}: {}", path.display(), e))?;
     let ext = path.extension().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
     match ext.as_str() {
@@ -311,7 +315,7 @@ v 2 2 0
 v 0 2 0
 f -4 -3 -2 -1
 ";
-        let mesh = parse_obj_bytes(obj, MeshImportOpts { normalize_unit: true, ..MeshImportOpts::default() }).unwrap();
+        let mesh = parse_obj_bytes(obj, MeshImportSpec { normalize_unit: true, ..MeshImportSpec::default() }).unwrap();
         assert_eq!(mesh.indices.len(), 2);
         let (bmin, bmax) = mesh.bounding_box();
         assert!((bmax[0] - bmin[0] - 2.0).abs() < 1e-6);
@@ -330,7 +334,7 @@ f -4 -3 -2 -1
         for (i, c) in coords.iter().enumerate() {
             bin[84 + i * 4..84 + (i + 1) * 4].copy_from_slice(&c.to_le_bytes());
         }
-        let m_bin = parse_stl_bytes(&bin, MeshImportOpts::default()).unwrap();
+        let m_bin = parse_stl_bytes(&bin, MeshImportSpec::default()).unwrap();
         assert_eq!(m_bin.indices.len(), 1);
         assert!((m_bin.vertices[0].normal.z - 1.0).abs() < 1e-6);
 
@@ -344,7 +348,7 @@ facet normal 0 0 1
 endfacet
 endsolid tri
 ";
-        let m_asc = parse_stl_bytes(ascii, MeshImportOpts::default()).unwrap();
+        let m_asc = parse_stl_bytes(ascii, MeshImportSpec::default()).unwrap();
         assert_eq!(m_asc.indices.len(), 1);
     }
 }

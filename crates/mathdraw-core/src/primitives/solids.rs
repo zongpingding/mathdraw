@@ -69,6 +69,20 @@ pub struct ConeSpec {
     pub apex_eps_ratio: f64,
 }
 
+impl Default for ConeSpec {
+    fn default() -> Self {
+        Self {
+            center: DVec3::ZERO,
+            r_bottom: 1.,
+            r_top: 0.,
+            height: 2.,
+            u_segs: 48,
+            v_segs: 12,
+            capped: true,
+            apex_eps_ratio: 0.,
+        }
+    }
+}
 impl ConeSpec {
     pub fn is_valid(&self) -> bool {
         self.center.is_finite()
@@ -301,20 +315,20 @@ pub fn build_polyhedron(vertices: &[DVec3], faces: &[Vec<usize>]) -> Result<TriM
         out_tris.extend(triangulate_face(&fpts, base)?);
     }
 
-    Ok(TriMesh3D { vertices: out_verts, indices: out_tris, vertex_colors: None, host: None })
+    Ok(TriMesh3D { grid_edges: None, vertices: out_verts, indices: out_tris, vertex_colors: None, host: None })
 }
 
 /// Revolves a 2D (r, z) profile curve around the Z axis with default boundary closure options.
 pub fn build_revolve(profile_rz: &[(f64, f64)], angle_range: (f64, f64), u_segs: usize) -> Result<TriMesh3D, String> {
-    build_revolve_with_opts(profile_rz, angle_range, u_segs, crate::types::RevolveOptions::default())
+    build_revolve_with(profile_rz, angle_range, u_segs, crate::types::RevolveSpec::default())
 }
 
 /// Revolves a 2D (r, z) profile curve around the Z axis with explicit closure options.
-pub fn build_revolve_with_opts(
+pub fn build_revolve_with(
     profile_rz: &[(f64, f64)],
     angle_range: (f64, f64),
     u_segs: usize,
-    opts: crate::types::RevolveOptions,
+    opts: crate::types::RevolveSpec,
 ) -> Result<TriMesh3D, String> {
     if profile_rz.len() < 2 {
         return Err("revolve requires at least 2 (r, z) profile points".to_string());
@@ -402,84 +416,24 @@ pub fn build_revolve_with_opts(
     );
     mesh.host.as_mut().unwrap().ring_axis = Some(crate::types::RingAxis::U);
     if raw_span < 0. {
-        for tri in &mut mesh.indices {
-            tri.swap(1, 2);
-        }
+        reverse_grid(&mut mesh);
     }
     Ok(mesh)
 }
 
-/// Extrudes a 2D (x, y) profile along +Z with optional earcutr-triangulated end caps.
-pub fn build_extrude(profile_xy: &[(f64, f64)], height: f64, v_segs: usize, capped: bool) -> Result<TriMesh3D, String> {
-    if profile_xy.len() < 3 {
-        return Err("extrude requires at least 3 profile vertices".to_string());
+fn reverse_grid(mesh: &mut TriMesh3D) {
+    if let Some(bits) = &mut mesh.grid_edges {
+        bits.iter_mut().for_each(|b| *b = crate::mesh::reverse_mask(*b));
     }
-    let vs = v_segs.max(1);
-    let h = height.max(WorldTolerance::EXTRUDE_HEIGHT_MIN);
-    let n = profile_xy.len();
-    let mut verts = Vec::new();
-    let mut tris = Vec::new();
-
-    for i in 0..n {
-        let (x0, y0) = profile_xy[i];
-        let (x1, y1) = profile_xy[(i + 1) % n];
-        let dx = x1 - x0;
-        let dy = y1 - y0;
-        let fnrm = DVec3::new(dy, -dx, 0.0).normalize_or_zero();
-        let base = verts.len();
-        for iv in 0..=vs {
-            let z = h * (iv as f64) / (vs as f64);
-            verts.push(MeshVertex {
-                pos: DVec3::new(x0, y0, z),
-                normal: fnrm,
-                uv: DVec2::new(i as f64 / n as f64, z / h),
-            });
-            verts.push(MeshVertex {
-                pos: DVec3::new(x1, y1, z),
-                normal: fnrm,
-                uv: DVec2::new((i + 1) as f64 / n as f64, z / h),
-            });
-        }
-        for iv in 0..vs {
-            let a = base + iv * 2;
-            let b = a + 1;
-            let c = a + 2;
-            let d = a + 3;
-            tris.push([a, b, d]);
-            tris.push([a, d, c]);
-        }
+    for tri in &mut mesh.indices {
+        tri.swap(1, 2);
     }
-
-    if capped {
-        let mut flat = Vec::with_capacity(n * 2);
-        for &(x, y) in profile_xy {
-            flat.push(x);
-            flat.push(y);
-        }
-        if let Ok(ear_idx) = earcutr::earcut(&flat, &[], 2) {
-            let bot_base = verts.len();
-            for &(x, y) in profile_xy {
-                verts.push(MeshVertex { pos: DVec3::new(x, y, 0.0), normal: DVec3::NEG_Z, uv: DVec2::new(x, y) });
-            }
-            for tri in ear_idx.as_chunks::<3>().0 {
-                tris.push([bot_base + tri[0], bot_base + tri[2], bot_base + tri[1]]);
-            }
-            let top_base = verts.len();
-            for &(x, y) in profile_xy {
-                verts.push(MeshVertex { pos: DVec3::new(x, y, h), normal: DVec3::Z, uv: DVec2::new(x, y) });
-            }
-            for tri in ear_idx.as_chunks::<3>().0 {
-                tris.push([top_base + tri[0], top_base + tri[1], top_base + tri[2]]);
-            }
-        }
-    }
-
-    Ok(TriMesh3D { vertices: verts, indices: tris, vertex_colors: None, host: None })
 }
 
 /// Merges multiple transformed instances of a prototype mesh into a single batched TriMesh3D.
 pub fn build_instanced_mesh(proto: &TriMesh3D, instances: &[([f64; 16], Option<[f32; 3]>)]) -> TriMesh3D {
     let mut verts = Vec::with_capacity(proto.vertices.len() * instances.len());
+    let mut grid_edges = proto.grid_edges.as_ref().map(|_| Vec::new());
     let mut tris = Vec::with_capacity(proto.indices.len() * instances.len());
     let has_colors = proto.vertex_colors.is_some() || instances.iter().any(|(_, c)| c.is_some());
     let mut vcolors = if has_colors { Vec::with_capacity(proto.vertices.len() * instances.len()) } else { Vec::new() };
@@ -488,6 +442,9 @@ pub fn build_instanced_mesh(proto: &TriMesh3D, instances: &[([f64; 16], Option<[
         let mat = DMat4::from_cols_array(mat_arr);
         let normal = glam::DMat3::from_mat4(mat).inverse().transpose();
         let mirrored = mat.determinant() < 0.;
+        if let (Some(bits), Some(src)) = (&mut grid_edges, &proto.grid_edges) {
+            bits.extend(src.iter().map(|&b| if mirrored { crate::mesh::reverse_mask(b) } else { b }));
+        }
         let offset = verts.len();
         verts.extend(proto.vertices.iter().map(|v| MeshVertex {
             pos: mat.transform_point3(v.pos),
@@ -510,6 +467,7 @@ pub fn build_instanced_mesh(proto: &TriMesh3D, instances: &[([f64; 16], Option<[
     }
 
     TriMesh3D {
+        grid_edges,
         vertices: verts,
         indices: tris,
         vertex_colors: if has_colors { Some(vcolors) } else { None },
@@ -550,8 +508,8 @@ mod tests {
             let a = TAU * (i as f64) / (n as f64);
             prof.push((2.0 + 0.5 * a.cos(), 0.5 * a.sin()));
         }
-        let opts = crate::types::RevolveOptions { clamp_full_turn: true, closed_v: true };
-        let mesh = build_revolve_with_opts(&prof, (0.0, TAU * 1.5), 24, opts).unwrap();
+        let opts = crate::types::RevolveSpec { clamp_full_turn: true, closed_v: true };
+        let mesh = build_revolve_with(&prof, (0.0, TAU * 1.5), 24, opts).unwrap();
         // With clamp_full_turn, u wraps cleanly and closed_v welds seam normals.
         let n0 = mesh.vertices[0].normal;
         let u_count = 25;
@@ -602,7 +560,9 @@ mod tests {
         let rev = build_revolve(&[(0.5, 0.0), (1.0, 0.5), (0.6, 1.0)], (0.0, std::f64::consts::TAU), 16).unwrap();
         assert!(rev.host.is_some());
 
-        let ext = build_extrude(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)], 1.2, 2, true).unwrap();
+        let ext = crate::ProfileRegion { outer: vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]], holes: vec![] }
+            .mesh(Some(crate::ExtrudeSpec { height: 1.2, v_segs: 2, capped: true }))
+            .unwrap();
         assert!(!ext.indices.is_empty());
     }
 }

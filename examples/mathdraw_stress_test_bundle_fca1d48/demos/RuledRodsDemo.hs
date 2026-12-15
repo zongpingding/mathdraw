@@ -1,4 +1,4 @@
-module Main where
+module RuledRodsDemo where
 
 import Data.List (foldl')
 import MathDraw.Core
@@ -7,7 +7,7 @@ import MathDraw.Core
 -- Doubly Ruled Hyperbolic Paraboloid Rod Model (z = 0.85 * u * v)
 -- White ruling rods pierce directly through the center axis of the 3 dark
 -- guide rods (dz = 0), using pure MathDraw.Core primitives (SolverManifold
--- boolDiff for clean rod-rod piercing, Gouraud shading on white/dark rods).
+-- boolDiff for clean rod-rod piercing, Faceted shading on white/dark rods).
 -- =========================================================================
 
 hpPt :: Double -> Double -> Pt3
@@ -18,8 +18,8 @@ buildRod radius sides (ax, ay, az) (bx, by, bz) =
   let spine = curve3dNum (\t -> (ax + t*(bx-ax), ay + t*(by-ay), az + t*(bz-az))) (0.0, 1.0) 24
   in sweep (circle2d radius sides) defaultSweep { sweepCap = True } spine
 
-buildScene :: Draw ()
-buildScene = do
+buildScene :: ShadingMode -> Draw Diagram2D
+buildScene mode = do
   let rDark  = 0.038
       rWhite = 0.022
 
@@ -40,7 +40,7 @@ buildScene = do
   -- so the white rods pierce cleanly through the center axis of the dark rods
   -- without manual segment splitting!
   let subtractRails w =
-        foldl' (\acc rail -> acc >>= \cur -> boolDiff (withSolver SolverManifold cur) (withSolver SolverManifold rail))
+        foldl' (\acc rail -> acc >>= \cur -> boolOpWith defaultBool { boolSolver = SolverManifold } BoolDifference cur rail)
                (pure w)
                darkRods
   whiteRods <- mapM subtractRails whiteRaw
@@ -48,17 +48,17 @@ buildScene = do
   let darkEdge  = strokeSolid (rgb 0.04 0.04 0.05) 0.55
       whiteEdge = strokeSolid (rgb 0.10 0.10 0.12) 0.50
 
-      darkMat = defaultMat
+      darkMat = defaultMaterial
         { matBaseColor      = rgb 0.24 0.25 0.27
         , matSpecular       = 0.10
         , matShininess      = 20.0
-        , matShading        = Gouraud
+        , matShading        = mode
         , matCreaseAngleDeg = 22.0
         }
-      whiteMat = defaultMat
+      whiteMat = defaultMaterial
         { matBaseColor      = rgb 0.97 0.97 0.98
         , matSpecular       = 0.0
-        , matShading        = Gouraud
+        , matShading        = mode
         , matCreaseAngleDeg = 35.0
         }
 
@@ -83,12 +83,5 @@ buildScene = do
         |> camera cam
         |> lighting (LightingSpec (0.4, -0.5, 1.0) 0.72 0.28)
 
-  diag <- renderWith defaultRenderOptions (viewport (mm 180) (mm 135)) scene
-  outputPdf "/tmp/ruled_rods_v3.pdf" diag
-
-main :: IO ()
-main = do
-  res <- runMathDrawDefault buildScene
-  case res of
-    Left err -> putStrLn ("ERROR: " ++ show err)
-    Right () -> putStrLn "Rendered /tmp/ruled_rods_v3.pdf"
+  diag <- renderWith defaultRender (viewport (mm 180) (mm 135)) scene
+  pure diag

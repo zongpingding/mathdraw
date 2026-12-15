@@ -14,7 +14,7 @@ use crate::clip_contour::{build_smooth_clip_and_skirt, ClipContour2D};
 use crate::hlr::CurveSegment2D;
 use crate::markers::{
     build_curve_cone_mesh_from_base, eval_cone_marker_pose, eval_polyline_point_tangent, project_screen_marker,
-    trim_polyline_for_cone_markers, CurveMarker, Marker3D, MarkerKind, ScreenMarkerSpec,
+    CurveMarker, Marker3D, MarkerKind, ScreenMarkerSpec,
 };
 use crate::mesh::TriMesh3D;
 use crate::newell::tarjan_scc;
@@ -22,7 +22,7 @@ use crate::path2d::Overlay2DLayer;
 use crate::raster_proj::{project_label_3d, Label3D, ProjectedRaster2D};
 use crate::silhouette::CubicBezier2D;
 use crate::types::{ColorRgba, MaterialSpec, ShadingMode, StrokeStyle, TuningSpec};
-use crate::{Decal, LineVisibility, Opacity, RenderOptions};
+use crate::{Decal, LineVisibility, Opacity, RenderSpec};
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::float::single::SingleFloatOverlay;
@@ -45,6 +45,7 @@ pub struct Curve3D {
     pub points: Vec<DVec3>,
     pub visible_stroke: StrokeStyle,
     pub hidden_stroke: Option<StrokeStyle>,
+    pub engineering_lines: bool,
     pub vertex_colors: Option<Vec<ColorRgba>>,
     pub markers: Vec<CurveMarker>,
 }
@@ -67,7 +68,7 @@ pub enum Ink {
 
 #[derive(Clone, Debug)]
 pub struct Paint {
-    /// Ordered slots are back sheets, front sheets, then the foreground.
+    /// Each ordered mesh has adjacent back and front slots, followed by a final foreground slot.
     pub before: usize,
     pub opacity: f32,
     pub ink: Ink,
@@ -101,6 +102,7 @@ pub struct ProjectedTri2D {
 
 #[derive(Clone, Debug)]
 pub struct ProjectedEdge2D {
+    pub source_face: u32,
     pub a: DVec2,
     pub b: DVec2,
     pub depth: f64,
@@ -142,6 +144,7 @@ pub struct ProjectedPoly2D {
 
 #[derive(Clone, Debug)]
 pub struct RenderedScene2D {
+    pub background: Option<ColorRgba>,
     pub viewport_pt: (f64, f64),
     pub meshes: Vec<ProjectedMesh2D>,
     pub curves: Vec<ProjectedCurve2D>,
@@ -163,6 +166,7 @@ impl RenderedScene2D {
     pub fn empty(viewport_pt: (f64, f64)) -> Self {
         Self {
             viewport_pt,
+            background: None,
             meshes: vec![],
             curves: vec![],
             paint: vec![],
@@ -253,18 +257,26 @@ impl Scene3D {
         };
         for c in &self.curves {
             for mk in &c.markers {
-                let MarkerKind::ScreenAsset { ref asset, width_pt, height_pt, color } = mk.kind else { continue };
-                if let Some((pos, tan)) = eval_polyline_point_tangent(&c.points, mk.position) {
-                    marker(
-                        ScreenMarkerSpec { pos, tangent: Some(tan), asset, width_pt, height_pt, color_override: color },
-                        true,
-                    );
-                }
+                let MarkerKind::ScreenAsset { tip, ref asset, width_pt, height_pt, color } = mk.kind else { continue };
+                let Some((pos, tan)) = eval_polyline_point_tangent(&c.points, mk.position) else { continue };
+                marker(
+                    ScreenMarkerSpec {
+                        tip,
+                        pos,
+                        tangent: Some(if tip && mk.position == 0. { -tan } else { tan }),
+                        asset,
+                        width_pt,
+                        height_pt,
+                        color_override: color,
+                    },
+                    true,
+                );
             }
         }
         for m3 in &self.markers_3d {
             marker(
                 ScreenMarkerSpec {
+                    tip: false,
                     pos: m3.position,
                     tangent: None,
                     asset: &m3.asset,
@@ -282,13 +294,17 @@ impl Scene3D {
 
     pub(crate) fn project_meshes(
         &self,
-        options: RenderOptions,
+        options: RenderSpec,
         all: &[&SceneMesh],
         vp: (f64, f64),
     ) -> Vec<ProjectedMesh2D> {
+        let mut lap = profiler();
         let needs_sil = all.iter().any(|m| m.silhouette_stroke.is_some() || m.hidden_silhouette_stroke.is_some());
-        let bvhs: Vec<_> =
-            all.iter().map(|s| needs_sil.then(|| crate::silhouette::build_mesh_bvh(&s.mesh)).flatten()).collect();
+        let bvhs: Vec<_> = all
+            .iter()
+            .map(|s| needs_sil.then(|| crate::VisibilityContext::build(&[&s.mesh], self.camera, vp, self.tuning)))
+            .collect();
+        lap("outline_index");
         let meshes = all
             .iter()
             .enumerate()
@@ -299,16 +315,23 @@ impl Scene3D {
                     .filter(|(j, _)| {
                         *j == i || Opacity::of(all[*j].material.base_color.a).blocks(options.outline_visibility)
                     })
-                    .filter_map(|(_, b)| b.as_ref())
+                    .filter_map(|(j, b)| b.as_ref().map(|ctx| (ctx, i == j)))
                     .collect();
-                project_mesh_2d(i, sm, &refs, &self.camera, self.lighting, vp, &self.tuning)
+                let mut projected = project_mesh_2d(i, sm, &refs, &self.camera, self.lighting, vp, &self.tuning);
+                if let Some(fog) = options.fog.filter(|f| f.valid()) {
+                    mesh::apply_fog(&mut projected, fog, self.camera.is_orthographic());
+                }
+                projected
             })
             .collect();
-        order::order(meshes, all, &self.camera)
+        lap("projection_outlines");
+        let result = order::order(meshes, all, &self.camera);
+        lap("order");
+        result
     }
 
     pub fn render_2d(&self, viewport_pt: (f64, f64)) -> RenderedScene2D {
-        self.render_with(viewport_pt, RenderOptions::default())
+        self.render_with(viewport_pt, RenderSpec::default())
     }
     pub(crate) fn heads(&self) -> Vec<SceneMesh> {
         let mut cone_meshes = Vec::new();
@@ -322,7 +345,7 @@ impl Scene3D {
         }
         cone_meshes
     }
-    pub fn render_with(&self, viewport_pt: (f64, f64), options: RenderOptions) -> RenderedScene2D {
+    pub fn render_with(&self, viewport_pt: (f64, f64), options: RenderSpec) -> RenderedScene2D {
         let cone_meshes = self.heads();
         let clipped: Vec<_> =
             self.meshes.iter().chain(&cone_meshes).map(|sm| clip::clipped(sm, &self.camera)).collect();
@@ -330,25 +353,50 @@ impl Scene3D {
         let occluders: Vec<_> =
             all_meshes.iter().filter(|sm| sm.material.base_color.a > 0.).map(|sm| &sm.mesh).collect();
         let mut meshes = self.project_meshes(options, &all_meshes, viewport_pt);
+        let mut lap = profiler();
         let vis_ctx = crate::VisibilityContext::for_scene(self, &occluders, viewport_pt);
+        lap("curve_index");
         let mut panel = RenderedScene2D::empty(viewport_pt);
         let translucent = meshes.iter().any(|m| Opacity::of(m.material.base_color.a) == Opacity::Translucent);
         let cover = order::Cover::new(
             &meshes,
             &all_meshes,
-            &self.camera,
+            self,
             !self.decals.is_empty()
+                || (!cone_meshes.is_empty() && self.curves.iter().any(|c| c.engineering_lines))
                 || (translucent && (!self.curves.is_empty() || self.markers_3d.iter().any(|m| m.depth_test))),
         );
+        lap("cover");
         decal::render(&mut panel, &self.decals, &cover, &self.camera, self.tuning.raster_max_px);
+        lap("decal");
         stroke::render(&mut panel, &self.curves, &meshes, &vis_ctx, &cover, options.curve_visibility, translucent);
+        lap("hlr");
         meshes.iter_mut().for_each(order::finish);
         self.project_all_labels_and_markers(&mut panel, &vis_ctx, &cover);
+        lap("finish");
+        if std::env::var_os("MATHDRAW_PROFILE").is_some() {
+            let vertices: usize = all_meshes.iter().map(|s| s.mesh.vertices.len()).sum();
+            let faces: usize = all_meshes.iter().map(|s| s.mesh.indices.len()).sum();
+            let projected: usize = meshes.iter().map(|s| s.front_tris.len() + s.back_tris.len()).sum();
+            let runs: usize = panel.curves.iter().map(|c| c.segments.len()).sum();
+            eprintln!("profile vertices={vertices} faces={faces} projected={projected} runs={runs}");
+        }
+        panel.background = options.background;
         panel.meshes = meshes;
         panel.overlays_2d = self.overlays_2d.clone();
         panel.tuning = self.tuning;
         panel.paint.sort_by_key(|p| p.before);
         panel
+    }
+}
+
+fn profiler() -> impl FnMut(&str) {
+    let mut start = std::env::var_os("MATHDRAW_PROFILE").map(|_| std::time::Instant::now());
+    move |stage| {
+        if let Some(t) = &mut start {
+            eprintln!("profile {stage}_us={}", t.elapsed().as_micros());
+            *t = std::time::Instant::now();
+        }
     }
 }
 
@@ -407,6 +455,7 @@ mod scene_ordering_tests {
         .unwrap();
         let wall_mat = MaterialSpec {
             base_color: ColorRgba::new(0.6, 0.36, 0.12, 0.55),
+            back_color: None,
             specular: 0.05,
             shininess: 16.0,
             crease_angle_deg: 30.0,
@@ -417,6 +466,7 @@ mod scene_ordering_tests {
         };
         let cube_mat = MaterialSpec {
             base_color: ColorRgba::new(0.95, 0.95, 0.95, 1.0),
+            back_color: None,
             specular: 0.05,
             shininess: 16.0,
             crease_angle_deg: 30.0,

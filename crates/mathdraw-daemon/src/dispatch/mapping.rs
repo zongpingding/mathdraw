@@ -9,14 +9,14 @@ use crate::{
 use glam::DVec3;
 use mathdraw_core::{
     unwrap_items, wrap_asset_onto_host, Asset2D, Curve3D, GeomHandle, GeomInput, UVItem, UVRect, UVView, VectorShape2D,
-    WrapOptions, WrapStyle,
+    WrapSpec, WrapStyle,
 };
 use std::collections::HashSet;
 
 fn unit(x: f32) -> bool {
     (0.0..=1.).contains(&x)
 }
-fn check_wrap(rect: UVRect, opts: RpcWrapOptions, style: WrapStyle) -> Result<(), EngineError> {
+fn check_wrap(rect: UVRect, opts: RpcWrapSpec, style: WrapStyle) -> Result<(), EngineError> {
     if !unit(style.opacity) || !style.back.is_none_or(unit) || style.tint.is_some_and(|c| !unit(c.a)) {
         return Err(EngineError::new("INVALID_OPACITY", "opacity, back and tint alpha must be in [0,1]"));
     }
@@ -44,7 +44,7 @@ fn host_error() -> EngineError {
 pub(super) fn wrap(
     input: &GeomInput,
     rect: UVRect,
-    opts: RpcWrapOptions,
+    opts: RpcWrapSpec,
     source: WrapSource,
     style: WrapStyle,
     cache: &mut DaemonCache,
@@ -75,7 +75,7 @@ pub(super) fn wrap(
             &local
         }
     };
-    let opts = WrapOptions { wrap_lift: opts.wrap_lift, max_subdiv_step: opts.max_subdiv_step };
+    let opts = WrapSpec { wrap_lift: opts.wrap_lift, max_subdiv_step: opts.max_subdiv_step };
     let decal = wrap_asset_onto_host(&host, rect, opts, asset, style);
     let handle = cache.insert_wrapped_asset(decal, params_hash, pins);
     cache.insert_op_result(key, vec![handle]);
@@ -107,6 +107,7 @@ fn resolve_items(
                     points: c.points.iter().copied().map(DVec3::from_array).collect(),
                     visible_stroke: c.visible_stroke.clone(),
                     hidden_stroke: None,
+                    engineering_lines: false,
                     vertex_colors: c.vertex_colors.clone(),
                     markers: vec![],
                 };
@@ -195,7 +196,7 @@ mod tests {
         })
     }
     const RECT: UVRect = UVRect { u_min: -1., u_max: 1., v_min: 0., v_max: 1. };
-    const OPTS: RpcWrapOptions = RpcWrapOptions { wrap_lift: 0.015, max_subdiv_step: 0.1 };
+    const OPTS: RpcWrapSpec = RpcWrapSpec { wrap_lift: 0.015, max_subdiv_step: 0.1 };
     #[test]
     fn invalid_opacity_rejected_before_cache() {
         for x in [-0.01, f32::NAN, f32::INFINITY, 1.01] {

@@ -9,10 +9,18 @@ use super::scene::{build_scene_from_ref, resolve_camera, resolve_overlay_layer, 
 pub(super) fn render_2d(
     viewport_pt: [f64; 2],
     scene_ref: &Scene3DRef,
-    options: mathdraw_core::RenderOptions,
+    options: mathdraw_core::RenderSpec,
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
+    if options.fog.is_some_and(|f| !f.valid()) {
+        return RpcResponse::Err {
+            error: crate::protocol::EngineError::new(
+                "INVALID_FOG",
+                "expected finite ordered depths or nonnegative density",
+            ),
+        };
+    }
     let inputs = match scene_inputs(scene_ref, cache, pins) {
         Ok(v) => v,
         Err(error) => return RpcResponse::Err { error },
@@ -52,6 +60,7 @@ pub(super) fn render_2d_overlay(
 ) -> RpcResponse {
     let layer = resolve_overlay_layer(layer_ref, cache);
     let rendered = RenderedScene2D {
+        background: None,
         viewport_pt: (viewport_pt[0], viewport_pt[1]),
         meshes: Vec::new(),
         curves: Vec::new(),

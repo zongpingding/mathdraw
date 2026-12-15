@@ -5,7 +5,7 @@ use crate::expr::Expr;
 
 /// Configuration for hybrid grid-seeded Gauss-Newton surface-surface intersection.
 #[derive(Clone, Copy, Debug)]
-pub struct SsiConfig {
+pub struct SsiSpec {
     pub bbox_min: DVec3,
     pub bbox_max: DVec3,
     pub grid_res: usize,
@@ -14,7 +14,7 @@ pub struct SsiConfig {
     pub max_trace_steps: usize,
 }
 
-impl Default for SsiConfig {
+impl Default for SsiSpec {
     fn default() -> Self {
         Self {
             bbox_min: DVec3::splat(-3.0),
@@ -83,7 +83,7 @@ fn cell_has_sign_change(vals: &[f64], stride_y: usize, stride_z: usize, ix: usiz
     has_pos && has_neg
 }
 
-fn sample_scalar_grid(expr: &Expr, cfg: SsiConfig) -> Vec<f64> {
+fn sample_scalar_grid(expr: &Expr, cfg: SsiSpec) -> Vec<f64> {
     let n = cfg.grid_res;
     let size = n + 1;
     let step = (cfg.bbox_max - cfg.bbox_min) / n as f64;
@@ -104,7 +104,7 @@ struct VoxelField<'a> {
     f2: &'a Expr,
     v1: &'a [f64],
     v2: &'a [f64],
-    cfg: SsiConfig,
+    cfg: SsiSpec,
 }
 
 fn try_seed_voxel(field: &VoxelField<'_>, ijk: [usize; 3], out: &mut Vec<DVec3>) {
@@ -133,7 +133,7 @@ fn try_seed_voxel(field: &VoxelField<'_>, ijk: [usize; 3], out: &mut Vec<DVec3>)
     }
 }
 
-fn collect_ssi_seeds(f1: &Expr, f2: &Expr, cfg: SsiConfig) -> Vec<DVec3> {
+fn collect_ssi_seeds(f1: &Expr, f2: &Expr, cfg: SsiSpec) -> Vec<DVec3> {
     let v1 = sample_scalar_grid(f1, cfg);
     let v2 = sample_scalar_grid(f2, cfg);
     let field = VoxelField { f1, f2, v1: &v1, v2: &v2, cfg };
@@ -175,7 +175,7 @@ fn in_bbox(p: DVec3, bmin: DVec3, bmax: DVec3) -> bool {
     p.x >= bmin.x && p.x <= bmax.x && p.y >= bmin.y && p.y <= bmax.y && p.z >= bmin.z && p.z <= bmax.z
 }
 
-fn boundary_root(f: &Expr, g: &Expr, mut x: DVec3, cfg: &SsiConfig) -> Option<DVec3> {
+fn boundary_root(f: &Expr, g: &Expr, mut x: DVec3, cfg: &SsiSpec) -> Option<DVec3> {
     let gap = (x - cfg.bbox_min).abs().min((x - cfg.bbox_max).abs());
     let i = (0..3).min_by(|&i, &j| gap[i].total_cmp(&gap[j]))?;
     let (u, v) = ((i + 1) % 3, (i + 2) % 3);
@@ -204,7 +204,7 @@ fn trace_branch_dir(
     init_dir: DVec3,
     step_len: f64,
     singularities: &[DVec3],
-    cfg: &SsiConfig,
+    cfg: &SsiSpec,
 ) -> Vec<DVec3> {
     let mut pts = Vec::new();
     let mut curr = start;
@@ -281,7 +281,7 @@ pub fn intersect_implicit_surfaces(
     eq1: &str,
     eq2: &str,
     singularities: &[DVec3],
-    cfg: SsiConfig,
+    cfg: SsiSpec,
 ) -> Result<Vec<Vec<DVec3>>, String> {
     let f1 = Expr::parse_implicit(eq1)?;
     let f2 = Expr::parse_implicit(eq2)?;
@@ -353,7 +353,7 @@ mod tests {
         let eq1 = "x^2 + y^2 + z^2 == 4";
         let eq2 = "(x - 1)^2 + y^2 == 1";
         let sing = [DVec3::new(2.0, 0.0, 0.0)];
-        let branches = intersect_implicit_surfaces(eq1, eq2, &sing, SsiConfig::default()).expect("SSI should succeed");
+        let branches = intersect_implicit_surfaces(eq1, eq2, &sing, SsiSpec::default()).expect("SSI should succeed");
         assert!(!branches.is_empty());
 
         let f1 = Expr::parse_implicit(eq1).unwrap();

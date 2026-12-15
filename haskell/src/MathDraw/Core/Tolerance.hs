@@ -19,7 +19,7 @@ tangentChangeMin = 1.0e-8
 surfaceStep :: Double
 surfaceStep = 1.0e-5
 
--- The EDSL supplies its own solver options independently of SsiConfig.
+-- The EDSL supplies its own solver options independently of SsiSpec.
 ssiResidualDefault :: Double
 ssiResidualDefault = 1.0e-9
 

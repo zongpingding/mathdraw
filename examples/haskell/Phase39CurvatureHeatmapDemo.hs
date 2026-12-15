@@ -144,7 +144,7 @@ buildDemo :: Draw ()
 buildDemo = do
   let vp = viewport 215.0 185.0
       visSil = strokeSolid (rgb 0.16 0.20 0.26 |> withAlpha 0.85) 0.70
-      scalarMat = defaultMat
+      scalarMat = defaultMaterial
         { matBaseColor = rgb 1.0 1.0 1.0 |> withAlpha 0.96
         , matSpecular = 0.20
         , matTransparency = PerFacet
@@ -152,49 +152,49 @@ buildDemo = do
         }
 
   -- Panel 1: Gaussian Curvature K on Torus (CoolWarm)
-  torusK <- paramSurfaceWithScalar
+  torusK <- paramSurfaceWithScalar (ScalarSpec CoolWarm AutoRange)
     (torusSurf 1.48 0.56)
     (torusGaussK 1.48 0.56)
-    (-pi, pi) (-pi, pi) (64, 40) (True, True) CoolWarm
+    (-pi, pi) (-pi, pi) (64, 40) (True, True)
   ov1 <- panelOverlay CoolWarm "-K" "+K" "K = \\frac{\\cos v}{r(R + r\\cos v)}" 19.0
   let sc1 = (
         (torusK |> meshNode |> material scalarMat |> silhouette visSil)
         <> overlay2d ov1
         ) |> lighting (LightingSpec (1.3, 1.4, 2.3) 0.44 0.56)
         |> camera (CameraSpec (4.9, 4.0, 3.2) (0.28, 0.0, 0.15) 34.0 Nothing)
-  p1 <- renderWith defaultRenderOptions vp sc1
+  p1 <- renderWith defaultRender vp sc1
 
   -- Panel 2: Mean Curvature H on Wavy Saddle (Plasma)
-  saddleH <- paramSurfaceWithScalar
+  saddleH <- paramSurfaceWithScalar (ScalarSpec Plasma AutoRange)
     wavySaddleSurf
     wavySaddleMeanH
-    (-1.45, 1.45) (-1.45, 1.45) (48, 48) (False, False) Plasma
+    (-1.45, 1.45) (-1.45, 1.45) (48, 48) (False, False)
   ov2 <- panelOverlay Plasma "-H" "+H" "H = \\frac{1}{2}(\\kappa_1 + \\kappa_2)" 17.0
   let sc2 = (
         (saddleH |> meshNode |> material scalarMat |> silhouette visSil)
         <> overlay2d ov2
         ) |> lighting (LightingSpec (1.2, 1.3, 2.4) 0.46 0.54)
         |> camera (CameraSpec (4.6, 4.1, 3.0) (0.25, 0.0, 0.18) 34.0 Nothing)
-  p2 <- renderWith defaultRenderOptions vp sc2
+  p2 <- renderWith defaultRender vp sc2
 
   -- Panel 3: Elevation Heatmap z(x, y) on Radial Ripple (Viridis)
-  rippleM <- paramSurfaceWithScalar
+  rippleM <- paramSurfaceWithScalar (ScalarSpec Viridis AutoRange)
     rippleSurf
     rippleZ
-    (-2.0, 2.0) (-2.0, 2.0) (56, 56) (False, False) Viridis
+    (-2.0, 2.0) (-2.0, 2.0) (56, 56) (False, False)
   ov3 <- panelOverlay Viridis "min z" "max z" "z(r) = \\mathrm{sinc}(2.6\\,r)" 11.5
   let sc3 = (
         (rippleM |> meshNode |> material scalarMat |> silhouette visSil)
         <> overlay2d ov3
         ) |> lighting (LightingSpec (1.2, 1.3, 2.5) 0.46 0.54)
         |> camera (CameraSpec (5.6, 4.9, 3.5) (0.28, 0.0, 0.22) 34.0 Nothing)
-  p3 <- renderWith defaultRenderOptions vp sc3
+  p3 <- renderWith defaultRender vp sc3
 
   -- Panel 4: Circular-domain Mexican-hat Potential Energy Surface V(x, y) (Turbo)
-  potM <- paramSurfaceWithScalar
+  potM <- paramSurfaceWithScalar (ScalarSpec Turbo AutoRange)
     potentialPolarSurf
     potentialPolarScalar
-    (0.0, 1.62) (-pi, pi) (36, 64) (False, True) Turbo
+    (0.0, 1.62) (-pi, pi) (36, 64) (False, True)
   ov4 <- panelOverlay Turbo "min V" "max V" "V(x,y) = 0.38(r^2-1.25)^2 + 0.1x" 11.5
   eqDot <- svgPath "M8 1 A7 7 0 1 0 8 15 A7 7 0 1 0 8 1 Z" (Just (rgb 0.98 0.98 1.0)) (Just (strokeSolid (rgb 0.08 0.12 0.20) 2.2))
   let minRing = curve3dFromPts
@@ -213,7 +213,7 @@ buildDemo = do
         <> overlay2d ov4
         ) |> lighting (LightingSpec (1.2, 1.3, 2.5) 0.46 0.54)
         |> camera (CameraSpec (4.9, 4.4, 3.5) (0.26, 0.0, 0.18) 34.0 Nothing)
-  p4 <- renderWith defaultRenderOptions vp sc4
+  p4 <- renderWith defaultRender vp sc4
 
   let page = (p1 ||| strutX 10.0 ||| p2) === strutY 10.0 === (p3 ||| strutX 10.0 ||| p4)
   outputPdf "review/phase39_curvature_heatmap_demo.pdf" page

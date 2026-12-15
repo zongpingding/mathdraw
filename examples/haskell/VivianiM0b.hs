@@ -21,30 +21,18 @@ badgePoly2d =
 
 buildPanel :: Geometry3D -> Geometry3D -> Wrapped3D -> MaterialSpec -> Draw Diagram2D
 buildPanel cylLower cylUpper badge mat =
-  let silStroke = Just (strokeSolid (Color 0.14 0.18 0.24 0.90) 0.75)
-      viviani = Curve3D
-        { curvePoints  = sampleViviani 240
-        , curveVisible = strokeSolid (Color 0.80 0.12 0.18 1.0) 1.55
-        , curveHidden  = Just (strokeDashed (Color 0.80 0.12 0.18 0.42) 1.10 3.0 2.2)
-          , curveVertexColors = Nothing
-        }
-      scene = mempty
-        { sceneMeshes   =
-            [ SceneMeshItem cylLower mat silStroke Nothing
-            , SceneMeshItem cylUpper mat silStroke Nothing
-            ]
-        , sceneCurves   = [viviani]
-        , sceneWrapped  = [badge]
-        , sceneLabels   = []
-        , sceneLighting = defaultLight
-        , sceneCamera   = defaultCamera
-        }
-  in scene |> renderWith defaultRenderOptions (viewport 200 220)
+  let sil = strokeSolid (Color 0.14 0.18 0.24 0.90) 0.75
+      vis = strokeSolid (Color 0.80 0.12 0.18 1.0) 1.55
+      hid = strokeDashed (Color 0.80 0.12 0.18 0.42) 1.10 3.0 2.2
+      viviani = stroke3d vis (Just hid) (Curve3DData (sampleViviani 240) [])
+      shell g = meshNode g |> material mat |> silhouette sil
+      scene = shell cylLower <> shell cylUpper <> viviani <> wrappedNode badge
+  in scene |> renderWith defaultRender (viewport 200 220)
 
 buildBenchmark :: FilePath -> Draw ()
 buildBenchmark outPdf = do
-  let cyl = cylinder defaultCyl
-  cutRes <- cyl |> withSolver SolverLightCut |> cutByPlane (planeZ 0.65) defaultCut
+  let cyl = cylinder defaultCylinder
+  cutRes <- cyl |> cutByPlane (planeXY 0.65) defaultCut { cutSolver = SolverLightCut }
   let cylLower = cutLower cutRes
       cylUpper = cutUpper cutRes |> translate3d (0.0, 0.0, 0.65)
 
@@ -55,11 +43,11 @@ buildBenchmark outPdf = do
     (defaultWrapStyle { wrapBack = FadeBack 0.30 })
     (WrapPolygon badgePoly2d (rgb 0.11 0.14 0.19))
 
-  let matFaceted = defaultMat
-        { matMeshEdge     = Just (strokeSolid (Color 0.28 0.36 0.46 0.36) 0.28)
+  let matFaceted = defaultMaterial
+        { matMeshEdge     = Just (TriangleEdges (strokeSolid (Color 0.28 0.36 0.46 0.36) 0.28))
         , matTransparency = PerFacet
         }
-      matSheetGroup = defaultMat
+      matSheetGroup = defaultMaterial
         { matSpecular     = 0.22
         , matMeshEdge     = Nothing
         , matTransparency = PerSheetGroup

@@ -9,8 +9,7 @@ import System.Exit (exitFailure)
 buildBooleanAndShadowScene :: Draw (Geometry3D, Scene3D)
 buildBooleanAndShadowScene = do
   let sph = sphere defaultSphere { sphRadius = 1.65, sphUSegs = 64, sphVSegs = 40 }
-              |> withSolver SolverManifold
-      cyl = cylinder defaultCyl
+      cyl = cylinder defaultCylinder
               { cylCenter = (0.45, 0.0, 0.0)
               , cylRadius = 0.78
               , cylZMin   = -2.1
@@ -26,20 +25,19 @@ buildBooleanAndShadowScene = do
   obliqueShadow <- drilled |> projectMeshAlong floorPlane (0.48, 0.28, -1.0)
 
   let bodyStyle =
-        material defaultMat { matBaseColor = withAlpha 0.88 cobalt, matSpecular = 0.28 }
+        material defaultMaterial { matBaseColor = withAlpha 0.88 cobalt, matSpecular = 0.28 }
           >>> transparency PerSheetGroup
           >>> shading Gouraud
-          >>> silhouetteBoth
-                (stroke (Color 0.08 0.20 0.38 0.95) |> strokeWidthPt 0.85)
-                (stroke (Color 0.96 0.86 0.35 0.92) |> strokeWidthPt 0.72 |> dashed 1.15)
+          >>> silhouette (stroke (Color 0.08 0.20 0.38 0.95) |> strokeWidthPt 0.85)
+          >>> hiddenSilhouette (stroke (Color 0.96 0.86 0.35 0.92) |> strokeWidthPt 0.72 |> dashed 1.15)
 
       orthoStyle =
-        material defaultMat { matBaseColor = Color 0.52 0.58 0.68 0.42, matSpecular = 0.0 }
+        material defaultMaterial { matBaseColor = Color 0.52 0.58 0.68 0.42, matSpecular = 0.0 }
           >>> transparency PerSheetGroup
           >>> shading Faceted
 
       obliqueStyle =
-        material defaultMat { matBaseColor = Color 0.78 0.48 0.42 0.36, matSpecular = 0.0 }
+        material defaultMaterial { matBaseColor = Color 0.78 0.48 0.42 0.36, matSpecular = 0.0 }
           >>> transparency PerSheetGroup
           >>> shading Faceted
 
@@ -54,7 +52,7 @@ buildBooleanAndShadowScene = do
           <> meshNode obliqueShadow |> obliqueStyle
           <> meshNode drilled       |> bodyStyle
         )
-          |> lighting defaultLight
+          |> lighting defaultLighting
           |> camera cam
   pure (drilled, scene)
 
@@ -80,34 +78,32 @@ buildOrthoHlrPanel = do
   ribbon <- ribbonSpine |> sweep (arc2d 0.32 (-pi * 0.42) (pi * 0.42) 12) defaultSweep { sweepCap = False }
 
   let pipeStyle =
-        material defaultMat { matBaseColor = Color 0.22 0.56 0.78 0.92, matSpecular = 0.30 }
+        material defaultMaterial { matBaseColor = Color 0.22 0.56 0.78 0.92, matSpecular = 0.30 }
           >>> transparency PerSheetGroup
           >>> shading Gouraud
-          >>> silhouetteBoth
-                (stroke (rgb 0.08 0.20 0.32) |> strokeWidthPt 0.80)
-                (stroke (Color 0.98 0.92 0.45 0.95) |> strokeWidthPt 0.72 |> dashed 1.10)
+          >>> silhouette (stroke (rgb 0.08 0.20 0.32) |> strokeWidthPt 0.80)
+          >>> hiddenSilhouette (stroke (Color 0.98 0.92 0.45 0.95) |> strokeWidthPt 0.72 |> dashed 1.10)
 
       ribbonStyle =
-        material defaultMat { matBaseColor = withAlpha 0.84 coral, matSpecular = 0.22 }
+        material defaultMaterial { matBaseColor = withAlpha 0.84 coral, matSpecular = 0.22 }
           >>> transparency PerSheetGroup
           >>> shading Gouraud
-          >>> silhouetteBoth
-                (stroke (rgb 0.45 0.16 0.14) |> strokeWidthPt 0.70)
-                (stroke (Color 0.98 0.92 0.45 0.92) |> strokeWidthPt 0.68 |> dashed 1.10)
+          >>> silhouette (stroke (rgb 0.45 0.16 0.14) |> strokeWidthPt 0.70)
+          >>> hiddenSilhouette (stroke (Color 0.98 0.92 0.45 0.92) |> strokeWidthPt 0.68 |> dashed 1.10)
 
       cam = orthoCamera (5.6, -5.6, 3.2) (0.0, 0.0, 0.0) 2.55
 
   ( meshNode pipe   |> pipeStyle
     <> meshNode ribbon |> ribbonStyle
     )
-    |> lighting defaultLight
+    |> lighting defaultLighting
     |> camera cam
-    |> renderWith defaultRenderOptions (viewport 230.0 205.0)
+    |> renderWith defaultRender (viewport 230.0 205.0)
 
 buildTopDownOrthoPanel :: Geometry3D -> [Curve3DData] -> Draw Diagram2D
 buildTopDownOrthoPanel drilled branches = do
   let bodyStyle =
-        material defaultMat { matBaseColor = withAlpha 0.72 cobalt, matSpecular = 0.25 }
+        material defaultMaterial { matBaseColor = withAlpha 0.72 cobalt, matSpecular = 0.25 }
           >>> transparency PerSheetGroup
           >>> shading Gouraud
           >>> silhouette (stroke (Color 0.08 0.20 0.38 0.95) |> strokeWidthPt 0.85)
@@ -122,29 +118,26 @@ buildTopDownOrthoPanel drilled branches = do
   ( meshNode drilled |> bodyStyle
     <> projCurves
     )
-    |> lighting defaultLight
+    |> lighting defaultLighting
     |> camera cam
-    |> renderWith defaultRenderOptions (viewport 230.0 205.0)
+    |> renderWith defaultRender (viewport 230.0 205.0)
 
 buildPhase3Demo :: FilePath -> FilePath -> FilePath -> Draw ()
 buildPhase3Demo outPdf outSvg outGlb = do
   (drilled, boolScene) <- buildBooleanAndShadowScene
-  branches <- intersectSurfacesWithTimeout
-    3000
-    ((-2.5, -2.5, -2.5), (2.5, 2.5, 2.5))
-    30
+  branches <- intersectSurfacesWith defaultSsi { ssiTimeoutMs = Just 3000 }
     (sym "x^2 + y^2 + z^2 == 4")
     (sym "(x - 1)^2 + y^2 == 1")
   _ <- firstBranch branches
 
-  topLeft  <- boolScene |> renderWith defaultRenderOptions (viewport 230.0 205.0)
+  topLeft  <- boolScene |> renderWith defaultRender (viewport 230.0 205.0)
   topRight <- buildOrthoHlrPanel
   botLeft  <- buildTopDownOrthoPanel drilled branches
 
-  let cylHost = cylinder defaultCyl { cylZMin = -2.2, cylZMax = 2.2 }
+  let cylHost = cylinder defaultCylinder { cylZMin = -2.2, cylZMax = 2.2 }
       uvStyle = stroke crimson |> strokeWidthPt 1.35
   botRight <- unwrapUVItems cylHost (viewport 230.0 205.0)
-    [UVCurve (Curve3D (curveDataPts c) uvStyle Nothing Nothing) | c <- branches]
+    [UVCurve (styledCurve uvStyle Nothing c) | c <- branches]
 
   let row1 = topLeft ||| strutX 12.0 ||| topRight
       row2 = botLeft ||| strutX 12.0 ||| botRight

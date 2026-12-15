@@ -1,7 +1,8 @@
-module Main where
+module OctaMoleculeDemo where
 
 import Data.List (foldl')
 import MathDraw.Core
+import MathDraw.Std.Mol
 
 -- =========================================================================
 -- Octahedron Ball-and-Stick Molecule with Depth Fog (m3Dmanual.6 reproduction)
@@ -10,8 +11,7 @@ import MathDraw.Core
 --   - 6 red spheres (srad = 0.25) + 12 dark-gray cylindrical links (lrad = 0.10)
 --     trimmed at exact sphere-cylinder intersection d_trim = sqrt(srad^2 - lrad^2)
 --   - Perspective camera along (1,1,1) matching ObsZ = 10cm, scale = 2cm
---   - Per-vertex exponential depth fog approximated via setVertexColors
---     (since MathDraw.Core currently lacks native post-lighting FogSpec)
+--   - Post-lighting exponential fog
 -- =========================================================================
 
 srad, lrad :: Double
@@ -31,6 +31,22 @@ camDir = (invSqrt3, invSqrt3, invSqrt3)
 camEyePos :: Pt3
 camEyePos = (camDist * invSqrt3, camDist * invSqrt3, camDist * invSqrt3)
 
+-- Use the same closed mesh, including both poles, for all fog variants.
+atom :: Pt3 -> SphereSpec
+atom center = defaultSphere
+  { sphCenter = center, sphRadius = srad, sphUSegs = 28, sphVSegs = 16 }
+
+buildFogLink :: Pt3 -> Pt3 -> Draw Geometry3D
+buildFogLink (ax,ay,az) (bx,by,bz) =
+  let (x,y,z) = (bx-ax,by-ay,bz-az)
+      t = sqrt (srad*srad - lrad*lrad) / sqrt (x*x + y*y + z*z)
+      point f = (ax + f*x, ay + f*y, az + f*z)
+      spec = defaultCylinder { cylRadius = lrad, cylCapped = False, cylUSegs = 20, cylVSegs = 18 }
+  in cylinderBetween spec (point t) (point (1-t))
+
+data FogMode = Clear | Premixed | Shaded deriving Eq
+
+-- Control: sample the original vertex colors before lighting.
 -- Signed depth along camera forward axis (-camDir); > 0 means behind origin (in fog)
 depthBehindOrigin :: Pt3 -> Double
 depthBehindOrigin (x, y, z) = -(x * invSqrt3 + y * invSqrt3 + z * invSqrt3)
@@ -44,21 +60,16 @@ applyDepthFog (r, g, b) pt =
       blend c = k * c + (1.0 - k) * 1.0
   in (blend r, blend g, blend b)
 
--- Build a parametric sphere with per-vertex depth fog colors
-buildFogSphere :: Pt3 -> (Double, Double, Double) -> Draw Geometry3D
-buildFogSphere (cx, cy, cz) baseCol = do
-  let uSegs = 28
-      vSegs = 16
-      u0 = 0.0
-      u1 = 2.0 * pi
-      v0 = 0.02
-      v1 = pi - 0.02
-      ptFn u v = (cx + srad * sin v * cos u, cy + srad * sin v * sin u, cz + srad * cos v)
-  mesh <- paramSurfaceNum ptFn (u0, u1) (v0, v1) (uSegs, vSegs) (False, False)
-  let uVals = [u0 + (u1 - u0) * fromIntegral i / fromIntegral uSegs | i <- [0 .. uSegs]]
-      vVals = [v0 + (v1 - v0) * fromIntegral j / fromIntegral vSegs | j <- [0 .. vSegs]]
-      cols  = [applyDepthFog baseCol (ptFn u v) | v <- vVals, u <- uVals]
-  setVertexColors mesh cols
+-- Follow the sphere primitive's row-major longitude and colatitude samples.
+premixedSphere :: Pt3 -> (Double, Double, Double) -> Draw Geometry3D
+premixedSphere center@(cx, cy, cz) baseCol =
+  let spec = atom center
+      position i j =
+        let u = -pi + 2 * pi * fromIntegral i / fromIntegral (sphUSegs spec)
+            v = pi * fromIntegral j / fromIntegral (sphVSegs spec)
+        in (cx + srad * sin v * cos u, cy + srad * sin v * sin u, cz + srad * cos v)
+      cols = [applyDepthFog baseCol (position i j) | j <- [0 .. sphVSegs spec], i <- [0 .. sphUSegs spec]]
+  in setVertexColors (sphere spec) cols
 
 -- Orthonormal basis perpendicular to unit axis d
 perpBasis :: Vec3 -> (Vec3, Vec3)
@@ -75,16 +86,16 @@ perpBasis (dx, dy, dz) =
   in (e1, e2)
 
 -- Build a cylindrical SpheresLink(a, b, srad, srad, lrad) with per-vertex depth fog
-buildFogLink :: Pt3 -> Pt3 -> (Double, Double, Double) -> Draw Geometry3D
-buildFogLink (ax, ay, az) (bx, by, bz) baseCol = do
+premixedLink :: Pt3 -> Pt3 -> (Double, Double, Double) -> Draw Geometry3D
+premixedLink (ax, ay, az) (bx, by, bz) baseCol = do
   let vx = bx - ax
       vy = by - ay
       vz = bz - az
       len = sqrt (vx*vx + vy*vy + vz*vz)
       d@(dx, dy, dz) = (vx / len, vy / len, vz / len)
       ((e1x, e1y, e1z), (e2x, e2y, e2z)) = perpBasis d
-      -- Exact sphere-cylinder intersection distance minus tiny 0.01 overlap for watertight seating
-      dTrim = sqrt (srad * srad - lrad * lrad) + 0.004
+      -- Exact sphere-cylinder intersection distance
+      dTrim = sqrt (srad * srad - lrad * lrad)
       tStart = dTrim
       tEnd   = len - dTrim
       uSegs = 20
@@ -105,8 +116,8 @@ buildFogLink (ax, ay, az) (bx, by, bz) baseCol = do
       cols  = [applyDepthFog baseCol (ptFn u v) | v <- vVals, u <- uVals]
   setVertexColors mesh cols
 
-buildScene :: Draw ()
-buildScene = do
+buildScene :: FogMode -> Draw Diagram2D
+buildScene fog = do
   let m1 = ( 0.0,  0.0,  1.0)
       m2 = ( 1.0,  0.0,  0.0)
       m3 = ( 0.0,  1.0,  0.0)
@@ -121,18 +132,20 @@ buildScene = do
         , (m2, m3), (m3, m4), (m4, m5), (m5, m2)
         ]
 
-  spheres <- mapM (\p -> buildFogSphere p (0.92, 0.04, 0.04)) verts
-  links   <- mapM (\(a, b) -> buildFogLink a b (0.34, 0.34, 0.35)) edges
+  spheres <- if fog == Premixed then mapM (\p -> premixedSphere p (0.92,0.04,0.04)) verts
+             else pure (map (sphere . atom) verts)
+  links <- if fog == Premixed then mapM (\(a,b) -> premixedLink a b (0.34,0.34,0.35)) edges
+           else mapM (uncurry buildFogLink) edges
 
-  let sphereMat = defaultMat
-        { matBaseColor      = rgb 1.0 1.0 1.0
+  let sphereMat = defaultMaterial
+        { matBaseColor      = rgb 0.92 0.04 0.04
         , matSpecular       = 0.85
         , matShininess      = 16.0
         , matShading        = Gouraud
         , matCreaseAngleDeg = 60.0
         }
-      linkMat = defaultMat
-        { matBaseColor      = rgb 1.0 1.0 1.0
+      linkMat = defaultMaterial
+        { matBaseColor      = rgb 0.34 0.34 0.35
         , matSpecular       = 0.72
         , matShininess      = 14.0
         , matShading        = Gouraud
@@ -156,12 +169,5 @@ buildScene = do
         |> lighting (LightingSpec (0.15, 1.45, 1.35) 0.46 0.54)
         |> tuning (defaultTuning { tunPanelBorderWidthPt = 0.8 })
 
-  diag <- renderWith defaultRenderOptions (viewport (mm 120) (mm 120)) scene
-  outputPdf "/tmp/octa_molecule_repro.pdf" diag
-
-main :: IO ()
-main = do
-  res <- runMathDrawDefault buildScene
-  case res of
-    Left err -> putStrLn ("ERROR: " ++ show err)
-    Right () -> putStrLn "Rendered /tmp/octa_molecule_repro.pdf"
+  diag <- renderWith defaultRender { renderFog = if fog == Shaded then Just (ExponentialFog white (camDist - 0.05) (log 2 / 0.36)) else Nothing } (viewport (mm 120) (mm 120)) scene
+  pure diag

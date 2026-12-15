@@ -167,39 +167,29 @@ pub(super) fn build_edge_tile_grid(
     grid
 }
 
-/// Collects 3D curve-triangle penetration parameters via parry3d BVH ray marching.
-/// Filters out coplanar surface jitter by requiring endpoints to straddle +/- plane_eps.
+/// Visit each candidate once. A coplanar hit at the origin cannot stall or
+/// hide a second sheet an arbitrarily short distance along the segment.
 fn collect_3d_penetration_ts(p0: DVec3, p1: DVec3, bvh: &ParryTriMesh, plane_eps: f64, out_ts: &mut Vec<f64>) {
-    let seg_vec = p1 - p0;
-    let seg_len = seg_vec.length();
-    if seg_len <= WorldTolerance::HLR_SEGMENT_MIN {
+    use parry3d_f64::query::visitors::RayIntersectionsVisitor;
+    let d = p1 - p0;
+    let length = d.length();
+    if length <= WorldTolerance::HLR_SEGMENT_MIN {
         return;
     }
-
-    let dir = seg_vec / seg_len;
-    let mut t_cursor = 0.0;
-    while t_cursor < 1. {
-        let remaining = (1.0 - t_cursor) * seg_len;
-        if remaining <= seg_len * parametric::T_SEG_MIN {
-            break;
+    let ray = Ray::new(Point3::from(p0.to_array()), Vector3::from((d / length).to_array()));
+    let mut visit = |&id: &u32| {
+        let tri = bvh.triangle(id);
+        let [a, b, c] = [tri.a, tri.b, tri.c].map(|p| DVec3::new(p.x, p.y, p.z));
+        let n = (b - a).cross(c - a).normalize_or_zero();
+        let (d0, d1) = ((p0 - a).dot(n), (p1 - a).dot(n));
+        if d0.min(d1) < -plane_eps && d0.max(d1) > plane_eps {
+            if let Some(t) = crate::mesh::intersect_seg_tri(p0, d, a, b, c) {
+                out_ts.push(t);
+            }
         }
-        let origin = p0 + dir * (t_cursor * seg_len);
-        let ray = Ray::new(Point3::new(origin.x, origin.y, origin.z), Vector3::new(dir.x, dir.y, dir.z));
-        let Some(hit) = bvh.cast_local_ray_and_get_normal(&ray, remaining, false) else {
-            break;
-        };
-
-        let t_hit = t_cursor + hit.time_of_impact / seg_len;
-        let hit_pt = p0 + seg_vec * t_hit;
-        let n = DVec3::new(hit.normal.x, hit.normal.y, hit.normal.z);
-        let d0 = (p0 - hit_pt).dot(n);
-        let d1 = (p1 - hit_pt).dot(n);
-        let crosses_plane = (d0 < -plane_eps && d1 > plane_eps) || (d0 > plane_eps && d1 < -plane_eps);
-        if crosses_plane && t_hit > parametric::T_SEG_MIN && t_hit < 1.0 - parametric::T_SEG_MIN {
-            out_ts.push(t_hit);
-        }
-        t_cursor = t_hit + parametric::T_SEG_MIN;
-    }
+        true
+    };
+    bvh.qbvh().traverse_depth_first(&mut RayIntersectionsVisitor::new(&ray, length, &mut visit));
 }
 
 /// Evaluates visibility of a 3D midpoint by offsetting toward the camera by ray_eps
@@ -241,7 +231,7 @@ pub(crate) fn screen_s_to_world_t(s: f64, z0: f64, z1: f64, is_ortho: bool) -> f
     }
 }
 
-fn world_t_to_screen_s(t: f64, z0: f64, z1: f64, is_ortho: bool) -> f64 {
+pub(super) fn world_t_to_screen_s(t: f64, z0: f64, z1: f64, is_ortho: bool) -> f64 {
     if is_ortho {
         return t.clamp(0.0, 1.0);
     }
@@ -251,6 +241,27 @@ fn world_t_to_screen_s(t: f64, z0: f64, z1: f64, is_ortho: bool) -> f64 {
     } else {
         (t * z1 / denom).clamp(0.0, 1.0)
     }
+}
+
+pub(super) fn collect_events(
+    ctx: &VisibilityContext,
+    [q0, q1]: [DVec3; 2],
+    [(s0, z0), (s1, z1)]: [(DVec2, f64); 2],
+    ts: &mut Vec<f64>,
+) {
+    let start = ts.len();
+    ctx.grid.collect_intersections(s0, s1, ts);
+    for t in &mut ts[start..] {
+        *t = screen_s_to_world_t(*t, z0, z1, ctx.camera.is_orthographic());
+    }
+    if let Some((bvh, _)) = &ctx.bvh {
+        collect_3d_penetration_ts(q0, q1, bvh, ctx.tuning.hlr_pierce_eps, ts);
+    }
+}
+
+pub(super) fn sort_events(ts: &mut Vec<f64>) {
+    ts.sort_by(f64::total_cmp);
+    ts.dedup_by(|a, b| (*a - *b).abs() < parametric::T_DEDUP_EPS);
 }
 
 pub(crate) fn split_curve_segment(
@@ -270,18 +281,9 @@ pub(crate) fn split_curve_segment(
     };
 
     let is_ortho = camera.is_orthographic();
-    let mut screen_ss = Vec::new();
-    ctx.grid.collect_intersections(s0, s1, &mut screen_ss);
-    let mut split_ts = vec![0.0_f64, 1.0_f64];
-    for s in screen_ss {
-        split_ts.push(screen_s_to_world_t(s, z0, z1, is_ortho));
-    }
-    if let Some((bvh, _)) = &ctx.bvh {
-        collect_3d_penetration_ts(q0, q1, bvh, ctx.tuning.hlr_pierce_eps, &mut split_ts);
-    }
-
-    split_ts.sort_by(|a, b| a.total_cmp(b));
-    split_ts.dedup_by(|a, b| (*a - *b).abs() < parametric::T_DEDUP_EPS);
+    let mut split_ts = vec![0., 1.];
+    collect_events(ctx, [q0, q1], [(s0, z0), (s1, z1)], &mut split_ts);
+    sort_events(&mut split_ts);
 
     for pair in split_ts.windows(2) {
         let (ta, tb) = (pair[0], pair[1]);
@@ -423,7 +425,29 @@ mod tests {
         let (bvh, _) = build_occluder_bvh(&meshes.iter().collect::<Vec<_>>()).unwrap();
         let mut ts = Vec::new();
         collect_3d_penetration_ts(DVec3::ZERO, DVec3::Z * 13., &bvh, 1e-9, &mut ts);
+        sort_events(&mut ts);
         assert_eq!(ts.len(), 12);
         assert!(ts.windows(2).all(|w| w[1] > w[0]));
+    }
+
+    #[test]
+    fn coplanar_run_does_not_skip_close_crossings() {
+        for scale in [0.01, 1., 1000.] {
+            let wall = |x| {
+                crate::build_polyhedron(
+                    &[DVec3::new(x, -1., -1.) * scale, DVec3::new(x, 1., -1.) * scale, DVec3::new(x, 0., 1.) * scale],
+                    &[vec![0, 1, 2]],
+                )
+                .unwrap()
+            };
+            let floor =
+                crate::build_polyhedron(&[DVec3::ZERO, DVec3::X * scale, DVec3::Y * scale], &[vec![0, 1, 2]]).unwrap();
+            let (bvh, _) = build_occluder_bvh(&[&floor, &wall(0.5), &wall(0.5000001)]).unwrap();
+            let mut ts = vec![];
+            collect_3d_penetration_ts(DVec3::ZERO, DVec3::X * scale, &bvh, 1e-9 * scale, &mut ts);
+            sort_events(&mut ts);
+            assert_eq!(ts.len(), 2);
+            assert!((ts[1] - 0.5000001).abs() < 1e-12);
+        }
     }
 }

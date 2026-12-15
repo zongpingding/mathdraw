@@ -4,9 +4,9 @@ use std::path::PathBuf;
 
 use glam::{DVec2, DVec3};
 use mathdraw_core::{
-    cut_by_plane, wrap_onto_host, CameraSpec, ColorRgba, Curve3D, CutOptions, CylinderSpec, Decal, LightingSpec,
+    cut_by_plane, wrap_onto_host, CameraSpec, ColorRgba, Curve3D, CutSpec, CylinderSpec, Decal, LightingSpec,
     MaterialSpec, Polygon2D, Scene3D, SceneMesh, ShadingMode, StrokeStyle, TransparencyMode, TriMesh3D, UVRect,
-    WrapOptions,
+    WrapSpec,
 };
 use mathdraw_export::{write_vector_pdf, ViewportPanel};
 
@@ -53,7 +53,7 @@ fn build_benchmark_scene(material: MaterialSpec) -> Scene3D {
     );
 
     // 2. LightCut plane split at z = 0.65 with capping; translate upper part by +0.65 Z.
-    let cut = cut_by_plane(&cyl, [0.0, 0.0, 1.0, -0.65], CutOptions { cut_cap: true, ..CutOptions::default() });
+    let cut = cut_by_plane(&cyl, [0.0, 0.0, 1.0, -0.65], CutSpec { cut_cap: true, ..CutSpec::default() });
     let cyl_lower = cut.lower;
     let cyl_upper = cut.upper.translate(DVec3::new(0.0, 0.0, 0.65));
 
@@ -61,7 +61,7 @@ fn build_benchmark_scene(material: MaterialSpec) -> Scene3D {
     let wrapped = wrap_onto_host(
         cyl_lower.host.as_ref().expect("cylinder has ParametricHost"),
         UVRect { u_min: 0.15, u_max: 1.25, v_min: -1.15, v_max: -0.15 },
-        WrapOptions { wrap_lift: 0.015, max_subdiv_step: 0.04 },
+        WrapSpec { wrap_lift: 0.015, max_subdiv_step: 0.04 },
         &sample_badge_polygon_2d(),
         ColorRgba::rgb(0.11, 0.14, 0.19),
     );
@@ -73,6 +73,7 @@ fn build_benchmark_scene(material: MaterialSpec) -> Scene3D {
         vertex_colors: None,
         markers: Vec::new(),
         hidden_stroke: Some(StrokeStyle::dashed(ColorRgba::new(0.80, 0.12, 0.18, 0.42), 1.10, 3.0, 2.2)),
+        engineering_lines: false,
     };
 
     let sil_stroke = Some(StrokeStyle::solid(ColorRgba::new(0.14, 0.18, 0.24, 0.90), 0.75));
@@ -104,11 +105,15 @@ fn main() {
     // Left panel: Faceted + shared-edge deduplicated meshEdge + PerFacet transparency.
     let mat_faceted = MaterialSpec {
         base_color: ColorRgba::new(0.70, 0.78, 0.87, 0.56),
+        back_color: None,
         specular: 0.18,
         shininess: 24.0,
         crease_angle_deg: 32.0,
         cel_bands: None,
-        mesh_edge: Some(StrokeStyle::solid(ColorRgba::new(0.28, 0.36, 0.46, 0.36), 0.28)),
+        mesh_edge: Some(mathdraw_core::MeshEdge::TriangleEdges(StrokeStyle::solid(
+            ColorRgba::new(0.28, 0.36, 0.46, 0.36),
+            0.28,
+        ))),
         transparency: TransparencyMode::PerFacet,
         shading: ShadingMode::Faceted,
     };
@@ -116,6 +121,7 @@ fn main() {
     // Right panel: smooth glass PerSheetGroup (Isolated Transparency Group + 0.12pt bevel).
     let mat_sheet_group = MaterialSpec {
         base_color: ColorRgba::new(0.70, 0.78, 0.87, 0.56),
+        back_color: None,
         specular: 0.22,
         shininess: 24.0,
         crease_angle_deg: 32.0,

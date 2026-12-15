@@ -11,14 +11,14 @@ import MathDraw.Core.Wire (decodeBranches, decodePaths2D, decodePointList)
 import MathDraw.Std.Layout (Viewport (..))
 import MathDraw.Wire.MsgPack (MpVal (..), expectDouble, expectUInt, lookupKey)
 
-cutByPlane :: (Double, Double, Double, Double) -> CutOptions -> Geometry3D -> Draw CutResult
+cutByPlane :: (Double, Double, Double, Double) -> CutSpec -> Geometry3D -> Draw CutResult
 cutByPlane (a, b, c, d) opts targetRaw = do
   target <- bakeTranslate targetRaw
   let req = MpMap
         [ ("op", MpStr "CutByPlane")
         , ("target", encGeomInput target)
         , ("plane", MpArr [MpFloat a, MpFloat b, MpFloat c, MpFloat d])
-        , ("solver", encSolver (geomSolver target))
+        , ("solver", encSolver (cutSolver opts))
         , ("opts", MpMap
             [ ("cut_cap", MpBool (cutCap opts))
             , ("plane_eps", MpFloat (cutPlaneEps opts))
@@ -28,12 +28,12 @@ cutByPlane (a, b, c, d) opts targetRaw = do
       parse kvs = do
         lo <- lookupKey "lower" kvs >>= expectUInt
         hi <- lookupKey "upper" kvs >>= expectUInt
-        Right (CutResult (Geometry3D (GeomHandleRef lo) (0, 0, 0) SolverAuto)
-                         (Geometry3D (GeomHandleRef hi) (0, 0, 0) SolverAuto))
+        Right (CutResult (Geometry3D (GeomHandleRef lo) (0, 0, 0))
+                         (Geometry3D (GeomHandleRef hi) (0, 0, 0)))
   rpcDraw req parse
 
 
-wrapWith :: Geometry3D -> UVRect -> WrapOptions -> WrapStyle -> WrapSource -> Draw Wrapped3D
+wrapWith :: Geometry3D -> UVRect -> WrapSpec -> WrapStyle -> WrapSource -> Draw Wrapped3D
 wrapWith raw (UVRect u0 u1 v0 v1) opts style source = do
   host <- bakeTranslate raw
   let req = MpMap
@@ -47,7 +47,7 @@ wrapWith raw (UVRect u0 u1 v0 v1) opts style source = do
         ]
   rpcDraw req (\kvs -> fmap Wrapped3D (lookupKey "handle" kvs >>= expectUInt))
 
-sweep :: Profile2D -> SweepOptions -> Curve3DData -> Draw Geometry3D
+sweep :: Profile2D -> SweepSpec -> Curve3DData -> Draw Geometry3D
 sweep prof opts spine =
   let req = MpMap
         [ ("op", MpStr "Sweep")
@@ -62,24 +62,10 @@ sweep prof opts spine =
         ]
       parse kvs = do
         h <- lookupKey "handle" kvs >>= expectUInt
-        Right (Geometry3D (GeomHandleRef h) (0.0, 0.0, 0.0) SolverAuto)
+        Right (Geometry3D (GeomHandleRef h) (0.0, 0.0, 0.0))
   in rpcDraw req parse
 
-intersectSurfacesWithTimeout :: Int -> (Pt3, Pt3) -> Int -> ImplicitEq -> ImplicitEq -> Draw [Curve3DData]
-intersectSurfacesWithTimeout timeoutMs (bmin, bmax) gridRes (ImplicitEq eq1) (ImplicitEq eq2) =
-  let req = MpMap
-        [ ("op", MpStr "IntersectSurfaces")
-        , ("eq1", MpStr eq1)
-        , ("eq2", MpStr eq2)
-        , ("bbox_min", encVec3 bmin)
-        , ("bbox_max", encVec3 bmax)
-        , ("grid_res", MpInt gridRes)
-        , ("timeout_ms", MpUInt (fromIntegral (max 100 timeoutMs)))
-        ]
-      parse kvs = fmap (map curve3dFromPts) (decodeBranches kvs)
-  in rpcDraw req parse
-
-intersectSurfacesWith :: SsiOptions -> ImplicitEq -> ImplicitEq -> Draw [Curve3DData]
+intersectSurfacesWith :: SsiSpec -> ImplicitEq -> ImplicitEq -> Draw [Curve3DData]
 intersectSurfacesWith opts (ImplicitEq eq1) (ImplicitEq eq2) =
   let (bmin, bmax) = ssiBbox opts
       req = MpMap
@@ -97,15 +83,11 @@ intersectSurfacesWith opts (ImplicitEq eq1) (ImplicitEq eq2) =
       parse kvs = fmap (map curve3dFromPts) (decodeBranches kvs)
   in rpcDraw req parse
 
-intersectSurfacesIn :: (Pt3, Pt3) -> Int -> ImplicitEq -> ImplicitEq -> Draw [Curve3DData]
-intersectSurfacesIn bbox gridRes =
-  intersectSurfacesWith defaultSsi { ssiBbox = bbox, ssiGridRes = gridRes }
-
 boolOp :: BoolOp -> Geometry3D -> Geometry3D -> Draw Geometry3D
-boolOp = boolOpWithCrease 32.0
+boolOp = boolOpWith defaultBool
 
-boolOpWithCrease :: Double -> BoolOp -> Geometry3D -> Geometry3D -> Draw Geometry3D
-boolOpWithCrease creaseDeg op aRaw bRaw = do
+boolOpWith :: BoolSpec -> BoolOp -> Geometry3D -> Geometry3D -> Draw Geometry3D
+boolOpWith spec op aRaw bRaw = do
   a <- bakeTranslate aRaw
   b <- bakeTranslate bRaw
   let req = MpMap
@@ -113,12 +95,12 @@ boolOpWithCrease creaseDeg op aRaw bRaw = do
         , ("bool_op", encBoolOp op)
         , ("a", encGeomInput a)
         , ("b", encGeomInput b)
-        , ("solver", encSolver (geomSolver a))
-        , ("crease_angle_deg", MpFloat creaseDeg)
+        , ("solver", encSolver (boolSolver spec))
+        , ("crease_angle_deg", MpFloat (boolCreaseAngleDeg spec))
         ]
       parse kvs = do
         h <- lookupKey "handle" kvs >>= expectUInt
-        Right (Geometry3D (GeomHandleRef h) (0.0, 0.0, 0.0) SolverAuto)
+        Right (Geometry3D (GeomHandleRef h) (0.0, 0.0, 0.0))
   rpcDraw req parse
 
 boolUnion, boolIntersect, boolDiff :: Geometry3D -> Geometry3D -> Draw Geometry3D
@@ -137,7 +119,7 @@ projectMeshOntoPlane (a, b, c, d) targetRaw = do
         ]
       parse kvs = do
         h <- lookupKey "handle" kvs >>= expectUInt
-        Right (Geometry3D (GeomHandleRef h) (0.0, 0.0, 0.0) SolverAuto)
+        Right (Geometry3D (GeomHandleRef h) (0.0, 0.0, 0.0))
   rpcDraw req parse
 
 projectMeshAlong :: Plane3D -> Vec3 -> Geometry3D -> Draw Geometry3D
@@ -151,7 +133,7 @@ projectMeshAlong (a, b, c, d) dir targetRaw = do
         ]
       parse kvs = do
         h <- lookupKey "handle" kvs >>= expectUInt
-        Right (Geometry3D (GeomHandleRef h) (0.0, 0.0, 0.0) SolverAuto)
+        Right (Geometry3D (GeomHandleRef h) (0.0, 0.0, 0.0))
   rpcDraw req parse
 
 texLayout :: String -> Draw FormulaLayout2D
@@ -175,7 +157,7 @@ formulaLayout backend src =
   in rpcDraw req parse
 
 intersectSurfaces :: ImplicitEq -> ImplicitEq -> Draw [Curve3DData]
-intersectSurfaces = intersectSurfacesIn ((-2.5, -2.5, -2.5), (2.5, 2.5, 2.5)) 30
+intersectSurfaces = intersectSurfacesWith defaultSsi
 
 
 
@@ -210,7 +192,7 @@ registerParamGrid (u0, u1) (v0, v1) (uc, vc) (up, vp) pts nrms =
         ]
       parse kvs = do
         h <- lookupKey "handle" kvs >>= expectUInt
-        Right (Geometry3D (GeomHandleRef h) (0.0, 0.0, 0.0) SolverAuto)
+        Right (Geometry3D (GeomHandleRef h) (0.0, 0.0, 0.0))
   in rpcDraw req parse
 
 -- Analytic AD parametric surface S(u, v) -> (x, y, z) with exact normals and ParametricHost.
@@ -246,13 +228,22 @@ paramSurfaceNum
 paramSurfaceNum fn (u0, u1) (v0, v1) (uSegs, vSegs) periodic =
   let uc = max 2 (uSegs + 1)
       vc = max 2 (vSegs + 1)
-      eps = Tol.surfaceStep
+      offset a b wrap t sign =
+        let lo = min a b
+            hi = max a b
+            width = hi - lo
+            next = t + sign * min Tol.surfaceStep (width / 4)
+        in if wrap && next > hi then lo + (next - hi)
+           else if wrap && next < lo then hi - (lo - next)
+           else max lo (min hi next)
+      du = offset u0 u1 (fst periodic)
+      dv = offset v0 v1 (snd periodic)
       evalAt u v =
         let p = fn u v
-            (px1, py1, pz1) = fn (u + eps) v
-            (px0, py0, pz0) = fn (u - eps) v
-            (qx1, qy1, qz1) = fn u (v + eps)
-            (qx0, qy0, qz0) = fn u (v - eps)
+            (px1, py1, pz1) = fn (du u 1) v
+            (px0, py0, pz0) = fn (du u (-1)) v
+            (qx1, qy1, qz1) = fn u (dv v 1)
+            (qx0, qy0, qz0) = fn u (dv v (-1))
             (ux, uy, uz) = (px1 - px0, py1 - py0, pz1 - pz0)
             (vx, vy, vz) = (qx1 - qx0, qy1 - qy0, qz1 - qz0)
         in (p, (uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx))
@@ -276,7 +267,7 @@ transformMesh mat16 gRaw = do
         ]
       parse kvs = do
         h <- lookupKey "handle" kvs >>= expectUInt
-        Right (Geometry3D (GeomHandleRef h) (0.0, 0.0, 0.0) (geomSolver g))
+        Right (Geometry3D (GeomHandleRef h) (0.0, 0.0, 0.0))
   rpcDraw req parse
 
 rotateQuat :: Quat -> Geometry3D -> Draw Geometry3D
@@ -347,21 +338,10 @@ pdfPage pageNum doc =
   in rpcDraw req parseAssetInfo
 
 textLayout :: String -> Double -> Draw Asset2D
-textLayout txt sizePt =
-  let req = MpMap
-        [ ("op", MpStr "TextLayout")
-        , ("text", MpStr txt)
-        , ("font_size_pt", MpFloat sizePt)
-        , ("font_path", MpNil)
-        , ("color", encColor (rgb 0.08 0.10 0.14))
-        ]
-  in rpcDraw req parseAssetInfo
+textLayout = textLayoutWith defaultTextLayout
 
-textLayoutWithFont :: FilePath -> String -> Double -> Draw Asset2D
-textLayoutWithFont fontPath = textLayoutWithOpts defaultFlattenOpts (Just fontPath)
-
-textLayoutWithOpts :: AssetFlattenOpts -> Maybe FilePath -> String -> Double -> Draw Asset2D
-textLayoutWithOpts opts mFontPath txt sizePt = Draw $ \conn -> do
+textLayoutWith :: TextLayoutSpec -> String -> Double -> Draw Asset2D
+textLayoutWith (TextLayoutSpec opts mFontPath) txt sizePt = Draw $ \conn -> do
   mpFont <- case mFontPath of
     Nothing -> pure MpNil
     Just fp -> fmap MpStr (makeAbsolute fp)
@@ -371,7 +351,7 @@ textLayoutWithOpts opts mFontPath txt sizePt = Draw $ \conn -> do
         , ("font_size_pt", MpFloat sizePt)
         , ("font_path", mpFont)
         , ("color", encColor (rgb 0.08 0.10 0.14))
-        , ("flatten_opts", encFlattenOpts opts)
+        , ("flatten_opts", encFlattenSpec opts)
         ]
   unDraw (rpcDraw req parseAssetInfo) conn
 
@@ -412,25 +392,27 @@ path2d items =
   in rpcDraw req parseAssetInfo
 
 svgPath :: String -> Maybe Color -> Maybe StrokeStyle -> Draw Asset2D
-svgPath = svgPathWith defaultFlattenOpts
+svgPath = svgPathWith defaultAssetFlatten
 
-svgPathWith :: AssetFlattenOpts -> String -> Maybe Color -> Maybe StrokeStyle -> Draw Asset2D
+svgPathWith :: AssetFlattenSpec -> String -> Maybe Color -> Maybe StrokeStyle -> Draw Asset2D
 svgPathWith opts dStr mFill mStroke =
   let req = MpMap
         [ ("op", MpStr "ParseSvgPath")
         , ("d", MpStr dStr)
         , ("fill", maybe MpNil encColor mFill)
         , ("stroke", maybe MpNil encStroke mStroke)
-        , ("flatten_opts", encFlattenOpts opts)
+        , ("flatten_opts", encFlattenSpec opts)
         ]
   in rpcDraw req parseAssetInfo
 
 
-cone :: Pt3 -> Double -> Double -> Double -> Int -> Int -> Bool -> Draw Geometry3D
-cone = coneWithApexEps 0
+invalidSegments :: Draw a
+invalidSegments = Draw $ \_ -> pure (Left (DrawError "INVALID_SEGMENTS" "Invalid subdivision count"))
 
-coneWithApexEps :: Double -> Pt3 -> Double -> Double -> Double -> Int -> Int -> Bool -> Draw Geometry3D
-coneWithApexEps apexEps center rb rt h uSegs vSegs capped =
+cone :: ConeSpec -> Draw Geometry3D
+cone (ConeSpec center rb rt h uSegs vSegs capped apexEps)
+  | uSegs < 3 || vSegs < 1 = invalidSegments
+  | otherwise =
   let req = MpMap
         [ ("op", MpStr "RegisterCone")
         , ("center", encVec3 center)
@@ -444,11 +426,13 @@ coneWithApexEps apexEps center rb rt h uSegs vSegs capped =
         ]
       parse kvs = do
         hid <- lookupKey "handle" kvs >>= expectUInt
-        Right (Geometry3D (GeomHandleRef hid) (0.0, 0.0, 0.0) SolverAuto)
+        Right (Geometry3D (GeomHandleRef hid) (0.0, 0.0, 0.0))
   in rpcDraw req parse
 
-loft :: [[Pt3]] -> Int -> Int -> Bool -> Bool -> Draw Geometry3D
-loft sections uSegs vSubdivs closedU smoothV =
+loft :: LoftSpec -> [[Pt3]] -> Draw Geometry3D
+loft (LoftSpec uSegs vSubdivs closedU smoothV) sections
+  | uSegs < (if closedU then 3 else 1) || vSubdivs < 1 = invalidSegments
+  | otherwise =
   let req = MpMap
         [ ("op", MpStr "RegisterLoft")
         , ("sections", MpArr (map (MpArr . map encVec3) sections))
@@ -459,7 +443,7 @@ loft sections uSegs vSubdivs closedU smoothV =
         ]
       parse kvs = do
         hid <- lookupKey "handle" kvs >>= expectUInt
-        Right (Geometry3D (GeomHandleRef hid) (0.0, 0.0, 0.0) SolverAuto)
+        Right (Geometry3D (GeomHandleRef hid) (0.0, 0.0, 0.0))
   in rpcDraw req parse
 
 polyhedron :: [Pt3] -> [[Int]] -> Draw Geometry3D
@@ -471,13 +455,13 @@ polyhedron verts faces =
         ]
       parse kvs = do
         hid <- lookupKey "handle" kvs >>= expectUInt
-        Right (Geometry3D (GeomHandleRef hid) (0.0, 0.0, 0.0) SolverAuto)
+        Right (Geometry3D (GeomHandleRef hid) (0.0, 0.0, 0.0))
   in rpcDraw req parse
 
 revolve :: [(Double, Double)] -> (Double, Double) -> Int -> Draw Geometry3D
 revolve = revolveWith defaultRevolve
 
-revolveWith :: RevolveOptions -> [(Double, Double)] -> (Double, Double) -> Int -> Draw Geometry3D
+revolveWith :: RevolveSpec -> [(Double, Double)] -> (Double, Double) -> Int -> Draw Geometry3D
 revolveWith opts profRz (a0, a1) uSegs =
   let req = MpMap
         [ ("op", MpStr "RegisterRevolve")
@@ -491,21 +475,45 @@ revolveWith opts profRz (a0, a1) uSegs =
         ]
       parse kvs = do
         hid <- lookupKey "handle" kvs >>= expectUInt
-        Right (Geometry3D (GeomHandleRef hid) (0.0, 0.0, 0.0) SolverAuto)
+        Right (Geometry3D (GeomHandleRef hid) (0.0, 0.0, 0.0))
   in rpcDraw req parse
 
-extrude :: [Pt2] -> Double -> Int -> Bool -> Draw Geometry3D
-extrude profXy h vSegs capped =
-  let req = MpMap
-        [ ("op", MpStr "RegisterExtrude")
-        , ("profile_xy", MpArr [MpArr [MpFloat x, MpFloat y] | (x, y) <- profXy])
-        , ("height", MpFloat h)
-        , ("v_segs", MpUInt (fromIntegral vSegs))
-        , ("capped", MpBool capped)
+polygonWithHoles :: ProfileRegion -> Draw Geometry3D
+polygonWithHoles = registerRegion Nothing
+
+extrude :: ExtrudeSpec -> ProfileRegion -> Draw Geometry3D
+extrude spec
+  | extrudeVSegs spec < 1 = const invalidSegments
+  | otherwise = registerRegion (Just spec)
+
+extrudeAsset :: ExtrudeSpec -> Double -> Asset2D -> Draw Geometry3D
+extrudeAsset spec h asset
+  | extrudeVSegs spec < 1 = invalidSegments
+  | otherwise = rpcDraw request parse
+  where
+    request = MpMap
+      [ ("op", MpStr "ExtrudeAsset"), ("asset", MpUInt (assetHandle asset))
+      , ("height_world", MpFloat h), ("extrusion", encExtrude spec) ]
+    parse kvs = do
+      hid <- lookupKey "handle" kvs >>= expectUInt
+      Right (Geometry3D (GeomHandleRef hid) (0,0,0))
+
+encExtrude :: ExtrudeSpec -> MpVal
+encExtrude (ExtrudeSpec h n cap) = MpMap
+  [("height", MpFloat h), ("v_segs", MpInt n), ("capped", MpBool cap)]
+
+registerRegion :: Maybe ExtrudeSpec -> ProfileRegion -> Draw Geometry3D
+registerRegion solid (ProfileRegion outer holes) =
+  let ring = MpArr . map (\(x,y) -> MpArr [MpFloat x, MpFloat y])
+      req = MpMap
+        [ ("op", MpStr "RegisterRegion")
+        , ("outer", ring outer)
+        , ("holes", MpArr (map ring holes))
+        , ("extrusion", encMaybe encExtrude solid)
         ]
       parse kvs = do
         hid <- lookupKey "handle" kvs >>= expectUInt
-        Right (Geometry3D (GeomHandleRef hid) (0.0, 0.0, 0.0) SolverAuto)
+        Right (Geometry3D (GeomHandleRef hid) (0.0, 0.0, 0.0))
   in rpcDraw req parse
 
 instancedMesh :: Geometry3D -> [([Double], Maybe (Double, Double, Double))] -> Draw Geometry3D
@@ -525,21 +533,14 @@ instancedMesh protoRaw insts = do
         ]
       parse kvs = do
         hid <- lookupKey "handle" kvs >>= expectUInt
-        Right (Geometry3D (GeomHandleRef hid) (0.0, 0.0, 0.0) SolverAuto)
+        Right (Geometry3D (GeomHandleRef hid) (0.0, 0.0, 0.0))
   rpcDraw req parse
 
--- Builds a column-major 4x4 affine matrix mapping +Z to `dir`, scaled by `s`, translated to `pos`.
-
-applyScalarColormap :: Geometry3D -> [Double] -> Colormap -> Draw Geometry3D
-applyScalarColormap gRaw scalars pal = applyScalarColormapRange gRaw scalars Nothing pal
-
-applyScalarColormapRange
-  :: Geometry3D
-  -> [Double]
-  -> Maybe (Double, Double)
-  -> Colormap
-  -> Draw Geometry3D
-applyScalarColormapRange gRaw scalars mRange pal = do
+applyScalarColormap :: ScalarSpec -> [Double] -> Geometry3D -> Draw Geometry3D
+applyScalarColormap (ScalarSpec pal range) scalars gRaw = do
+  let mRange = case range of
+        AutoRange -> Nothing
+        FixedRange lo hi -> Just (lo, hi)
   g <- bakeTranslate gRaw
   let encRange (lo, hi) = MpArr [MpFloat lo, MpFloat hi]
       req = MpMap
@@ -551,7 +552,7 @@ applyScalarColormapRange gRaw scalars mRange pal = do
         ]
       parse kvs = do
         hid <- lookupKey "handle" kvs >>= expectUInt
-        Right (Geometry3D (GeomHandleRef hid) (0.0, 0.0, 0.0) SolverAuto)
+        Right (Geometry3D (GeomHandleRef hid) (0.0, 0.0, 0.0))
   rpcDraw req parse
 
 setVertexColors :: Geometry3D -> [(Double, Double, Double)] -> Draw Geometry3D
@@ -564,38 +565,26 @@ setVertexColors gRaw cols = do
         ]
       parse kvs = do
         hid <- lookupKey "handle" kvs >>= expectUInt
-        Right (Geometry3D (GeomHandleRef hid) (0.0, 0.0, 0.0) SolverAuto)
+        Right (Geometry3D (GeomHandleRef hid) (0.0, 0.0, 0.0))
   rpcDraw req parse
 
 paramSurfaceWithScalar
-  :: (Dual -> Dual -> (Dual, Dual, Dual))
+  :: ScalarSpec
+  -> (Dual -> Dual -> (Dual, Dual, Dual))
   -> (Double -> Double -> Double)
   -> (Double, Double)
   -> (Double, Double)
   -> (Int, Int)
   -> (Bool, Bool)
-  -> Colormap
   -> Draw Geometry3D
-paramSurfaceWithScalar surfFn scalarFn = paramSurfaceWithScalarRange surfFn scalarFn Nothing
-
-paramSurfaceWithScalarRange
-  :: (Dual -> Dual -> (Dual, Dual, Dual))
-  -> (Double -> Double -> Double)
-  -> Maybe (Double, Double)
-  -> (Double, Double)
-  -> (Double, Double)
-  -> (Int, Int)
-  -> (Bool, Bool)
-  -> Colormap
-  -> Draw Geometry3D
-paramSurfaceWithScalarRange surfFn scalarFn mRange (u0, u1) (v0, v1) (uSegs, vSegs) periodic pal = do
+paramSurfaceWithScalar spec surfFn scalarFn (u0, u1) (v0, v1) (uSegs, vSegs) periodic = do
   mesh <- paramSurface surfFn (u0, u1) (v0, v1) (uSegs, vSegs) periodic
   let us = max 1 uSegs
       vs = max 1 vSegs
       uVals = [u0 + (u1 - u0) * fromIntegral i / fromIntegral us | i <- [0 .. us]]
       vVals = [v0 + (v1 - v0) * fromIntegral j / fromIntegral vs | j <- [0 .. vs]]
       scalars = [scalarFn u v | v <- vVals, u <- uVals]
-  applyScalarColormapRange mesh scalars mRange pal
+  applyScalarColormap spec scalars mesh
 
 boundingBox :: Geometry3D -> Draw (Pt3, Pt3)
 boundingBox gRaw = do
@@ -634,7 +623,7 @@ projectPoint cam (Viewport vw vh) pt =
   in rpcDraw req parse
 
 
-importMesh3d :: FilePath -> MeshImportOpts -> Draw Geometry3D
+importMesh3d :: FilePath -> MeshImportSpec -> Draw Geometry3D
 importMesh3d fp opts =
   let req = MpMap
         [ ("op", MpStr "ImportMesh3D")
@@ -647,13 +636,13 @@ importMesh3d fp opts =
         ]
       parse kvs = do
         hid <- lookupKey "handle" kvs >>= expectUInt
-        Right (Geometry3D (GeomHandleRef hid) (0.0, 0.0, 0.0) SolverAuto)
+        Right (Geometry3D (GeomHandleRef hid) (0.0, 0.0, 0.0))
   in rpcDraw req parse
 
 importObj :: FilePath -> Draw Geometry3D
-importObj fp = importMesh3d fp defaultMeshImportOpts
+importObj fp = importMesh3d fp defaultMeshImport
 
 importStl :: FilePath -> Draw Geometry3D
-importStl fp = importMesh3d fp defaultMeshImportOpts
+importStl fp = importMesh3d fp defaultMeshImport
 
 -- | Evaluates a built-in perceptual colormap at t in [0, 1] on the Haskell side.

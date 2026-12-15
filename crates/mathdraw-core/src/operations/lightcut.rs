@@ -7,13 +7,13 @@ type CutSegment = (DVec3, DVec3, Option<[f32; 3]>, Option<[f32; 3]>);
 type CapVertex = (DVec3, Option<[f32; 3]>);
 
 #[derive(Clone, Copy, Debug)]
-pub struct CutOptions {
+pub struct CutSpec {
     pub cut_cap: bool,
     pub plane_eps: f64,
     pub cap_weld_eps: f64,
 }
 
-impl Default for CutOptions {
+impl Default for CutSpec {
     fn default() -> Self {
         Self {
             cut_cap: true,
@@ -357,7 +357,7 @@ pub(super) fn set_cut_hosts(m: &TriMesh3D, p: [f64; 4], lower: &mut TriMesh3D, u
 }
 
 /// LightCut: lightweight plane splitter with earcutr capping, hole support, and attribute preservation.
-pub fn cut_by_plane(mesh: &TriMesh3D, plane: [f64; 4], opts: CutOptions) -> CutResult {
+pub fn cut_by_plane(mesh: &TriMesh3D, plane: [f64; 4], opts: CutSpec) -> CutResult {
     let Some(plane) = crate::geometry::clip::normalized_plane(plane) else {
         return CutResult { lower: mesh.clone(), upper: TriMesh3D::new() };
     };

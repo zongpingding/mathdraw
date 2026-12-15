@@ -32,7 +32,7 @@ pub fn components(dir: &Path) -> Result<PathBuf, String> {
     let manifest: serde_json::Value = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
     if manifest["version"] != VERSION
         || manifest["haskell"] != format!("{VERSION}.0")
-        || manifest["core_rpc"] != 1
+        || manifest["core_rpc"] != 2
         || manifest["cas"] != 1
     {
         return Err("incompatible manifest, reinstall matching components".into());

@@ -34,7 +34,7 @@ buildDemo :: Draw ()
 buildDemo = do
   let vp = viewport 220.0 185.0
       lit = LightingSpec (1.4, 1.2, 2.3) 0.34 0.66
-      gouraudMat col = defaultMat
+      gouraudMat col = defaultMaterial
         { matBaseColor = col
         , matSpecular = 0.32
         , matShininess = 32.0
@@ -44,7 +44,7 @@ buildDemo = do
 
   -- Panel 1: Ultra-coarse curved primitives (u_segs = 10 sphere & cone, no silhouette)
   t1 <- textLayout "1. Smooth Sphere & Cone (No Stroke, Antialiased Clip)" 8.2
-  coarseCone <- cone (0.85, 0.0, -0.55) 0.65 0.0 1.45 48 2 True
+  coarseCone <- cone defaultCone { coneCenter = (0.85, 0.0, -0.55), coneBottomRadius = 0.65, coneTopRadius = 0.0, coneHeight = 1.45, coneUSegs = 48, coneVSegs = 2 }
   let cam1 = CameraSpec (3.8, 3.2, 2.1) (0.0, 0.0, 0.1) 34.0 Nothing
       coarseSph = sphere (SphereSpec (-0.85, 0.0, 0.05) 0.72 56 36)
       s1 = ( (coarseSph |> meshNode |> material (gouraudMat (rgb 0.24 0.56 0.78)))
@@ -52,7 +52,7 @@ buildDemo = do
              <> overlay2d (Overlay2DLayer Nothing []
                   [stampAsset2d 10.0 168.0 200.0 9.5 (Just (rgb 0.10 0.16 0.24)) t1])
            ) |> lighting lit |> camera cam1
-  p1 <- renderWith defaultRenderOptions vp s1
+  p1 <- renderWith defaultRender vp s1
 
   -- Panel 2: Coarse translucent torus with inner hole (PerSheetGroup + Back/Front sheets)
   t2 <- textLayout "2. Translucent Torus (Inner Hole + Back/Front Clip)" 8.2
@@ -62,7 +62,7 @@ buildDemo = do
              <> overlay2d (Overlay2DLayer Nothing []
                   [stampAsset2d 10.0 168.0 200.0 9.5 (Just (rgb 0.10 0.16 0.24)) t2])
            ) |> lighting lit |> camera cam2
-  p2 <- renderWith defaultRenderOptions vp s2
+  p2 <- renderWith defaultRender vp s2
 
   -- Panel 3: Sharp C0 polyhedron corners vs open curved saddle sheet
   t3 <- textLayout "3. Sharp C0 Cube Corners + Open Curved Saddle" 8.2
@@ -76,11 +76,11 @@ buildDemo = do
              <> overlay2d (Overlay2DLayer Nothing []
                   [stampAsset2d 10.0 168.0 200.0 9.5 (Just (rgb 0.10 0.16 0.24)) t3])
            ) |> lighting lit |> camera cam3
-  p3 <- renderWith defaultRenderOptions vp s3
+  p3 <- renderWith defaultRender vp s3
 
   -- Panel 4: Extreme grazing needle cones (sharp apex + narrow elliptical bases)
   t4 <- textLayout "4. Extreme Grazing Needle Cones (InstancedMesh)" 8.2
-  needleProto <- cone (0.0, 0.0, 0.0) 0.14 0.0 0.85 32 2 True
+  needleProto <- cone defaultCone { coneCenter = (0.0, 0.0, 0.0), coneBottomRadius = 0.14, coneTopRadius = 0.0, coneHeight = 0.85, coneUSegs = 32, coneVSegs = 2 }
   let cam4 = CameraSpec (3.6, 3.2, 2.2) (0.0, 0.0, 0.0) 34.0 Nothing
       insts =
         [ let ang = fromIntegral k * (2.0 * pi / 12.0)
@@ -100,7 +100,7 @@ buildDemo = do
              <> overlay2d (Overlay2DLayer Nothing []
                   [stampAsset2d 10.0 168.0 200.0 9.5 (Just (rgb 0.10 0.16 0.24)) t4])
            ) |> lighting lit |> camera cam4
-  p4 <- renderWith defaultRenderOptions vp s4
+  p4 <- renderWith defaultRender vp s4
 
   let topRow = p1 ||| strutX 10.0 ||| p2
       botRow = p3 ||| strutX 10.0 ||| p4

@@ -16,6 +16,9 @@ type Pt3 = (Double, Double, Double)
 type Vec3 = (Double, Double, Double)
 type Plane3D = (Double, Double, Double, Double)
 
+drawError :: DrawError -> Draw a
+drawError e = Draw $ \_ -> pure (Left e)
+
 data DrawError = DrawError String String deriving (Show, Eq)
 
 newtype Draw a = Draw { unDraw :: EngineConn -> IO (Either DrawError a) }
@@ -81,7 +84,7 @@ strokeDashed c w onPt offPt = StrokeStyle c w [onPt, offPt]
 
 data TransparencyMode = PerFacet | PerSheetGroup | WholeObjectGroup deriving (Show, Eq)
 data ShadingMode = Faceted | Gouraud deriving (Show, Eq)
-data GeometrySolver = SolverAuto | SolverLightCut | SolverManifold | SolverCgal deriving (Show, Eq)
+data GeometrySolver = SolverAuto | SolverLightCut | SolverManifold deriving (Show, Eq)
 data BoolOp = BoolUnion | BoolIntersect | BoolDifference deriving (Show, Eq)
 
 data FormulaLayout2D = FormulaLayout2D
@@ -90,20 +93,27 @@ data FormulaLayout2D = FormulaLayout2D
   , formulaPaths    :: [[Pt2]]
   } deriving (Show, Eq)
 
+data MeshEdge = TriangleEdges StrokeStyle | ParameterGrid StrokeStyle deriving (Show, Eq)
+
+strokeHairline :: Color -> StrokeStyle
+strokeHairline col = strokeSolid col 0
+
 data MaterialSpec = MaterialSpec
   { matBaseColor      :: Color
+  , matBackColor      :: Maybe Color
   , matSpecular       :: Double
   , matShininess      :: Double
   , matCreaseAngleDeg :: Double
   , matCelBands       :: Maybe Int
-  , matMeshEdge       :: Maybe StrokeStyle
+  , matMeshEdge       :: Maybe MeshEdge
   , matTransparency   :: TransparencyMode
   , matShading        :: ShadingMode
   } deriving (Show, Eq)
 
-defaultMat :: MaterialSpec
-defaultMat = MaterialSpec
+defaultMaterial :: MaterialSpec
+defaultMaterial = MaterialSpec
   { matBaseColor      = Color 0.70 0.78 0.87 0.56
+  , matBackColor      = Nothing
   , matSpecular       = 0.18
   , matShininess      = 24.0
   , matCreaseAngleDeg = 32.0
@@ -128,8 +138,8 @@ data LightingSpec = LightingSpec
   , lightDiffuse :: Double
   } deriving (Show, Eq)
 
-defaultLight :: LightingSpec
-defaultLight = LightingSpec (1.2, 1.0, 2.0) 0.34 0.66
+defaultLighting :: LightingSpec
+defaultLighting = LightingSpec (1.2, 1.0, 2.0) 0.34 0.66
 
 data CameraSpec = CameraSpec
   { camEye             :: Pt3
@@ -154,8 +164,8 @@ data CylinderSpec = CylinderSpec
   , cylCapped :: Bool
   } deriving (Show, Eq)
 
-defaultCyl :: CylinderSpec
-defaultCyl = CylinderSpec (1.0, 0.0, 0.0) 1.0 (-2.0) 2.0 48 12 True
+defaultCylinder :: CylinderSpec
+defaultCylinder = CylinderSpec (1.0, 0.0, 0.0) 1.0 (-2.0) 2.0 48 12 True
 
 data SphereSpec = SphereSpec
   { sphCenter :: Pt3
@@ -167,27 +177,79 @@ data SphereSpec = SphereSpec
 defaultSphere :: SphereSpec
 defaultSphere = SphereSpec (0.0, 0.0, 0.0) 2.0 48 28
 
-data CutOptions = CutOptions
-  { cutCap        :: Bool
+data ConeSpec = ConeSpec
+  { coneCenter :: Pt3, coneBottomRadius :: Double, coneTopRadius :: Double
+  , coneHeight :: Double, coneUSegs :: Int, coneVSegs :: Int
+  , coneCapped :: Bool, coneApexEpsRatio :: Double
+  } deriving (Show, Eq)
+
+defaultCone :: ConeSpec
+defaultCone = ConeSpec (0,0,0) 1 0 2 48 12 True 0
+
+data LoftSpec = LoftSpec
+  { loftUSegs :: Int, loftVSubdivs :: Int, loftClosedU :: Bool, loftSmoothV :: Bool
+  } deriving (Show, Eq)
+
+defaultLoft :: LoftSpec
+defaultLoft = LoftSpec 48 1 True False
+
+data ExtrudeSpec = ExtrudeSpec
+  { extrudeHeight :: Double, extrudeVSegs :: Int, extrudeCapped :: Bool
+  } deriving (Show, Eq)
+
+defaultExtrude :: ExtrudeSpec
+defaultExtrude = ExtrudeSpec 1 1 True
+
+data ProfileRegion = ProfileRegion
+  { profileOuter :: [Pt2], profileHoles :: [[Pt2]]
+  } deriving (Show, Eq)
+
+simpleRegion :: [Pt2] -> ProfileRegion
+simpleRegion points = ProfileRegion points []
+
+data BoolSpec = BoolSpec
+  { boolSolver :: GeometrySolver, boolCreaseAngleDeg :: Double
+  } deriving (Show, Eq)
+
+defaultBool :: BoolSpec
+defaultBool = BoolSpec SolverAuto 32
+
+data SilhouetteSpec = SilhouetteSpec
+  { visibleOutline :: Maybe StrokeStyle, hiddenOutline :: Maybe StrokeStyle
+  } deriving (Show, Eq)
+
+defaultSilhouette :: SilhouetteSpec
+defaultSilhouette = SilhouetteSpec Nothing Nothing
+
+data TextLayoutSpec = TextLayoutSpec
+  { textFlatten :: AssetFlattenSpec, textFontPath :: Maybe FilePath
+  } deriving (Show, Eq)
+
+defaultTextLayout :: TextLayoutSpec
+defaultTextLayout = TextLayoutSpec defaultAssetFlatten Nothing
+
+data CutSpec = CutSpec
+  { cutSolver :: GeometrySolver
+  , cutCap        :: Bool
   , cutPlaneEps   :: Double
   , cutCapWeldEps :: Double
   } deriving (Show, Eq)
 
-defaultCut :: CutOptions
-defaultCut = CutOptions True Tol.cutPlaneDefault Tol.cutWeldDefault
+defaultCut :: CutSpec
+defaultCut = CutSpec SolverAuto True Tol.cutPlaneDefault Tol.cutWeldDefault
 
 data UVRect = UVRect Double Double Double Double deriving (Show, Eq)
 
 uvRect :: (Double, Double) -> (Double, Double) -> UVRect
 uvRect (u0, u1) (v0, v1) = UVRect u0 u1 v0 v1
 
-data WrapOptions = WrapOptions
+data WrapSpec = WrapSpec
   { wrapLift      :: Double
   , wrapSubdivMax :: Double
   } deriving (Show, Eq)
 
-defaultWrap :: WrapOptions
-defaultWrap = WrapOptions 0.015 0.04
+defaultWrap :: WrapSpec
+defaultWrap = WrapSpec 0.015 0.04
 
 data Profile2D
   = ClosedProfile [Pt2]
@@ -195,24 +257,24 @@ data Profile2D
   deriving (Show, Eq)
 
 
-data SweepOptions = SweepOptions
+data SweepSpec = SweepSpec
   { sweepCap        :: Bool
   , sweepClosed     :: Maybe Bool
   , sweepClosureEps :: Double
   } deriving (Show, Eq)
 
-defaultSweep :: SweepOptions
-defaultSweep = SweepOptions True Nothing Tol.sweepClosureDefault
+defaultSweep :: SweepSpec
+defaultSweep = SweepSpec True Nothing Tol.sweepClosureDefault
 
-data RevolveOptions = RevolveOptions
+data RevolveSpec = RevolveSpec
   { revolveClampFull :: Bool
   , revolveClosedV   :: Bool
   } deriving (Show, Eq)
 
-defaultRevolve :: RevolveOptions
-defaultRevolve = RevolveOptions True False
+defaultRevolve :: RevolveSpec
+defaultRevolve = RevolveSpec True False
 
-data SsiOptions = SsiOptions
+data SsiSpec = SsiSpec
   { ssiBbox           :: (Pt3, Pt3)
   , ssiGridRes        :: Int
   , ssiTimeoutMs      :: Maybe Int
@@ -221,16 +283,16 @@ data SsiOptions = SsiOptions
   , ssiMaxTraceSteps  :: Int
   } deriving (Show, Eq)
 
-defaultSsi :: SsiOptions
-defaultSsi = SsiOptions ((-2.5, -2.5, -2.5), (2.5, 2.5, 2.5)) 30 Nothing 14 Tol.ssiResidualDefault 400
+defaultSsi :: SsiSpec
+defaultSsi = SsiSpec ((-2.5, -2.5, -2.5), (2.5, 2.5, 2.5)) 30 Nothing 14 Tol.ssiResidualDefault 400
 
-data AssetFlattenOpts = AssetFlattenOpts
+data AssetFlattenSpec = AssetFlattenSpec
   { flattenCurveSteps  :: Int
   , flattenMiterMinCos :: Double
   } deriving (Show, Eq)
 
-defaultFlattenOpts :: AssetFlattenOpts
-defaultFlattenOpts = AssetFlattenOpts 10 0.35
+defaultAssetFlatten :: AssetFlattenSpec
+defaultAssetFlatten = AssetFlattenSpec 10 0.35
 
 data TuningSpec = TuningSpec
   { tunHlrRayBias         :: Double
@@ -275,7 +337,6 @@ data GeomRef
 data Geometry3D = Geometry3D
   { geomRef       :: GeomRef
   , geomTranslate :: Vec3
-  , geomSolver    :: GeometrySolver
   } deriving (Show, Eq)
 
 newtype Wrapped3D = Wrapped3D Word64 deriving (Show, Eq)
@@ -297,6 +358,7 @@ data Curve3D = Curve3D
   , curveVisible      :: StrokeStyle
   , curveHidden       :: Maybe StrokeStyle
   , curveVertexColors :: Maybe [Color]
+  , curveEngineering :: Bool
   } deriving (Show, Eq)
 
 data SceneItem = SceneMeshItem Geometry3D MaterialSpec (Maybe StrokeStyle) (Maybe StrokeStyle) deriving (Show, Eq)
@@ -360,6 +422,7 @@ data ConeAlign
 
 data MarkerKind
   = ScreenMarker Asset2D Double Double (Maybe Color)
+  | ArrowMarker Asset2D Double Double Color
   | ConeMarker3D Double Double Color
   | ConeMarker3DAligned Double Double Color ConeAlign
   deriving (Show, Eq)
@@ -377,6 +440,16 @@ data Marker3D = Marker3D
   , marker3dColor     :: Maybe Color
   , marker3dDepthTest :: Bool
   } deriving (Show, Eq)
+
+data ScalarRange = AutoRange | FixedRange Double Double deriving (Show, Eq)
+
+data ScalarSpec = ScalarSpec
+  { scalarPalette :: Colormap
+  , scalarRange :: ScalarRange
+  } deriving (Show, Eq)
+
+defaultScalar :: ScalarSpec
+defaultScalar = ScalarSpec Viridis AutoRange
 
 data Colormap = Viridis | Plasma | CoolWarm | Turbo deriving (Show, Eq)
 
@@ -403,14 +476,14 @@ instance Semigroup Scene3D where
     , sceneLabels       = sceneLabels a ++ sceneLabels b
     , sceneMarkers3d    = sceneMarkers3d a ++ sceneMarkers3d b
     , sceneOverlays2d   = sceneOverlays2d a ++ sceneOverlays2d b
-    , sceneLighting     = if sceneLighting b /= defaultLight then sceneLighting b else sceneLighting a
+    , sceneLighting     = if sceneLighting b /= defaultLighting then sceneLighting b else sceneLighting a
     , sceneCamera       = if sceneCamera b /= defaultCamera then sceneCamera b else sceneCamera a
     , sceneCameraClip   = maybe (sceneCameraClip a) Just (sceneCameraClip b)
     , sceneTuning       = if sceneTuning b /= defaultTuning then sceneTuning b else sceneTuning a
     }
 
 instance Monoid Scene3D where
-  mempty = Scene3D [] [] [] [] [] [] [] defaultLight defaultCamera Nothing defaultTuning
+  mempty = Scene3D [] [] [] [] [] [] [] defaultLighting defaultCamera Nothing defaultTuning
   mappend = (<>)
 
 
@@ -427,16 +500,21 @@ defaultWrapStyle = WrapStyle 1 Nothing HideBack
 
 
 data LineVisibility = HiddenLine | OpaqueOnly deriving (Show, Eq)
-data RenderOptions = RenderOptions
+data FogSpec = LinearFog Color Double Double | ExponentialFog Color Double Double
+  deriving (Show, Eq)
+
+data RenderSpec = RenderSpec
   { curveVisibility :: LineVisibility
   , outlineVisibility :: LineVisibility
+  , bgColor :: Maybe Color
+  , renderFog :: Maybe FogSpec
   } deriving (Show, Eq)
 
-defaultRenderOptions :: RenderOptions
-defaultRenderOptions = RenderOptions HiddenLine OpaqueOnly
+defaultRender :: RenderSpec
+defaultRender = RenderSpec HiddenLine OpaqueOnly Nothing Nothing
 
 data UVItem = UVCurve Curve3D | UVDecal Wrapped3D deriving (Show, Eq)
-data UVView = UVView RenderOptions Viewport Scene3D deriving (Show, Eq)
+data UVView = UVView RenderSpec Viewport Scene3D deriving (Show, Eq)
 
 
 moveTo :: Pt2 -> PathCmd
@@ -461,14 +539,14 @@ path2dItem :: [PathCmd] -> Maybe Color -> Maybe StrokeStyle -> Path2DItem
 path2dItem = Path2DItem
 
 
-data MeshImportOpts = MeshImportOpts
+data MeshImportSpec = MeshImportSpec
   { importCreaseAngleDeg  :: Double
   , importRecomputeNormals :: Bool
   , importNormalizeUnit   :: Bool
   } deriving (Show, Eq)
 
-defaultMeshImportOpts :: MeshImportOpts
-defaultMeshImportOpts = MeshImportOpts
+defaultMeshImport :: MeshImportSpec
+defaultMeshImport = MeshImportSpec
   { importCreaseAngleDeg = 35.0
   , importRecomputeNormals = False
   , importNormalizeUnit = True

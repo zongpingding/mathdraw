@@ -22,6 +22,7 @@ data MpVal
   | MpUInt Word64
   | MpInt Int
   | MpFloat Double
+  | MpBin BS.ByteString
   | MpStr String
   | MpArr [MpVal]
   | MpMap [(String, MpVal)]
@@ -145,6 +146,7 @@ encodeMap kvs =
 
 encodeMp :: MpVal -> BS.ByteString
 encodeMp val = case val of
+  MpBin raw  -> BS.append (BS.pack (0xc6 : be32 (fromIntegral (BS.length raw)))) raw
   MpNil      -> BS.singleton 0xc0
   MpBool b   -> BS.singleton (if b then 0xc3 else 0xc2)
   MpUInt n   -> encodeUInt n
@@ -180,6 +182,11 @@ readU64 bs = do
       v = shiftL (b 0) 56 .|. shiftL (b 1) 48 .|. shiftL (b 2) 40 .|. shiftL (b 3) 32
           .|. shiftL (b 4) 24 .|. shiftL (b 5) 16 .|. shiftL (b 6) 8 .|. b 7
   Right (v, rest)
+
+decodeBin :: Integral a => a -> BS.ByteString -> Either String (MpVal, BS.ByteString)
+decodeBin n bs = do
+  (raw, rest) <- takeBytes (fromIntegral n) bs
+  Right (MpBin raw, rest)
 
 decodeStrLen :: Int -> BS.ByteString -> Either String (MpVal, BS.ByteString)
 decodeStrLen n bs = do
@@ -224,6 +231,9 @@ decodeTag tag rest
   | tag == 0xc2               = Right (MpBool False, rest)
   | tag == 0xc3               = Right (MpBool True, rest)
   | tag == 0xcb               = do (w, r) <- readU64 rest; Right (MpFloat (castWord64ToDouble w), r)
+  | tag == 0xc4               = do (h, r) <- takeBytes 1 rest; decodeBin (BS.index h 0) r
+  | tag == 0xc5               = do (n, r) <- readU16 rest; decodeBin n r
+  | tag == 0xc6               = do (n, r) <- readU32 rest; decodeBin n r
   | tag == 0xcc               = do (h, r) <- takeBytes 1 rest; Right (MpUInt (fromIntegral (BS.index h 0)), r)
   | tag == 0xcd               = do (n, r) <- readU16 rest; Right (MpUInt (fromIntegral n), r)
   | tag == 0xce               = do (n, r) <- readU32 rest; Right (MpUInt (fromIntegral n), r)

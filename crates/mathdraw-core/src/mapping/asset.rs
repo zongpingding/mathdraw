@@ -10,7 +10,7 @@ use hayro_svg::{RenderCache, SvgRenderSettings};
 use ttf_parser::{Face, OutlineBuilder};
 use usvg::tiny_skia_path::PathSegment;
 
-use crate::types::{Asset2D, AssetFlattenOpts, ColorRgba, RasterImage2D, StrokeStyle, VectorShape2D};
+use crate::types::{Asset2D, AssetFlattenSpec, ColorRgba, RasterImage2D, StrokeStyle, VectorShape2D};
 
 static DEFAULT_FONT_BYTES: &[u8] = include_bytes!("../../assets/LiberationSans-Regular.ttf");
 
@@ -393,11 +393,11 @@ fn normalize_raw_shapes(
 
 /// Parses raw SVG bytes into a normalized multi-color Vector Asset2D using pure Rust `usvg`.
 pub fn load_svg_bytes(bytes: &[u8]) -> Result<Asset2D, String> {
-    load_svg_bytes_with_opts(bytes, &AssetFlattenOpts::default())
+    load_svg_bytes_with(bytes, &AssetFlattenSpec::default())
 }
 
 /// Parses raw SVG bytes into a normalized Asset2D with explicit curve flattening and miter options.
-pub fn load_svg_bytes_with_opts(bytes: &[u8], flatten: &AssetFlattenOpts) -> Result<Asset2D, String> {
+pub fn load_svg_bytes_with(bytes: &[u8], flatten: &AssetFlattenSpec) -> Result<Asset2D, String> {
     let mut opts = usvg::Options::default();
     opts.fontdb_mut().load_font_data(DEFAULT_FONT_BYTES.to_vec());
     let tree = usvg::Tree::from_data(bytes, &opts).map_err(|e| format!("usvg parse error: {}", e))?;
@@ -528,22 +528,22 @@ pub fn layout_plain_text(
     font_path: Option<&Path>,
     color: ColorRgba,
 ) -> Result<Asset2D, String> {
-    layout_plain_text_with_opts(
+    layout_plain_text_with(
         text,
         font_size_pt,
         font_path,
         color,
-        &AssetFlattenOpts { curve_steps: 6, miter_min_cos: 0.35 },
+        &AssetFlattenSpec { curve_steps: 6, miter_min_cos: 0.35 },
     )
 }
 
 /// Vectorizes plain text into normalized Asset2D outlines with explicit flattening options.
-pub fn layout_plain_text_with_opts(
+pub fn layout_plain_text_with(
     text: &str,
     font_size_pt: f64,
     font_path: Option<&Path>,
     color: ColorRgba,
-    flatten: &AssetFlattenOpts,
+    flatten: &AssetFlattenSpec,
 ) -> Result<Asset2D, String> {
     let custom_bytes = match font_path {
         Some(p) => Some(fs::read(p).map_err(|e| format!("failed to read font {}: {}", p.display(), e))?),

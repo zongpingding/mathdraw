@@ -1,0 +1,22 @@
+cabal-version: 2.4
+name: mathdraw-stress
+version: 0.1.0.0
+license: MIT
+build-type: Simple
+
+executable mathdraw-stress
+  hs-source-dirs: demos
+  main-is: Main.hs
+  default-language: Haskell2010
+  ghc-options: -Wall -Werror
+  build-depends: base, mathdraw, directory, filepath
+  other-modules:
+    NormalSectionDemo
+    RuledRodsDemo
+    BlowupDemo
+    SignpostDemo
+    MollySpiralDemo
+    OctaMoleculeDemo
+    KeplerDemo
+    PerforatedCubeDemo
+    MandelbrotDemo

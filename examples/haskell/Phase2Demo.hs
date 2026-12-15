@@ -14,16 +14,16 @@ buildVivianiPanel = do
   _ <- firstBranch branches
 
   let sph = sphere defaultSphere
-      cyl = cylinder defaultCyl { cylZMin = -2.4, cylZMax = 2.4 }
+      cyl = cylinder defaultCylinder { cylZMin = -2.4, cylZMax = 2.4 }
 
       sphStyle =
-        material defaultMat { matBaseColor = withAlpha 0.42 cobalt, matSpecular = 0.25 }
+        material defaultMaterial { matBaseColor = withAlpha 0.42 cobalt, matSpecular = 0.25 }
           >>> transparency PerSheetGroup
           >>> shading Gouraud
           >>> silhouette (stroke (Color 0.14 0.28 0.52 0.85) |> strokeWidthPt 0.75)
 
       cylStyle =
-        material defaultMat { matBaseColor = Color 0.90 0.52 0.22 0.45, matSpecular = 0.20 }
+        material defaultMaterial { matBaseColor = Color 0.90 0.52 0.22 0.45, matSpecular = 0.20 }
           >>> transparency PerSheetGroup
           >>> shading Gouraud
           >>> silhouette (stroke (Color 0.55 0.28 0.10 0.80) |> strokeWidthPt 0.65)
@@ -38,9 +38,9 @@ buildVivianiPanel = do
     <> meshNode cyl |> cylStyle
     <> ssiCurves
     )
-    |> lighting defaultLight
+    |> lighting defaultLighting
     |> camera cam
-    |> renderWith defaultRenderOptions (viewport 250.0 230.0)
+    |> renderWith defaultRender (viewport 250.0 230.0)
 
 buildSweepPanel :: Draw Diagram2D
 buildSweepPanel = do
@@ -65,13 +65,13 @@ buildSweepPanel = do
   ribbon <- ribbonSpine |> sweep (arc2d 0.32 (-pi * 0.42) (pi * 0.42) 12) defaultSweep { sweepCap = False }
 
   let pipeStyle =
-        material defaultMat { matBaseColor = Color 0.22 0.56 0.78 1.0, matSpecular = 0.32 }
+        material defaultMaterial { matBaseColor = Color 0.22 0.56 0.78 1.0, matSpecular = 0.32 }
           >>> transparency PerSheetGroup
           >>> shading Gouraud
           >>> silhouette (stroke (rgb 0.10 0.22 0.34) |> strokeWidthPt 0.75)
 
       ribbonStyle =
-        material defaultMat { matBaseColor = withAlpha 0.82 coral, matSpecular = 0.22 }
+        material defaultMaterial { matBaseColor = withAlpha 0.82 coral, matSpecular = 0.22 }
           >>> transparency PerSheetGroup
           >>> shading Gouraud
           >>> silhouette (stroke (rgb 0.45 0.16 0.14) |> strokeWidthPt 0.65)
@@ -81,9 +81,9 @@ buildSweepPanel = do
   ( meshNode pipe   |> pipeStyle
     <> meshNode ribbon |> ribbonStyle
     )
-    |> lighting defaultLight
+    |> lighting defaultLighting
     |> camera cam
-    |> renderWith defaultRenderOptions (viewport 250.0 230.0)
+    |> renderWith defaultRender (viewport 250.0 230.0)
 
 buildPhase2Demo :: FilePath -> Draw ()
 buildPhase2Demo outPdf = do

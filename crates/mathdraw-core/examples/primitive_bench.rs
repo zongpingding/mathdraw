@@ -4,6 +4,7 @@ fn sphere_scene() -> Scene3D {
     let mesh = TriMesh3D::sphere(SphereSpec { center: P::ZERO, radius: 1., u_segs: 48, v_segs: 24 });
     let material = MaterialSpec {
         base_color: ColorRgba::new(1., 0., 0., 1.),
+        back_color: None,
         specular: 0.,
         shininess: 24.,
         crease_angle_deg: 32.,
@@ -31,6 +32,7 @@ fn curve(a: P, b: P) -> Curve3D {
         points: vec![a, b],
         visible_stroke: StrokeStyle::solid(ColorRgba::rgb(1., 0., 0.), 1.),
         hidden_stroke: None,
+        engineering_lines: false,
         vertex_colors: None,
         markers: vec![],
     }

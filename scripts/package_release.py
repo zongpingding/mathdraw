@@ -87,7 +87,7 @@ def stage(folder, meta, version):
     if hs != version + ".0":
         raise ValueError(f"Incompatible Cabal library {hs} for {version}")
     licenses(share, meta["packages"])
-    manifest = dict(version=version, haskell=hs, core_rpc=1, cas=1, platform="linux-x86_64")
+    manifest = dict(version=version, haskell=hs, core_rpc=2, cas=1, platform="linux-x86_64")
     (share / "manifest.json").write_text(json.dumps(manifest, indent=2))
     inventory = {str(p.relative_to(folder)): digest(p) for base in (share, folder / "bin")
                  for p in sorted(base.rglob("*")) if p.is_file()}

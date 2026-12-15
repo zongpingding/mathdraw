@@ -32,12 +32,20 @@ fn avg_tri_color(tri: &ProjectedTri2D) -> ColorRgba {
     }
 }
 
+fn width_attrs(width: f32) -> String {
+    if width == 0. {
+        r#"stroke-width="1px" vector-effect="non-scaling-stroke""#.into()
+    } else {
+        format!(r#"stroke-width="{width}""#)
+    }
+}
+
 fn stroke_attrs(style: &StrokeStyle) -> String {
     let mut s = format!(
-        "fill=\"none\" stroke=\"{}\" stroke-opacity=\"{}\" stroke-width=\"{:.2}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"",
+        "fill=\"none\" stroke=\"{}\" stroke-opacity=\"{}\" {} stroke-linecap=\"round\" stroke-linejoin=\"round\"",
         fmt_rgb(style.color),
         style.color.a,
-        style.width_pt
+        width_attrs(style.width_pt)
     );
     if !style.dash_pt.is_empty() {
         let dash_list: Vec<String> = style.dash_pt.iter().map(f32::to_string).collect();
@@ -78,7 +86,8 @@ struct SvgSheetStyle<'a> {
     alpha: f32,
     per_sheet: bool,
     bevel_pt: f32,
-    mesh_edge: Option<&'a StrokeStyle>,
+    mesh_edge: Option<&'a mathdraw_core::MeshEdge>,
+    edges: &'a [mathdraw_core::scene::ProjectedEdge2D],
 }
 
 #[derive(Clone, Copy)]
@@ -98,7 +107,7 @@ fn emit_svg_tris(
     if tris.is_empty() {
         return;
     }
-    let SvgSheetStyle { clip_id, alpha, per_sheet, bevel_pt, mesh_edge } = style;
+    let SvgSheetStyle { clip_id, alpha, per_sheet, bevel_pt, mesh_edge, edges } = style;
     let SvgViewport { ox, oy, page_h } = vp;
     let has_clip = emit_svg_clip_contours(out, clip_id, clip_contours, ox, oy, page_h);
     let grouped = per_sheet && alpha < 1.0;
@@ -119,16 +128,7 @@ fn emit_svg_tris(
         let y1 = page_h - (oy + tri.p[1].y as f32);
         let x2 = ox + tri.p[2].x as f32;
         let y2 = page_h - (oy + tri.p[2].y as f32);
-        if let Some(edge) = mesh_edge {
-            let e_col = fmt_rgb(edge.color);
-            let e_op = if edge.color.a < 1.0 { format!(" stroke-opacity=\"{}\"", edge.color.a) } else { String::new() };
-            let f_op = if tri_alpha < 1.0 { format!(" fill-opacity=\"{}\"", tri_alpha) } else { String::new() };
-            let _ = writeln!(
-                out,
-                "<path d=\"M{:.2} {:.2}L{:.2} {:.2}L{:.2} {:.2}Z\" fill=\"{}\"{} stroke=\"{}\" stroke-width=\"{:.3}\"{} stroke-linejoin=\"bevel\"/>",
-                x0, y0, x1, y1, x2, y2, fill, f_op, e_col, edge.width_pt, e_op
-            );
-        } else if tri_alpha >= 1.0 && bevel_pt > 0.0 {
+        if tri_alpha >= 1.0 && bevel_pt > 0.0 {
             let _ = writeln!(
                 out,
                 "<path d=\"M{:.2} {:.2}L{:.2} {:.2}L{:.2} {:.2}Z\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{:.3}\" stroke-linejoin=\"bevel\"/>",
@@ -139,6 +139,19 @@ fn emit_svg_tris(
                 out,
                 "<path d=\"M{:.2} {:.2}L{:.2} {:.2}L{:.2} {:.2}Z\" fill=\"{}\" fill-opacity=\"{}\"/>",
                 x0, y0, x1, y1, x2, y2, fill, tri_alpha
+            );
+        }
+    }
+    if let Some(edge) = mesh_edge {
+        let attrs = stroke_attrs(edge.style());
+        for e in edges {
+            let _ = writeln!(
+                out,
+                r#"<path d="M{:.3} {:.3}L{:.3} {:.3}" {attrs}/>"#,
+                ox + e.a.x as f32,
+                page_h - oy - e.a.y as f32,
+                ox + e.b.x as f32,
+                page_h - oy - e.b.y as f32
             );
         }
     }
@@ -314,7 +327,11 @@ fn raster_source(rasters: &[ProjectedRaster2D], index: usize) -> usize {
     let wr = &rasters[index];
     rasters[..index]
         .iter()
-        .position(|r| std::sync::Arc::ptr_eq(&r.rgb, &wr.rgb) && std::sync::Arc::ptr_eq(&r.alpha, &wr.alpha))
+        .position(|r| {
+            r.interpolate == wr.interpolate
+                && std::sync::Arc::ptr_eq(&r.rgb, &wr.rgb)
+                && std::sync::Arc::ptr_eq(&r.alpha, &wr.alpha)
+        })
         .unwrap_or(index)
 }
 
@@ -333,9 +350,10 @@ fn define_raster(out: &mut String, panel_idx: usize, rasters: &[ProjectedRaster2
             return;
         }
         let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let mode = if wr.interpolate { "auto" } else { "pixelated" };
         let _ = writeln!(
             out,
-            r#"<defs><image id="{id}" width="1" height="1" preserveAspectRatio="none" href="data:image/png;base64,{b64}"/></defs>"#
+            r#"<defs><image id="{id}" image-rendering="{mode}" width="1" height="1" preserveAspectRatio="none" href="data:image/png;base64,{b64}"/></defs>"#
         );
     }
 }
@@ -409,45 +427,56 @@ fn paint_layers(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page: f
     }
 }
 
-fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_h_pt: f32) {
+fn panel_background(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_h_pt: f32) {
     let ox = panel.offset_x_pt;
     let oy = panel.offset_y_pt;
+    if let Some(bg) = panel.scene.background {
+        let (w, h) = panel.scene.viewport_pt;
+        let _ = writeln!(
+            out,
+            r#"<rect x="{ox}" y="{}" width="{w}" height="{h}" fill="{}" fill-opacity="{}"/>"#,
+            page_h_pt - oy - h as f32,
+            fmt_rgb(bg),
+            bg.a
+        );
+    }
     panel_border(out, panel, page_h_pt);
     for i in 0..panel.scene.wrapped_rasters.len() {
         define_raster(out, idx, &panel.scene.wrapped_rasters, i);
     }
+}
+
+fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_h_pt: f32) {
+    let ox = panel.offset_x_pt;
+    let oy = panel.offset_y_pt;
+    panel_background(out, idx, panel, page_h_pt);
     let bevel_pt = panel.scene.tuning.anti_seam_bevel_pt.max(0.);
     let vp = SvgViewport { ox, oy, page_h: page_h_pt };
     let _ = writeln!(out, "<g clip-path=\"url(#vp_{})\">", idx);
     for (mi, mesh) in panel.scene.meshes.iter().enumerate() {
-        paint(out, idx, panel, page_h_pt, mi);
-        if mesh.material.transparency == TransparencyMode::WholeObjectGroup && mesh.material.base_color.a < 1.0 {
-            continue;
-        }
-        let per_sheet = mesh.material.transparency == TransparencyMode::PerSheetGroup;
-        let cid = format!("mc_{}_{}_b", idx, mi);
-        emit_svg_tris(
-            out,
-            &mesh.back_tris,
-            &mesh.back_clip_contours,
-            SvgSheetStyle {
-                clip_id: &cid,
-                alpha: mesh.material.base_color.a,
-                per_sheet,
-                bevel_pt,
-                mesh_edge: mesh.material.mesh_edge.as_ref(),
-            },
-            vp,
-        );
-    }
-    for mesh in &panel.scene.meshes {
-        emit_svg_mesh_hidden_silhouettes(out, mesh, ox, oy, page_h_pt);
-    }
-
-    for (mi, mesh) in panel.scene.meshes.iter().enumerate() {
-        paint(out, idx, panel, page_h_pt, panel.scene.meshes.len() + mi);
         let whole_obj =
             mesh.material.transparency == TransparencyMode::WholeObjectGroup && mesh.material.base_color.a < 1.0;
+        paint(out, idx, panel, page_h_pt, 2 * mi);
+        if !whole_obj {
+            let per_sheet = mesh.material.transparency == TransparencyMode::PerSheetGroup;
+            let cid = format!("mc_{}_{}_b", idx, mi);
+            emit_svg_tris(
+                out,
+                &mesh.back_tris,
+                &mesh.back_clip_contours,
+                SvgSheetStyle {
+                    clip_id: &cid,
+                    alpha: mesh.material.base_color.a,
+                    per_sheet,
+                    bevel_pt,
+                    edges: &mesh.back_mesh_edges,
+                    mesh_edge: mesh.material.mesh_edge.as_ref(),
+                },
+                vp,
+            );
+        }
+        emit_svg_mesh_hidden_silhouettes(out, mesh, ox, oy, page_h_pt);
+        paint(out, idx, panel, page_h_pt, 2 * mi + 1);
         if whole_obj {
             let _ = writeln!(out, "<g opacity=\"{}\">", mesh.material.base_color.a);
             let cid_b = format!("mc_{}_{}_b", idx, mi);
@@ -461,6 +490,7 @@ fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_
                     alpha: 1.0,
                     per_sheet: false,
                     bevel_pt,
+                    edges: &mesh.back_mesh_edges,
                     mesh_edge: mesh.material.mesh_edge.as_ref(),
                 },
                 vp,
@@ -474,6 +504,7 @@ fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_
                     alpha: 1.0,
                     per_sheet: false,
                     bevel_pt,
+                    edges: &mesh.front_mesh_edges,
                     mesh_edge: mesh.material.mesh_edge.as_ref(),
                 },
                 vp,
@@ -491,6 +522,7 @@ fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_
                     alpha: mesh.material.base_color.a,
                     per_sheet,
                     bevel_pt,
+                    edges: &mesh.front_mesh_edges,
                     mesh_edge: mesh.material.mesh_edge.as_ref(),
                 },
                 vp,
@@ -506,7 +538,27 @@ fn emit_svg_panel(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, page_
     let _ = writeln!(out, "</g>");
 }
 
-/// Exports physical-pt viewport panels as pure-vector SVG using only <path> geometry (zero fonts).
+// Non-scaling strokes resist SVG transforms, but browser page zoom also
+// magnifies CSS pixels. Select the nearest device-pixel width on screen.
+// Eight steps per octave bound the width error to about 4.5% (1..16 dppx).
+fn emit_hairline_css(out: &mut String) {
+    if !out.contains(r#"vector-effect="non-scaling-stroke""#) {
+        return;
+    }
+    out.push_str("<style>\n");
+    for step in 1..=32 {
+        let density = 2_f64.powf(f64::from(step) / 8.);
+        let threshold = density / 2_f64.powf(1. / 16.);
+        let width = density.recip();
+        let _ = writeln!(
+            out,
+            r#"@media screen and (min-resolution:{threshold:.4}dppx) {{[vector-effect="non-scaling-stroke"] {{stroke-width:{width:.5}px}}}}"#
+        );
+    }
+    out.push_str("</style>\n");
+}
+
+/// Exports physical-pt viewport panels as SVG, with text converted to paths.
 pub fn write_vector_svg(page_w_pt: f32, page_h_pt: f32, panels: &[ViewportPanel<'_>]) -> String {
     let mut out = String::with_capacity(16384);
     let _ = writeln!(
@@ -520,7 +572,11 @@ pub fn write_vector_svg(page_w_pt: f32, page_h_pt: f32, panels: &[ViewportPanel<
         page_w_pt, page_h_pt
     );
     let _ = writeln!(out, "<defs>");
+    let reuse = crate::repeated_panels(panels);
     for (idx, panel) in panels.iter().enumerate() {
+        if reuse[idx].is_some_and(|id| id != idx) {
+            continue;
+        }
         let vp_w = panel.scene.viewport_pt.0 as f32;
         let vp_h = panel.scene.viewport_pt.1 as f32;
         let y_top = page_h_pt - (panel.offset_y_pt + vp_h);
@@ -532,8 +588,21 @@ pub fn write_vector_svg(page_w_pt: f32, page_h_pt: f32, panels: &[ViewportPanel<
     }
     let _ = writeln!(out, "</defs>");
     for (idx, panel) in panels.iter().enumerate() {
-        emit_svg_panel(&mut out, idx, panel, page_h_pt);
+        match reuse[idx] {
+            Some(id) if id != idx => {
+                let dx = panel.offset_x_pt - panels[id].offset_x_pt;
+                let dy = panels[id].offset_y_pt - panel.offset_y_pt;
+                let _ = writeln!(out, r##"<use href="#panel_{id}" x="{dx}" y="{dy}"/>"##);
+            }
+            Some(_) => {
+                let _ = writeln!(out, r#"<g id="panel_{idx}">"#);
+                emit_svg_panel(&mut out, idx, panel, page_h_pt);
+                out.push_str("</g>\n");
+            }
+            None => emit_svg_panel(&mut out, idx, panel, page_h_pt),
+        }
     }
+    emit_hairline_css(&mut out);
     let _ = writeln!(out, "</svg>");
     out
 }

@@ -1,11 +1,11 @@
 use crate::cache::{hash_serde, CachedCurveBranches, DaemonCache, OpCacheKey};
-use crate::protocol::{EngineError, RpcCutOptions, RpcResponse, SurfaceIntersection};
+use crate::protocol::{EngineError, RpcCutSpec, RpcResponse, SurfaceIntersection};
 use glam::DVec3;
 use mathdraw_cas_worker::{protocol::expression, CasWorkerClient};
 use mathdraw_core::{
-    boolean_meshes_with_crease, intersect_implicit_surfaces, project_mesh_onto_plane, split_by_plane_manifold,
-    sweep_profile_with_tangents, BoolOp, CutOptions, GeomHandle, GeomInput, GeometrySolver, Profile2D, SsiConfig,
-    SweepOptions,
+    boolean_meshes_with, intersect_implicit_surfaces, project_mesh_onto_plane, split_by_plane_manifold,
+    sweep_profile_with_tangents, BoolOp, BoolSpec, CutSpec, GeomHandle, GeomInput, GeometrySolver, Profile2D, SsiSpec,
+    SweepSpec,
 };
 use std::collections::HashSet;
 use std::time::Duration;
@@ -15,17 +15,24 @@ use super::geometry::resolve_geom_input;
 pub(super) fn cut_by_plane(
     target: &GeomInput,
     plane: [f64; 4],
-    solver: GeometrySolver,
-    opts: RpcCutOptions,
+    solver: crate::protocol::RpcSolver,
+    opts: RpcCutSpec,
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
-    if solver == GeometrySolver::Cgal {
+    let solver = match solver.resolve() {
+        Ok(s) => s,
+        Err(error) => return RpcResponse::Err { error },
+    };
+
+    let defaults = CutSpec::default();
+    if solver == GeometrySolver::Manifold
+        && (!opts.cut_cap || opts.plane_eps != defaults.plane_eps || opts.cap_weld_eps != defaults.cap_weld_eps)
+    {
         return RpcResponse::Err {
-            error: EngineError::new("SOLVER_UNAVAILABLE", "CGAL backend is reserved and not compiled into this binary"),
+            error: EngineError::new("SOLVER_INCOMPATIBLE", "Manifold cannot apply LightCut cap or tolerance overrides"),
         };
     }
-
     let (target_h, target_hash) = match resolve_geom_input(target, cache, pins) {
         Ok(v) => v,
         Err(error) => return RpcResponse::Err { error },
@@ -55,7 +62,7 @@ pub(super) fn cut_by_plane(
         let cut = mathdraw_core::cut_by_plane(
             mesh,
             plane,
-            CutOptions { cut_cap: opts.cut_cap, plane_eps: opts.plane_eps, cap_weld_eps: opts.cap_weld_eps },
+            CutSpec { cut_cap: opts.cut_cap, plane_eps: opts.plane_eps, cap_weld_eps: opts.cap_weld_eps },
         );
         (cut.lower, cut.upper)
     };
@@ -72,11 +79,25 @@ pub(super) fn bool_op(
     op: BoolOp,
     a: &GeomInput,
     b: &GeomInput,
-    solver: GeometrySolver,
+    solver: crate::protocol::RpcSolver,
     crease_angle_deg: Option<f64>,
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
+    let solver = match solver.resolve() {
+        Ok(s) => s,
+        Err(error) => return RpcResponse::Err { error },
+    };
+    if solver == GeometrySolver::LightCut {
+        return RpcResponse::Err {
+            error: EngineError::new("SOLVER_INCOMPATIBLE", "LightCut only supports plane cuts"),
+        };
+    }
+    if crease_angle_deg.is_some_and(|a| !(0.0..=180.).contains(&a)) {
+        return RpcResponse::Err {
+            error: EngineError::new("INVALID_ANGLE", "expected a crease angle in [0,180] degrees"),
+        };
+    }
     let (ha, hash_a) = match resolve_geom_input(a, cache, pins) {
         Ok(v) => v,
         Err(error) => return RpcResponse::Err { error },
@@ -97,17 +118,14 @@ pub(super) fn bool_op(
         return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "boolean operand is not a mesh") };
     };
 
-    match boolean_meshes_with_crease(op, mesh_a, mesh_b, solver, crease_deg) {
+    match boolean_meshes_with(BoolSpec { solver, crease_angle_deg: crease_deg }, op, mesh_a, mesh_b) {
         Ok(out_mesh) => {
             let out_hash = hash_serde(&(hash_a, hash_b, params_hash));
             let handle = cache.insert_mesh(out_mesh, out_hash, pins);
             cache.insert_op_result(key, vec![handle]);
             RpcResponse::Handle { handle }
         }
-        Err(msg) => {
-            let code = if msg.contains("SOLVER_UNAVAILABLE") { "SOLVER_UNAVAILABLE" } else { "BOOLEAN_ERROR" };
-            RpcResponse::Err { error: EngineError::new(code, msg) }
-        }
+        Err(msg) => RpcResponse::Err { error: EngineError::new("BOOLEAN_ERROR", msg) },
     }
 }
 
@@ -149,7 +167,7 @@ pub(super) fn sweep(
     spine: &[[f64; 3]],
     tangents: &[[f64; 3]],
     profile: &Profile2D,
-    opts: SweepOptions,
+    opts: SweepSpec,
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
@@ -209,8 +227,8 @@ pub(super) fn intersect_surfaces(
     };
     let eq1 = mathdraw_cas_worker::protocol::canonical(&expr[0]).unwrap();
     let eq2 = mathdraw_cas_worker::protocol::canonical(&expr[1]).unwrap();
-    let def = SsiConfig::default();
-    let cfg = SsiConfig {
+    let def = SsiSpec::default();
+    let cfg = SsiSpec {
         bbox_min: DVec3::from_array(bbox_min),
         bbox_max: DVec3::from_array(bbox_max),
         grid_res: grid_res.clamp(8, 64),

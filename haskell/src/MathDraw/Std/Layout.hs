@@ -1,5 +1,5 @@
 module MathDraw.Std.Layout
-  ( Diagram2D (..)
+  ( Diagram2D
   , Viewport (..)
   , viewport
   , mm
@@ -13,7 +13,7 @@ module MathDraw.Std.Layout
   , grid
   ) where
 
-import Data.Word (Word64)
+import MathDraw.Std.Layout.Internal
 
 infixl 6 |||
 infixl 5 ===
@@ -34,15 +34,6 @@ mm x = x * 2.83464567
 -- Converts centimeters to physical PostScript points (pt).
 cm :: Double -> Double
 cm x = x * 28.3464567
-
--- Composable 2D layout tree with all lengths in physical pt.
-data Diagram2D
-  = Panel2D Word64 Double Double
-  | HCat2D [Diagram2D]
-  | VCat2D [Diagram2D]
-  | StrutX2D Double
-  | StrutY2D Double
-  deriving (Show, Eq)
 
 strutX :: Double -> Diagram2D
 strutX = StrutX2D

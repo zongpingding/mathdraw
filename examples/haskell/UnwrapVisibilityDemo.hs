@@ -14,15 +14,15 @@ row :: Geometry3D -> Wrapped3D -> Double -> Draw Diagram2D
 row host ink shift = do
   let vp = viewport 200 170
       p d z = (-1.4,shift+d+0.3*z,z)
-      surface = meshNode host |> material defaultMat { matBaseColor = withAlpha 0.5 cobalt, matShading = Gouraud }
+      surface = meshNode host |> material defaultMaterial { matBaseColor = withAlpha 0.5 cobalt, matShading = Gouraud }
   bar <- polyhedron [p 0 (-0.98),p 0 0.98,p 0.22 0.98,p 0.22 (-0.98)] [[0,1,2,3]]
   heading <- title "Camera"
-  let red = meshNode bar |> material defaultMat { matBaseColor = coral }
+  let red = meshNode bar |> material defaultMaterial { matBaseColor = coral }
       scene = (surface <> wrappedNode ink <> red <> heading)
                 |> camera (orthoCamera (-6,0,0.6) (0,0,0.08) 1.32)
       items = [UVDecal ink]
-      view = UVView defaultRenderOptions vp scene
-  cameraPanel <- renderWith defaultRenderOptions vp scene
+      view = UVView defaultRender vp scene
+  cameraPanel <- renderWith defaultRender vp scene
   flat <- unwrapUVItems host vp items
   seen <- unwrapVisibleUV host vp view items
   pure (cameraPanel ||| flat ||| seen)

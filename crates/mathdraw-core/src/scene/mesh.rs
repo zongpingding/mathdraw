@@ -97,7 +97,7 @@ fn shade_color(
         0.0
     };
     // Slightly attenuate back-facing walls to clarify front/back depth perception.
-    let back_atten = if is_back { 0.88 } else { 1.0 };
+    let back_atten = if is_back && material.back_color.is_none() { 0.88 } else { 1.0 };
     let intensity = ((light.ambient + light.diffuse * ndotl) * back_atten).clamp(0.0, 1.15);
 
     ColorRgba {
@@ -144,13 +144,21 @@ fn process_mesh_triangle(
     let view_dir = camera.view_dir_from(centroid);
     let front_facing = geo_normal.dot(view_dir) >= 0.0;
     let avg_normal = (v0.normal + v1.normal + v2.normal).normalize_or_zero();
-    let shade_normal = if avg_normal.length_squared() > 0.25 { avg_normal } else { geo_normal };
+    let shade_normal = if sm.material.shading == ShadingMode::Gouraud && avg_normal.length_squared() > 0.25 {
+        avg_normal
+    } else {
+        geo_normal
+    };
 
     let depth = (z0 + z1 + z2) / 3.0;
     acc.depth_sum += depth;
     acc.depth_cnt += 1;
 
     let vbase = |idx: usize| -> ColorRgba {
+        if let Some(mut color) = sm.material.back_color.filter(|_| !front_facing) {
+            color.a = sm.material.base_color.a;
+            return color;
+        }
         if let Some(ref vcs) = sm.mesh.vertex_colors {
             if let Some(&rgb) = vcs.get(idx) {
                 return ColorRgba::new(rgb[0], rgb[1], rgb[2], sm.material.base_color.a);
@@ -166,11 +174,15 @@ fn process_mesh_triangle(
         sm.material.base_color.a,
     );
     let color = shade_color(avg_base, shade_normal, view_dir, lighting, &sm.material);
-    let vertex_colors = [
-        shade_vertex(v0, b0, geo_normal, &sm.material, camera, lighting),
-        shade_vertex(v1, b1, geo_normal, &sm.material, camera, lighting),
-        shade_vertex(v2, b2, geo_normal, &sm.material, camera, lighting),
-    ];
+    let vertex_colors = if sm.material.shading == ShadingMode::Faceted {
+        [color; 3]
+    } else {
+        [
+            shade_vertex(v0, b0, geo_normal, &sm.material, camera, lighting),
+            shade_vertex(v1, b1, geo_normal, &sm.material, camera, lighting),
+            shade_vertex(v2, b2, geo_normal, &sm.material, camera, lighting),
+        ]
+    };
 
     let depth_key = order::depth_key([z0, z1, z2], !camera.is_orthographic());
     let tri = ProjectedTri2D {
@@ -193,15 +205,37 @@ fn process_mesh_triangle(
     }
     let edges =
         [(v0, v1, s0, s1, 0.5 * (z0 + z1)), (v1, v2, s1, s2, 0.5 * (z1 + z2)), (v2, v0, s2, s0, 0.5 * (z2 + z0))];
-    for (pa, pb, sa, sb, ez) in edges {
-        acc.record_edge(pa, pb, ProjectedEdge2D { a: sa, b: sb, depth: ez }, front_facing);
+    let mask = sm.mesh.grid_edges.as_ref().and_then(|m| m.get(source_face)).copied().unwrap_or(0);
+    for (i, (pa, pb, sa, sb, ez)) in edges.into_iter().enumerate() {
+        if matches!(sm.material.mesh_edge, Some(crate::MeshEdge::ParameterGrid(_))) && mask & (1 << i) == 0 {
+            continue;
+        }
+        acc.record_edge(
+            pa,
+            pb,
+            ProjectedEdge2D { source_face: source_face as u32, a: sa, b: sb, depth: ez },
+            front_facing,
+        );
+    }
+}
+
+pub(super) fn apply_fog(mesh: &mut ProjectedMesh2D, fog: crate::FogSpec, ortho: bool) {
+    for tri in mesh.front_tris.iter_mut().chain(&mut mesh.back_tris) {
+        tri.color = fog.mix(tri.depth, tri.color);
+        if mesh.material.shading == ShadingMode::Faceted {
+            tri.vertex_colors = [tri.color; 3];
+            continue;
+        }
+        for (color, z) in tri.vertex_colors.iter_mut().zip(tri.depth_key.to_array()) {
+            *color = fog.mix(if ortho { -z } else { z.recip() }, *color);
+        }
     }
 }
 
 pub(super) fn project_mesh_2d(
     source_mesh: usize,
     sm: &SceneMesh,
-    occluders: &[&(parry3d_f64::shape::TriMesh, f64)],
+    occluders: &[crate::silhouette::Blocker<'_>],
     camera: &CameraSpec,
     lighting: LightingSpec,
     viewport_pt: (f64, f64),

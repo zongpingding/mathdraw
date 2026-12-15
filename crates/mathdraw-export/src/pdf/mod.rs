@@ -14,7 +14,7 @@ use self::drawing::{
 };
 use self::resources::{compress_zlib, write_page_resources, write_pdf_indirect_objects, PdfRenderCtx};
 
-fn draw_panel_back_pass(
+fn draw_panel_meshes(
     content: &mut Content,
     scene: &RenderedScene2D,
     ox: f32,
@@ -23,36 +23,26 @@ fn draw_panel_back_pass(
     ctx: &mut PdfRenderCtx,
 ) {
     for (i, mesh) in scene.meshes.iter().enumerate() {
-        paint(content, scene, i, ox, oy, vp, ctx);
-        if mesh.material.transparency == TransparencyMode::WholeObjectGroup && mesh.material.base_color.a < 1.0 {
-            continue;
+        let whole = mesh.material.transparency == TransparencyMode::WholeObjectGroup && mesh.material.base_color.a < 1.;
+        paint(content, scene, 2 * i, ox, oy, vp, ctx);
+        if !whole {
+            emit_sheet_tris(
+                content,
+                mesh,
+                &mesh.back_tris,
+                &mesh.back_clip_contours,
+                PdfPanelFrame { ox, oy, vp },
+                ctx,
+            );
+            if let Some(ref style) = mesh.material.mesh_edge {
+                draw_edges_stream(content, &mesh.back_mesh_edges, style.style(), ox, oy, ctx);
+            }
         }
-        emit_sheet_tris(content, mesh, &mesh.back_tris, &mesh.back_clip_contours, PdfPanelFrame { ox, oy, vp }, ctx);
-        if let Some(ref style) = mesh.material.mesh_edge {
-            draw_edges_stream(content, &mesh.back_mesh_edges, style, ox, oy, ctx);
-        }
-    }
-}
-
-fn draw_panel_hidden_pass(content: &mut Content, scene: &RenderedScene2D, ox: f32, oy: f32, ctx: &mut PdfRenderCtx) {
-    for mesh in &scene.meshes {
         if let Some(ref hid_sil) = mesh.hidden_silhouette_stroke {
             draw_beziers_stream(content, &mesh.hidden_smooth_silhouettes, hid_sil, ox, oy, ctx);
         }
-    }
-}
-
-fn draw_panel_front_pass(
-    content: &mut Content,
-    scene: &RenderedScene2D,
-    ox: f32,
-    oy: f32,
-    vp: (f32, f32),
-    ctx: &mut PdfRenderCtx,
-) {
-    for (i, mesh) in scene.meshes.iter().enumerate() {
-        paint(content, scene, scene.meshes.len() + i, ox, oy, vp, ctx);
-        if mesh.material.transparency == TransparencyMode::WholeObjectGroup && mesh.material.base_color.a < 1.0 {
+        paint(content, scene, 2 * i + 1, ox, oy, vp, ctx);
+        if whole {
             if !mesh.front_tris.is_empty() || !mesh.back_tris.is_empty() {
                 let x_name = whole_object(mesh, vp, ctx);
                 let gs = ctx.gs_name_for(mesh.material.base_color.a);
@@ -73,7 +63,7 @@ fn draw_panel_front_pass(
             );
         }
         if let Some(ref style) = mesh.material.mesh_edge {
-            draw_edges_stream(content, &mesh.front_mesh_edges, style, ox, oy, ctx);
+            draw_edges_stream(content, &mesh.front_mesh_edges, style.style(), ox, oy, ctx);
         }
         if let Some(ref sil) = mesh.silhouette_stroke {
             draw_beziers_stream(content, &mesh.smooth_silhouettes, sil, ox, oy, ctx);
@@ -217,6 +207,15 @@ fn draw_viewport_panel(content: &mut Content, panel: &ViewportPanel<'_>, ctx: &m
 
     ctx.anti_seam_bevel_pt = panel.scene.tuning.anti_seam_bevel_pt.max(0.0);
 
+    if let Some(bg) = panel.scene.background {
+        content.save_state();
+        let gs = ctx.gs_name_for(bg.a);
+        content.set_parameters(Name(gs.as_bytes()));
+        content.set_fill_rgb(bg.r, bg.g, bg.b);
+        content.rect(ox, oy, vp.0, vp.1);
+        content.fill_nonzero();
+        content.restore_state();
+    }
     // Subtle border delineating the physical pt viewport (disabled when <= 0).
     let border_w = panel.scene.tuning.panel_border_width_pt;
     if border_w > 0.0 {
@@ -234,9 +233,7 @@ fn draw_viewport_panel(content: &mut Content, panel: &ViewportPanel<'_>, ctx: &m
     content.clip_nonzero();
     content.end_path();
 
-    draw_panel_back_pass(content, panel.scene, ox, oy, vp, ctx);
-    draw_panel_hidden_pass(content, panel.scene, ox, oy, ctx);
-    draw_panel_front_pass(content, panel.scene, ox, oy, vp, ctx);
+    draw_panel_meshes(content, panel.scene, ox, oy, vp, ctx);
     draw_panel_visible_pass(content, panel.scene, ox, oy, vp, ctx);
 
     content.restore_state();
@@ -256,8 +253,28 @@ pub fn write_vector_pdf(page_w_pt: f32, page_h_pt: f32, panels: &[ViewportPanel<
     page_content.fill_nonzero();
     page_content.restore_state();
 
-    for panel in panels {
-        draw_viewport_panel(&mut page_content, panel, &mut ctx);
+    let mut forms = std::collections::HashMap::new();
+    for (panel, source) in panels.iter().zip(crate::repeated_panels(panels)) {
+        let Some(id) = source else {
+            draw_viewport_panel(&mut page_content, panel, &mut ctx);
+            continue;
+        };
+        let name = forms.entry(id).or_insert_with(|| {
+            let scene = panel.scene;
+            let (w, h) = scene.viewport_pt;
+            // Round the form bounds outwards to preserve antialiased border pixels.
+            let pad = (scene.tuning.panel_border_width_pt.max(0.) / 2.).ceil();
+            ctx.panel_form(Rect::new(-pad, -pad, w as f32 + pad, h as f32 + pad), |ctx| {
+                let mut content = Content::new();
+                let local = ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene };
+                draw_viewport_panel(&mut content, &local, ctx);
+                content.finish()
+            })
+        });
+        page_content.save_state();
+        page_content.transform([1., 0., 0., 1., panel.offset_x_pt, panel.offset_y_pt]);
+        page_content.x_object(Name(name.as_bytes()));
+        page_content.restore_state();
     }
 
     pdf.catalog(catalog_id).pages(pages_id);

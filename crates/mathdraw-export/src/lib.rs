@@ -14,3 +14,18 @@ pub struct ViewportPanel<'a> {
     pub offset_y_pt: f32,
     pub scene: &'a RenderedScene2D,
 }
+
+// A borrowed panel is immutable for the whole export. Only reuse that exact
+// drawing, never infer equivalence from a mesh handle or similar projections.
+fn repeated_panels(panels: &[ViewportPanel<'_>]) -> Vec<Option<usize>> {
+    let mut first = std::collections::HashMap::new();
+    let mut reuse = vec![None; panels.len()];
+    for (index, panel) in panels.iter().enumerate() {
+        let source = *first.entry(std::ptr::from_ref(panel.scene)).or_insert(index);
+        if source != index {
+            reuse[source] = Some(source);
+            reuse[index] = Some(source);
+        }
+    }
+    reuse
+}

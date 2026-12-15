@@ -21,13 +21,13 @@ pub fn geometry() -> Result<(), String> {
         1,
     );
     let cut = cut_by_plane(&cyl, [0.45, 0., 1., 0.], Default::default());
-    let lens = boolean_meshes(BoolOp::Intersect, &a, &b, GeometrySolver::Manifold)?;
+    let lens = boolean_meshes(BoolOp::Intersect, &a, &b)?;
     for m in [&cut.lower, &cut.upper, &lens] {
         if m.vertices.is_empty() || !is_watertight_mesh(m) {
             return Err("open or empty solid".into());
         }
     }
-    let curves = intersect_implicit_surfaces("x^2+y^2-1", "z", &[], SsiConfig { grid_res: 12, ..Default::default() })?;
+    let curves = intersect_implicit_surfaces("x^2+y^2-1", "z", &[], SsiSpec { grid_res: 12, ..Default::default() })?;
     if !curves.iter().any(|c| c.len() > 3) {
         return Err("missing circle intersection".into());
     }
@@ -37,6 +37,7 @@ pub fn geometry() -> Result<(), String> {
 fn scene() -> Scene3D {
     let material = MaterialSpec {
         base_color: ColorRgba::new(1., 0., 0., 0.5),
+        back_color: None,
         specular: 0.,
         shininess: 24.,
         crease_angle_deg: 32.,

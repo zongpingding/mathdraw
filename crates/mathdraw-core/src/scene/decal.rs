@@ -33,7 +33,7 @@ impl Patch {
             clip_weights(&mut w, DVec3::splat(a.max(b)) - q);
         }
         for &plane in decal.planes.iter().chain(extra) {
-            let d = std::array::from_fn(|i| distance(plane, self.p[i] - self.n[i] * decal.lift));
+            let d = std::array::from_fn(|i| distance(plane, self.p[i]));
             clip_weights(&mut w, DVec3::from_array(d));
         }
         if let Some((cam, front)) = view {
@@ -43,7 +43,17 @@ impl Patch {
             }
             clip_weights(&mut w, if front { side } else { -side });
         }
-        (2..w.len()).map(|i| self.portion([w[0], w[i - 1], w[i]])).collect()
+        // Clip and classify on the support surface, then offset toward the printed side.
+        let lift = view.map_or(0., |(_, front)| if front { decal.lift } else { -decal.lift });
+        (2..w.len())
+            .map(|i| {
+                let mut piece = self.portion([w[0], w[i - 1], w[i]]);
+                for (p, n) in piece.p.iter_mut().zip(piece.n) {
+                    *p += n.normalize_or_zero() * lift;
+                }
+                piece
+            })
+            .collect()
     }
 
     pub(crate) fn project(self, camera: &CameraSpec, vp: (f64, f64), out: &mut Vec<ScreenTriUv>) {

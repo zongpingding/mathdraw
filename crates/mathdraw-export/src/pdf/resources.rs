@@ -7,6 +7,7 @@ use super::mesh_shading::MeshShadingStream;
 use std::io::Write;
 
 struct FormXObjEntry {
+    panel: bool,
     name: String,
     obj_ref: Ref,
     bbox: Rect,
@@ -20,6 +21,7 @@ struct ImageXObjEntry {
     obj_ref: Ref,
     width: u32,
     height: u32,
+    interpolate: bool,
     rgb: Vec<u8>,
     mask: Option<(Ref, Vec<u8>)>,
 }
@@ -82,20 +84,52 @@ impl PdfRenderCtx {
         name
     }
 
+    pub(super) fn panel_form(&mut self, bbox: Rect, draw: impl FnOnce(&mut Self) -> Vec<u8>) -> String {
+        let start = self.shadings.len();
+        self.begin_group();
+        let bytes = draw(self);
+        let name = self.finish_group(bbox, bytes);
+        let panel = self.xobjects.last_mut().unwrap();
+        // A translated panel is a plain form. Its internal groups already
+        // implement the requested transparency and blending semantics.
+        panel.panel = true;
+        for sh in self.shadings[start..].iter_mut().filter(|s| s.page_level) {
+            panel.shading_refs.push((sh.name.clone(), sh.obj_ref));
+            sh.page_level = false;
+        }
+        name
+    }
+
     pub(super) fn register_xobject(&mut self, bbox: Rect, stream: Vec<u8>, shading_refs: Vec<(String, Ref)>) -> String {
         let name = format!("XO{}", self.xobjects.len());
         let obj_ref = self.alloc_ref();
         if let Some(group) = self.scopes.last_mut() {
             group.insert(name.clone(), obj_ref);
         }
-        self.xobjects.push(FormXObjEntry { name: name.clone(), obj_ref, bbox, stream, shading_refs, children: vec![] });
+        self.xobjects.push(FormXObjEntry {
+            panel: false,
+            name: name.clone(),
+            obj_ref,
+            bbox,
+            stream,
+            shading_refs,
+            children: vec![],
+        });
         name
     }
 
-    pub(super) fn register_image(&mut self, width: u32, height: u32, rgb: &[u8], alpha: &[u8]) -> String {
+    pub(super) fn register_image(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgb: &[u8],
+        alpha: &[u8],
+        interpolate: bool,
+    ) -> String {
         if let Some(im) = self.images.iter().find(|i| {
             i.width == width
                 && i.height == height
+                && i.interpolate == interpolate
                 && i.rgb == rgb
                 && i.mask.as_ref().map_or_else(|| alpha.iter().all(|a| *a == 255), |(_, m)| m == alpha)
         }) {
@@ -110,7 +144,15 @@ impl PdfRenderCtx {
         if let Some(group) = self.scopes.last_mut() {
             group.insert(name.clone(), obj_ref);
         }
-        self.images.push(ImageXObjEntry { mask, name: name.clone(), obj_ref, width, height, rgb: rgb.to_vec() });
+        self.images.push(ImageXObjEntry {
+            interpolate,
+            mask,
+            name: name.clone(),
+            obj_ref,
+            width,
+            height,
+            rgb: rgb.to_vec(),
+        });
         name
     }
 
@@ -172,6 +214,7 @@ pub(super) fn write_pdf_indirect_objects(pdf: &mut Pdf, ctx: &PdfRenderCtx) {
         if let Some((id, alpha)) = &im.mask {
             let bytes = compress_zlib(alpha);
             let mut mask = pdf.image_xobject(*id, &bytes);
+            mask.interpolate(im.interpolate);
             mask.filter(Filter::FlateDecode);
             mask.width(im.width as i32);
             mask.height(im.height as i32);
@@ -183,6 +226,7 @@ pub(super) fn write_pdf_indirect_objects(pdf: &mut Pdf, ctx: &PdfRenderCtx) {
         if let Some((id, _)) = &im.mask {
             img.s_mask(*id);
         }
+        img.interpolate(im.interpolate);
         img.filter(Filter::FlateDecode);
         img.width(im.width as i32);
         img.height(im.height as i32);
@@ -194,9 +238,11 @@ pub(super) fn write_pdf_indirect_objects(pdf: &mut Pdf, ctx: &PdfRenderCtx) {
         let mut form = pdf.form_xobject(xo.obj_ref, &xo_z);
         form.filter(Filter::FlateDecode);
         form.bbox(xo.bbox);
-        form.group().transparency().isolated(true);
-        if xo.shading_refs.is_empty() {
-            let mut res = form.resources();
+        if !xo.panel {
+            form.group().transparency().isolated(true);
+        }
+        let mut res = form.resources();
+        if xo.panel || xo.shading_refs.is_empty() {
             let mut objects = res.x_objects();
             for (name, id) in &xo.children {
                 objects.pair(Name(name.as_bytes()), *id);
@@ -206,8 +252,8 @@ pub(super) fn write_pdf_indirect_objects(pdf: &mut Pdf, ctx: &PdfRenderCtx) {
             for (name, id) in ctx.alpha_map.values() {
                 states.pair(Name(name.as_bytes()), *id);
             }
-        } else {
-            let mut res = form.resources();
+        }
+        if !xo.shading_refs.is_empty() {
             let mut shs = res.shadings();
             for (name, sref) in &xo.shading_refs {
                 shs.pair(Name(name.as_bytes()), *sref);

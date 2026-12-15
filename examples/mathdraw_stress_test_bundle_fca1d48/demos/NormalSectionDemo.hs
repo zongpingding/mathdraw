@@ -1,4 +1,4 @@
-module Main where
+module NormalSectionDemo where
 
 import Data.List (foldl')
 import MathDraw.Core
@@ -92,31 +92,48 @@ axisTicks st =
       zTicks = [segment3d (-1.0, -1.0, v) (-1.0 + lenFor v, -1.0, v) | v <- vals]
   in foldl' (<>) mempty [stroke3d st Nothing seg | seg <- yTicks ++ xTicks ++ zTicks]
 
--- Straight ruling grid lines on z = x * y.
-saddleGrid :: Int -> StrokeStyle -> Scene3D
-saddleGrid n st =
-  let coords = [-1.0 + 2.0 * fromIntegral i / fromIntegral n | i <- [0 .. n]]
+-- The UV support, ruling lines and border all use the same grid knots.
+gridSegments :: Int
+gridSegments = 24
+
+gridCoord :: Int -> Double
+gridCoord i = -1 + 2 * (fromIntegral i / fromIntegral gridSegments)
+
+saddleGrid :: StrokeStyle -> Scene3D
+saddleGrid st =
+  let coords = map gridCoord [0 .. gridSegments]
       uLines = [segment3d (c, -1.0, -c) (c, 1.0, c) | c <- coords]
       vLines = [segment3d (-1.0, c, -c) (1.0, c, c) | c <- coords]
       hid = withAlphaStroke 0.18 st
   in foldl' (<>) mempty [stroke3d st (Just hid) seg | seg <- uLines ++ vLines]
 
-buildScene :: Draw ()
+-- Keep the view direction fixed. At a 90 degree vertical FOV the normalized
+-- offsets give the tangents needed to fit these anchors into the viewport.
+fitView :: CameraSpec -> Viewport -> [Pt3] -> Draw CameraSpec
+fitView cam vp@(Viewport w h) anchors = do
+  let probe = cam { camFovDeg = 90 }
+      padding = 22
+      extent (x,y) = max (abs (2*x-w) / (w-2*padding)) (abs (2*y-h) / (h-2*padding))
+  projected <- mapM (projectPoint probe vp) anchors
+  case sequence projected of
+    Just pts@(_:_) -> pure cam { camFovDeg = 360 / pi * atan (maximum (map extent pts)) }
+    _ -> drawError (DrawError "INVALID_CAMERA" "Cannot frame the saddle anchors")
+
+buildScene :: Draw Diagram2D
 buildScene = do
-  -- 1. Hyperbolic paraboloid z = x * y (interior + perimeter blue band)
-  let bw = 0.08
-      borderCol = rgb 0.65 0.78 0.96
-      borderMat = defaultMat
-        { matBaseColor    = withAlpha 0.92 borderCol
-        , matSpecular     = 0.0
-        , matShading      = Gouraud
-        , matTransparency = PerSheetGroup
-        }
-  surf   <- paramSurface saddleFn (-1.0 + bw, 1.0 - bw) (-1.0 + bw, 1.0 - bw) (24, 24) (False, False)
-  bLeft  <- paramSurface saddleFn (-1.0, -1.0 + bw)     (-1.0, 1.0)           (2, 24)  (False, False)
-  bRight <- paramSurface saddleFn (1.0 - bw, 1.0)       (-1.0, 1.0)           (2, 24)  (False, False)
-  bFront <- paramSurface saddleFn (-1.0 + bw, 1.0 - bw) (-1.0, -1.0 + bw)     (22, 2)  (False, False)
-  bBack  <- paramSurface saddleFn (-1.0 + bw, 1.0 - bw) (1.0 - bw, 1.0)       (22, 2)  (False, False)
+  -- 1. Hyperbolic paraboloid z = x * y (UV support only, no shaded interior)
+  let borderCol = withAlpha 0.92 (rgb 0.65 0.78 0.96)
+      interval i j = (gridCoord i, gridCoord j)
+      inside = interval 1 (gridSegments - 1)
+      whole = interval 0 gridSegments
+      low = interval 0 1
+      high = interval (gridSegments - 1) gridSegments
+      rects = [uvRect low whole, uvRect high whole, uvRect inside low, uvRect inside high]
+  surf <- paramSurface saddleFn whole whole (gridSegments, gridSegments) (False, False)
+  -- Ink belongs on the surface itself, including the reverse side of the fold.
+  let band rect = wrapWith surf rect defaultWrap { wrapLift = 0 } defaultWrapStyle { wrapBack = ShowBack }
+                    (WrapPolygon [(0,0), (1,0), (1,1), (0,1)] borderCol)
+  bands <- mapM band rects
 
   -- 2. Base point P0 on upper-right wing & unit normal n
   let x0 = 0.54
@@ -174,19 +191,12 @@ buildScene = do
   tZp1  <- textLabel3d (-1.18, -1.0, 1.0) "1" 10.5 (rgb 0.08 0.08 0.10)
 
   -- 7. Assemble complete scene
-  let surfMat = defaultMat
-        { matBaseColor    = withAlpha 0.30 (rgb 0.95 0.95 0.96)
-        , matSpecular     = 0.0
-        , matShading      = Gouraud
-        , matTransparency = PerSheetGroup
-        }
-      planeMat = defaultMat
+  let planeMat = defaultMaterial
         { matBaseColor = rgb 0.95 0.80 0.97
         , matSpecular  = 0.0
         , matShading   = Faceted
         }
       planeEdge = strokeSolid (rgb 0.42 0.32 0.45) 0.45
-      surfEdge  = strokeSolid (rgb 0.22 0.26 0.32) 0.55
       gridStyle = strokeSolid (rgb 0.14 0.15 0.17) 0.38
       boxStyle  = strokeSolid (rgb 0.20 0.20 0.22) 0.50
 
@@ -194,24 +204,18 @@ buildScene = do
         [ meshNode pl |> material planeMat |> silhouette planeEdge
         | pl <- planes
         ]
-      borderNodes = foldl' (<>) mempty
-        [ meshNode b |> material borderMat
-        | b <- [bLeft, bRight, bFront, bBack]
-        ]
+      borderNodes = foldMap wrappedNode bands
       curveNodes = foldl' (<>) mempty secCurves
       labelNodes = foldl' (<>) mempty
         [lblN, lblX, lblY, lblZ, lblA, tY0, tYm1, tYp1, tX0, tXm1, tXp1, tZ0, tZm1, tZp1]
 
-      cam = defaultCamera
-        { camEye    = (0.88, -4.85, 1.72)
-        , camTarget = (0.0, 0.0, -0.05)
-        , camFovDeg = 32.0
-        }
-
-      scene =
-        ( meshNode surf |> material surfMat |> silhouette surfEdge
-        <> borderNodes
-        <> saddleGrid 24 gridStyle
+      vp = viewport (mm 155) (mm 175)
+      corners = [(x,y,z) | x <- [-1,1], y <- [-1,1], z <- [-1,1]]
+      anchors = [(-1.18,-1,1), (1.16,-1,-1.1), (0.04,-1.08,-1.36), nTop] ++ corners
+  cam <- fitView defaultCamera { camEye = (2.4,-6.75,2), camTarget = (-0.10,0,-0.26) } vp anchors
+  let scene =
+        ( borderNodes
+        <> saddleGrid gridStyle
         <> planeNodes
         <> curveNodes
         <> nCurve
@@ -221,13 +225,6 @@ buildScene = do
         )
         |> camera cam
         |> lighting (LightingSpec (0.3, -0.6, 1.0) 0.82 0.18)
+        |> tuning defaultTuning { tunPanelBorderWidthPt = 0 }
 
-  diag <- renderWith defaultRenderOptions (viewport (mm 155) (mm 175)) scene
-  outputPdf "/tmp/normal_section_repro_v2.pdf" diag
-
-main :: IO ()
-main = do
-  res <- runMathDrawDefault buildScene
-  case res of
-    Left err -> putStrLn ("ERROR: " ++ show err)
-    Right () -> putStrLn "Rendered /tmp/normal_section_repro_v2.pdf"
+  renderWith defaultRender vp scene

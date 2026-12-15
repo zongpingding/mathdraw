@@ -72,7 +72,7 @@ buildSugarBox = do
 
   cubes <- mapM (\(x0, y0, z0, x1, y1, z1) -> makeBox x0 y0 z0 x1 y1 z1) cubeCoords
 
-  let sugarMat = defaultMat
+  let sugarMat = defaultMaterial
         { matBaseColor = rgb 0.96 0.96 0.96
         , matSpecular = 0.03
         , matShininess = 8.0
@@ -114,18 +114,18 @@ buildSugarBox = do
     (defaultWrapStyle { wrapTint = (Just (rgb 0.05 0.03 0.02)) })
     (WrapAsset sugarAsset)
 
-  let floorMat = defaultMat
+  let floorMat = defaultMaterial
         { matBaseColor = rgb 0.70 0.58 0.45
         , matSpecular = 0.02
         , matShading = Gouraud
         }
-      backWallMat = defaultMat
+      backWallMat = defaultMaterial
         { matBaseColor = rgb 0.74 0.58 0.43 |> withAlpha 0.72
         , matSpecular = 0.03
         , matTransparency = PerSheetGroup
         , matShading = Gouraud
         }
-      frontWallMat = defaultMat
+      frontWallMat = defaultMaterial
         { matBaseColor = rgb 0.62 0.38 0.14 |> withAlpha 0.60
         , matSpecular = 0.04
         , matTransparency = PerSheetGroup
@@ -175,7 +175,7 @@ buildSugarBox = do
         |> camera cam
         |> tuning tune
 
-  diag <- renderWith defaultRenderOptions (viewport 340.0 245.0) scene
+  diag <- renderWith defaultRender (viewport 340.0 245.0) scene
   outputPdf "review/luadraw_sugar_box.pdf" diag
   outputSvg "review/luadraw_sugar_box.svg" diag
 

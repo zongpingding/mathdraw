@@ -54,7 +54,7 @@ buildDemo = do
   wrappedSvg <- wrapWith
     torus
     (uvRect (-0.60, 0.70) (-0.65, 0.75))
-    (WrapOptions 0.025 0.05)
+    (WrapSpec 0.025 0.05)
     defaultWrapStyle
     (WrapAsset svgBadge)
   let waveA = curve3d (torusWaveA 1.55 0.58) (-pi, pi) 240
@@ -74,35 +74,35 @@ buildDemo = do
       gridStroke = strokeSolid (rgb 0.48 0.58 0.70 |> withAlpha 0.42) 0.55
       axisStroke = strokeSolid (rgb 0.30 0.42 0.58 |> withAlpha 0.65) 0.75
   lblP1 <- textLabel3d (-0.55, 0.0, 1.05) "Torus + SVG" 9.0 (rgb 0.10 0.16 0.24)
-  let torusMat = defaultMat
+  let torusMat = defaultMaterial
         { matBaseColor = rgb 0.78 0.85 0.93 |> withAlpha 0.72
         , matTransparency = PerSheetGroup
         , matShading = Gouraud
         }
       torusScene = (
-        (torus |> meshNode |> material torusMat |> silhouetteBoth visSil hidSil)
+        (torus |> meshNode |> material torusMat |> silhouette visSil |> hiddenSilhouette hidSil)
         <> wrappedNode wrappedSvg
         <> stroke3d waveAVis (Just waveAHid) waveA
         <> stroke3d waveBVis (Just waveBHid) waveB
         <> lblP1
         ) |> lighting (LightingSpec (1.2, 1.4, 2.2) 0.36 0.64)
         |> camera (CameraSpec (4.8, 3.6, 3.1) (0.0, 0.0, 0.0) 34.0 Nothing)
-  p1 <- renderWith defaultRenderOptions vp torusScene
+  p1 <- renderWith defaultRender vp torusScene
 
   -- Panel 2: Rich UV unwrap of torus braided curves + UV grid + multi-color SVG
   let gridCurves =
-        [ Curve3D (curveDataPts c) (if i == (1 :: Int) then axisStroke else gridStroke) Nothing Nothing
+        [ styledCurve (if i == (1 :: Int) then axisStroke else gridStroke) Nothing c
         | (i, c) <- zip [0 ..] meridians
         ]
-        ++ [ Curve3D (curveDataPts c) (if i == (1 :: Int) then axisStroke else gridStroke) Nothing Nothing
+        ++ [ styledCurve (if i == (1 :: Int) then axisStroke else gridStroke) Nothing c
            | (i, c) <- zip [0 ..] parallels
            ]
   p2 <- unwrapUVItems
     torus
     vp
     (UVDecal wrappedSvg : map UVCurve ( gridCurves
-      ++ [ Curve3D (curveDataPts waveB) waveBVis Nothing Nothing
-         , Curve3D (curveDataPts waveA) waveAVis Nothing Nothing
+      ++ [ styledCurve waveBVis Nothing waveB
+         , styledCurve waveAVis Nothing waveA
          ]
     ))
 
@@ -111,7 +111,7 @@ buildDemo = do
   wrappedP1 <- wrapWith
     sph
     (uvRect (0.85, 2.25) (0.85, 2.05))
-    (WrapOptions 0.02 0.05)
+    (WrapSpec 0.02 0.05)
     defaultWrapStyle
     (WrapAsset pdfP1)
   let spine = curve3d ribbonSpine (-1.0, 1.0) 44
@@ -123,53 +123,53 @@ buildDemo = do
   wrappedP2 <- wrapWith
     ribbon
     (uvRect (0.08, 0.92) (0.08, 0.92))
-    (WrapOptions 0.02 0.05)
+    (WrapSpec 0.02 0.05)
     defaultWrapStyle
     (WrapAsset pdfP2)
   lblP3a <- textLabel3d (-0.65, 0.0, 1.24) "PDF p.1" 8.5 (rgb 0.10 0.22 0.45)
   lblP3b <- textLabel3d (1.45, 0.0, 1.24) "PDF p.2 (Sweep)" 8.5 (rgb 0.10 0.38 0.30)
-  let sphMat = defaultMat
+  let sphMat = defaultMaterial
         { matBaseColor = rgb 0.86 0.89 0.94 |> withAlpha 0.84
         , matTransparency = PerSheetGroup
         , matShading = Gouraud
         }
-      ribMat = defaultMat
+      ribMat = defaultMaterial
         { matBaseColor = rgb 0.92 0.88 0.81 |> withAlpha 0.92
         , matTransparency = PerFacet
         , matShading = Gouraud
         }
       pdfScene = (
-        (sph |> meshNode |> material sphMat |> silhouetteBoth visSil hidSil)
-        <> (ribbon |> meshNode |> material ribMat |> silhouetteBoth visSil hidSil)
+        (sph |> meshNode |> material sphMat |> silhouette visSil |> hiddenSilhouette hidSil)
+        <> (ribbon |> meshNode |> material ribMat |> silhouette visSil |> hiddenSilhouette hidSil)
         <> wrappedNode wrappedP1
         <> wrappedNode wrappedP2
         <> lblP3a
         <> lblP3b
         ) |> lighting (LightingSpec (1.4, 1.6, 2.1) 0.38 0.62)
         |> camera (CameraSpec (0.1, 7.6, 2.6) (0.1, 0.0, 0.0) 34.0 Nothing)
-  p3 <- renderWith defaultRenderOptions vp pdfScene
+  p3 <- renderWith defaultRender vp pdfScene
 
   -- Panel 4: Saddle paramSurface + Raster PNG image (inverse-UV + vector clip)
   saddle <- paramSurface saddleSurface (-1.4, 1.4) (-1.4, 1.4) (36, 36) (False, False)
   wrappedPng <- wrapWith
     saddle
     (uvRect (-1.15, 1.15) (-1.15, 1.15))
-    (WrapOptions 0.02 0.05)
+    (WrapSpec 0.02 0.05)
     defaultWrapStyle
     (WrapAsset pngGrid)
   lblP4 <- textLabel3d (0.0, 0.0, 1.05) "Saddle + PNG" 9.0 (rgb 0.12 0.20 0.32)
-  let sadMat = defaultMat
+  let sadMat = defaultMaterial
         { matBaseColor = rgb 0.84 0.87 0.90 |> withAlpha 0.85
         , matTransparency = PerFacet
         , matShading = Gouraud
         }
       sadScene = (
-        (saddle |> meshNode |> material sadMat |> silhouetteBoth visSil hidSil)
+        (saddle |> meshNode |> material sadMat |> silhouette visSil |> hiddenSilhouette hidSil)
         <> wrappedNode wrappedPng
         <> lblP4
         ) |> lighting (LightingSpec (1.2, 1.1, 2.2) 0.36 0.64)
         |> camera (CameraSpec (4.2, 3.8, 3.1) (0.0, 0.0, 0.0) 34.0 Nothing)
-  p4 <- renderWith defaultRenderOptions vp sadScene
+  p4 <- renderWith defaultRender vp sadScene
 
   let page = (p1 ||| strutX 10.0 ||| p2) === strutY 10.0 === (p3 ||| strutX 10.0 ||| p4)
   outputPdf "review/phase35_wrap_demo.pdf" page

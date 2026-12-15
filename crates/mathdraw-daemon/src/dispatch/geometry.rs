@@ -2,8 +2,8 @@ use crate::cache::{hash_serde, DaemonCache, OpCacheKey};
 use crate::protocol::{ConeParams, EngineError, RpcResponse};
 use glam::{DMat4, DVec3};
 use mathdraw_core::{
-    build_cone, build_extrude, build_loft, build_polyhedron, build_revolve_with_opts, Colormap, ConeSpec, CylinderSpec,
-    GeomHandle, GeomInput, ParamSurfaceGrid, PrimitiveSpec, RevolveOptions, SphereSpec, TriMesh3D,
+    build_cone, build_loft, build_polyhedron, build_revolve_with, Colormap, ConeSpec, CylinderSpec, GeomHandle,
+    GeomInput, ParamSurfaceGrid, PrimitiveSpec, RevolveSpec, SphereSpec, TriMesh3D,
 };
 use std::collections::HashSet;
 
@@ -216,7 +216,7 @@ pub(super) fn register_revolve(
     profile_rz: &[[f64; 2]],
     angle_range: (f64, f64),
     u_segs: usize,
-    opts: RevolveOptions,
+    opts: RevolveSpec,
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
@@ -227,33 +227,21 @@ pub(super) fn register_revolve(
         params_hash,
         |_| {
             let prof: Vec<(f64, f64)> = profile_rz.iter().map(|p| (p[0], p[1])).collect();
-            build_revolve_with_opts(&prof, angle_range, u_segs, opts)
+            build_revolve_with(&prof, angle_range, u_segs, opts)
         },
         cache,
         pins,
     )
 }
 
-pub(super) fn register_extrude(
-    profile_xy: &[[f64; 2]],
-    height: f64,
-    v_segs: usize,
-    capped: bool,
+pub(super) fn register_region(
+    region: mathdraw_core::ProfileRegion,
+    extrusion: Option<mathdraw_core::ExtrudeSpec>,
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
-    let params_hash = hash_serde(&(profile_xy, height, v_segs, capped));
-    cache_mesh_with_key(
-        "RegisterExtrude",
-        Vec::new(),
-        params_hash,
-        |_| {
-            let prof: Vec<(f64, f64)> = profile_xy.iter().map(|p| (p[0], p[1])).collect();
-            build_extrude(&prof, height, v_segs, capped)
-        },
-        cache,
-        pins,
-    )
+    let hash = hash_serde(&(&region, extrusion));
+    cache_mesh_with_key("RegisterRegion", vec![], hash, |_| region.mesh(extrusion), cache, pins)
 }
 
 pub(super) fn build_instanced_mesh(
@@ -293,15 +281,24 @@ pub(super) fn apply_scalar_colormap(
         Ok(v) => v,
         Err(e) => return RpcResponse::Err { error: e },
     };
+    if range.is_some_and(|(lo, hi)| !lo.is_finite() || !hi.is_finite() || lo >= hi)
+        || scalars.iter().any(|s| !s.is_finite())
+    {
+        return RpcResponse::Err {
+            error: EngineError::new("INVALID_SCALARS", "expected finite values and an increasing range"),
+        };
+    }
     let params_hash = hash_serde(&(scalars, palette, range));
     cache_mesh_with_key(
         "ApplyScalarColormap",
         vec![hash_in],
         params_hash,
         |c| {
-            c.peek_mesh(h_in)
-                .map(|mesh| mesh.with_scalar_colormap_range(scalars, range, palette))
-                .ok_or_else(|| "invalid mesh handle".into())
+            let mesh = c.peek_mesh(h_in).ok_or("invalid mesh handle")?;
+            if mesh.vertices.len() != scalars.len() {
+                return Err("expected one value per vertex".into());
+            }
+            Ok(mesh.with_scalar_colormap_range(scalars, range, palette))
         },
         cache,
         pins,
@@ -324,9 +321,11 @@ pub(super) fn set_vertex_colors(
         vec![hash_in],
         params_hash,
         |c| {
-            c.peek_mesh(h_in)
-                .map(|mesh| mesh.with_vertex_colors(colors.to_vec()))
-                .ok_or_else(|| "invalid mesh handle".into())
+            let mesh = c.peek_mesh(h_in).ok_or("invalid mesh handle")?;
+            if mesh.vertices.len() != colors.len() {
+                return Err("expected one value per vertex".into());
+            }
+            Ok(mesh.with_vertex_colors(colors.to_vec()))
         },
         cache,
         pins,
