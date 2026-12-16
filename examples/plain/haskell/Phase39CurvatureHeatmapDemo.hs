@@ -203,7 +203,7 @@ buildDemo = do
     (torusSurf 1.48 0.56)
     (torusGaussK 1.48 0.56)
     (-pi, pi) (-pi, pi) (64, 40) (True, True)
-  ov1 <- panelOverlay CoolWarm "-K" "+K" "K = \\frac{\\cos v}{r(R + r\\cos v)}" 19.0
+  ov1 <- panelOverlay CoolWarm "-K" "+K" "$K = \\frac{\\cos v}{r(R + r\\cos v)}$" 19.0
   let sc1 = mconcat [meshNode torusK scalarMat visSil, overlayNode ov1]
       view1 = defaultView
         |> withCamera (CameraSpec (4.9, 4.0, 3.2) (0.28, 0.0, 0.15) 34.0 Nothing Nothing Nothing)
@@ -215,7 +215,7 @@ buildDemo = do
     wavySaddleSurf
     wavySaddleMeanH
     (-1.45, 1.45) (-1.45, 1.45) (48, 48) (False, False)
-  ov2 <- panelOverlay Plasma "-H" "+H" "H = \\frac{1}{2}(\\kappa_1 + \\kappa_2)" 17.0
+  ov2 <- panelOverlay Plasma "-H" "+H" "$H = \\frac{1}{2}(\\kappa_1 + \\kappa_2)$" 17.0
   let sc2 = mconcat [meshNode saddleH scalarMat visSil, overlayNode ov2]
       view2 = defaultView
         |> withCamera (CameraSpec (4.6, 4.1, 3.0) (0.25, 0.0, 0.18) 34.0 Nothing Nothing Nothing)
@@ -227,7 +227,7 @@ buildDemo = do
     rippleSurf
     rippleZ
     (-2.0, 2.0) (-2.0, 2.0) (56, 56) (False, False)
-  ov3 <- panelOverlay Viridis "min z" "max z" "z(r) = \\mathrm{sinc}(2.6\\,r)" 11.5
+  ov3 <- panelOverlay Viridis "min z" "max z" "$z(r) = \\mathrm{sinc}(2.6\\,r)$" 11.5
   let sc3 = mconcat [meshNode rippleM scalarMat visSil, overlayNode ov3]
       view3 = defaultView
         |> withCamera (CameraSpec (5.6, 4.9, 3.5) (0.28, 0.0, 0.22) 34.0 Nothing Nothing Nothing)
@@ -239,7 +239,7 @@ buildDemo = do
     potentialPolarSurf
     potentialPolarScalar
     (0.0, 1.62) (-pi, pi) (36, 64) (False, True)
-  ov4 <- panelOverlay Turbo "min V" "max V" "V(x,y) = 0.38(r^2-1.25)^2 + 0.1x" 11.5
+  ov4 <- panelOverlay Turbo "min V" "max V" "$V(x,y) = 0.38(r^2-1.25)^2 + 0.1x$" 11.5
   eqDot <- assetSvgPath
     defaultFlatten
     "M8 1 A7 7 0 1 0 8 15 A7 7 0 1 0 8 1 Z"

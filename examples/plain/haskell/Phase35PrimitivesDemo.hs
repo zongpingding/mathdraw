@@ -125,7 +125,7 @@ buildDemo = do
     | (idx, (hx, hy, _)) <- zip ([1 :: Int ..]) hits
     ]
   lblArc <- mkTextLabel3d (let (mx, my, mz) = arcPt in (mx, my, mz - 0.22)) "s = 0.92" 8.5 (rgb 0.10 0.28 0.62)
-  lblTex <- mkTexLabel3d (-0.20, 0.0, 1.08) "\\mathcal{S}" 13.0 (rgb 0.10 0.14 0.22)
+  lblTex <- mkTexLabel3d (-0.20, 0.0, 1.08) "$\\mathcal{S}$" 13.0 (rgb 0.10 0.14 0.22)
 
   let glassMat = defaultMaterial { matCreaseAngleDeg = 30.0 }
         |> withBaseColor (withAlpha 0.48 (rgb 0.64 0.78 0.93))
@@ -159,7 +159,7 @@ buildDemo = do
   -- Panel 2: 1x1 planar paramSurface (planar fast-path) + compound-hole text & TeX wrapping
   planePatch <- sampleSurface tiltedPlane (-1.45, 1.45) (-1.0, 1.0) (1, 1) (False, False)
   plainTxt <- assetText defaultTextSpec "MATHDRAW OA0" 14.0 (rgb 0.10 0.18 0.34)
-  texEq    <- assetFormula FormulaLaTeX "\\iint K\\,dA = 2\\pi\\chi"
+  texEq    <- assetFormula FormulaLaTeX "$\\iint K\\,dA = 2\\pi\\chi$"
   svgBadge <- assetImport AssetAuto "assets/p35_samples/badge_multicolor.svg"
 
   let wrapSpec = defaultWrap { wrapSubdivMax = 0.05 }

@@ -155,7 +155,7 @@ fn mapping() {
     panel(&s);
     println!("SVG wrap + first render {:.3} ms", now.elapsed().as_secs_f64() * 1000.);
     println!("SVG render {:.3} ms", timing(|| panel(&s)));
-    let formula = "mat(alpha_1, beta^2, sqrt(x); 8, sum_(i=1)^n i, integral_0^1 f(x) dif x)";
+    let formula = "$mat(alpha_1, beta^2, sqrt(x); 8, sum_(i=1)^n i, integral_0^1 f(x) dif x)$";
     if let Ok(input) = FormulaBackend::Typst.provider().compile(formula) {
         s.decals = vec![layer(&input.asset)];
         println!("Typst formula render {:.3} ms", timing(|| panel(&s)));

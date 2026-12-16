@@ -79,8 +79,8 @@ pub fn render() -> Result<(), String> {
 
 pub fn formula(backend: FormulaBackend) -> Result<(), String> {
     let source = match backend {
-        FormulaBackend::LaTeX => r"\frac{x^2}{1+\sqrt{y}}",
-        FormulaBackend::Typst => "frac(x^2, 1+sqrt(y))",
+        FormulaBackend::LaTeX => r"$\frac{x^2}{1+\sqrt{y}}$",
+        FormulaBackend::Typst => "$frac(x^2, 1+sqrt(y))$",
     };
     let item = backend.provider().compile(source)?;
     let layout = item.layout;

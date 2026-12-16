@@ -203,10 +203,10 @@ buildScene native = do
         ]
 
   -- 6. Labels: \pi_1 beside arrow (screen-facing Label3D) and \mathbb{P}^2 embedded flat on the plane
-  piAsset <- assetFormula FormulaLaTeX "\\pi_1"
+  piAsset <- assetFormula FormulaLaTeX "$\\pi_1$"
   let piLabel = label3dAt (0.0, 0.0, 0.5 * (zTop + zBot)) (-19.0, -3.0) 10.5 (Just (rgb 0.04 0.04 0.05)) piAsset
 
-  p2Asset <- assetFormula FormulaLaTeX "\\mathbb{P}^2"
+  p2Asset <- assetFormula FormulaLaTeX "$\\mathbb{P}^2$"
   planePatch <- sampleNumSurface
     (\x y -> (x, y, baseZ))
     (-pr, pr)

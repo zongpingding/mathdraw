@@ -169,8 +169,8 @@ buildLeftPanel external = do
       doHeadL = arrowHead2d (cx, yDimO) (cx - rO, yDimO) 5.0 1.8 blk
       doHeadR = arrowHead2d (cx, yDimO) (cx + rO, yDimO) 5.0 1.8 blk
 
-  diAsset  <- assetFormula FormulaLaTeX "d_i"
-  doAsset  <- assetFormula FormulaLaTeX "d_o"
+  diAsset  <- assetFormula FormulaLaTeX "$d_i$"
+  doAsset  <- assetFormula FormulaLaTeX "$d_o$"
   capAsset <- assetFormula FormulaLaTeX "\\textrm{Signpost Cross Section}"
 
   let diY = cy + 8.0
@@ -324,29 +324,29 @@ buildRightPanel engineering external = do
       dimX1 = dim2 (2.0, yf, 4.625) (0.0, yf, 4.625)
 
   -- 7. Uniform-scale LaTeX Labels (using natural assetHeightPt * 1.15)
-  reference <- assetFormula FormulaLaTeX "H"
+  reference <- assetFormula FormulaLaTeX "$H$"
   let refH = snd (assetSizePt reference) * labelScale
       mkLbl anchor off col tex = do
         a <- assetFormula FormulaLaTeX tex
         pure (labelByReference reference refH anchor off (Just col) a)
 
-  lblX   <- mkLbl (6.0, 0.0, 0.0)    (5.0, -3.0)   axisCol "x"
-  lblY   <- mkLbl (0.0, 6.0, 0.0)    (5.0, 3.0)    axisCol "y"
-  lblZ   <- mkLbl (0.0, 0.0, 6.0)    (-3.0, 5.0)   axisCol "z"
-  lblFix <- mkLbl (0.46, 0.2, -0.5)  (8.0, -8.0)   blk     "\\textrm{Fixed Support}"
-  lblPst <- mkLbl (0.20, 0.1, 2.0)   (10.0, -3.0)  blk     "\\textrm{Steel Post}"
+  lblX   <- mkLbl (6.0, 0.0, 0.0)    (5.0, -3.0)   axisCol "$x$"
+  lblY   <- mkLbl (0.0, 6.0, 0.0)    (5.0, 3.0)    axisCol "$y$"
+  lblZ   <- mkLbl (0.0, 0.0, 6.0)    (-3.0, 5.0)   axisCol "$z$"
+  lblFix <- mkLbl (0.46, 0.2, -0.5)  (8.0, -8.0)   blk     "Fixed Support"
+  lblPst <- mkLbl (0.20, 0.1, 2.0)   (10.0, -3.0)  blk     "Steel Post"
   let fzAnchor = (0.0, -0.22, 2.75)
       fzOffset = (9.0, -3.0)
-      fzFormula = "F_{z1}"
+      fzFormula = "$F_{z1}$"
   lblFz1 <- if external then pure mempty else mkLbl fzAnchor fzOffset blk fzFormula
-  lblFy1 <- mkLbl (2.0, -2.45, 4.5)  (7.0, -4.0)   blk     "F_{y1}"
-  lblH1  <- mkLbl (4.5, 0.0, 2.0)    (6.0, -3.0)   blk     "h_1"
-  lblH2  <- mkLbl (4.5, 0.0, 4.5)    (6.0, -3.0)   blk     "h_2"
-  lblB2  <- mkLbl (2.0, -0.22, 3.4)  (-4.0, -12.0) blk     "b_2"
-  lblZ1  <- mkLbl (2.125, yf, 4.25)  (6.0, -3.0)   blk     "z_1"
-  lblX1  <- mkLbl (1.0, yf, 4.625)   (-5.0, -11.0) blk     "x_1"
-  lblWz  <- mkLbl (2.0, 0.0, 5.5)    (-5.0, 6.0)   blk     "w_z"
-  lblWx  <- mkLbl (-2.2, 0.0, 5.0)   (-34.0, 8.0)  blk     "w_x = \\frac{z}{h_1+h_2} w_0"
+  lblFy1 <- mkLbl (2.0, -2.45, 4.5)  (7.0, -4.0)   blk     "$F_{y1}$"
+  lblH1  <- mkLbl (4.5, 0.0, 2.0)    (6.0, -3.0)   blk     "$h_1$"
+  lblH2  <- mkLbl (4.5, 0.0, 4.5)    (6.0, -3.0)   blk     "$h_2$"
+  lblB2  <- mkLbl (2.0, -0.22, 3.4)  (-4.0, -12.0) blk     "$b_2$"
+  lblZ1  <- mkLbl (2.125, yf, 4.25)  (6.0, -3.0)   blk     "$z_1$"
+  lblX1  <- mkLbl (1.0, yf, 4.625)   (-5.0, -11.0) blk     "$x_1$"
+  lblWz  <- mkLbl (2.0, 0.0, 5.5)    (-5.0, 6.0)   blk     "$w_z$"
+  lblWx  <- mkLbl (-2.2, 0.0, 5.0)   (-34.0, 8.0)  blk     "$w_x = \\frac{z}{h_1+h_2} w_0$"
 
   -- 8. Exact TikZ dimetric2 orthographic camera:
   --    v = (0.3338, -0.8817, 0.3335) matches x=(0.935,-0.118), y=(0.354,0.312), z=(0,0.943)
@@ -442,11 +442,11 @@ markerProof = do
         in adaptiveEndMarker cam vp 4.0 (base, tip) normal fallback pen [start, tip]
       angles = [-0.55, -0.27, -0.08, 0.0, 0.08, 0.27, 0.55]
   heads <- mapM sample (zip [-1.8, -1.2 ..] angles)
-  ref <- assetFormula FormulaLaTeX "H"
+  ref <- assetFormula FormulaLaTeX "$H$"
   let label (x, formula) = do
         a <- assetFormula FormulaLaTeX formula
         pure (labelByReference ref 10.0 (x, -0.36, 0.0) (0.0, 0.0) (Just black) a)
-  labels <- mapM label (zip [-1.8, -0.9 ..] ["x", "H", "x_1^2", "\\frac{x}{y}", "\\sqrt{x}"])
+  labels <- mapM label (zip [-1.8, -0.9 ..] ["$x$", "$H$", "$x_1^2$", "$\\frac{x}{y}$", "$\\sqrt{x}$"])
   let view = ViewSpec
         { viewCamera   = cam
         , viewLighting = defaultLighting

@@ -182,11 +182,11 @@ buildScene = do
       nCurve = curveScene nStyle Nothing [nMarker] (Curve3D [nBot, nTop] [])
 
   -- 6. Labels (LaTeX math symbols & tick labels)
-  lblN  <- mkTexLabel (vAdd nTop (0.14, 0.0, -0.06)) "\\mathbf{n}" 14.0 (rgb 0.05 0.05 0.06)
-  lblX  <- mkTexLabel (1.06, 0.56, -0.82) "x" 13.0 (rgb 0.05 0.05 0.06)
-  lblY  <- mkTexLabel (-0.72, -1.04, -0.80) "y" 13.0 (rgb 0.05 0.05 0.06)
-  lblZ  <- mkTexLabel (-0.86, 0.90, 0.88) "z" 13.0 (rgb 0.05 0.05 0.06)
-  lblA  <- mkTexLabel (0.04, -1.08, -1.36) "\\mathrm{a}" 16.0 (rgb 0.05 0.05 0.06)
+  lblN  <- mkTexLabel (vAdd nTop (0.14, 0.0, -0.06)) "$\\mathbf{n}$" 14.0 (rgb 0.05 0.05 0.06)
+  lblX  <- mkTexLabel (1.06, 0.56, -0.82) "$x$" 13.0 (rgb 0.05 0.05 0.06)
+  lblY  <- mkTexLabel (-0.72, -1.04, -0.80) "$y$" 13.0 (rgb 0.05 0.05 0.06)
+  lblZ  <- mkTexLabel (-0.86, 0.90, 0.88) "$z$" 13.0 (rgb 0.05 0.05 0.06)
+  lblA  <- mkTexLabel (0.04, -1.08, -1.36) "$\\mathrm{a}$" 16.0 (rgb 0.05 0.05 0.06)
 
   tY0   <- mkTextLabel (0.0, -1.08, -1.16) "0" 10.5 (rgb 0.08 0.08 0.10)
   tYm1  <- mkTextLabel (-1.0, -1.08, -1.12) "-1" 10.5 (rgb 0.08 0.08 0.10)

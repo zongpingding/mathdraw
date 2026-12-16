@@ -85,6 +85,7 @@ meshExtrudeAsset :: ExtrudeSpec -> Double -> Asset2D -> Draw Mesh3D
 meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 ```
 
+- `meshPolyhedron vertices faces`: face vertex indices are **0-based** (`0 .. length vertices - 1`) with **counter-clockwise (CCW) outward-facing** winding under the right-hand rule.
 - `meshRegion Nothing region` builds a single planar thin sheet (non-watertight, no `ParametricHost`); `meshRegion (Just spec) region` extrudes it along `+Z` by `extrudeHeight`.
 - `meshExtrudeAsset spec assetHeightWorld asset`: note the two distinct heights — `assetHeightWorld` scales the 2D vector asset's XY world height before extrusion, whereas `ExtrudeSpec.extrudeHeight` sets the 3D Z extrusion depth.
 - `meshParamSurface` uploads the full grid of points and normals on first registration (cached by content hash thereafter); very dense grids incur proportional MessagePack IPC serialization cost on cache misses.
@@ -147,7 +148,11 @@ pdfDocPageCount :: PdfDoc -> Int
 ```
 
 - `AssetImportKind` supports `AssetAuto | AssetSvg | AssetImage`. Multi-page or single-page PDFs are always loaded via `pdfDocOpen` + `pdfDocPage`.
-- `assetFormula` compiles LaTeX or Typst at its natural 10pt typographic size (scale at placement time via `Label3D` / `StampedAsset2D` / `UVRect`), whereas `assetText` renders plain text at an explicit `fontSizePt`.
+- `assetFormula` compiles raw document-body markup at its natural 10pt typographic size (scale at placement time via `Label3D` / `StampedAsset2D` / `UVRect`), without wrapping input in implicit `$...$` math delimiters:
+  - `FormulaLaTeX`: compiles inside `\documentclass[10pt]{article}` with `\usepackage{amsmath,amssymb,graphicx}` and `\pagestyle{empty}` (`latex -no-shell-escape` + `dvisvgm --no-fonts --exact-bbox`). Wrap math expressions explicitly in `$...$`; standard text and `graphicx` commands (such as `\textit{...}`, `\rotatebox{angle}{...}`, `\scalebox{...}{...}`) work directly.
+  - `FormulaTypst`: compiles raw Typst markup at `10pt` on an `auto`-sized transparent page (`#set page(width:auto,height:auto,margin:0pt,fill:none)`). Wrap math expressions explicitly in `$...$`; Typst markup such as `#rotate(...)` works directly.
+- `assetText` renders plain text at an explicit `fontSizePt`.
+- `assetPath`: uses mathematical Y-up 2D coordinates (`+X` right, `+Y` up). The daemon normalizes the resulting vector outlines to `[0, 1] x [0, 1]` over the tight path bounding box and caches the true physical `(widthPt, heightPt)` extent in `assetSizePt`.
 - `assetPixels` uploads a row-major 8-bit `RGB8` or `RGBA8` `ByteString` buffer as a first-class `Asset2D`, usable in both `Overlay2DLayer` (`renderOverlay`) and 3D surface wrapping (`wrapOnto`).
 - `assetSizePt` and `pdfDocPageCount` are pure O(1) accessors reading metadata cached in the Haskell handle at creation time (zero RPCs).
 
@@ -173,7 +178,10 @@ strutY :: Double -> Box2D
   - `SilhouetteSpec` controls `visibleOutline` and `hiddenOutline`.
 - `CurveNode` uses `curveGeometry :: Curve3D`, `curveVisible`, `curveHidden`, `curveEngineering`, `curveColors`, `curveMarkers`.
   - `curveEngineering = True` routes the curve to the engineering-line HLR pass (e.g., centerlines or construction lines that remain visible without normal surface occlusion).
+  - `CurveMarker.markerPos` is the **normalized arc-length fraction** along the polyline, clamped to `[0.0, 1.0]`.
+  - `ArrowMarker asset w h col` assumes the 2D `Asset2D` points along **`+X`** by default and rotates it in screen space to align with the projected 2D curve tangent at `markerPos`. `ConeMarker3D` places the 3D cone base center on the curve pointing along local `+Z` aligned to the 3D tangent (at the start endpoint `markerPos <= eps`, it reverses direction and trims the shaft).
 - `ViewSpec` carries `viewCamera`, `viewLighting`, `viewRender` (`curveVisibility`, `outlineVisibility`, `bgColor`, `renderFog`), and `viewTuning :: Maybe TuningSpec`.
+  - `CameraSpec` uses a **right-handed** coordinate system (`look_at_rh`) with default up vector `(0, 0, 1)` (`+Z` up), automatically falling back to `(0, 1, 0)` when the viewing direction is nearly collinear with the Z axis.
 
 ### 2.8 Rendering & Shipout (5)
 
@@ -185,7 +193,7 @@ shipoutSvg    :: FilePath -> Box2D -> Draw ()
 shipoutGlb    :: FilePath -> Scene3D -> Draw ()
 ```
 
-- `Label3D` places an `Asset2D` billboard anchored in 3D space (rendered into PDF/SVG geometry), whereas `TexLabel` in `shipoutPdf` emits a `.pdf_tex` sidecar overlay for external LaTeX compilation.
+- `Label3D` places an `Asset2D` billboard anchored in 3D space (rendered into PDF/SVG geometry): the asset's **bottom-left corner `(0, 0)`** is placed at `project(labelAnchor) + labelOffsetPt` in PostScript `pt` coordinates (`+X` right, `+Y` up). By contrast, `TexLabel` in `shipoutPdf` emits a `.pdf_tex` sidecar overlay for external LaTeX compilation.
 - `shipoutGlb` exports `sceneMeshes` only, baking each node's `nodeTransform` into the glTF mesh nodes (2D overlays, curves, and labels are not exported to `.glb`).
 
 ## 3. Daemon Protocol v3 (`RpcRequest`, 38 Variants)

@@ -400,10 +400,7 @@ impl FormulaBackend {
 const LIMIT: Duration = Duration::from_secs(15);
 
 fn render(source: &str, backend: FormulaBackend) -> Result<CompiledFormula, String> {
-    let src = match backend {
-        FormulaBackend::LaTeX => source.trim().trim_matches('$').trim(),
-        FormulaBackend::Typst => source.trim(),
-    };
+    let src = source.trim();
     if src.is_empty() || src.len() > 65536 {
         return Err("expected a nonempty formula up to 64 KiB".into());
     }
@@ -446,7 +443,9 @@ fn render(source: &str, backend: FormulaBackend) -> Result<CompiledFormula, Stri
 }
 
 fn compile_latex(src: &str, dir: &Path) -> Result<(), String> {
-    let doc=format!("\\documentclass[10pt]{{article}}\n\\usepackage{{amsmath,amssymb}}\n\\pagestyle{{empty}}\n\\begin{{document}}\n${src}$\n\\end{{document}}\n");
+    let doc = format!(
+        "\\documentclass[10pt]{{article}}\n\\usepackage{{amsmath,amssymb,graphicx}}\n\\pagestyle{{empty}}\n\\begin{{document}}\n{src}\n\\end{{document}}\n"
+    );
     fs::write(dir.join("formula.tex"), doc).map_err(|e| e.to_string())?;
     run_tool(
         Command::new("latex").current_dir(dir).args([
@@ -471,10 +470,7 @@ fn compile_latex(src: &str, dir: &Path) -> Result<(), String> {
 }
 
 fn compile_typst(src: &str, dir: &Path) -> Result<(), String> {
-    if src.contains(['#', '$']) {
-        return Err("expected a Typst math body without code or delimiters".into());
-    }
-    let doc = format!("#set page(width:auto,height:auto,margin:0pt,fill:none)\n#set text(size:10pt)\n$ {src} $");
+    let doc = format!("#set page(width:auto,height:auto,margin:0pt,fill:none)\n#set text(size:10pt)\n{src}");
     fs::write(dir.join("formula.typ"), doc).map_err(|e| e.to_string())?;
     run_tool(
         Command::new("typst").current_dir(dir).args([
@@ -518,7 +514,7 @@ mod tests {
         if FormulaBackend::Typst.fingerprint().is_err() {
             return;
         }
-        let item = TypstProvider.compile("mat(alpha_1, beta^2; 8, sqrt(x))").unwrap();
+        let item = TypstProvider.compile("$mat(alpha_1, beta^2; 8, sqrt(x))$").unwrap();
         let Asset2D::Vector { shapes, width_pt, height_pt } = item.asset else { panic!() };
         assert!(shapes.iter().any(|s| !s.holes.is_empty()));
         assert_eq!(item.layout.paths.len(), shapes.iter().map(|s| s.holes.len() + 1).sum::<usize>());
@@ -528,9 +524,19 @@ mod tests {
             .iter()
             .flatten()
             .all(|[x, y]| (0.0..=width_pt).contains(x) && (0.0..=height_pt).contains(y)));
-        for bad in ["$x$", "#import", "frac(", ""] {
+        assert!(TypstProvider.compile("#rotate(30deg)[$x$]").is_ok());
+        for bad in ["#import", "$frac($", ""] {
             assert!(TypstProvider.compile(bad).is_err())
         }
+    }
+
+    #[test]
+    fn latex_document_body_math_and_graphicx() {
+        if FormulaBackend::LaTeX.fingerprint().is_err() {
+            return;
+        }
+        assert!(DvisvgmProvider.compile(r"$\frac{x^2}{1+\sqrt{y}}$").is_ok());
+        assert!(DvisvgmProvider.compile(r"\rotatebox{45}{\textit{screen plane}}").is_ok());
     }
 
     #[test]

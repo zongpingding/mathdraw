@@ -85,6 +85,7 @@ meshExtrudeAsset :: ExtrudeSpec -> Double -> Asset2D -> Draw Mesh3D
 meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 ```
 
+- `meshPolyhedron vertices faces`：面顶点索引采用 **0 起始**（`0 .. length vertices - 1`），面绕序采用右手定则下的**逆时针（CCW）朝外**约定。
 - `meshRegion Nothing region` 构建单层平面薄片（非水密，无 `ParametricHost`）；`meshRegion (Just spec) region` 沿 `+Z` 方向拉伸 `extrudeHeight` 形成实体。
 - `meshExtrudeAsset spec assetHeightWorld asset`：注意区分两个不同语义的高度——`assetHeightWorld` 指定拉伸前将二维矢量资源缩放到的 XY 世界高度，而 `ExtrudeSpec.extrudeHeight` 指定三维 Z 向拉伸厚度。
 - `meshParamSurface` 在首次注册时会上传完整点阵与法向网格（此后按内容哈希缓存）；极高密度的网格在缓存未命中时会产生相应的 MessagePack IPC 序列化开销。
@@ -147,7 +148,11 @@ pdfDocPageCount :: PdfDoc -> Int
 ```
 
 - `AssetImportKind` 支持 `AssetAuto | AssetSvg | AssetImage`。单页或多页 PDF 均通过 `pdfDocOpen` + `pdfDocPage` 加载。
-- `assetFormula` 以自然 10pt 排版字号编译 LaTeX 或 Typst（在放置时通过 `Label3D` / `StampedAsset2D` / `UVRect` 缩放）；`assetText` 则按显式指定的 `fontSizePt` 渲染纯文本。
+- `assetFormula` 以自然 10pt 排版字号编译原始文档正文标记（在放置时通过 `Label3D` / `StampedAsset2D` / `UVRect` 缩放），**不会**自动包裹 `$...$` 数学模式：
+  - `FormulaLaTeX`：在 `\documentclass[10pt]{article}` + `\usepackage{amsmath,amssymb,graphicx}` + `\pagestyle{empty}` 环境下编译（`latex -no-shell-escape` + `dvisvgm --no-fonts --exact-bbox`）。数学公式需显式写 `$...$`，同时可直接使用文本与 `graphicx` 宏（如 `\textit{...}`、`\rotatebox{角度}{...}`、`\scalebox{...}{...}`）。
+  - `FormulaTypst`：在 `auto` 尺寸透明页面与 `10pt` 字号下直接编译原始 Typst 标记（`#set page(width:auto,height:auto,margin:0pt,fill:none)`）。数学公式需显式写 `$...$`，同时可直接使用 `#rotate(...)` 等 Typst 标记。
+- `assetText` 按显式指定的 `fontSizePt` 渲染纯文本。
+- `assetPath`：采用数学 Y 轴向上二维坐标系（`+X` 向右、`+Y` 向上）；守护进程将生成的矢量轮廓按紧凑包围盒归一化至 `[0, 1] x [0, 1]`，并将真实物理尺寸 `(widthPt, heightPt)` 缓存至 `assetSizePt`。
 - `assetPixels` 将行主序 8 位 `RGB8` 或 `RGBA8` `ByteString` 缓冲区上传为一等 `Asset2D`，既可用于 `Overlay2DLayer`（`renderOverlay`），也可用于三维曲面贴图（`wrapOnto`）。
 - `assetSizePt` 与 `pdfDocPageCount` 为纯 $O(1)$ 访问器，直接读取创建时缓存在 Haskell 句柄中的元数据（零 RPC）。
 
@@ -173,7 +178,10 @@ strutY :: Double -> Box2D
   - `SilhouetteSpec` 控制 `visibleOutline` 与 `hiddenOutline`。
 - `CurveNode` 包含 `curveGeometry :: Curve3D`、`curveVisible`、`curveHidden`、`curveEngineering`、`curveColors` 与 `curveMarkers`：
   - `curveEngineering = True` 将曲线路由至工程线 HLR 通道（例如中心线或辅助构造线，不受普通曲面遮挡）。
-- `ViewSpec` 包含 `viewCamera`、`viewLighting`、`viewRender`（`curveVisibility`、`outlineVisibility`、`bgColor`、`renderFog`）与 `viewTuning :: Maybe TuningSpec`。
+  - `CurveMarker.markerPos` 表示沿折线的**归一化弧长比例**，自动钳位在 `[0.0, 1.0]`。
+  - `ArrowMarker asset w h col` 默认假设二维 `Asset2D` 朝向 **`+X`**，并在屏幕空间旋转以对齐 `markerPos` 处的二维投影切向；`ConeMarker3D` 将三维圆锥底面中心置于曲线上，其局部 `+Z` 轴对齐三维曲线切向（位于起点 `markerPos <= eps` 时反向并裁剪箭杆）。
+- `ViewSpec` 包含 `viewCamera`、`viewLighting`、`viewRender`（`curveVisibility`、`outlineVisibility`、`bgColor`、`renderFog`）与 `viewTuning :: Maybe TuningSpec`：
+  - `CameraSpec` 采用**右手坐标系**（`look_at_rh`），默认上方向为 `(0, 0, 1)`（`+Z` 朝上）；当视线方向与 Z 轴近似共线时自动回退至 `(0, 1, 0)`。
 
 ### 2.8 渲染与输出（5）
 
@@ -185,7 +193,7 @@ shipoutSvg    :: FilePath -> Box2D -> Draw ()
 shipoutGlb    :: FilePath -> Scene3D -> Draw ()
 ```
 
-- `Label3D` 将 `Asset2D` 公告牌锚定在三维空间中（直接渲染进 PDF/SVG 几何）；而 `shipoutPdf` 中的 `TexLabel` 会输出配套的 `.pdf_tex` 叠层文件，供外部 LaTeX 编译使用。
+- `Label3D` 将 `Asset2D` 公告牌锚定在三维空间中（直接渲染进 PDF/SVG 几何）：资源的**左下角 `(0, 0)`** 对齐至 `project(labelAnchor) + labelOffsetPt`，偏移采用 PostScript `pt` 坐标系（`+X` 向右、`+Y` 向上）。相比之下，`shipoutPdf` 中的 `TexLabel` 会输出配套的 `.pdf_tex` 叠层文件供外部 LaTeX 编译。
 - `shipoutGlb` 仅导出 `sceneMeshes`，并将每个节点的 `nodeTransform` 烘焙进 glTF 网格节点（二维叠层、曲线与标注不导出至 `.glb`）。
 
 ## 3. 守护进程 Protocol v3（`RpcRequest`，38 个变体）

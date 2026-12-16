@@ -234,7 +234,7 @@ buildDemo = do
     (torusSurf 1.48 0.56)
     (torusGaussK 1.48 0.56)
     (-pi, pi) (-pi, pi) (64, 40) (True, True)
-  ov1 <- panelOverlay CoolWarm "-K" "+K" "K = \\frac{\\cos v}{r(R + r\\cos v)}" 19.0
+  ov1 <- panelOverlay CoolWarm "-K" "+K" "$K = \\frac{\\cos v}{r(R + r\\cos v)}$" 19.0
   let sc1 = mempty
         { sceneMeshes     = [MeshNode torusK idMat4 scalarMat visSil]
         , sceneOverlays2d = [ov1]
@@ -251,7 +251,7 @@ buildDemo = do
     wavySaddleSurf
     wavySaddleMeanH
     (-1.45, 1.45) (-1.45, 1.45) (48, 48) (False, False)
-  ov2 <- panelOverlay Plasma "-H" "+H" "H = \\frac{1}{2}(\\kappa_1 + \\kappa_2)" 17.0
+  ov2 <- panelOverlay Plasma "-H" "+H" "$H = \\frac{1}{2}(\\kappa_1 + \\kappa_2)$" 17.0
   let sc2 = mempty
         { sceneMeshes     = [MeshNode saddleH idMat4 scalarMat visSil]
         , sceneOverlays2d = [ov2]
@@ -268,7 +268,7 @@ buildDemo = do
     rippleSurf
     rippleZ
     (-2.0, 2.0) (-2.0, 2.0) (56, 56) (False, False)
-  ov3 <- panelOverlay Viridis "min z" "max z" "z(r) = \\mathrm{sinc}(2.6\\,r)" 11.5
+  ov3 <- panelOverlay Viridis "min z" "max z" "$z(r) = \\mathrm{sinc}(2.6\\,r)$" 11.5
   let sc3 = mempty
         { sceneMeshes     = [MeshNode rippleM idMat4 scalarMat visSil]
         , sceneOverlays2d = [ov3]
@@ -285,7 +285,7 @@ buildDemo = do
     potentialPolarSurf
     potentialPolarScalar
     (0.0, 1.62) (-pi, pi) (36, 64) (False, True)
-  ov4 <- panelOverlay Turbo "min V" "max V" "V(x,y) = 0.38(r^2-1.25)^2 + 0.1x" 11.5
+  ov4 <- panelOverlay Turbo "min V" "max V" "$V(x,y) = 0.38(r^2-1.25)^2 + 0.1x$" 11.5
   eqDot <- assetSvgPath
     (AssetFlattenSpec 10 0.35)
     "M8 1 A7 7 0 1 0 8 15 A7 7 0 1 0 8 1 Z"

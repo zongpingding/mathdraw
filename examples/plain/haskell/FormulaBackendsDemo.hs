@@ -39,10 +39,10 @@ panel col formula titleScene = do
 example :: Draw ()
 example = do
   let anchor = (-0.35, 0.0, 1.28)
-      latexSrc = "\\frac{\\alpha^2+\\beta^2}{1+\\sqrt{x}}"
-      typstSrc = "frac(alpha^2 + beta^2, 1 + sqrt(x))"
-  leftTitle  <- mkFormulaLabel3d FormulaLaTeX anchor "\\mathrm{LaTeX}" 14.0 cobalt
-  rightTitle <- mkFormulaLabel3d FormulaTypst anchor "upright(\"Typst\")" 14.0 coral
+      latexSrc = "$\\frac{\\alpha^2+\\beta^2}{1+\\sqrt{x}}$"
+      typstSrc = "$frac(alpha^2 + beta^2, 1 + sqrt(x))$"
+  leftTitle  <- mkFormulaLabel3d FormulaLaTeX anchor "LaTeX" 14.0 cobalt
+  rightTitle <- mkFormulaLabel3d FormulaTypst anchor "Typst" 14.0 coral
   leftAsset  <- assetFormula FormulaLaTeX latexSrc
   rightAsset <- assetFormula FormulaTypst typstSrc
   left  <- panel cobalt leftAsset leftTitle
