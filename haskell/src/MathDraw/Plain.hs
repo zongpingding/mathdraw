@@ -434,7 +434,7 @@ defaultWrapStyle :: WrapStyle
 defaultWrapStyle = WrapStyle 1.0 Nothing HideBack
 
 defaultSsi :: SsiSpec
-defaultSsi = SsiSpec ((-2.5, -2.5, -2.5), (2.5, 2.5, 2.5)) 24 Nothing 12 Tol.ssiTolDefault 4000
+defaultSsi = SsiSpec ((-2.5, -2.5, -2.5), (2.5, 2.5, 2.5)) 24 Nothing 12 Tol.ssiTolDefault 4000 False
 
 -- ---------------------------------------------------------------------------
 -- Strokes, silhouettes and scene node builders

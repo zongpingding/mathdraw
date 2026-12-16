@@ -226,10 +226,11 @@ buildTopDownOrthoPanel drilled branches = do
 buildPhase3Demo :: FilePath -> FilePath -> FilePath -> Draw ()
 buildPhase3Demo outPdf outSvg outGlb = do
   (drilled, boolScene, boolView) <- buildBooleanAndShadowScene
-  let ssiSpec = SsiSpec ((-3.0, -3.0, -3.0), (3.0, 3.0, 3.0)) 24 (Just 3000) 12 1.0e-7 2048
-  (branches, _) <- intersectSurfaces ssiSpec
+  let ssiSpec = SsiSpec ((-3.0, -3.0, -3.0), (3.0, 3.0, 3.0)) 24 (Just 3000) 12 1.0e-7 2048 False
+  ssiRes <- intersectSurfaces ssiSpec
     (ImplicitEq "x^2 + y^2 + z^2 == 4")
     (ImplicitEq "(x - 1)^2 + y^2 == 1")
+  let branches = ssiBranches ssiRes
   case branches of
     [] -> drawError (DrawError "EMPTY_SSI" "No intersection branches found")
     _  -> pure ()

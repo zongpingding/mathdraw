@@ -68,6 +68,12 @@ pub(super) fn dispatch_request(
         BoolOp { bool_op, a, b, solver, crease_angle_deg } => {
             operations::bool_op(bool_op, &a, &b, solver, crease_angle_deg, cache, pins)
         }
+        SplitByMesh { target, cutter, solver, crease_angle_deg } => {
+            operations::split_by_mesh(&target, &cutter, solver, crease_angle_deg, cache, pins)
+        }
+        SplitByImplicit { target, eq, opts } => {
+            operations::split_by_implicit(&target, &eq, opts, cache, pins)
+        }
         ProjectMesh { target, plane, dir } => operations::project_mesh(&target, plane, dir, cache, pins),
         UnwrapItems { host, items, viewport_pt, view } => {
             mapping::unwrap(&host, &items, viewport_pt, view.as_deref(), cache, pins)

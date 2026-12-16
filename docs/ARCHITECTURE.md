@@ -24,7 +24,7 @@ flowchart LR
 | [mathdraw-export](../crates/mathdraw-export) | PDF 和 SVG 消费相同的有序二维绘制内容，分别写原生路径、裁剪、图像和透明组。GLB 从三维场景导出网格，采用独立路径。 |
 | [mathdraw-cas-worker](../crates/mathdraw-cas-worker) | 托管 Giac，处理受限的符号请求。进程隔离规避把 Giac 或其他 C/C++ 求解器及其 GMP 全局状态引入 GHCi 或 Rust 渲染进程。 |
 
-核心维持少量正交原语（45 个 `Draw` 原语 + 4 个纯二维盒排版原语，零默认预设与语法糖），上层领域组合与语法糖留给纯 Haskell 扩展库。成熟库承担通用工作，包括 Parry 空间查询、Manifold 实体布尔、`i_overlay` 二维裁剪、`earcutr` 三角化、`usvg` 和 `hayro-svg` 导入、`ttf-parser` 字形轮廓与 `pdf-writer` 编码。微核规模以职责边界和源码规范约束。
+核心维持少量正交原语（47 个 `Draw` 原语 + 4 个纯二维盒排版原语，零默认预设与语法糖），上层领域组合与语法糖留给纯 Haskell 扩展库。成熟库承担通用工作，包括 Parry 空间查询、Manifold 实体布尔、`i_overlay` 二维裁剪、`earcutr` 三角化、`usvg` 和 `hayro-svg` 导入、`ttf-parser` 字形轮廓与 `pdf-writer` 编码。微核规模以职责边界和源码规范约束。
 
 ### 即时 RPC 与会话
 
@@ -44,7 +44,7 @@ flowchart LR
 
 ### 构造、求交与容差
 
-- `LightCut` 处理平面切分和开放网格，封盖使用耳切。Manifold 处理可用的封闭实体布尔。按操作和拓扑自动路由，并支持显式求解器选择。公开求解器为 Auto、LightCut、Manifold。Auto 在平面切分时使用 LightCut，在二元布尔时使用 Manifold。协议层显式拒绝不可用的 CGAL 请求。
+- `LightCut` 处理平面切分和开放网格，封盖使用耳切。Manifold 处理可用的封闭实体布尔与非平面切分（`SplitByMesh` 走 `Manifold::split`，`SplitByImplicit` 走 `Manifold::level_set_with_tolerance` + `Manifold::split`）。按操作和拓扑自动路由，并支持显式求解器选择。公开求解器为 Auto、LightCut、Manifold。Auto 在平面切分时使用 LightCut，在二元布尔时使用 Manifold。协议层显式拒绝不可用的 CGAL 请求。
 - 旋转曲面共用环带三角化、绕序、极点扇和端盖策略。默认锥尖汇聚为一个拓扑极点，法向和 UV 仍可按扇区保留属性。Rust 用 `build_cone(ConeSpec)`，微截顶通过显式比例配置。光滑环带和周期缝不应产生自动折痕。保留真实开边、折角、端盖边和显式网格线。
 - 闭合扫掠通过 RMF 的扭转回摊让首尾相接，闭合脊线忽略端盖。开放截面可生成带参数域的薄片。SSI 用体素变号播种、梯度叉积追踪与 Gauss-Newton 校正，由 CAS 提供孤立奇点候选。候选需要通过方程残差和梯度关系检查，结果遵循求解包围盒。
 - [容差定义](../crates/mathdraw-core/src/geometry/tolerance.rs) 区分尺度相关的世界空间、方向与角度、参数和 UV、素材坐标、标量残差、屏幕物理 pt。几何距离、平方距离和深度比各自命名。位置量化先取局部原点，避免大平移压缩有效精度。
@@ -170,7 +170,7 @@ python3 scripts/build_all_demos.py --test
 
 末条命令还会运行 Rust 测试、Haskell DualSpec 和跨会话 SessionSpec，由脚本启动临时 daemon。通过独立套接字避免干扰正在运行的服务，必要时用 `--socket` 指定空闲路径。默认使用 Cabal 构建全部匹配的 Haskell 目标，也支持 `--use-ghc`。后者要求 `ghc-pkg` 或 `GHC_PACKAGE_PATH` 能找到 `network` 等依赖。
 
-Rust 示例目标为 `mathdraw-export`、`phase1_demo`、`boundary_demo`。Haskell 目标与源码见 [mathdraw-examples.cabal](../examples/plain/haskell/mathdraw-examples.cabal)，共有 20 个。脚本支持 `--filter`、`--skip-rust-build`、`--skip-rust-demos` 和 `--skip-haskell`。例如只重跑贴花示例：
+Rust 示例目标为 `mathdraw-export`、`phase1_demo`、`boundary_demo`。Haskell 目标由脚本从 [mathdraw-examples.cabal](../examples/plain/haskell/mathdraw-examples.cabal)（20 个 Plain 示例）与 [mathdraw-core-examples.cabal](../examples/core/haskell/mathdraw-core-examples.cabal)（自动并入纯 Core 示例，如 `SurfaceSplitDemo.hs`）动态发现。脚本支持 `--filter`、`--skip-rust-build`、`--skip-rust-demos` 和 `--skip-haskell`。例如只重跑贴花示例：
 
 ```sh
 python3 scripts/build_all_demos.py --skip-rust-build --filter decal-visibility

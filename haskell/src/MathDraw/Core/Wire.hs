@@ -5,6 +5,7 @@ module MathDraw.Core.Wire
   , decodePointList
   , decodeBranches
   , decodeSingularities
+  , decodeSsiBackend
   , decodeRpcError
   , mapWireErr
   , parseResponse
@@ -58,6 +59,15 @@ decodeSingularities :: [(String, MpVal)] -> Either String [(Double, Double, Doub
 decodeSingularities kvs = do
   raw <- lookupKey "singularities" kvs
   decodePointList raw
+
+-- Returns Right (Right backend) for symbolic CAS or Right (Left reason) for numerical fallback.
+decodeSsiBackend :: [(String, MpVal)] -> Either String (Either String String)
+decodeSsiBackend kvs =
+  case lookupKey "backend" kvs of
+    Right (MpStr b) -> Right (Right b)
+    _ -> case lookupKey "fallback_reason" kvs of
+      Right (MpStr r) -> Right (Left r)
+      _               -> Left "expected symbolic backend or fallback reason in CurveBranches"
 
 decodeRpcError :: [(String, MpVal)] -> (String, String)
 decodeRpcError kvs = case lookupKey "error" kvs >>= expectMap of

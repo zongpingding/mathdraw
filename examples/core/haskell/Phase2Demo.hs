@@ -76,11 +76,12 @@ mkMaterial col spec = MaterialSpec
 
 buildVivianiPanel :: Draw Box2D
 buildVivianiPanel = do
-  let ssiSpec = SsiSpec ((-2.5, -2.5, -2.5), (2.5, 2.5, 2.5)) 28 Nothing 32 1.0e-9 2048
-  (branches, _) <- intersectSurfaces
+  let ssiSpec = SsiSpec ((-2.5, -2.5, -2.5), (2.5, 2.5, 2.5)) 28 Nothing 32 1.0e-9 2048 False
+  ssiRes <- intersectSurfaces
     ssiSpec
     (ImplicitEq "x^2 + y^2 + z^2 == 4")
     (ImplicitEq "(x - 1)^2 + y^2 == 1")
+  let branches = ssiBranches ssiRes
   if null branches
     then drawError (DrawError "EMPTY_SSI" "Viviani intersection returned no branches")
     else pure ()

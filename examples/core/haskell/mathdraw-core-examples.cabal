@@ -204,3 +204,10 @@ executable core-unwrap-visibility-demo
   default-language: Haskell2010
   ghc-options: -Wall -Werror
   build-depends: base >= 4.14 && < 5, directory, filepath, mathdraw
+
+executable core-surface-split-demo
+  hs-source-dirs: .
+  main-is: SurfaceSplitDemo.hs
+  default-language: Haskell2010
+  ghc-options: -Wall -Werror
+  build-depends: base >= 4.14 && < 5, directory, filepath, mathdraw

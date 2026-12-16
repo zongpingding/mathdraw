@@ -19,6 +19,8 @@ module MathDraw.Core.Ops
   , meshInstanced
   , meshSetVertexColors
   , meshCutByPlane
+  , meshSplitByMesh
+  , meshSplitByImplicit
   , meshBool
   , meshProject
   , intersectSurfaces
@@ -42,7 +44,7 @@ import MathDraw.Core.Encode
 import MathDraw.Core.Layout (Viewport (..))
 import MathDraw.Core.Session (rpcDraw)
 import MathDraw.Core.Types
-import MathDraw.Core.Wire (decodeBranches, decodePoint2, decodePoint3, decodePointList, decodeSingularities, expectArr)
+import MathDraw.Core.Wire (decodeBranches, decodePoint2, decodePoint3, decodePointList, decodeSingularities, decodeSsiBackend, expectArr)
 import MathDraw.Wire.MsgPack (MpVal (..), expectDouble, expectMap, expectUInt, lookupKey)
 
 parseMeshHandle :: [(String, MpVal)] -> Either String Mesh3D
@@ -336,11 +338,39 @@ meshCutByPlane opts (a, b, c, d) target =
             , ("cap_weld_eps", MpFloat (cutCapWeldEps opts))
             ])
         ]
-      parse kvs = do
-        lo <- lookupKey "lower" kvs >>= expectUInt
-        hi <- lookupKey "upper" kvs >>= expectUInt
-        Right (CutResult (Mesh3D lo) (Mesh3D hi))
-  in rpcDraw req parse
+  in rpcDraw req parseCutResult
+
+parseCutResult :: [(String, MpVal)] -> Either String CutResult
+parseCutResult kvs = do
+  lo <- lookupKey "lower" kvs >>= expectUInt
+  hi <- lookupKey "upper" kvs >>= expectUInt
+  Right (CutResult (Mesh3D lo) (Mesh3D hi))
+
+meshSplitByMesh :: BoolSpec -> Mesh3D -> Mesh3D -> Draw CutResult
+meshSplitByMesh spec cutter target =
+  let req = MpMap
+        [ ("op", MpStr "SplitByMesh")
+        , ("target", encMeshHandle target)
+        , ("cutter", encMeshHandle cutter)
+        , ("solver", encSolver (boolSolver spec))
+        , ("crease_angle_deg", MpFloat (boolCreaseAngleDeg spec))
+        ]
+  in rpcDraw req parseCutResult
+
+meshSplitByImplicit :: ImplicitSplitSpec -> ImplicitEq -> Mesh3D -> Draw CutResult
+meshSplitByImplicit opts (ImplicitEq eqStr) target =
+  let req = MpMap
+        [ ("op", MpStr "SplitByImplicit")
+        , ("target", encMeshHandle target)
+        , ("eq", MpStr eqStr)
+        , ("opts", MpMap
+            [ ("edge_length", encMaybe MpFloat (isEdgeLength opts))
+            , ("level", MpFloat (isLevel opts))
+            , ("tolerance", encMaybe MpFloat (isTolerance opts))
+            , ("crease_angle_deg", MpFloat (isCreaseAngleDeg opts))
+            ])
+        ]
+  in rpcDraw req parseCutResult
 
 meshBool :: BoolSpec -> BoolOp -> Mesh3D -> Mesh3D -> Draw Mesh3D
 meshBool spec op a b =
@@ -364,7 +394,7 @@ meshProject (a, b, c, d) mDir target =
         ]
   in rpcDraw req parseMeshHandle
 
-intersectSurfaces :: SsiSpec -> ImplicitEq -> ImplicitEq -> Draw ([Curve3D], [Pt3])
+intersectSurfaces :: SsiSpec -> ImplicitEq -> ImplicitEq -> Draw SsiResult
 intersectSurfaces opts (ImplicitEq eq1) (ImplicitEq eq2) =
   let (bmin, bmax) = ssiBbox opts
       req = MpMap
@@ -378,11 +408,14 @@ intersectSurfaces opts (ImplicitEq eq1) (ImplicitEq eq2) =
         , ("max_newton_iters", MpUInt (fromIntegral (max 1 (ssiMaxNewtonIters opts))))
         , ("tol", MpFloat (ssiTol opts))
         , ("max_trace_steps", MpUInt (fromIntegral (max 16 (ssiMaxTraceSteps opts))))
+        , ("require_symbolic", MpBool (ssiRequireSymbolic opts))
         ]
       parse kvs = do
         brs <- decodeBranches kvs
         sgs <- decodeSingularities kvs
-        Right (map (\pts -> Curve3D pts []) brs, sgs)
+        bk  <- decodeSsiBackend kvs
+        let backend = either SsiNumericalFallback SsiSymbolic bk
+        Right (SsiResult (map (\pts -> Curve3D pts []) brs) sgs backend)
   in rpcDraw req parse
 
 intersectCurveSurface :: Curve3D -> Mesh3D -> Draw [Pt3]

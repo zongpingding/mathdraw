@@ -258,6 +258,8 @@ pub struct SurfaceIntersection {
     pub tol: Option<f64>,
     #[serde(default)]
     pub max_trace_steps: Option<usize>,
+    #[serde(default)]
+    pub require_symbolic: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -364,6 +366,19 @@ pub enum RpcRequest {
         solver: RpcSolver,
         #[serde(default)]
         crease_angle_deg: Option<f64>,
+    },
+    SplitByMesh {
+        target: GeomInput,
+        cutter: GeomInput,
+        solver: RpcSolver,
+        #[serde(default)]
+        crease_angle_deg: Option<f64>,
+    },
+    SplitByImplicit {
+        target: GeomInput,
+        eq: String,
+        #[serde(default)]
+        opts: mathdraw_core::ImplicitSplitSpec,
     },
     ProjectMesh {
         target: GeomInput,
@@ -543,7 +558,14 @@ pub enum RpcRequest {
 pub enum RpcResponse {
     Handle { handle: GeomHandle },
     CutHandles { lower: GeomHandle, upper: GeomHandle },
-    CurveBranches { branches: Vec<Vec<[f64; 3]>>, singularities: Vec<[f64; 3]> },
+    CurveBranches {
+        branches: Vec<Vec<[f64; 3]>>,
+        singularities: Vec<[f64; 3]>,
+        #[serde(default)]
+        backend: Option<String>,
+        #[serde(default)]
+        fallback_reason: Option<String>,
+    },
     Points3D { points: Vec<[f64; 3]> },
     BBox { min: [f64; 3], max: [f64; 3] },
     ProjectedPt { point: Option<[f64; 2]> },
@@ -610,6 +632,67 @@ mod tests {
         assert_eq!(params.grid_res, 8);
         assert_eq!(params.timeout_ms, None);
         assert_eq!(params.tol, None);
+        assert!(!params.require_symbolic);
+    }
+
+    #[test]
+    fn surface_intersection_decodes_require_symbolic_true() {
+        #[derive(Serialize)]
+        struct Request {
+            op: &'static str,
+            eq1: &'static str,
+            eq2: &'static str,
+            bbox_min: [f64; 3],
+            bbox_max: [f64; 3],
+            grid_res: usize,
+            require_symbolic: bool,
+        }
+        let bytes = rmp_serde::to_vec_named(&Request {
+            op: "IntersectSurfaces",
+            eq1: "x*y==0",
+            eq2: "z==0",
+            bbox_min: [-1.; 3],
+            bbox_max: [1.; 3],
+            grid_res: 8,
+            require_symbolic: true,
+        })
+        .unwrap();
+        let RpcRequest::IntersectSurfaces(params) = rmp_serde::from_slice(&bytes).unwrap() else {
+            panic!("expected IntersectSurfaces");
+        };
+        assert!(params.require_symbolic);
+    }
+
+    #[test]
+    fn curve_branches_roundtrip_symbolic_and_fallback() {
+        use super::RpcResponse;
+        for resp in [
+            RpcResponse::CurveBranches {
+                branches: vec![vec![[0., 0., 0.], [1., 0., 0.]]],
+                singularities: vec![[0., 0., 0.]],
+                backend: Some("giac 1.9.0".into()),
+                fallback_reason: None,
+            },
+            RpcResponse::CurveBranches {
+                branches: vec![],
+                singularities: vec![],
+                backend: None,
+                fallback_reason: Some("CAS response timed out".into()),
+            },
+        ] {
+            let bytes = rmp_serde::to_vec_named(&resp).unwrap();
+            let decoded: RpcResponse = rmp_serde::from_slice(&bytes).unwrap();
+            match (resp, decoded) {
+                (
+                    RpcResponse::CurveBranches { backend: b1, fallback_reason: f1, .. },
+                    RpcResponse::CurveBranches { backend: b2, fallback_reason: f2, .. },
+                ) => {
+                    assert_eq!(b1, b2);
+                    assert_eq!(f1, f2);
+                }
+                _ => panic!("expected CurveBranches"),
+            }
+        }
     }
 
     #[test]

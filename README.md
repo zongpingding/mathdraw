@@ -8,7 +8,7 @@ MathDraw 是一套基于 Rust 几何与渲染引擎和 Haskell2010 前端（零 
 
 `mathdraw` Haskell 库遵循类 TeX 的分层设计，共暴露四个纯 Haskell2010 模块：
 
-- **`MathDraw.Core`**（搭配 `MathDraw.Core.Tuning`、`MathDraw.Core.Dual`）：不可约微核层，提供 39 个 `Draw` 原语与 4 个二维盒排版原语（Protocol v3），零默认参数、零语法糖。详参 [PRIMITIVES.zh-CN.md](docs/PRIMITIVES.zh-CN.md)。
+- **`MathDraw.Core`**（搭配 `MathDraw.Core.Tuning`、`MathDraw.Core.Dual`）：不可约微核层，提供 47 个 `Draw` 原语与 4 个二维盒排版原语（Protocol v3），零默认参数、零语法糖。详参 [PRIMITIVES.zh-CN.md](docs/PRIMITIVES.zh-CN.md)。
 - **`MathDraw.Plain`**：直接构建在 `MathDraw.Core` 之上的单文件日常格式库（类比 `plain.tex`），自动重导出 `Core` / `Tuning` / `Dual`，提供与 Rust 内核对齐的 `default*` 默认记录、管道符 `(|>)`、`with*` 记录修改器、三维向量/平面/矩阵代数、解析采样和二维盒排版组合子。详参 [PLAIN.zh-CN.md](docs/PLAIN.zh-CN.md)。
 
 ## 最小示例
@@ -74,7 +74,7 @@ cabal run --offline exe:mathdraw-example
 | `crates/` | Rust 核心几何引擎（`mathdraw-core`）、导出器（`mathdraw-export`）、守护进程（`mathdraw-daemon`）与 Giac CAS Worker |
 | `haskell/` | 纯 Haskell2010 前端库（`MathDraw.Core*`、`MathDraw.Plain`）与单元测试 |
 | `examples/plain/` | 基于 `MathDraw.Plain` 的全套 20 个功能示例（`haskell/`）与 11 组综合压测（`stress/`） |
-| `examples/core/` | 与 `examples/plain/` 完全等价的纯 `MathDraw.Core` 实现，便于对照微核原语用法 |
+| `examples/core/` | 纯 `MathDraw.Core` 实现（含 20 个与 `examples/plain/` 等价的对照示例及纯 Core 示例，如 `SurfaceSplitDemo.hs`） |
 | `examples/rust/`、`examples/cas/` | Rust 引擎示例与外部 CAS 适配器示例 |
-| `review/mathdraw_showcase.pdf` | 42 页全套示例与压测矢量成品合集（含逐样例书签），可直接在线或本地审阅 |
+| `review/mathdraw_showcase.pdf` | 全套示例与压测矢量成品合集（含逐样例书签），可直接在线或本地审阅 |
 | `docs/` | 中英文核心原语手册、Plain 格式库手册、外部 CAS 契约与架构文档 |

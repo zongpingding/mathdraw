@@ -140,9 +140,10 @@ buildPhase3Demo outPdf outSvg outGlb = do
         , ssiTol           = 1.0e-7
         , ssiMaxTraceSteps = 2048
         }
-  (branches, _) <- intersectSurfaces ssiSpec
+  ssiRes <- intersectSurfaces ssiSpec
     (ImplicitEq "x^2 + y^2 + z^2 == 4")
     (ImplicitEq "(x - 1)^2 + y^2 == 1")
+  let branches = ssiBranches ssiRes
   case branches of
     [] -> drawError (DrawError "EMPTY_SSI" "No intersection branches found")
     _  -> pure ()

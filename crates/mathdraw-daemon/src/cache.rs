@@ -38,6 +38,7 @@ impl Default for DaemonCacheConfig {
 pub struct CachedCurveBranches {
     pub branches: Vec<Vec<[f64; 3]>>,
     pub singularities: Vec<[f64; 3]>,
+    pub backend: String,
 }
 
 pub enum CachedPayload {

@@ -8,7 +8,7 @@
 
 Four Haskell2010 modules (zero `LANGUAGE` pragmas) are exposed by the `mathdraw` library:
 
-- `MathDraw.Core`: The complete irreducible primitive set (45 `Draw` primitives + 4 pure 2D box layout primitives + core types and accessors). Zero defaults (`default*`), zero presets, zero syntax sugar, and zero upward dependencies.
+- `MathDraw.Core`: The complete irreducible primitive set (47 `Draw` primitives + 4 pure 2D box layout primitives + core types and accessors). Zero defaults (`default*`), zero presets, zero syntax sugar, and zero upward dependencies.
 - `MathDraw.Core.Tuning`: Expert numerical tolerances and fitting controls (`TuningSpec`, attached optionally via `ViewSpec.viewTuning`).
 - `MathDraw.Core.Dual`: Standalone pure first-order forward-mode dual numbers (`Dual`, `constD`, `evalWithDeriv`, `evalSurfaceWithNormal`) for analytic derivatives and surface normals. It is intentionally not re-exported by `MathDraw.Core`; users import `MathDraw.Core.Dual` directly or via `MathDraw.Plain`.
 - `MathDraw.Plain`: Single-file `plain.tex`-style format layer built directly on `MathDraw.Core` (see `docs/PLAIN.md`), independent of any future `MathDraw.Std` format.
@@ -69,7 +69,7 @@ drawError   :: DrawError -> Draw a
 - **Panel Promotion Rule**: Rendered `Box2D` panels produced by `renderScene`, `renderOverlay`, or `unwrapUV` inside any (possibly nested) `withScope` are automatically promoted to the root session scope so returned `Box2D` trees remain pinned and valid for `shipoutPdf` / `shipoutSvg` until `EndSession`.
 - `drawError`: Short-circuits `Draw` locally with a structured `DrawError`.
 
-### 2.2 3D Mesh Constructors (11)
+### 2.2 3D Mesh Constructors (10)
 
 ```haskell
 meshCylinder     :: CylinderSpec -> Draw Mesh3D
@@ -103,32 +103,36 @@ meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 | `meshRegion` | No | No | When `Just spec` with `extrudeCapped = True` |
 | `meshImport` | No | No | When input OBJ/STL is a closed watertight mesh |
 
-### 2.3 Mesh Transforms, Attributes & Spatial Operators (6)
+### 2.3 Mesh Transforms, Attributes & Spatial Operators (8)
 
 ```haskell
 meshTransform       :: Mat4 -> Mesh3D -> Draw Mesh3D
 meshInstanced       :: Mesh3D -> [(Mat4, Maybe (Double, Double, Double))] -> Draw Mesh3D
 meshSetVertexColors :: [(Double, Double, Double)] -> Mesh3D -> Draw Mesh3D
 meshCutByPlane      :: CutSpec -> Plane3D -> Mesh3D -> Draw CutResult
+meshSplitByMesh     :: BoolSpec -> Mesh3D -> Mesh3D -> Draw CutResult
+meshSplitByImplicit :: ImplicitSplitSpec -> ImplicitEq -> Mesh3D -> Draw CutResult
 meshBool            :: BoolSpec -> BoolOp -> Mesh3D -> Mesh3D -> Draw Mesh3D
 meshProject         :: Plane3D -> Maybe Vec3 -> Mesh3D -> Draw Mesh3D
 ```
 
 - `meshTransform` bakes a 4x4 affine matrix into world-space vertices for subsequent boolean/cut/bounds queries. For render-time placement without baking or re-building BVHs, set `nodeTransform` on `MeshNode` (which only keys the render cache).
 - Per-vertex colors (`meshSetVertexColors`) and per-instance colors (`meshInstanced`) use sRGB `(r, g, b)` triples without per-vertex alpha; surface opacity is controlled by `MaterialSpec.matBaseColor`. `meshSetVertexColors` returns `VERTEX_COLOR_LENGTH_MISMATCH` if the list length does not equal the mesh vertex count.
+- `meshSplitByMesh spec cutter target` splits a closed watertight `target` by a closed watertight `cutter` via `Manifold::split`, returning `CutResult` with `cutUpper = target ∩ cutter` (inside) and `cutLower = target \ cutter` (outside).
+- `meshSplitByImplicit opts eq target` builds a padded closed half-space `{ f(x, y, z) >= level }` via `Manifold::level_set_with_tolerance` (BCC tetrahedra + ITP root-finding) and splits a watertight `target` into `cutUpper` (`f >= level`) and `cutLower` (`f <= level`). Both halves can be styled independently as separate `MeshNode`s.
 - `meshProject plane Nothing m` performs orthographic projection; `meshProject plane (Just dir) m` performs oblique projection.
 
 ### 2.4 Spatial Intersections & Queries (5)
 
 ```haskell
-intersectSurfaces     :: SsiSpec -> ImplicitEq -> ImplicitEq -> Draw ([Curve3D], [Pt3])
+intersectSurfaces     :: SsiSpec -> ImplicitEq -> ImplicitEq -> Draw SsiResult
 intersectCurveSurface :: Curve3D -> Mesh3D -> Draw [Pt3]
 meshBounds            :: Mesh3D -> Draw (Pt3, Pt3)
 projectPoint          :: CameraSpec -> Viewport -> Pt3 -> Draw (Maybe Pt2)
 measureScene          :: CameraSpec -> Viewport -> Scene3D -> Draw (Maybe SceneMeasure)
 ```
 
-- `intersectSurfaces` returns `(branches, singularities)`, invoking the CAS backend when needed to anchor singularities. If CAS solving fails or times out, the daemon falls back to pure numerical SSI (whose branch topology near singularities may differ; tighten `SsiSpec.ssiTimeoutMs` / `ssiTol` or inspect daemon `[CAS]` logs to verify symbolic anchoring).
+- `intersectSurfaces` returns `SsiResult { ssiBranches, ssiSingularities, ssiBackend }`, invoking the CAS backend to anchor singularities. `ssiBackend` reports either `SsiSymbolic <backendIdentity>` or `SsiNumericalFallback <reason>` when CAS solving fails or times out. Set `SsiSpec.ssiRequireSymbolic = True` to fail immediately with `SSI_SYMBOLIC_UNAVAILABLE` instead of falling back to pure numerical SSI.
 - `measureScene cam viewport scene` is a zero-policy geometric measurement primitive (analogous to TeX's `\wd`/`\ht`/`\dp`). Without cloning meshes or running HLR/shading, the daemon projects every mesh vertex (with `nodeTransform`), curve point, `Label3D` fixed-`pt` box, `Marker3D` box, and 2D overlay point through `cam` onto `viewport` (without viewport clipping) and returns `Nothing` for an empty scene or `Just (SceneMeasure smInkMin smInkMax smDepthRange smBehindCamera)`:
   - `smInkMin` / `smInkMax`: tight unclipped screen-space ink bounding box in PostScript `pt`.
   - `smDepthRange`: `(zMin, zMax)` camera-space depth extent along the view axis (`+` in front of `camEye`, `<= 0` behind `camEye`).
@@ -219,12 +223,12 @@ regionClassify   :: Region2 -> [Pt2] -> Draw [PointClass]
 - `regionBool op a b` computes exact `RegionUnion`, `RegionIntersect`, `RegionDifference`, or `RegionXor` in local-origin coordinates to preserve precision under large translations.
 - `regionComponents` returns canonical `[ProfileRegion]` components; `regionClassify` batch-classifies 2D query points as `PtInside`, `PtBoundary`, or `PtOutside`.
 
-## 3. Daemon Protocol v3 (`RpcRequest`, 44 Variants)
+## 3. Daemon Protocol v3 (`RpcRequest`, 46 Variants)
 
 - **Session & Scope (4)**: `RequireProtocol` (`version: 3`), `BeginScope`, `EndScope`, `EndSession`
 - **3D Mesh Construction (9)**: `RegisterPrimitive` (`Cylinder` / `Sphere` / `Cone`), `RegisterParamSurface`, `RegisterPolyhedron`, `RegisterRevolve`, `RegisterLoft`, `RegisterRegion`, `Sweep`, `ImportMesh3D`, `BuildInstancedMesh`
 - **2D Regularized Regions (6)**: `RegionFromPath`, `RegionFromAsset`, `RegionFromField`, `RegionBool`, `RegionComponents`, `RegionClassify`
-- **3D Mesh Ops & Queries (10)**: `TransformMesh`, `SetVertexColors`, `CutByPlane`, `BoolOp`, `ProjectMesh`, `IntersectSurfaces`, `IntersectCurveSurface`, `BoundingBox`, `ProjectPoint`, `MeasureScene`
+- **3D Mesh Ops & Queries (12)**: `TransformMesh`, `SetVertexColors`, `CutByPlane`, `SplitByMesh`, `SplitByImplicit`, `BoolOp`, `ProjectMesh`, `IntersectSurfaces`, `IntersectCurveSurface`, `BoundingBox`, `ProjectPoint`, `MeasureScene`
 - **2D Assets (8)**: `ImportAsset`, `ImportPdfDoc`, `ExtractPdfPage`, `FormulaAsset`, `TextLayout`, `BuildPath2D`, `ParseSvgPath`, `BuildPixelAsset`
 - **UV Mapping & Rendering (4)**: `WrapWith`, `UnwrapItems`, `Render2DOverlay`, `RenderWith`
 - **Export (3)**: `ExportPdf`, `ExportSvg`, `ExportGlb`
@@ -268,6 +272,7 @@ data GeometrySolver = SolverAuto | SolverLightCut | SolverManifold
 data BoolOp         = BoolUnion | BoolIntersect | BoolDifference
 data BoolSpec       = BoolSpec { boolSolver :: GeometrySolver, boolCreaseAngleDeg :: Double }
 data CutSpec        = CutSpec { cutSolver :: GeometrySolver, cutCap :: Bool, cutPlaneEps :: Double, cutCapWeldEps :: Double }
+data ImplicitSplitSpec = ImplicitSplitSpec { isEdgeLength :: Maybe Double, isLevel :: Double, isTolerance :: Maybe Double, isCreaseAngleDeg :: Double }
 data CutResult      = CutResult { cutLower :: Mesh3D, cutUpper :: Mesh3D }
 data MeshImportSpec = MeshImportSpec { importCreaseAngleDeg :: Double, importRecomputeNormals :: Bool, importNormalizeUnit :: Bool }
 newtype ImplicitEq  = ImplicitEq String

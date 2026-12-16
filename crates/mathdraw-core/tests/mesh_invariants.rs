@@ -185,7 +185,7 @@ fn parametric_generators_round_trip_wrap_and_unwrap() {
     for (label, mesh, rect) in cases {
         let host = mesh.host.as_ref().expect(label);
         let decal = wrap_asset_onto_host(host, rect, WrapSpec::default(), &asset, WrapStyle::default());
-        let panel = unwrap_items(host, &[UVItem::Decal(decal.into())], (120.0, 90.0).into(), None);
+        let panel = unwrap_items(host, &[UVItem::Decal(decal.into())], (120.0, 90.0), None);
         assert!(panel.is_ok(), "{label}: unwrap failed: {panel:?}");
     }
 }

@@ -23,9 +23,44 @@ fn adapter_failure_uses_giac_and_skips_cache() {
     let mut client = official();
     client.attach(CasWorkerClient::new("/bin/false".into()));
     let expr = [expression("x*y").unwrap(), expression("z").unwrap()];
-    let (points, cache) = client.solve(&expr, None, 1e-9).unwrap();
-    assert_eq!(points, vec![[0.; 3]]);
-    assert!(!cache);
+    let out = client.solve(&expr, None, 1e-9).unwrap();
+    assert_eq!(out.points, vec![[0.; 3]]);
+    assert!(out.backend.starts_with("giac "));
+    assert!(!out.cacheable);
+}
+
+#[test]
+fn official_giac_reports_identity_and_is_cacheable() {
+    let mut client = official();
+    let expr = [expression("x*y").unwrap(), expression("z").unwrap()];
+    let out = client.solve(&expr, None, 1e-9).unwrap();
+    assert_eq!(out.points, vec![[0.; 3]]);
+    assert!(out.backend.starts_with("giac "));
+    assert!(out.cacheable);
+}
+
+#[test]
+fn custom_adapter_success_reports_adapter_identity_and_is_cacheable() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("proxy");
+    std::fs::write(
+        &file,
+        format!(
+            "#!/bin/sh\nexport DISPLAY=:9999 MATHDRAW_CAS_WORKER='{}'\nexec '{}/../../examples/cas/cas_adapter.py'\n",
+            env!("CARGO_BIN_EXE_mathdraw-cas-worker"),
+            env!("CARGO_MANIFEST_DIR")
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut client = official();
+    client.attach(CasWorkerClient::new(file));
+    let expr = [expression("x*y").unwrap(), expression("z").unwrap()];
+    let out = client.solve(&expr, None, 1e-9).unwrap();
+    assert_eq!(out.points, vec![[0.; 3]]);
+    assert!(out.backend.starts_with("example-giac "));
+    assert!(out.cacheable);
 }
 
 #[test]

@@ -213,15 +213,13 @@ fn push_point(ring: &mut Vec<[f64; 2]>, p: DVec2, dedup_sq: f64) {
 }
 
 fn flatten_cubic(
-    p0: DVec2,
-    p1: DVec2,
-    p2: DVec2,
-    p3: DVec2,
+    pts: [DVec2; 4],
     chord_tol: f64,
     dedup_sq: f64,
     depth: u8,
     out: &mut Vec<[f64; 2]>,
 ) {
+    let [p0, p1, p2, p3] = pts;
     let chord = p3 - p0;
     let len_sq = chord.length_squared();
     let flat = if len_sq <= dedup_sq {
@@ -242,21 +240,21 @@ fn flatten_cubic(
     let m012 = (m01 + m12) * 0.5;
     let m123 = (m12 + m23) * 0.5;
     let mid = (m012 + m123) * 0.5;
-    flatten_cubic(p0, m01, m012, mid, chord_tol, dedup_sq, depth + 1, out);
-    flatten_cubic(mid, m123, m23, p3, chord_tol, dedup_sq, depth + 1, out);
+    flatten_cubic([p0, m01, m012, mid], chord_tol, dedup_sq, depth + 1, out);
+    flatten_cubic([mid, m123, m23, p3], chord_tol, dedup_sq, depth + 1, out);
 }
 
 fn flatten_arc(
-    p0: DVec2,
-    p1: DVec2,
+    ends: [DVec2; 2],
     radii: DVec2,
     x_rot_deg: f64,
-    large_arc: bool,
-    sweep: bool,
+    flags: (bool, bool),
     steps: usize,
     dedup_sq: f64,
     out: &mut Vec<[f64; 2]>,
 ) {
+    let [p0, p1] = ends;
+    let (large_arc, sweep) = flags;
     let mut rx = radii.x.abs();
     let mut ry = radii.y.abs();
     if rx < tol::ARC_MIN_LEN || ry < tol::ARC_MIN_LEN || p0.distance(p1) < tol::ARC_MIN_LEN {
@@ -339,17 +337,17 @@ fn flatten_path_to_rings(cmds: &[PathCmd], flatten: AssetFlattenSpec, scale: f64
                 let p2 = DVec2::new(x, y);
                 let c1 = cur + (q - cur) * (2.0 / 3.0);
                 let c2 = p2 + (q - p2) * (2.0 / 3.0);
-                flatten_cubic(cur, c1, c2, p2, chord_tol, dedup_sq, 0, &mut sub);
+                flatten_cubic([cur, c1, c2, p2], chord_tol, dedup_sq, 0, &mut sub);
                 cur = p2;
             }
             PathCmd::CubicTo { x1, y1, x2, y2, x, y } => {
                 let p3 = DVec2::new(x, y);
-                flatten_cubic(cur, DVec2::new(x1, y1), DVec2::new(x2, y2), p3, chord_tol, dedup_sq, 0, &mut sub);
+                flatten_cubic([cur, DVec2::new(x1, y1), DVec2::new(x2, y2), p3], chord_tol, dedup_sq, 0, &mut sub);
                 cur = p3;
             }
             PathCmd::ArcTo { rx, ry, x_rot_deg, large_arc, sweep, x, y } => {
                 let end = DVec2::new(x, y);
-                flatten_arc(cur, end, DVec2::new(rx, ry), x_rot_deg, large_arc, sweep, steps, dedup_sq, &mut sub);
+                flatten_arc([cur, end], DVec2::new(rx, ry), x_rot_deg, (large_arc, sweep), steps, dedup_sq, &mut sub);
                 cur = end;
             }
             PathCmd::Close => {
@@ -634,8 +632,10 @@ pub fn region_from_field(spec: Field2Spec, level: f64, values_le: &[u8]) -> Resu
         return Err(format!("field buffer length mismatch: expected {expected}, got {}", values_le.len()));
     }
     let vals: Vec<f64> = values_le
-        .chunks_exact(8)
-        .map(|chunk| f64::from_le_bytes(chunk.try_into().unwrap()) - level)
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|&chunk| f64::from_le_bytes(chunk) - level)
         .collect();
     let segs = collect_field_segments(spec, &vals);
     if segs.is_empty() {

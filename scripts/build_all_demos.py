@@ -185,14 +185,29 @@ def stop_daemon(proc, sock, inode):
         sock.unlink()
 
 
+def discover_haskell_demos(root: Path, substr: str) -> List[Tuple[str, Path]]:
+    plain_dir = root / "examples/plain/haskell"
+    core_dir = root / "examples/core/haskell"
+    plain_demos = parse_cabal_executables(plain_dir / "mathdraw-examples.cabal")
+    plain_srcs = {src for _, src in plain_demos}
+    core_only = [
+        (name, src)
+        for name, src in parse_cabal_executables(core_dir / "mathdraw-core-examples.cabal")
+        if src not in plain_srcs
+    ]
+    all_demos = [(name, plain_dir / src) for name, src in plain_demos] + [
+        (name, core_dir / src) for name, src in core_only
+    ]
+    needle = substr.lower()
+    return [(name, path) for name, path in all_demos if needle in (name + " " + path.name).lower()]
+
+
 def run_haskell(args, root, release, env, summary):
     hs = root / "haskell"
-    examples = root / "examples/plain/haskell"
     use_cabal = not args.use_ghc and shutil.which("cabal") is not None
     if args.use_cabal and not use_cabal:
         raise RuntimeError("cabal is not available")
-    demos = [(name, src) for name, src in parse_cabal_executables(examples / "mathdraw-examples.cabal")
-             if args.filter.lower() in (name + " " + src).lower()]
+    demos = discover_haskell_demos(root, args.filter)
     if not demos and not args.test:
         return
     if use_cabal and demos:
@@ -203,8 +218,7 @@ def run_haskell(args, root, release, env, summary):
             cmd = (["cabal", "test", "mathdraw-test"] if use_cabal else
                    [str(ghc_build(root, hs / "test/DualSpec.hs", "dual_spec", env))])
             summary.append(("dual-spec", "PASS", run_cmd(cmd, root, session, "dual-spec")))
-        for name, src in demos:
-            path = examples / src
+        for name, path in demos:
             text = path.read_text()
             binary = resolve_cabal_bin(name, root, env) if use_cabal else ghc_build(root, path, name, env)
             print(f"Running {name}...", flush=True)

@@ -3,6 +3,7 @@ module Main (main) where
 import qualified Data.ByteString as BS
 import MathDraw.Core
 import MathDraw.Core.Types (Mesh3D (..), unDraw)
+import MathDraw.Core.Wire (decodeSsiBackend)
 import MathDraw.Core.Dual
   ( Dual (..)
   , constD
@@ -94,16 +95,34 @@ runLiveIntegration sockPath outDir = do
     shipoutPdf pdfPath Nothing composed
     shipoutSvg svgPath composed
     shipoutGlb glbPath scene
+    ssiStrict <- intersectSurfaces
+      (P.defaultSsi { ssiGridRes = 16, ssiRequireSymbolic = True })
+      (ImplicitEq "x^2 + y^2 + z^2 == 4")
+      (ImplicitEq "(x - 1)^2 + y^2 == 1")
+    splitMeshRes <- meshSplitByMesh (BoolSpec SolverManifold 32.0) cn cyl
+    splitImpRes <- meshSplitByImplicit
+      (ImplicitSplitSpec (Just 0.18) 0.0 (Just 1.0e-4) 32.0)
+      (ImplicitEq "z - 0.15*sin(2*x)")
+      cyl
+    splitMeshBounds <- meshBounds (cutUpper splitMeshRes)
+    splitImpBounds <- meshBounds (cutLower splitImpRes)
     scopedBounds <- withScope $ do
       tmp <- meshSphere (SphereSpec (0, 0, 0) 0.5 12 6)
       meshBounds tmp
-    pure (bmin, bmax, assetSizePt pix, scopedBounds)
+    pure (bmin, bmax, assetSizePt pix, scopedBounds, ssiStrict, splitMeshBounds, splitImpBounds)
   case res of
     Left err -> do
       putStrLn ("FAIL [live daemon]: " ++ show err)
       exitFailure
-    Right ((_, _, _), (_, _, _), (pw, ph), _) -> do
+    Right ((_, _, _), (_, _, _), (pw, ph), _, ssiStrict, ((_, _, _), (_, _, _)), ((_, _, _), (_, _, _))) -> do
       assertNear "pixel asset width" pw 2.0 Tol.arcLengthMin
+      assertTrue "live SSI returned branches" (not (null (ssiBranches ssiStrict)))
+      assertTrue "live SSI returned symbolic singularity" (not (null (ssiSingularities ssiStrict)))
+      case ssiBackend ssiStrict of
+        SsiSymbolic bk -> assertTrue "live SSI symbolic backend non-empty" (not (null bk))
+        SsiNumericalFallback reason -> do
+          putStrLn ("FAIL [live SSI]: unexpected fallback: " ++ reason)
+          exitFailure
       assertNear "pixel asset height" ph 1.0 Tol.arcLengthMin
       mapM_ (\p -> do
         ex <- doesFileExist p
@@ -239,11 +258,22 @@ main = do
   -- 4. MathDraw.Plain format helpers.
   testPlainLayer eps
 
-  -- 5. MessagePack UTF-8 and binary round trips.
+  -- 5. MessagePack UTF-8, binary round trips, and SSI backend wire decoding.
   let label = MpStr "\20013\25991\945\128512.pdf"
       binary = MpBin (BS.pack [0 .. 255])
   assertTrue "UTF-8 round trip" (decodeMp (encodeMp label) == Right label)
   assertTrue "binary round trip" (decodeMp (encodeMp binary) == Right binary)
+  assertTrue "defaultSsi allows fallback by default" (not (ssiRequireSymbolic P.defaultSsi))
+  assertTrue "decodeSsiBackend symbolic"
+    (decodeSsiBackend [("backend", MpStr "giac 1.9.0"), ("fallback_reason", MpNil)]
+      == Right (Right "giac 1.9.0"))
+  assertTrue "decodeSsiBackend fallback"
+    (decodeSsiBackend [("backend", MpNil), ("fallback_reason", MpStr "timed out")]
+      == Right (Left "timed out"))
+  assertTrue "decodeSsiBackend rejects missing fields"
+    (case decodeSsiBackend [("backend", MpNil), ("fallback_reason", MpNil)] of
+      Left _ -> True
+      Right _ -> False)
 
   -- 6. Optional live daemon end-to-end test.
   mSock <- lookupEnv "MATHDRAW_TEST_SOCKET"

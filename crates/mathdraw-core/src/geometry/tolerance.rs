@@ -31,6 +31,8 @@ impl WorldTolerance {
     pub(crate) const LIGHTCUT_WELD_EPS: f64 = 1e-5;
     pub(crate) const LIGHTCUT_MIN_RATIO: f64 = 1e-4;
     pub(crate) const LIGHTCUT_MAX_RATIO: f64 = 10.;
+    pub(crate) const IMPLICIT_SPLIT_DIAG_MIN: f64 = 1e-6;
+    pub(crate) const IMPLICIT_SPLIT_TOL_RATIO: f64 = 1e-4;
     pub(crate) const EXTRUDE_HEIGHT_MIN: f64 = 1e-6;
     pub(crate) const SSI_AXIS_STEP_MIN: f64 = 1e-12;
     pub(crate) const ARC_LENGTH_MIN: f64 = 1e-12;

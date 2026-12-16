@@ -42,6 +42,26 @@ impl Expr {
         }
     }
 
+    /// Evaluates the scalar expression value without computing partial derivatives.
+    pub fn eval_val(&self, p: DVec3) -> f64 {
+        match self {
+            Expr::Const(c) => *c,
+            Expr::VarX => p.x,
+            Expr::VarY => p.y,
+            Expr::VarZ => p.z,
+            Expr::Neg(a) => -a.eval_val(p),
+            Expr::Add(a, b) => a.eval_val(p) + b.eval_val(p),
+            Expr::Sub(a, b) => a.eval_val(p) - b.eval_val(p),
+            Expr::Mul(a, b) => a.eval_val(p) * b.eval_val(p),
+            Expr::Div(a, b) => a.eval_val(p) / b.eval_val(p),
+            Expr::Pow(a, b) => a.eval_val(p).powf(b.eval_val(p)),
+            Expr::Sin(a) => a.eval_val(p).sin(),
+            Expr::Cos(a) => a.eval_val(p).cos(),
+            Expr::Exp(a) => a.eval_val(p).exp(),
+            Expr::Sqrt(a) => a.eval_val(p).sqrt(),
+        }
+    }
+
     pub fn eval_jet(&self, p: DVec3) -> Jet3 {
         match self {
             Expr::Const(c) => Jet3 { val: *c, grad: DVec3::ZERO },

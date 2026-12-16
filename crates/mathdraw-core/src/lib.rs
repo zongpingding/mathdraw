@@ -17,7 +17,10 @@ pub use asset::{
     extract_pdf_page, group_rings_with_holes, layout_plain_text, layout_plain_text_with, load_asset_auto, load_pdf_doc,
     load_raster_image, load_svg_bytes, load_svg_bytes_with, load_svg_file, PdfDocData,
 };
-pub use boolean::{boolean_meshes, boolean_meshes_with, is_watertight_mesh, split_by_plane_manifold, BoolOp, BoolSpec};
+pub use boolean::{
+    boolean_meshes, boolean_meshes_with, is_watertight_mesh, split_by_implicit_with, split_by_mesh_with,
+    split_by_plane_manifold, BoolOp, BoolSpec, ImplicitSplitSpec,
+};
 pub use camera::{CameraSpec, Projection};
 pub use context::VisibilityContext;
 pub use expr::{Expr, Jet3};

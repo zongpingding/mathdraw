@@ -25,6 +25,13 @@ pub enum CasResponse {
     Points { points: Vec<[f64; 3]> },
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct CasSolveOutcome {
+    pub points: Vec<[f64; 3]>,
+    pub backend: String,
+    pub cacheable: bool,
+}
+
 struct Worker {
     child: Child,
     tx: Option<mpsc::Sender<String>>,
@@ -189,21 +196,24 @@ impl CasWorkerClient {
         expr: &[Expr; 2],
         timeout: Option<Duration>,
         tol: f64,
-    ) -> Result<(Vec<[f64; 3]>, bool), String> {
+    ) -> Result<CasSolveOutcome, String> {
         let timeout = timeout.unwrap_or(self.timeout);
         if let Some(custom) = self.custom.as_mut() {
             match custom.query(expr, timeout, tol) {
-                Ok(points) => return Ok((points, true)),
+                Ok(points) => {
+                    return Ok(CasSolveOutcome { points, backend: custom.identity.clone(), cacheable: true });
+                }
                 Err(e) => eprintln!("[CAS] adapter failed ({e}), retrying with Giac"),
             }
         }
-        self.query(expr, timeout, tol).map(|points| (points, self.custom.is_none()))
+        let points = self.query(expr, timeout, tol)?;
+        Ok(CasSolveOutcome { points, backend: self.identity.clone(), cacheable: self.custom.is_none() })
     }
 
     pub fn query_with_timeout(&mut self, req: &CasRequest) -> Result<CasResponse, String> {
         let CasRequest::FindSsiSingularities { eq1, eq2 } = req;
         let expr = [protocol::expression(eq1)?, protocol::expression(eq2)?];
-        self.solve(&expr, None, scalar::CAS_DEFAULT_RESIDUAL).map(|(points, _)| CasResponse::Points { points })
+        self.solve(&expr, None, scalar::CAS_DEFAULT_RESIDUAL).map(|out| CasResponse::Points { points: out.points })
     }
 
     pub fn check(&mut self, full: bool) -> Result<&str, String> {

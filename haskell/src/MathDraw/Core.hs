@@ -66,12 +66,15 @@ module MathDraw.Core
   , BoolOp (..)
   , BoolSpec (..)
   , CutSpec (..)
+  , ImplicitSplitSpec (..)
   , CutResult (..)
   , SceneMeasure (..)
   , meshTransform
   , meshInstanced
   , meshSetVertexColors
   , meshCutByPlane
+  , meshSplitByMesh
+  , meshSplitByImplicit
   , meshBool
   , meshProject
 
@@ -79,6 +82,8 @@ module MathDraw.Core
   , Curve3D (..)
   , ImplicitEq (..)
   , SsiSpec (..)
+  , SsiBackend (..)
+  , SsiResult (..)
   , intersectSurfaces
   , intersectCurveSurface
   , meshBounds

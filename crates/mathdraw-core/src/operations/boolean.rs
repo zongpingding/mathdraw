@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use glam::{DVec2, DVec3};
 use manifold_rust::linalg::Vec3 as MVec3;
 use manifold_rust::manifold::Manifold;
-use manifold_rust::types::{Error as MError, MeshGL64};
+use manifold_rust::types::{Box as MBox, Error as MError, MeshGL64};
+use std::sync::atomic::{AtomicBool, Ordering};
 use serde::{Deserialize, Serialize};
 
 use crate::lightcut::CutResult;
@@ -291,6 +292,166 @@ pub fn split_by_plane_manifold(mesh: &TriMesh3D, plane: [f64; 4]) -> Result<CutR
     Ok(CutResult { lower, upper })
 }
 
+const MAX_IMPLICIT_SPLIT_VOXELS: u64 = 2_000_000;
+
+fn default_crease_angle_deg() -> f64 {
+    32.0
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct ImplicitSplitSpec {
+    #[serde(default)]
+    pub edge_length: Option<f64>,
+    #[serde(default)]
+    pub level: f64,
+    #[serde(default)]
+    pub tolerance: Option<f64>,
+    #[serde(default = "default_crease_angle_deg")]
+    pub crease_angle_deg: f64,
+}
+
+impl Default for ImplicitSplitSpec {
+    fn default() -> Self {
+        Self { edge_length: None, level: 0.0, tolerance: None, crease_angle_deg: default_crease_angle_deg() }
+    }
+}
+
+/// Splits a watertight target mesh by a watertight cutter mesh using Manifold::split.
+/// `upper` is the portion inside the cutter (target intersect cutter); `lower` is outside (target minus cutter).
+pub fn split_by_mesh_with(spec: BoolSpec, target: &TriMesh3D, cutter: &TriMesh3D) -> Result<CutResult, String> {
+    if !(0.0..=180.0).contains(&spec.crease_angle_deg) {
+        return Err("INVALID_ANGLE: expected crease_angle_deg in [0, 180]".into());
+    }
+    if spec.solver == GeometrySolver::LightCut {
+        return Err("SOLVER_INCOMPATIBLE: LightCut only supports plane cuts; use Auto or Manifold".into());
+    }
+    if !is_watertight_mesh(target) || !is_watertight_mesh(cutter) {
+        return Err("SOLVER_INCOMPATIBLE: Manifold split_by_mesh requires closed watertight meshes".into());
+    }
+    let mt = to_manifold(target)?;
+    let mc = to_manifold(cutter)?;
+    let (inside_m, outside_m) = mt.split(&mc);
+    if inside_m.status() != MError::NoError || outside_m.status() != MError::NoError {
+        return Err(format!(
+            "MANIFOLD_SPLIT_ERROR: split_by_mesh failed (inside={:?}, outside={:?})",
+            inside_m.status(),
+            outside_m.status()
+        ));
+    }
+    let lower = from_manifold(&outside_m, None, spec.crease_angle_deg);
+    let upper = from_manifold(&inside_m, None, spec.crease_angle_deg);
+    Ok(CutResult { lower, upper })
+}
+
+fn validate_implicit_split_spec(spec: ImplicitSplitSpec) -> Result<(), String> {
+    if !(0.0..=180.0).contains(&spec.crease_angle_deg) {
+        return Err("INVALID_ANGLE: expected crease_angle_deg in [0, 180]".into());
+    }
+    if !spec.level.is_finite() {
+        return Err("INVALID_IMPLICIT_SPLIT: level must be finite".into());
+    }
+    if spec.edge_length.is_some_and(|e| !e.is_finite() || e <= 0.0) {
+        return Err("INVALID_IMPLICIT_SPLIT: edge_length must be finite and > 0".into());
+    }
+    if spec.tolerance.is_some_and(|t| !t.is_finite() || t <= 0.0) {
+        return Err("INVALID_IMPLICIT_SPLIT: tolerance must be finite and > 0".into());
+    }
+    Ok(())
+}
+
+fn mesh_aabb(mesh: &TriMesh3D) -> Result<(DVec3, DVec3), String> {
+    if mesh.vertices.is_empty() {
+        return Err("INVALID_MESH: target mesh has no vertices".into());
+    }
+    let mut min = DVec3::splat(f64::INFINITY);
+    let mut max = DVec3::splat(f64::NEG_INFINITY);
+    for v in &mesh.vertices {
+        let p = v.pos;
+        if !p.is_finite() {
+            return Err("INVALID_MESH: target mesh contains non-finite vertex coordinates".into());
+        }
+        min = min.min(p);
+        max = max.max(p);
+    }
+    Ok((min, max))
+}
+
+fn build_implicit_halfspace(
+    expr: &crate::primitives::expr::Expr,
+    min: DVec3,
+    max: DVec3,
+    spec: ImplicitSplitSpec,
+) -> Result<Manifold, String> {
+    let diag = (max - min).length().max(crate::tolerance::WorldTolerance::IMPLICIT_SPLIT_DIAG_MIN);
+    let edge_length = spec.edge_length.unwrap_or(diag / 32.0);
+    let tolerance = spec.tolerance.unwrap_or((crate::tolerance::WorldTolerance::IMPLICIT_SPLIT_TOL_RATIO * diag).min(0.1 * edge_length));
+    let pad = (2.5 * edge_length).max(0.1 * diag);
+    let bmin = min - DVec3::splat(pad);
+    let bmax = max + DVec3::splat(pad);
+    let dim = bmax - bmin;
+    let nx = ((dim.x / edge_length).ceil() as u64).saturating_add(1);
+    let ny = ((dim.y / edge_length).ceil() as u64).saturating_add(1);
+    let nz = ((dim.z / edge_length).ceil() as u64).saturating_add(1);
+    let voxels = nx.saturating_mul(ny).saturating_mul(nz);
+    if voxels > MAX_IMPLICIT_SPLIT_VOXELS {
+        return Err(format!(
+            "IMPLICIT_SPLIT_GRID_TOO_FINE: {nx}x{ny}x{nz} ({voxels} voxels) exceeds limit {MAX_IMPLICIT_SPLIT_VOXELS}"
+        ));
+    }
+    let bounds = MBox::from_points(MVec3::new(bmin.x, bmin.y, bmin.z), MVec3::new(bmax.x, bmax.y, bmax.z));
+    let saw_non_finite = AtomicBool::new(false);
+    let cutter = Manifold::level_set_with_tolerance(
+        |p| {
+            let v = expr.eval_val(DVec3::new(p.x, p.y, p.z));
+            if v.is_finite() {
+                v
+            } else {
+                saw_non_finite.store(true, Ordering::Relaxed);
+                -1.0
+            }
+        },
+        bounds,
+        edge_length,
+        spec.level,
+        tolerance,
+    );
+    if saw_non_finite.load(Ordering::Relaxed) {
+        return Err("NON_FINITE_IMPLICIT: implicit expression evaluated to NaN or Inf within padded bounds".into());
+    }
+    if cutter.status() != MError::NoError {
+        return Err(format!("MANIFOLD_LEVEL_SET_ERROR: {:?}", cutter.status()));
+    }
+    Ok(cutter)
+}
+
+/// Splits a watertight target mesh along the implicit surface `expr(x, y, z) = level`.
+/// `upper` is the positive half-space `{ expr >= level }`; `lower` is `{ expr <= level }`.
+pub fn split_by_implicit_with(
+    spec: ImplicitSplitSpec,
+    expr_str: &str,
+    target: &TriMesh3D,
+) -> Result<CutResult, String> {
+    validate_implicit_split_spec(spec)?;
+    if !is_watertight_mesh(target) {
+        return Err("SOLVER_INCOMPATIBLE: Manifold split_by_implicit requires a closed watertight mesh".into());
+    }
+    let expr = crate::primitives::expr::Expr::parse_implicit(expr_str)?;
+    let (min, max) = mesh_aabb(target)?;
+    let cutter = build_implicit_halfspace(&expr, min, max, spec)?;
+    let mt = to_manifold(target)?;
+    let (upper_m, lower_m) = mt.split(&cutter);
+    if upper_m.status() != MError::NoError || lower_m.status() != MError::NoError {
+        return Err(format!(
+            "MANIFOLD_SPLIT_ERROR: split_by_implicit failed (upper={:?}, lower={:?})",
+            upper_m.status(),
+            lower_m.status()
+        ));
+    }
+    let lower = from_manifold(&lower_m, None, spec.crease_angle_deg);
+    let upper = from_manifold(&upper_m, None, spec.crease_angle_deg);
+    Ok(CutResult { lower, upper })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,5 +475,83 @@ mod tests {
         let diff = boolean_meshes(BoolOp::Difference, &sph, &cyl).expect("manifold difference should succeed");
         assert!(diff.indices.len() > 20);
         assert!(is_watertight_mesh(&diff));
+    }
+
+    fn signed_volume(mesh: &TriMesh3D) -> f64 {
+        let mut vol6 = 0.0;
+        for tri in &mesh.indices {
+            let a = mesh.vertices[tri[0]].pos;
+            let b = mesh.vertices[tri[1]].pos;
+            let c = mesh.vertices[tri[2]].pos;
+            vol6 += a.dot(b.cross(c));
+        }
+        vol6 / 6.0
+    }
+
+    #[test]
+    fn split_by_mesh_conserves_volume_and_watertightness() {
+        let sph = TriMesh3D::sphere(SphereSpec { center: DVec3::ZERO, radius: 1.5, u_segs: 24, v_segs: 16 });
+        let cyl = TriMesh3D::cylinder(
+            CylinderSpec {
+                center: DVec3::new(0.4, 0.0, 0.0),
+                radius: 0.75,
+                z_min: -2.0,
+                z_max: 2.0,
+                u_segs: 24,
+                v_segs: 4,
+                capped: true,
+            },
+            9,
+        );
+        let res = split_by_mesh_with(BoolSpec::default(), &sph, &cyl).expect("split_by_mesh should succeed");
+        assert!(is_watertight_mesh(&res.lower));
+        assert!(is_watertight_mesh(&res.upper));
+        let v_orig = signed_volume(&sph);
+        let v_sum = signed_volume(&res.lower) + signed_volume(&res.upper);
+        assert!((v_orig - v_sum).abs() < 1.0e-3, "volume mismatch: orig={v_orig}, sum={v_sum}");
+        assert!(signed_volume(&res.upper) > 0.5 && signed_volume(&res.lower) > 0.5);
+    }
+
+    #[test]
+    fn split_by_implicit_wavy_surface_preserves_sign_and_volume() {
+        let sph = TriMesh3D::sphere(SphereSpec { center: DVec3::ZERO, radius: 1.4, u_segs: 24, v_segs: 16 });
+        let spec = ImplicitSplitSpec { edge_length: Some(0.18), level: 0.0, tolerance: Some(1.0e-4), crease_angle_deg: 32.0 };
+        let res = split_by_implicit_with(spec, "z - 0.25*sin(2*x)*cos(2*y)", &sph)
+            .expect("split_by_implicit should succeed");
+        assert!(is_watertight_mesh(&res.lower));
+        assert!(is_watertight_mesh(&res.upper));
+        let v_orig = signed_volume(&sph);
+        let v_sum = signed_volume(&res.lower) + signed_volume(&res.upper);
+        assert!((v_orig - v_sum).abs() < 1.0e-2, "volume mismatch: orig={v_orig}, sum={v_sum}");
+        let expr = crate::primitives::expr::Expr::parse_implicit("z - 0.25*sin(2*x)*cos(2*y)").unwrap();
+        let min_upper = res.upper.vertices.iter().map(|v| expr.eval_val(v.pos)).fold(f64::INFINITY, f64::min);
+        let max_lower = res.lower.vertices.iter().map(|v| expr.eval_val(v.pos)).fold(f64::NEG_INFINITY, f64::max);
+        assert!(min_upper >= -2.0e-2 && max_lower <= 2.0e-2, "min_upper={min_upper}, max_lower={max_lower}");
+    }
+
+    #[test]
+    fn split_by_implicit_rejects_open_mesh_non_finite_and_excessive_grid() {
+        let open_cyl = TriMesh3D::cylinder(
+            CylinderSpec {
+                center: DVec3::ZERO,
+                radius: 1.0,
+                z_min: -1.0,
+                z_max: 1.0,
+                u_segs: 16,
+                v_segs: 2,
+                capped: false,
+            },
+            10,
+        );
+        let err_open = split_by_implicit_with(ImplicitSplitSpec::default(), "z", &open_cyl).unwrap_err();
+        assert!(err_open.contains("SOLVER_INCOMPATIBLE"), "got: {err_open}");
+
+        let sph = TriMesh3D::sphere(SphereSpec { center: DVec3::ZERO, radius: 1.0, u_segs: 16, v_segs: 10 });
+        let err_nan = split_by_implicit_with(ImplicitSplitSpec::default(), "sqrt(x)", &sph).unwrap_err();
+        assert!(err_nan.contains("NON_FINITE_IMPLICIT"), "got: {err_nan}");
+
+        let fine = ImplicitSplitSpec { edge_length: Some(0.005), ..ImplicitSplitSpec::default() };
+        let err_fine = split_by_implicit_with(fine, "z", &sph).unwrap_err();
+        assert!(err_fine.contains("IMPLICIT_SPLIT_GRID_TOO_FINE"), "got: {err_fine}");
     }
 }

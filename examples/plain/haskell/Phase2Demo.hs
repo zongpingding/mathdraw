@@ -50,10 +50,11 @@ buildVivianiPanel = do
         , ssiTol            = 1.0e-9
         , ssiMaxTraceSteps  = 2048
         }
-  (branches, _) <- intersectSurfaces
+  ssiRes <- intersectSurfaces
     ssiSpec
     (ImplicitEq "x^2 + y^2 + z^2 == 4")
     (ImplicitEq "(x - 1)^2 + y^2 == 1")
+  let branches = ssiBranches ssiRes
   if null branches
     then drawError (DrawError "EMPTY_SSI" "Viviani intersection returned no branches")
     else pure ()

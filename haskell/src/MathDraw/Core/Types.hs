@@ -189,6 +189,13 @@ data CutSpec = CutSpec
   , cutCapWeldEps :: Double
   } deriving (Show, Eq)
 
+data ImplicitSplitSpec = ImplicitSplitSpec
+  { isEdgeLength     :: Maybe Double
+  , isLevel          :: Double
+  , isTolerance      :: Maybe Double
+  , isCreaseAngleDeg :: Double
+  } deriving (Show, Eq)
+
 data UVRect = UVRect Double Double Double Double deriving (Show, Eq)
 
 data WrapSpec = WrapSpec
@@ -213,12 +220,24 @@ data RevolveSpec = RevolveSpec
   } deriving (Show, Eq)
 
 data SsiSpec = SsiSpec
-  { ssiBbox           :: (Pt3, Pt3)
-  , ssiGridRes        :: Int
-  , ssiTimeoutMs      :: Maybe Int
-  , ssiMaxNewtonIters :: Int
-  , ssiTol            :: Double
-  , ssiMaxTraceSteps  :: Int
+  { ssiBbox            :: (Pt3, Pt3)
+  , ssiGridRes         :: Int
+  , ssiTimeoutMs       :: Maybe Int
+  , ssiMaxNewtonIters  :: Int
+  , ssiTol             :: Double
+  , ssiMaxTraceSteps   :: Int
+  , ssiRequireSymbolic :: Bool
+  } deriving (Show, Eq)
+
+data SsiBackend
+  = SsiSymbolic String
+  | SsiNumericalFallback String
+  deriving (Show, Eq)
+
+data SsiResult = SsiResult
+  { ssiBranches      :: [Curve3D]
+  , ssiSingularities :: [Pt3]
+  , ssiBackend       :: SsiBackend
   } deriving (Show, Eq)
 
 data MeshImportSpec = MeshImportSpec

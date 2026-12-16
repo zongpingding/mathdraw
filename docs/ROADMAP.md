@@ -53,18 +53,11 @@
   - **显式 `Solid3` 实体契约**：保留网格边界表示，引入不透明 `Solid3` 类型与验证入口（如 `inspectSurface` / `asSolid` / `boundary`），校验流形性、定向、非相邻面自交、壳包含层次与有向体积；布尔、体积、体包含与实体剖切统一面向 `Solid3`，允许合法空体与多连通体；
   - **统一维度提升模型（`1D -> 2D -> 3D`）**：按输入拓扑维度（点 / 1D 曲线 / 2D 平面区域或带边界空间曲面 / 3D 实体）与运动模型（平移 `extrude`、定轴旋转 `revolve`、路径扫掠 `sweep`、截面族放样 `loft`）正交分派，支持对一般空间曲面在横截无自交条件下升维成体，同时保留解析环带、极点与 RMF 的紧凑高效专用路径。
 
-### 3.5 通用 `cutBySurface` 曲面裁切原语
+### 3.5 非平面切分与通用 `cutBySurface` 曲面裁切原语（闭流形部分已完成）
 
-- **目标**：将现有仅支持平面的 `meshCutByPlane` 泛化为通用的 `cutBySurface`（用任意参数曲面、隐式曲面或流形网格裁切目标曲面/实体）。
-- **规划要点**：
-  - 复用现有 SSI（曲面-曲面求交）与网格交线链路，在裁切面上切分目标三角网并保留两侧（正侧/负侧）子曲面或实体；
-  - 精确输出交线 `Curve3D`（供高亮描边或进一步沿线扫掠）以及剖切截面（对 `Solid3` 可按需生成曲面封盖），支持连续多次曲面裁切并保持流形与原边标志。
-
-### 3.6 SSI 符号求解降级可见性
-
-- 当前 `intersectSurfaces` 在外部 CAS / Giac 失败或超时后会静默回退至纯数值 SSI，返回类型 `Draw ([Curve3D], [Pt3])` 无法在类型层面区分是否经过符号奇点锚定。后续计划二选一或组合引入：
-  - 在 `SsiSpec` 中增加 `ssiRequireSymbolic :: Bool`（开启后降级直接报错，保证出版级奇点拓扑）；
-  - 或将返回值扩展为结构化 `SsiResult`（携带 `ssiBackend :: Maybe SsiBackend`，`Nothing` 表示纯数值降级）。
+- **已完成（闭流形实体切分）**：基于 `Manifold::split` 与 `Manifold::level_set_with_tolerance` 落地 `meshSplitByMesh`（闭实体切分）与 `meshSplitByImplicit`（隐式曲面半空间切分），均返回 `CutResult { cutLower, cutUpper }`，支持对切分两侧独立赋予材质与变换（见 `examples/core/haskell/SurfaceSplitDemo.hs`）。
+- **后续延伸（开放曲面裁切）**：
+  - 若需用开放参数曲面裁切非闭网格，可复用现有 SSI 与网格交线链路，在裁切面上切分目标三角网并输出交线 `Curve3D`（供高亮描边或进一步沿线扫掠）。
 
 ## 4. `MathDraw.Std` 格式层（独立于 `MathDraw.Plain`）
 

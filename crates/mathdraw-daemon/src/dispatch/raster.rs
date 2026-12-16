@@ -19,7 +19,7 @@ fn to_rgba_asset(r: PixelAssetRequest) -> Asset2D {
     } else {
         let count = r.width as usize * r.height as usize;
         let mut out = Vec::with_capacity(count * 4);
-        for pixel in r.pixels.chunks_exact(3) {
+        for pixel in r.pixels.as_chunks::<3>().0 {
             out.extend_from_slice(pixel);
             out.push(255);
         }

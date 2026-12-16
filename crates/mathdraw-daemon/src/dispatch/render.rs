@@ -232,7 +232,7 @@ fn raster_stamp_to_projected(
     let count = image.width as usize * image.height as usize;
     let mut rgb = Vec::with_capacity(count * 3);
     let mut alpha = Vec::with_capacity(count);
-    for px in image.rgba.chunks_exact(4) {
+    for px in image.rgba.as_chunks::<4>().0 {
         rgb.extend_from_slice(&px[..3]);
         alpha.push(px[3]);
     }
@@ -364,7 +364,7 @@ mod tests {
             overlays_2d: Vec::new(),
         };
         let RpcResponse::SceneMeasure { empty, .. } =
-            measure_scene(cam.clone(), [200.0, 200.0], &empty_scene, &mut cache, &mut pins)
+            measure_scene(cam, [200.0, 200.0], &empty_scene, &mut cache, &mut pins)
         else {
             panic!("expected SceneMeasure");
         };
