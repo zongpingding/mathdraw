@@ -8,7 +8,7 @@
 
 `mathdraw` 库仅暴露四个纯 Haskell2010 模块（零 `LANGUAGE` 扩展）：
 
-- `MathDraw.Core`：完整的不可约原语集合（40 个 `Draw` 原语 + 4 个纯二维盒排版原语，以及核心类型与访问器）。不含任何默认值（`default*`）、预设、语法糖或向上依赖。
+- `MathDraw.Core`：完整的不可约原语集合（45 个 `Draw` 原语 + 4 个纯二维盒排版原语，以及核心类型与访问器）。不含任何默认值（`default*`）、预设、语法糖或向上依赖。
 - `MathDraw.Core.Tuning`：面向专家的数值容差与拟合控制（`TuningSpec`，通过 `ViewSpec.viewTuning` 可选挂载）。
 - `MathDraw.Core.Dual`：独立的一阶前向自动微分对偶数模块（`Dual`、`constD`、`evalWithDeriv`、`evalSurfaceWithNormal`），用于计算精确解析导数与曲面法向。它有意不被 `MathDraw.Core` 重导出；用户可直接导入 `MathDraw.Core.Dual`，或通过 `MathDraw.Plain` 一并引入。
 - `MathDraw.Plain`：直接构建在 `MathDraw.Core` 之上的单文件 `plain.tex` 风格格式库（见 [`PLAIN.zh-CN.md`](PLAIN.zh-CN.md)），独立于未来的 `MathDraw.Std` 格式。
@@ -79,15 +79,13 @@ meshParamSurface :: ParamGridSpec -> Draw Mesh3D
 meshPolyhedron   :: [Pt3] -> [[Int]] -> Draw Mesh3D
 meshRevolve      :: RevolveSpec -> [(Double, Double)] -> (Double, Double) -> Int -> Draw Mesh3D
 meshLoft         :: LoftSpec -> [[Pt3]] -> Draw Mesh3D
-meshRegion       :: Maybe ExtrudeSpec -> ProfileRegion -> Draw Mesh3D
+meshRegion       :: Maybe ExtrudeSpec -> Region2 -> Draw Mesh3D
 meshSweep        :: SweepSpec -> Profile2D -> Curve3D -> Draw Mesh3D
-meshExtrudeAsset :: ExtrudeSpec -> Double -> Asset2D -> Draw Mesh3D
 meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 ```
 
 - `meshPolyhedron vertices faces`：面顶点索引采用 **0 起始**（`0 .. length vertices - 1`），面绕序采用右手定则下的**逆时针（CCW）朝外**约定。
 - `meshRegion Nothing region` 构建单层平面薄片（非水密，无 `ParametricHost`）；`meshRegion (Just spec) region` 沿 `+Z` 方向拉伸 `extrudeHeight` 形成实体。
-- `meshExtrudeAsset spec assetHeightWorld asset`：注意区分两个不同语义的高度——`assetHeightWorld` 指定拉伸前将二维矢量资源缩放到的 XY 世界高度，而 `ExtrudeSpec.extrudeHeight` 指定三维 Z 向拉伸厚度。
 - `meshParamSurface` 在首次注册时会上传完整点阵与法向网格（此后按内容哈希缓存）；极高密度的网格在缓存未命中时会产生相应的 MessagePack IPC 序列化开销。
 
 #### 能力矩阵
@@ -102,7 +100,6 @@ meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 | `meshSweep` | 是 | 是 | 当使用 `ClosedProfile` 且封盖或脊线封闭时 |
 | `meshPolyhedron` | 否 | 否 | 当为封闭外法向流形时 |
 | `meshRegion` | 否 | 否 | 当使用 `Just spec` 且 `extrudeCapped = True` 时 |
-| `meshExtrudeAsset` | 否 | 否 | 当字形轮廓封闭且 `extrudeCapped = True` 时 |
 | `meshImport` | 否 | 否 | 当输入 OBJ/STL 为封闭水密网格时 |
 
 ### 2.3 网格变换、属性与空间算子（6）
@@ -202,7 +199,7 @@ shipoutGlb    :: FilePath -> Scene3D -> Draw ()
 - `Label3D` 将 `Asset2D` 公告牌锚定在三维空间中（直接渲染进 PDF/SVG 几何）：资源的**左下角 `(0, 0)`** 对齐至 `project(labelAnchor) + labelOffsetPt`，偏移采用 PostScript `pt` 坐标系（`+X` 向右、`+Y` 向上）。相比之下，`shipoutPdf` 中的 `TexLabel` 会输出配套的 `.pdf_tex` 叠层文件供外部 LaTeX 编译。
 - `shipoutGlb` 仅导出 `sceneMeshes`，并将每个节点的 `nodeTransform` 烘焙进 glTF 网格节点（二维叠层、曲线与标注不导出至 `.glb`）。
 
-## 3. 守护进程 Protocol v3（`RpcRequest`，39 个变体）
+## 3. 守护进程 Protocol v3（`RpcRequest`，44 个变体）
 
 - **会话与作用域（4）**：`RequireProtocol`（`version: 3`）、`BeginScope`、`EndScope`、`EndSession`
 - **三维网格构造（10）**：`RegisterPrimitive`（`Cylinder` / `Sphere` / `Cone`）、`RegisterParamSurface`、`RegisterPolyhedron`、`RegisterRevolve`、`RegisterLoft`、`RegisterRegion`、`Sweep`、`ExtrudeAsset`、`ImportMesh3D`、`BuildInstancedMesh`
@@ -312,7 +309,7 @@ data Overlay2DLayer   = Overlay2DLayer { overlayClip :: Maybe [PathCmd], overlay
 
 data UVRect     = UVRect Double Double Double Double
 data WrapSpec   = WrapSpec { wrapLift :: Double, wrapSubdivMax :: Double }
-data WrapSource = WrapPolygon [Pt2] Color | WrapAsset Asset2D
+data WrapSource = WrapPolygon [Pt2] Color | WrapAsset Asset2D | WrapRegion Region2 Color
 data WrapBack   = HideBack | ShowBack | FadeBack Double
 data WrapStyle  = WrapStyle { wrapOpacity :: Double, wrapTint :: Maybe Color, wrapBack :: WrapBack }
 data UVItem     = UVCurve CurveNode | UVDecal Wrapped3D
@@ -332,3 +329,18 @@ data MeshNode  = MeshNode { nodeMesh :: Mesh3D, nodeTransform :: Mat4, nodeMater
 data CurveNode = CurveNode { curveGeometry :: Curve3D, curveVisible :: StrokeStyle, curveHidden :: Maybe StrokeStyle, curveEngineering :: Bool, curveColors :: Maybe [Color], curveMarkers :: [CurveMarker] }
 data Scene3D   = Scene3D { sceneMeshes :: [MeshNode], sceneCurves :: [CurveNode], sceneWrapped :: [Wrapped3D], sceneLabels :: [Label3D], sceneMarkers3d :: [Marker3D], sceneOverlays2d :: [Overlay2DLayer] }
 ```
+
+
+### 二维正则化区域（6 个）
+
+```haskell
+regionFromPath   :: FillRule -> AssetFlattenSpec -> [PathCmd] -> Draw Region2
+regionFromAsset  :: Double -> Asset2D -> Draw Region2
+regionFromField  :: Field2Spec -> Double -> ByteString -> Draw Region2
+regionBool       :: RegionOp -> Region2 -> Region2 -> Draw Region2
+regionComponents :: Region2 -> Draw [ProfileRegion]
+regionClassify   :: Region2 -> [Pt2] -> Draw [PointClass]
+```
+
+- `Region2` 为守护进程托管的不透明正则化二维点集句柄（数学 Y-up：外环 CCW、孔洞 CW，支持空集、多孤岛、孔中岛），自动纳入 `withScope` 词法释放与内容哈希缓存。
+- `regionFromPath` 为 Core 唯一路径构造入口，支持曲线自适应展平、未闭合子路径隐式闭合与 `FillNonZero`/`FillEvenOdd` 正则化；`regionFromAsset` 将矢量资产提取为 `Region2`；`regionFromField` 从行主序小端 `f64` 标量场提取 `f(x, y) <= level` 子水平集；`regionBool` 执行并/交/差/异或；`regionComponents` 与 `regionClassify` 提供分量读取与批量点内外/边界分类。

@@ -172,7 +172,6 @@ reliefScene = do
       width = w0 / h0
       x = width / 2.0 + 0.38
       y = 0.82
-      panel = ProfileRegion [(-x, -y), (x, -y), (x, y), (-x, y)] []
       depth = 0.22
       face col =
         defaultMaterial { matShininess = 32.0, matCreaseAngleDeg = 35.0 }
@@ -182,8 +181,9 @@ reliefScene = do
       cam =
         defaultCamera { camEye = (2.5, -9.0, 6.5), camTarget = (0.0, 0.0, 0.0) }
           |> withOrtho (max (0.43 * x) (0.17 * x + 0.8))
-  wall <- meshRegion (Just (defaultExtrude { extrudeHeight = depth })) panel
-  letters <- meshExtrudeAsset (defaultExtrude { extrudeHeight = 0.18 }) 1.0 asset
+  panelReg <- regionRect (-x, -y) (x, y)
+  wall <- meshRegion (Just (defaultExtrude { extrudeHeight = depth })) panelReg
+  letters <- extrudeAsset (defaultExtrude { extrudeHeight = 0.18 }) 1.0 asset
   let scene =
         meshNodeAt (matTranslate (0.0, 0.0, -depth)) wall (face (rgb 0.99 0.77 0.79)) noSilhouette
           <> meshNodeAt (matTranslate (-width / 2.0, -0.5, 0.0)) letters (face (rgb 0.84 0.50 0.14)) noSilhouette

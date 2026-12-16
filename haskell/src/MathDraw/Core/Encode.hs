@@ -5,6 +5,9 @@ import MathDraw.Core.Tuning (TuningSpec (..))
 import MathDraw.Core.Types
 import MathDraw.Wire.MsgPack (MpVal (..), expectDouble, expectUInt, lookupKey)
 
+encPt2 :: Pt2 -> MpVal
+encPt2 (x, y) = MpArr [MpFloat x, MpFloat y]
+
 encVec3 :: Vec3 -> MpVal
 encVec3 (x, y, z) = MpArr [MpFloat x, MpFloat y, MpFloat z]
 
@@ -104,11 +107,24 @@ encSource (WrapPolygon ps color) = MpMap
   , ("color", encColor color)
   ]
 encSource (WrapAsset a) = MpMap [("kind", MpStr "Asset"), ("asset", MpUInt (assetHandle a))]
+encSource (WrapRegion (Region2 h) color) =
+  MpMap [("kind", MpStr "Region"), ("region", MpUInt h), ("color", encColor color)]
 
 encBack :: WrapBack -> MpVal
 encBack HideBack     = MpNil
 encBack ShowBack     = MpFloat 1
 encBack (FadeBack k) = MpFloat k
+
+encFillRule :: FillRule -> MpVal
+encFillRule FillNonZero = MpStr "NonZero"
+encFillRule FillEvenOdd = MpStr "EvenOdd"
+
+encRegionOp :: RegionOp -> MpVal
+encRegionOp op = MpStr $ case op of
+  RegionUnion      -> "Union"
+  RegionIntersect  -> "Intersect"
+  RegionDifference -> "Difference"
+  RegionXor        -> "Xor"
 
 encBoolOp :: BoolOp -> MpVal
 encBoolOp op = MpStr $ case op of

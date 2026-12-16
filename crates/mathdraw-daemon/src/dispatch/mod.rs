@@ -4,6 +4,7 @@ mod geometry;
 mod mapping;
 mod operations;
 mod raster;
+mod region2;
 mod render;
 mod scene;
 
@@ -44,12 +45,19 @@ pub(super) fn dispatch_request(
         RegisterRevolve { profile_rz, angle_range, u_segs, opts } => {
             geometry::register_revolve(&profile_rz, angle_range, u_segs, opts, cache, pins)
         }
-        ExtrudeAsset { asset, height_world, extrusion } => {
-            assets::extrude_asset(asset, height_world, extrusion, cache, pins)
-        }
-        RegisterRegion { outer, holes, extrusion } => {
-            geometry::register_region(mathdraw_core::ProfileRegion { outer, holes }, extrusion, cache, pins)
-        }
+        RegionFromPath { fill_rule, flatten, cmds } => region2::from_path(fill_rule, flatten, &cmds, cache, pins),
+        RegionFromAsset { asset, height_world } => region2::from_asset(asset, height_world, cache, pins),
+        RegionFromField { cols, rows, min, max, level, values_le } => region2::from_field(
+            mathdraw_core::Field2Spec { cols, rows, min, max },
+            level,
+            &values_le,
+            cache,
+            pins,
+        ),
+        RegionBool { region_op, a, b } => region2::bool_op(region_op, a, b, cache, pins),
+        RegionComponents { region } => region2::components(region, cache),
+        RegionClassify { region, points } => region2::classify(region, &points, cache),
+        RegisterRegion { region, extrusion } => region2::register_region_mesh(region, extrusion, cache, pins),
         BuildInstancedMesh { target, instances } => geometry::build_instanced_mesh(&target, &instances, cache, pins),
         SetVertexColors { target, colors } => geometry::set_vertex_colors(&target, &colors, cache, pins),
         BoundingBox { target } => geometry::bounding_box(&target, cache, pins),

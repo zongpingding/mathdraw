@@ -280,7 +280,9 @@ buildDemo = do
         | i <- [0 .. 20 :: Int]
         ]
   vase0 <- meshRevolve (RevolveSpec True False) vaseProf (0.0, 2.0 * pi) 40
-  star0 <- meshRegion (Just (ExtrudeSpec 1.25 4 True)) (ProfileRegion (starProfile2D 6 0.56 0.28) [])
+  starReg <- regionFromPath FillNonZero (AssetFlattenSpec 10 0.35)
+    (case starProfile2D 6 0.56 0.28 of { [] -> []; (p:ps) -> MoveTo p : map LineTo ps ++ [ClosePath] })
+  star0 <- meshRegion (Just (ExtrudeSpec 1.25 4 True)) starReg
   lbl3 <- panelTitle "polyhedron / revolve / extrude" 154.0
   let icoMat = (baseMaterial (withAlpha 0.92 (rgb 0.66 0.76 0.94))) { matShading = Faceted }
       vasMat = (baseMaterial (withAlpha 0.86 (rgb 0.88 0.72 0.74))) { matShading = Gouraud, matTransparency = PerSheetGroup }

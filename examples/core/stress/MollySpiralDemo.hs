@@ -284,7 +284,7 @@ reliefScene = do
       width = w0 / h0
       x = width / 2.0 + 0.38
       y = 0.82
-      panel = ProfileRegion [(-x, -y), (x, -y), (x, y), (-x, y)] []
+      panelCmds = [MoveTo (-x, -y), LineTo (x, -y), LineTo (x, y), LineTo (-x, y), ClosePath]
       depth = 0.22
       face col = MaterialSpec
         { matBaseColor      = col
@@ -306,8 +306,10 @@ reliefScene = do
         , camNear            = Nothing
         , camFar             = Nothing
         }
-  wall <- meshRegion (Just (ExtrudeSpec depth 1 True)) panel
-  letters <- meshExtrudeAsset (ExtrudeSpec 0.18 1 True) 1.0 asset
+  panelReg <- regionFromPath FillNonZero (AssetFlattenSpec 10 0.35) panelCmds
+  wall <- meshRegion (Just (ExtrudeSpec depth 1 True)) panelReg
+  lettersReg <- regionFromAsset 1.0 asset
+  letters <- meshRegion (Just (ExtrudeSpec 0.18 1 True)) lettersReg
   let scene = mempty
         { sceneMeshes =
             [ MeshNode wall    (matTranslate (0.0, 0.0, -depth))  (face (rgb 0.99 0.77 0.79)) noSil

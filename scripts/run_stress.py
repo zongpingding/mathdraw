@@ -34,10 +34,15 @@ def cases(args):
             for mode in ["overlay", "gouraud", "raster"]:
                 if grid < 800 or mode != "overlay":
                     yield ["09", mode, str(grid), "2048" if args.full else "64"]
+        if not args.full:
+            yield ["09", "gouraud", "300", "512"]
+            yield ["09", "raster", "1024", "512"]
     if not args.figure or 10 in args.figure:
         yield ["10"]
         if args.full or (args.figure and 10 in args.figure):
             yield ["10-anim"]
+    if not args.figure or 11 in args.figure:
+        yield ["11"]
 
 
 def metadata():
@@ -177,7 +182,7 @@ def main():
     os.chdir(ROOT)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--full", action="store_true")
-    parser.add_argument("--figure", action="append", type=int, choices=range(1, 11))
+    parser.add_argument("--figure", action="append", type=int, choices=range(1, 12))
     parser.add_argument("--format", choices=["pdf", "svg"], default="pdf")
     parser.add_argument("--timeout", type=positive, default=120)
     parser.add_argument("--cold", type=positive, default=1)

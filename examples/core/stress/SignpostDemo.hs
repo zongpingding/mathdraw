@@ -220,9 +220,9 @@ buildRightPanel engineering external = do
     , cylCapped = True
     }
 
-  signRaw <- meshRegion
-    (Just (ExtrudeSpec 1.0 1 True))
-    (ProfileRegion [(-0.25, -0.25), (4.0, -0.25), (4.0, 0.25), (-0.25, 0.25)] [])
+  signReg <- regionFromPath FillNonZero (AssetFlattenSpec 10 0.35)
+    [MoveTo (-0.25, -0.25), LineTo (4.0, -0.25), LineTo (4.0, 0.25), LineTo (-0.25, 0.25), ClosePath]
+  signRaw <- meshRegion (Just (ExtrudeSpec 1.0 1 True)) signReg
 
   let edgeSil = SilhouetteSpec (Just (strokeSolid (rgb 0.08 0.08 0.10) 0.55)) Nothing
 
@@ -337,8 +337,8 @@ buildRightPanel engineering external = do
   lblPst <- mkLbl (0.20, 0.1, 2.0)   (10.0, -3.0)  blk     "Steel Post"
   let fzAnchor = (0.0, -0.22, 2.75)
       fzOffset = (9.0, -3.0)
-      fzFormula = "$F_{z1}$"
-  lblFz1 <- if external then pure mempty else mkLbl fzAnchor fzOffset blk fzFormula
+      fzFormula = "F_{z1}"
+  lblFz1 <- if external then pure mempty else mkLbl fzAnchor fzOffset blk ("$" ++ fzFormula ++ "$")
   lblFy1 <- mkLbl (2.0, -2.45, 4.5)  (7.0, -4.0)   blk     "$F_{y1}$"
   lblH1  <- mkLbl (4.5, 0.0, 2.0)    (6.0, -3.0)   blk     "$h_1$"
   lblH2  <- mkLbl (4.5, 0.0, 4.5)    (6.0, -3.0)   blk     "$h_2$"

@@ -304,3 +304,21 @@ runMathDrawDefault :: Draw a -> IO (Either DrawError a)
 
 - `examples/core/{haskell,stress}`：纯 `MathDraw.Core` 实现，不依赖 `MathDraw.Plain`。
 - `examples/plain/{haskell,stress}`：基于 `MathDraw.Plain` 的等价实现。
+
+## 二维区域与标量场组合子
+
+```haskell
+regionFromRings    :: FillRule -> [[Pt2]] -> Draw Region2
+regionRect         :: Pt2 -> Pt2 -> Draw Region2
+regionDisk         :: Pt2 -> Double -> Int -> Draw Region2
+regionHalfPlane    :: Pt2 -> Vec2 -> (Pt2, Pt2) -> Draw Region2
+regionFromScalarFn :: Field2Spec -> Double -> (Double -> Double -> Double) -> Draw Region2
+regionToPathCmds   :: [ProfileRegion] -> [PathCmd]
+paintRegion        :: Maybe Color -> Maybe StrokeStyle -> [ProfileRegion] -> Overlay2DLayer
+clipByRegion       :: [ProfileRegion] -> Overlay2DLayer -> Overlay2DLayer
+extrudeAsset       :: ExtrudeSpec -> Double -> Asset2D -> Draw Mesh3D
+```
+
+- `regionFromRings` 以 3 行纯函数包装 `Core.regionFromPath`；`regionRect`、`regionDisk`、`regionHalfPlane` 构造常用二维基础区域。
+- `regionFromScalarFn` 通过 `Data.ByteString.Builder.doubleLE` 打包标量场并调用 `Core.regionFromField`。
+- `paintRegion` 与 `clipByRegion` 将 `regionComponents` 转为二维填色/描边层或带孔/多孤岛光栅热图裁剪遮罩；`extrudeAsset` 等价于 `regionFromAsset h asset >>= meshRegion (Just spec)`。

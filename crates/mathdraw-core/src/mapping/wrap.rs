@@ -286,6 +286,31 @@ pub fn wrap_asset_onto_host(
     Decal::new(host, rect, opts, style, wrapped)
 }
 
+
+/// Wraps every canonical component (outer + holes) of a `Region2Data` onto a parametric host surface.
+/// Coordinates in `region` are interpreted in the same `[0, 1]^2` UV-patch space as `WrapPolygon` and `Asset2D`.
+pub fn wrap_region_onto_host(
+    host: &ParametricHost,
+    rect: UVRect,
+    opts: WrapSpec,
+    region: &crate::Region2Data,
+    color: ColorRgba,
+    style: WrapStyle,
+) -> Decal {
+    let shapes = region
+        .components
+        .iter()
+        .map(|comp| crate::VectorShape2D {
+            exterior: comp.outer.clone(),
+            holes: comp.holes.clone(),
+            fill: Some(color),
+            stroke: None,
+        })
+        .collect();
+    let asset = Asset2D::Vector { width_pt: 1.0, height_pt: 1.0, shapes };
+    wrap_asset_onto_host(host, rect, opts, &asset, style)
+}
+
 impl From<WrappedAsset3D> for Decal {
     fn from(asset: WrappedAsset3D) -> Self {
         Self {

@@ -11,29 +11,6 @@ use std::path::Path;
 
 use super::geometry::cache_mesh_with_key;
 
-pub(super) fn extrude_asset(
-    asset: GeomHandle,
-    height: f64,
-    extrusion: mathdraw_core::ExtrudeSpec,
-    cache: &mut DaemonCache,
-    pins: &mut HashSet<GeomHandle>,
-) -> RpcResponse {
-    let Some(hash) = cache.content_hash_of(asset).filter(|_| cache.get_asset(asset).is_some()) else {
-        return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "unknown vector asset") };
-    };
-    cache_mesh_with_key(
-        "ExtrudeAsset",
-        vec![hash],
-        hash_serde(&(height, extrusion)),
-        |cache| {
-            let source = cache.asset_ref(asset).ok_or("expected a vector asset")?;
-            source.extrude(height, extrusion)
-        },
-        cache,
-        pins,
-    )
-}
-
 fn file_mtime_hash(path: &Path) -> u64 {
     let meta = fs::metadata(path).ok();
     let len = meta.as_ref().map_or(0, |m| m.len());

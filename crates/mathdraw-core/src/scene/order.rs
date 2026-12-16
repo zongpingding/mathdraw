@@ -333,9 +333,65 @@ fn split_component(group: &[usize], slots: &mut [Option<ProjectedMesh2D>], index
     layers.into_iter().map(|x| x.2).collect()
 }
 
+fn add_tri_order_edge(
+    faces: &[Face],
+    i: usize,
+    j: usize,
+    poly: &mut Vec<DVec3>,
+    adj: &mut [Vec<usize>],
+) {
+    let Some(delta) = faces[i].overlap(&faces[j], poly) else { return };
+    let eps = WorldTolerance::depth_order_eps(faces[i].z.abs().max_element());
+    let behind = poly.iter().any(|w| w.dot(delta) > eps);
+    let ahead = poly.iter().any(|w| w.dot(delta) < -eps);
+    if behind && !ahead {
+        adj[i].push(j);
+    } else if ahead && !behind {
+        adj[j].push(i);
+    }
+}
+
+fn sort_tris_overlap(tris: &mut Vec<ProjectedTri2D>) {
+    let n = tris.len();
+    if n <= 1 {
+        return;
+    }
+    if n > 20_000 {
+        tris.sort_by(|a, b| b.depth.total_cmp(&a.depth));
+        return;
+    }
+    let faces: Vec<Face> = tris.iter().map(|t| Face::new(t.p, t.depth_key)).collect();
+    let index = Index::new(faces);
+    let mut adj = vec![Vec::new(); n];
+    let (mut ids, mut poly) = (Vec::new(), Vec::new());
+    for i in 0..n {
+        index.candidates(&index.faces[i], &mut ids);
+        for &j in &ids {
+            if j > i {
+                add_tri_order_edge(&index.faces, i, j, &mut poly, &mut adj);
+            }
+        }
+    }
+    let mut slots: Vec<Option<ProjectedTri2D>> = tris.drain(..).map(Some).collect();
+    for mut comp in tarjan_scc(n, &adj).into_iter().rev() {
+        if comp.len() > 1 {
+            comp.sort_by(|&a, &b| {
+                let da = slots[a].as_ref().map_or(0.0, |t| t.depth);
+                let db = slots[b].as_ref().map_or(0.0, |t| t.depth);
+                db.total_cmp(&da)
+            });
+        }
+        for idx in comp {
+            if let Some(tri) = slots[idx].take() {
+                tris.push(tri);
+            }
+        }
+    }
+}
+
 pub(super) fn finish(m: &mut ProjectedMesh2D) {
-    m.back_tris.sort_by(|a, b| b.depth.total_cmp(&a.depth));
-    m.front_tris.sort_by(|a, b| b.depth.total_cmp(&a.depth));
+    sort_tris_overlap(&mut m.back_tris);
+    sort_tris_overlap(&mut m.front_tris);
     if m.material.shading == ShadingMode::Gouraud {
         m.back_clip_contours = build_smooth_clip_and_skirt(&mut m.back_tris);
         m.front_clip_contours = build_smooth_clip_and_skirt(&mut m.front_tris);

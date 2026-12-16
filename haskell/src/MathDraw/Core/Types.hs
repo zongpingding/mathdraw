@@ -7,6 +7,7 @@ import MathDraw.Core.Tuning (TuningSpec (..))
 import MathDraw.Wire.Client (EngineConn)
 
 type Pt2     = (Double, Double)
+type Vec2    = (Double, Double)
 type Pt3     = (Double, Double, Double)
 type Vec3    = (Double, Double, Double)
 type Mat4    = [Double]
@@ -136,6 +137,31 @@ data ProfileRegion = ProfileRegion
   , profileHoles :: [[Pt2]]
   } deriving (Show, Eq)
 
+data FillRule
+  = FillNonZero
+  | FillEvenOdd
+  deriving (Show, Eq)
+
+data RegionOp
+  = RegionUnion
+  | RegionIntersect
+  | RegionDifference
+  | RegionXor
+  deriving (Show, Eq)
+
+data PointClass
+  = PtOutside
+  | PtBoundary
+  | PtInside
+  deriving (Show, Eq)
+
+data Field2Spec = Field2Spec
+  { fieldCols :: Int
+  , fieldRows :: Int
+  , fieldMin  :: Pt2
+  , fieldMax  :: Pt2
+  } deriving (Show, Eq)
+
 data BoolSpec = BoolSpec
   { boolSolver         :: GeometrySolver
   , boolCreaseAngleDeg :: Double
@@ -225,6 +251,8 @@ data PixelSpec = PixelSpec
 
 -- Opaque remote handles managed by mathdraw-daemon.
 newtype Mesh3D = Mesh3D { meshHandle :: Word64 } deriving (Show, Eq)
+
+newtype Region2 = Region2 { regionHandle :: Word64 } deriving (Show, Eq, Ord)
 
 newtype Wrapped3D = Wrapped3D { wrappedHandle :: Word64 } deriving (Show, Eq)
 
@@ -359,7 +387,7 @@ instance Monoid Scene3D where
   mempty = Scene3D [] [] [] [] [] []
   mappend = (<>)
 
-data WrapSource = WrapPolygon [Pt2] Color | WrapAsset Asset2D deriving (Show, Eq)
+data WrapSource = WrapPolygon [Pt2] Color | WrapAsset Asset2D | WrapRegion Region2 Color deriving (Show, Eq)
 data WrapBack   = HideBack | ShowBack | FadeBack Double deriving (Show, Eq)
 
 data WrapStyle = WrapStyle

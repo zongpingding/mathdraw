@@ -19,6 +19,7 @@ import qualified KeplerDemo
 import qualified PerforatedCubeDemo
 import qualified MandelbrotDemo
 import qualified DodecaNetDemo
+import qualified Region2Demo
 
 figures :: [(String, Draw Box2D)]
 figures =
@@ -41,6 +42,7 @@ figures =
   , ("08", PerforatedCubeDemo.buildScene False)
   , ("08-double", PerforatedCubeDemo.buildScene True)
   , ("10", DodecaNetDemo.buildNetPage)
+  , ("11", Region2Demo.buildScene)
   ]
 
 select :: [String] -> Maybe (Draw Box2D)
@@ -98,4 +100,4 @@ main = do
             shipoutPdf (root </> "04-publication.pdf") (Just labels) base
       result <- runMathDraw sock (build >>= export path)
       either (die . show) (const (putStrLn path)) result
-    _ -> die "Usage: mathdraw-stress DIR pdf|svg (01..08 | 09 overlay|gouraud|raster GRID ITERATIONS | 10 | 10-anim)"
+    _ -> die "Usage: mathdraw-stress DIR pdf|svg (01..08 | 09 overlay|gouraud|raster GRID ITERATIONS | 10 | 10-anim | 11)"

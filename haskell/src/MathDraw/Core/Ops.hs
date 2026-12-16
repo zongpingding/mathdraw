@@ -8,7 +8,12 @@ module MathDraw.Core.Ops
   , meshLoft
   , meshRegion
   , meshSweep
-  , meshExtrudeAsset
+  , regionFromPath
+  , regionFromAsset
+  , regionFromField
+  , regionBool
+  , regionComponents
+  , regionClassify
   , meshImport
   , meshTransform
   , meshInstanced
@@ -37,8 +42,8 @@ import MathDraw.Core.Encode
 import MathDraw.Core.Layout (Viewport (..))
 import MathDraw.Core.Session (rpcDraw)
 import MathDraw.Core.Types
-import MathDraw.Core.Wire (decodeBranches, decodePoint3, decodePointList, decodeSingularities)
-import MathDraw.Wire.MsgPack (MpVal (..), expectDouble, expectUInt, lookupKey)
+import MathDraw.Core.Wire (decodeBranches, decodePoint2, decodePoint3, decodePointList, decodeSingularities, expectArr)
+import MathDraw.Wire.MsgPack (MpVal (..), expectDouble, expectMap, expectUInt, lookupKey)
 
 parseMeshHandle :: [(String, MpVal)] -> Either String Mesh3D
 parseMeshHandle kvs = fmap Mesh3D (lookupKey "handle" kvs >>= expectUInt)
@@ -153,15 +158,13 @@ meshLoft (LoftSpec uSegs vSubdivs closedU smoothV) sections
             ]
       in rpcDraw req parseMeshHandle
 
-meshRegion :: Maybe ExtrudeSpec -> ProfileRegion -> Draw Mesh3D
-meshRegion solid (ProfileRegion outer holes)
+meshRegion :: Maybe ExtrudeSpec -> Region2 -> Draw Mesh3D
+meshRegion solid (Region2 h)
   | maybe False (\e -> extrudeVSegs e < 1) solid = invalidSegments
   | otherwise =
-      let ring = MpArr . map (\(x, y) -> MpArr [MpFloat x, MpFloat y])
-          req = MpMap
+      let req = MpMap
             [ ("op", MpStr "RegisterRegion")
-            , ("outer", ring outer)
-            , ("holes", MpArr (map ring holes))
+            , ("region", MpUInt h)
             , ("extrusion", encMaybe encExtrude solid)
             ]
       in rpcDraw req parseMeshHandle
@@ -181,17 +184,92 @@ meshSweep opts prof spine =
         ]
   in rpcDraw req parseMeshHandle
 
-meshExtrudeAsset :: ExtrudeSpec -> Double -> Asset2D -> Draw Mesh3D
-meshExtrudeAsset spec h asset
-  | extrudeVSegs spec < 1 = invalidSegments
+parseRegionHandle :: [(String, MpVal)] -> Either String Region2
+parseRegionHandle kvs = fmap Region2 (lookupKey "handle" kvs >>= expectUInt)
+
+regionFromPath :: FillRule -> AssetFlattenSpec -> [PathCmd] -> Draw Region2
+regionFromPath rule flatten cmds =
+  let req = MpMap
+        [ ("op", MpStr "RegionFromPath")
+        , ("fill_rule", encFillRule rule)
+        , ("flatten", encFlattenSpec flatten)
+        , ("cmds", MpArr (map encPathCmd cmds))
+        ]
+  in rpcDraw req parseRegionHandle
+
+regionFromAsset :: Double -> Asset2D -> Draw Region2
+regionFromAsset h asset =
+  let req = MpMap
+        [ ("op", MpStr "RegionFromAsset")
+        , ("asset", MpUInt (assetHandle asset))
+        , ("height_world", MpFloat h)
+        ]
+  in rpcDraw req parseRegionHandle
+
+regionFromField :: Field2Spec -> Double -> BS.ByteString -> Draw Region2
+regionFromField (Field2Spec cols rows (x0, y0) (x1, y1)) level valuesLe
+  | cols < 2 || rows < 2 || x1 <= x0 || y1 <= y0
+      || expected /= toInteger (BS.length valuesLe)
+      || expected > 128 * 1024 * 1024 =
+      drawError (DrawError "INVALID_FIELD" "Invalid field grid spec or byte buffer length")
   | otherwise =
       let req = MpMap
-            [ ("op", MpStr "ExtrudeAsset")
-            , ("asset", MpUInt (assetHandle asset))
-            , ("height_world", MpFloat h)
-            , ("extrusion", encExtrude spec)
+            [ ("op", MpStr "RegionFromField")
+            , ("cols", MpUInt (fromIntegral cols))
+            , ("rows", MpUInt (fromIntegral rows))
+            , ("min", encPt2 (x0, y0))
+            , ("max", encPt2 (x1, y1))
+            , ("level", MpFloat level)
+            , ("values_le", MpBin valuesLe)
             ]
-      in rpcDraw req parseMeshHandle
+      in rpcDraw req parseRegionHandle
+  where expected = toInteger cols * toInteger rows * 8
+
+regionBool :: RegionOp -> Region2 -> Region2 -> Draw Region2
+regionBool op (Region2 ha) (Region2 hb) =
+  let req = MpMap
+        [ ("op", MpStr "RegionBool")
+        , ("region_op", encRegionOp op)
+        , ("a", MpUInt ha)
+        , ("b", MpUInt hb)
+        ]
+  in rpcDraw req parseRegionHandle
+
+decodeProfileRegion :: MpVal -> Either String ProfileRegion
+decodeProfileRegion val = do
+  kvs <- expectMap val
+  rawOuter <- lookupKey "outer" kvs >>= expectArr
+  outer <- mapM decodePoint2 rawOuter
+  rawHoles <- lookupKey "holes" kvs >>= expectArr
+  holes <- mapM (\hv -> expectArr hv >>= mapM decodePoint2) rawHoles
+  Right (ProfileRegion outer holes)
+
+regionComponents :: Region2 -> Draw [ProfileRegion]
+regionComponents (Region2 h) =
+  let req = MpMap [("op", MpStr "RegionComponents"), ("region", MpUInt h)]
+      parse kvs = lookupKey "components" kvs >>= expectArr >>= mapM decodeProfileRegion
+  in rpcDraw req parse
+
+decodePointClassCode :: Integral a => a -> Either String PointClass
+decodePointClassCode 0 = Right PtOutside
+decodePointClassCode 1 = Right PtBoundary
+decodePointClassCode 2 = Right PtInside
+decodePointClassCode _ = Left "invalid PointClass tag"
+
+regionClassify :: Region2 -> [Pt2] -> Draw [PointClass]
+regionClassify (Region2 h) pts =
+  let req = MpMap
+        [ ("op", MpStr "RegionClassify")
+        , ("region", MpUInt h)
+        , ("points", MpArr (map encPt2 pts))
+        ]
+      parse kvs = do
+        raw <- lookupKey "classes" kvs
+        case raw of
+          MpBin bs -> mapM decodePointClassCode (BS.unpack bs)
+          MpArr xs -> mapM (\v -> expectUInt v >>= decodePointClassCode) xs
+          _        -> Left "expected classes array or binary"
+  in rpcDraw req parse
 
 meshImport :: MeshImportSpec -> FilePath -> Draw Mesh3D
 meshImport opts fp = Draw $ \conn -> do

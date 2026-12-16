@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use mathdraw_core::scene::RenderedScene2D;
-use mathdraw_core::{Asset2D, GeomHandle, PdfDocData, TriMesh3D, WrappedAsset3D, WrappedPolygon3D};
+use mathdraw_core::{Asset2D, GeomHandle, PdfDocData, Region2Data, TriMesh3D, WrappedAsset3D, WrappedPolygon3D};
 
 /// Content-addressed operator cache key persisting across ghcid reloads.
 #[derive(Hash, Eq, PartialEq, Clone, Debug)]
@@ -47,6 +47,7 @@ pub enum CachedPayload {
     PdfDoc(PdfDocData),
     RenderedPanel(RenderedScene2D),
     CurveBranches(CachedCurveBranches),
+    Region2(Region2Data),
 }
 
 pub struct DaemonCache {
@@ -102,6 +103,15 @@ fn estimate_asset_bytes(a: &Asset2D) -> usize {
         Asset2D::Vector { shapes, .. } => shapes_bytes(shapes).max(256),
         Asset2D::Raster { image, .. } => image.rgba.len().max(256),
     }
+}
+
+fn estimate_region2_bytes(r: &Region2Data) -> usize {
+    let pts: usize = r
+        .components
+        .iter()
+        .map(|c| c.outer.len() + c.holes.iter().map(Vec::len).sum::<usize>())
+        .sum();
+    (pts * 16 + r.components.len() * 64).max(128)
 }
 
 fn estimate_branches_bytes(res: &CachedCurveBranches) -> usize {
@@ -254,6 +264,18 @@ impl DaemonCache {
         }
     }
 
+    pub fn get_region2(&mut self, handle: GeomHandle) -> Option<&Region2Data> {
+        self.touch(handle);
+        self.peek_region2(handle)
+    }
+
+    pub fn peek_region2(&self, handle: GeomHandle) -> Option<&Region2Data> {
+        match self.entries.get(&handle) {
+            Some(CachedPayload::Region2(r)) => Some(r),
+            _ => None,
+        }
+    }
+
     pub fn get_curve_branches(&mut self, handle: GeomHandle) -> Option<&CachedCurveBranches> {
         self.touch(handle);
         match self.entries.get(&handle) {
@@ -337,6 +359,16 @@ impl DaemonCache {
     ) -> GeomHandle {
         let bytes = estimate_panel_bytes(&panel);
         self.insert_payload(CachedPayload::RenderedPanel(panel), bytes, content_hash, session_pins)
+    }
+
+    pub fn insert_region2(
+        &mut self,
+        region: Region2Data,
+        content_hash: u64,
+        session_pins: &mut HashSet<GeomHandle>,
+    ) -> GeomHandle {
+        let bytes = estimate_region2_bytes(&region);
+        self.insert_payload(CachedPayload::Region2(region), bytes, content_hash, session_pins)
     }
 
     pub fn insert_curve_branches(

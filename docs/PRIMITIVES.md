@@ -8,7 +8,7 @@
 
 Four Haskell2010 modules (zero `LANGUAGE` pragmas) are exposed by the `mathdraw` library:
 
-- `MathDraw.Core`: The complete irreducible primitive set (40 `Draw` primitives + 4 pure 2D box layout primitives + core types and accessors). Zero defaults (`default*`), zero presets, zero syntax sugar, and zero upward dependencies.
+- `MathDraw.Core`: The complete irreducible primitive set (45 `Draw` primitives + 4 pure 2D box layout primitives + core types and accessors). Zero defaults (`default*`), zero presets, zero syntax sugar, and zero upward dependencies.
 - `MathDraw.Core.Tuning`: Expert numerical tolerances and fitting controls (`TuningSpec`, attached optionally via `ViewSpec.viewTuning`).
 - `MathDraw.Core.Dual`: Standalone pure first-order forward-mode dual numbers (`Dual`, `constD`, `evalWithDeriv`, `evalSurfaceWithNormal`) for analytic derivatives and surface normals. It is intentionally not re-exported by `MathDraw.Core`; users import `MathDraw.Core.Dual` directly or via `MathDraw.Plain`.
 - `MathDraw.Plain`: Single-file `plain.tex`-style format layer built directly on `MathDraw.Core` (see `docs/PLAIN.md`), independent of any future `MathDraw.Std` format.
@@ -79,15 +79,14 @@ meshParamSurface :: ParamGridSpec -> Draw Mesh3D
 meshPolyhedron   :: [Pt3] -> [[Int]] -> Draw Mesh3D
 meshRevolve      :: RevolveSpec -> [(Double, Double)] -> (Double, Double) -> Int -> Draw Mesh3D
 meshLoft         :: LoftSpec -> [[Pt3]] -> Draw Mesh3D
-meshRegion       :: Maybe ExtrudeSpec -> ProfileRegion -> Draw Mesh3D
+meshRegion       :: Maybe ExtrudeSpec -> Region2 -> Draw Mesh3D
 meshSweep        :: SweepSpec -> Profile2D -> Curve3D -> Draw Mesh3D
-meshExtrudeAsset :: ExtrudeSpec -> Double -> Asset2D -> Draw Mesh3D
 meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 ```
 
 - `meshPolyhedron vertices faces`: face vertex indices are **0-based** (`0 .. length vertices - 1`) with **counter-clockwise (CCW) outward-facing** winding under the right-hand rule.
-- `meshRegion Nothing region` builds a single planar thin sheet (non-watertight, no `ParametricHost`); `meshRegion (Just spec) region` extrudes it along `+Z` by `extrudeHeight`.
-- `meshExtrudeAsset spec assetHeightWorld asset`: note the two distinct heights — `assetHeightWorld` scales the 2D vector asset's XY world height before extrusion, whereas `ExtrudeSpec.extrudeHeight` sets the 3D Z extrusion depth.
+- `meshRegion Nothing region` builds a planar thin sheet from all components of a `Region2` (empty `Region2` yields a valid empty `Mesh3D`); `meshRegion (Just spec) region` extrudes every component along `+Z` by `extrudeHeight` (watertight when `extrudeCapped = True`).
+- Vector assets (LaTeX/Typst formulas, text glyphs, SVG) are converted to `Region2` via `regionFromAsset` before optional 2D booleans or `meshRegion` extrusion.
 - `meshParamSurface` uploads the full grid of points and normals on first registration (cached by content hash thereafter); very dense grids incur proportional MessagePack IPC serialization cost on cache misses.
 
 #### Capability Matrix
@@ -102,7 +101,6 @@ meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 | `meshSweep` | Yes | Yes | When `ClosedProfile` with cap or closed spine |
 | `meshPolyhedron` | No | No | When closed outward-oriented manifold |
 | `meshRegion` | No | No | When `Just spec` with `extrudeCapped = True` |
-| `meshExtrudeAsset` | No | No | When closed glyph contours with `extrudeCapped = True` |
 | `meshImport` | No | No | When input OBJ/STL is a closed watertight mesh |
 
 ### 2.3 Mesh Transforms, Attributes & Spatial Operators (6)
@@ -202,10 +200,30 @@ shipoutGlb    :: FilePath -> Scene3D -> Draw ()
 - `Label3D` places an `Asset2D` billboard anchored in 3D space (rendered into PDF/SVG geometry): the asset's **bottom-left corner `(0, 0)`** is placed at `project(labelAnchor) + labelOffsetPt` in PostScript `pt` coordinates (`+X` right, `+Y` up). By contrast, `TexLabel` in `shipoutPdf` emits a `.pdf_tex` sidecar overlay for external LaTeX compilation.
 - `shipoutGlb` exports `sceneMeshes` only, baking each node's `nodeTransform` into the glTF mesh nodes (2D overlays, curves, and labels are not exported to `.glb`).
 
-## 3. Daemon Protocol v3 (`RpcRequest`, 39 Variants)
+
+### 2D Regularized Regions (6)
+
+```haskell
+regionFromPath   :: FillRule -> AssetFlattenSpec -> [PathCmd] -> Draw Region2
+regionFromAsset  :: Double -> Asset2D -> Draw Region2
+regionFromField  :: Field2Spec -> Double -> ByteString -> Draw Region2
+regionBool       :: RegionOp -> Region2 -> Region2 -> Draw Region2
+regionComponents :: Region2 -> Draw [ProfileRegion]
+regionClassify   :: Region2 -> [Pt2] -> Draw [PointClass]
+```
+
+- `Region2` is an opaque daemon-cached handle representing a canonicalized 2D point set (math Y-up: CCW outer rings, CW hole rings; supports empty sets, multiple disjoint islands, and islands nested inside holes) with lexical `withScope` lifetime management.
+- `regionFromPath rule flatten cmds` flattens `CubicTo`/`QuadTo`/`ArcTo` to polylines, implicitly closes open subpaths, and regularizes overlaps/self-intersections under `FillNonZero` or `FillEvenOdd`.
+- `regionFromAsset heightWorld asset` extracts all filled vector contours of a vector `Asset2D` scaled to `heightWorld` (preserving holes and multi-island glyphs); raster assets return `INVALID_ASSET`.
+- `regionFromField spec level valuesLe` extracts the closed regularized sublevel set `f(x, y) <= level` from a row-major little-endian `f64` grid (`cols * rows * 8` bytes, max `128 MiB`) using Marching Squares with bilinear saddle disambiguation, domain boundary closure, and `NaN` exclusion.
+- `regionBool op a b` computes exact `RegionUnion`, `RegionIntersect`, `RegionDifference`, or `RegionXor` in local-origin coordinates to preserve precision under large translations.
+- `regionComponents` returns canonical `[ProfileRegion]` components; `regionClassify` batch-classifies 2D query points as `PtInside`, `PtBoundary`, or `PtOutside`.
+
+## 3. Daemon Protocol v3 (`RpcRequest`, 44 Variants)
 
 - **Session & Scope (4)**: `RequireProtocol` (`version: 3`), `BeginScope`, `EndScope`, `EndSession`
-- **3D Mesh Construction (10)**: `RegisterPrimitive` (`Cylinder` / `Sphere` / `Cone`), `RegisterParamSurface`, `RegisterPolyhedron`, `RegisterRevolve`, `RegisterLoft`, `RegisterRegion`, `Sweep`, `ExtrudeAsset`, `ImportMesh3D`, `BuildInstancedMesh`
+- **3D Mesh Construction (9)**: `RegisterPrimitive` (`Cylinder` / `Sphere` / `Cone`), `RegisterParamSurface`, `RegisterPolyhedron`, `RegisterRevolve`, `RegisterLoft`, `RegisterRegion`, `Sweep`, `ImportMesh3D`, `BuildInstancedMesh`
+- **2D Regularized Regions (6)**: `RegionFromPath`, `RegionFromAsset`, `RegionFromField`, `RegionBool`, `RegionComponents`, `RegionClassify`
 - **3D Mesh Ops & Queries (10)**: `TransformMesh`, `SetVertexColors`, `CutByPlane`, `BoolOp`, `ProjectMesh`, `IntersectSurfaces`, `IntersectCurveSurface`, `BoundingBox`, `ProjectPoint`, `MeasureScene`
 - **2D Assets (8)**: `ImportAsset`, `ImportPdfDoc`, `ExtractPdfPage`, `FormulaAsset`, `TextLayout`, `BuildPath2D`, `ParseSvgPath`, `BuildPixelAsset`
 - **UV Mapping & Rendering (4)**: `WrapWith`, `UnwrapItems`, `Render2DOverlay`, `RenderWith`
@@ -239,6 +257,10 @@ data ParamGridSpec = ParamGridSpec
 data LoftSpec       = LoftSpec { loftUSegs :: Int, loftVSubdivs :: Int, loftClosedU :: Bool, loftSmoothV :: Bool }
 data ExtrudeSpec    = ExtrudeSpec { extrudeHeight :: Double, extrudeVSegs :: Int, extrudeCapped :: Bool }
 data ProfileRegion  = ProfileRegion { profileOuter :: [Pt2], profileHoles :: [[Pt2]] }
+data FillRule       = FillNonZero | FillEvenOdd
+data RegionOp       = RegionUnion | RegionIntersect | RegionDifference | RegionXor
+data PointClass     = PtOutside | PtBoundary | PtInside
+data Field2Spec     = Field2Spec { fieldCols :: Int, fieldRows :: Int, fieldMin :: Pt2, fieldMax :: Pt2 }
 data Profile2D      = ClosedProfile [Pt2] | OpenProfile [Pt2]
 data SweepSpec      = SweepSpec { sweepCap :: Bool, sweepClosed :: Maybe Bool, sweepClosureEps :: Double }
 data RevolveSpec    = RevolveSpec { revolveClampFull :: Bool, revolveClosedV :: Bool }
@@ -312,7 +334,7 @@ data Overlay2DLayer   = Overlay2DLayer { overlayClip :: Maybe [PathCmd], overlay
 
 data UVRect     = UVRect Double Double Double Double
 data WrapSpec   = WrapSpec { wrapLift :: Double, wrapSubdivMax :: Double }
-data WrapSource = WrapPolygon [Pt2] Color | WrapAsset Asset2D
+data WrapSource = WrapPolygon [Pt2] Color | WrapAsset Asset2D | WrapRegion Region2 Color
 data WrapBack   = HideBack | ShowBack | FadeBack Double
 data WrapStyle  = WrapStyle { wrapOpacity :: Double, wrapTint :: Maybe Color, wrapBack :: WrapBack }
 data UVItem     = UVCurve CurveNode | UVDecal Wrapped3D

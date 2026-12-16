@@ -117,6 +117,17 @@ module MathDraw.Plain
   , sampleCurve
   , sampleCurveNum
 
+    -- * 2D region builders, scalar fields and overlay helpers
+  , regionFromRings
+  , regionRect
+  , regionDisk
+  , regionHalfPlane
+  , regionFromScalarFn
+  , regionToPathCmds
+  , paintRegion
+  , clipByRegion
+  , extrudeAsset
+
     -- * 2D box layout combinators
   , hcatSep
   , vcatSep
@@ -127,6 +138,8 @@ module MathDraw.Plain
   , runMathDrawDefault
   ) where
 
+import qualified Data.ByteString.Builder as BSB
+import qualified Data.ByteString.Lazy as BL
 import Data.List (intersperse)
 import Data.Maybe (fromMaybe)
 import MathDraw.Core
@@ -603,6 +616,81 @@ sampleCurveNum
   -> Curve3D
 sampleCurveNum f (t0, t1) segs =
   Curve3D [f t | t <- linSpace t0 t1 segs] []
+
+
+-- ---------------------------------------------------------------------------
+-- 2D region builders, scalar fields and overlay helpers
+-- ---------------------------------------------------------------------------
+
+ringToPathCmds :: [Pt2] -> [PathCmd]
+ringToPathCmds []     = []
+ringToPathCmds (p:ps) = MoveTo p : map LineTo ps ++ [ClosePath]
+
+regionFromRings :: FillRule -> [[Pt2]] -> Draw Region2
+regionFromRings rule rings =
+  regionFromPath rule defaultFlatten (concatMap ringToPathCmds rings)
+
+regionRect :: Pt2 -> Pt2 -> Draw Region2
+regionRect (x0, y0) (x1, y1) =
+  let (lx, hx) = (min x0 x1, max x0 x1)
+      (ly, hy) = (min y0 y1, max y0 y1)
+  in regionFromRings FillNonZero [[(lx, ly), (hx, ly), (hx, hy), (lx, hy)]]
+
+regionDisk :: Pt2 -> Double -> Int -> Draw Region2
+regionDisk (cx, cy) r n =
+  let k = max 3 n
+      ring = [ (cx + r * cos a, cy + r * sin a)
+             | i <- [0 .. k - 1]
+             , let a = 2.0 * pi * fromIntegral i / fromIntegral k
+             ]
+  in regionFromRings FillNonZero [ring]
+
+regionHalfPlane :: Pt2 -> Vec2 -> (Pt2, Pt2) -> Draw Region2
+regionHalfPlane (px, py) (nx, ny) ((bx0, by0), (bx1, by1)) =
+  let len = sqrt (nx * nx + ny * ny)
+  in if len < Tol.directionLengthMin
+       then regionFromPath FillNonZero defaultFlatten []
+       else
+         let (ux, uy) = (nx / len, ny / len)
+             (tx, ty) = (-uy, ux)
+             spanD = max 1.0 (sqrt ((bx1 - bx0) ^ (2 :: Int) + (by1 - by0) ^ (2 :: Int))) * 4.0
+             p0 = (px - tx * spanD, py - ty * spanD)
+             p1 = (px + tx * spanD, py + ty * spanD)
+             p2 = (fst p1 + ux * spanD, snd p1 + uy * spanD)
+             p3 = (fst p0 + ux * spanD, snd p0 + uy * spanD)
+         in do
+           boxR <- regionRect (bx0, by0) (bx1, by1)
+           halfR <- regionFromRings FillNonZero [[p0, p1, p2, p3]]
+           regionBool RegionIntersect boxR halfR
+
+regionFromScalarFn :: Field2Spec -> Double -> (Double -> Double -> Double) -> Draw Region2
+regionFromScalarFn spec@(Field2Spec cols rows (x0, y0) (x1, y1)) level fn =
+  let dx = if cols > 1 then (x1 - x0) / fromIntegral (cols - 1) else 0.0
+      dy = if rows > 1 then (y1 - y0) / fromIntegral (rows - 1) else 0.0
+      rowBuilder r =
+        let y = if r == rows - 1 then y1 else y0 + fromIntegral r * dy
+            colBuilder c =
+              let x = if c == cols - 1 then x1 else x0 + fromIntegral c * dx
+              in BSB.doubleLE (fn x y)
+        in mconcat [colBuilder c | c <- [0 .. cols - 1]]
+      bytes = BL.toStrict (BSB.toLazyByteString (mconcat [rowBuilder r | r <- [0 .. rows - 1]]))
+  in regionFromField spec level bytes
+
+regionToPathCmds :: [ProfileRegion] -> [PathCmd]
+regionToPathCmds comps =
+  concatMap (\(ProfileRegion o hs) -> ringToPathCmds o ++ concatMap ringToPathCmds hs) comps
+
+paintRegion :: Maybe Color -> Maybe StrokeStyle -> [ProfileRegion] -> Overlay2DLayer
+paintRegion mFill mStroke comps =
+  case regionToPathCmds comps of
+    []   -> Overlay2DLayer Nothing [] []
+    cmds -> Overlay2DLayer Nothing [Path2DItem cmds mFill mStroke] []
+
+clipByRegion :: [ProfileRegion] -> Overlay2DLayer -> Overlay2DLayer
+clipByRegion comps layer = layer { overlayClip = Just (regionToPathCmds comps) }
+
+extrudeAsset :: ExtrudeSpec -> Double -> Asset2D -> Draw Mesh3D
+extrudeAsset spec h asset = regionFromAsset h asset >>= meshRegion (Just spec)
 
 -- ---------------------------------------------------------------------------
 -- 2D box layout combinators

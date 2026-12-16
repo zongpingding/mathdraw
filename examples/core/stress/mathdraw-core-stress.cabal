@@ -21,3 +21,4 @@ executable core-mathdraw-stress
     PerforatedCubeDemo
     MandelbrotDemo
     DodecaNetDemo
+    Region2Demo

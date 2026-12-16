@@ -92,7 +92,9 @@ construction = do
   spun <- meshRevolve (RevolveSpec True False) [(1.0, 0.0), (0.0, 2.0)] (0.0, 2.0 * pi) n
   lofted <- meshLoft (LoftSpec n 1 True False) [curvePoints ring, [(0.0, 0.0, 2.0)]]
   swept <- meshSweep (SweepSpec True Nothing 1.0e-4) (OpenProfile [(-1.0, -2.0), (0.0, 0.0)]) ring
-  prism <- meshRegion (Just (ExtrudeSpec 2.0 1 True)) (ProfileRegion square [])
+  sqReg <- regionFromPath FillNonZero (AssetFlattenSpec 10 0.35)
+    (case square of { [] -> []; (p:ps) -> MoveTo p : map LineTo ps ++ [ClosePath] })
+  prism <- meshRegion (Just (ExtrudeSpec 2.0 1 True)) sqReg
   a <- panel "Revolve" spun False 1.5
   b <- panel "Loft to point" lofted False 1.5
   c <- panel "Circular sweep" swept False 1.5

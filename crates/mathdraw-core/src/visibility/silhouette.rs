@@ -138,11 +138,10 @@ fn is_sample_visible_against(
         let (origin, eps_d) = match sample.kind {
             _ if !own => (sample.pos + dir * tol.position_eps, tol.position_eps),
             SampleKind::Crease => {
-                // Sharp creases (e.g. capped cylinder/cone rims) carry the outward bisector
-                // normal of both adjacent faces; always push outward along it so grazing rims
-                // meet smooth silhouettes seamlessly even when one adjacent cap faces away.
-                let en = tol.sil_smooth_norm;
-                let ed = tol.sil_open_bias;
+                // Sharp creases lie on exact mesh edges with no chord sagitta; keep the view
+                // bias tight so hidden vertical creases behind a cap do not leak visible stubs.
+                let en = tol.sil_smooth_view;
+                let ed = tol.sil_smooth_view;
                 if sample.normal.length_squared() >= 0.25 {
                     (sample.pos + sample.normal * en + dir * ed, ed)
                 } else {

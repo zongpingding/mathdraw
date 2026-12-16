@@ -1,6 +1,6 @@
 use mathdraw_core::{
-    AssetFlattenSpec, BoolOp, ColorRgba, GeometrySolver, MaterialSpec, MeshImportSpec, Path2DItem, PathCmd,
-    PrimitiveSpec, Profile2D, RevolveSpec, StrokeStyle, SweepSpec, TuningSpec, UVRect,
+    AssetFlattenSpec, BoolOp, ColorRgba, FillRule, GeometrySolver, MaterialSpec, MeshImportSpec, Path2DItem, PathCmd,
+    PrimitiveSpec, Profile2D, ProfileRegion, RegionOp, RevolveSpec, StrokeStyle, SweepSpec, TuningSpec, UVRect,
 };
 use mathdraw_core::{GeomHandle, GeomInput};
 use serde::{Deserialize, Serialize};
@@ -265,6 +265,7 @@ pub struct SurfaceIntersection {
 pub enum WrapSource {
     Polygon { points: Vec<[f64; 2]>, color: ColorRgba },
     Asset { asset: GeomHandle },
+    Region { region: GeomHandle, color: ColorRgba },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -450,14 +451,39 @@ pub enum RpcRequest {
         #[serde(default)]
         opts: RevolveSpec,
     },
-    ExtrudeAsset {
+    RegionFromPath {
+        fill_rule: FillRule,
+        #[serde(default)]
+        flatten: AssetFlattenSpec,
+        cmds: Vec<PathCmd>,
+    },
+    RegionFromAsset {
         asset: GeomHandle,
         height_world: f64,
-        extrusion: mathdraw_core::ExtrudeSpec,
+    },
+    RegionFromField {
+        cols: usize,
+        rows: usize,
+        min: [f64; 2],
+        max: [f64; 2],
+        level: f64,
+        #[serde(with = "binary")]
+        values_le: Vec<u8>,
+    },
+    RegionBool {
+        region_op: RegionOp,
+        a: GeomHandle,
+        b: GeomHandle,
+    },
+    RegionComponents {
+        region: GeomHandle,
+    },
+    RegionClassify {
+        region: GeomHandle,
+        points: Vec<[f64; 2]>,
     },
     RegisterRegion {
-        outer: Vec<[f64; 2]>,
-        holes: Vec<Vec<[f64; 2]>>,
+        region: GeomHandle,
         extrusion: Option<mathdraw_core::ExtrudeSpec>,
     },
     BuildInstancedMesh {
@@ -531,6 +557,8 @@ pub enum RpcResponse {
     },
     AssetInfo { handle: GeomHandle, width_pt: f64, height_pt: f64 },
     PdfDocInfo { handle: GeomHandle, page_count: usize },
+    RegionComponents { components: Vec<ProfileRegion> },
+    PointClasses { classes: Vec<u8> },
     Diagram { diagram: Diagram2DRef },
     Ok,
     Err { error: EngineError },

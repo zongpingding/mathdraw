@@ -304,3 +304,22 @@ The repository maintains parallel implementations of the complete demo and stres
 
 - `examples/core/{haskell,stress}`: Pure `MathDraw.Core` implementations with zero `MathDraw.Plain` dependency.
 - `examples/plain/{haskell,stress}`: Equivalent implementations built on `MathDraw.Plain`.
+
+## 2D Region & Scalar Field Combinators
+
+```haskell
+regionFromRings    :: FillRule -> [[Pt2]] -> Draw Region2
+regionRect         :: Pt2 -> Pt2 -> Draw Region2
+regionDisk         :: Pt2 -> Double -> Int -> Draw Region2
+regionHalfPlane    :: Pt2 -> Vec2 -> (Pt2, Pt2) -> Draw Region2
+regionFromScalarFn :: Field2Spec -> Double -> (Double -> Double -> Double) -> Draw Region2
+regionToPathCmds   :: [ProfileRegion] -> [PathCmd]
+paintRegion        :: Maybe Color -> Maybe StrokeStyle -> [ProfileRegion] -> Overlay2DLayer
+clipByRegion       :: [ProfileRegion] -> Overlay2DLayer -> Overlay2DLayer
+extrudeAsset       :: ExtrudeSpec -> Double -> Asset2D -> Draw Mesh3D
+```
+
+- `regionFromRings` wraps `Core.regionFromPath` for polygon ring lists; `regionRect`, `regionDisk`, and `regionHalfPlane` construct common 2D building blocks.
+- `regionFromScalarFn` streams IEEE-754 little-endian `f64` samples via `Data.ByteString.Builder.doubleLE` into `Core.regionFromField`.
+- `paintRegion` and `clipByRegion` turn `regionComponents` into styled 2D overlay layers or raster/vector clipping masks (including holed and multi-island masks for `assetPixels` heatmaps).
+- `extrudeAsset spec h asset` composes `regionFromAsset h asset >>= meshRegion (Just spec)`.

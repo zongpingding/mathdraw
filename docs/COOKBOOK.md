@@ -64,3 +64,16 @@ panel <- renderScene view vp scene
 ```
 
 - For multi-frame animations or rotating figures where every frame must share a single steady camera, pass the frame list to `fitViewFrames (pt 12) vp baseView frames`.
+
+## 2D Scalar Field Region, Glyph Punch-Out, Masked Heatmap & 3D Extrusion
+
+```haskell
+let spec = Field2Spec 160 160 (-2.2, -2.2) (2.2, 2.2)
+regField <- regionFromScalarFn spec 0.0 (\x y -> min (abs (sqrt (x*x + y*y) - 1.35) - 0.42) (sqrt (x*x + y*y) - 0.45))
+glyph    <- assetText defaultTextSpec "M" 32.0 black
+regGlyph <- regionFromAsset 0.55 glyph
+regFinal <- regionBool RegionDifference regField regGlyph
+comps    <- regionComponents regFinal
+-- 2D masked heatmap via clipByRegion + outline via paintRegion, and 3D solid via meshRegion:
+solid    <- meshRegion (Just (defaultExtrude { extrudeHeight = 0.65 })) regFinal
+```

@@ -229,16 +229,6 @@ pub(super) fn register_revolve(
     )
 }
 
-pub(super) fn register_region(
-    region: mathdraw_core::ProfileRegion,
-    extrusion: Option<mathdraw_core::ExtrudeSpec>,
-    cache: &mut DaemonCache,
-    pins: &mut HashSet<GeomHandle>,
-) -> RpcResponse {
-    let hash = hash_serde(&(&region, extrusion));
-    cache_mesh_with_key("RegisterRegion", vec![], hash, |_| region.mesh(extrusion), cache, pins)
-}
-
 pub(super) fn build_instanced_mesh(
     target: &GeomInput,
     instances: &[([f64; 16], Option<[f32; 3]>)],

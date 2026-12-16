@@ -64,3 +64,16 @@ panel <- renderScene view vp scene
 ```
 
 - 绘制旋转序列或多帧动画时，将所有帧列表传给 `fitViewFrames (pt 12) vp baseView frames`，即可计算全局统一的固定相机，避免帧间缩放抖动。
+
+## 标量场等值区、字形布尔镂空、热图遮罩与三维拉伸
+
+```haskell
+let spec = Field2Spec 160 160 (-2.2, -2.2) (2.2, 2.2)
+regField <- regionFromScalarFn spec 0.0 (\x y -> min (abs (sqrt (x*x + y*y) - 1.35) - 0.42) (sqrt (x*x + y*y) - 0.45))
+glyph    <- assetText defaultTextSpec "M" 32.0 black
+regGlyph <- regionFromAsset 0.55 glyph
+regFinal <- regionBool RegionDifference regField regGlyph
+comps    <- regionComponents regFinal
+-- 二维用 clipByRegion 裁剪 assetPixels 热图并用 paintRegion 描边，三维直接 meshRegion 拉伸：
+solid    <- meshRegion (Just (defaultExtrude { extrudeHeight = 0.65 })) regFinal
+```

@@ -158,6 +158,20 @@ pub(crate) mod asset {
     pub(crate) const EXTENT_MIN: f64 = 1e-6;
 }
 
+
+/// 2D mathematical region regularization, curve flattening, and field extraction tolerances.
+pub(crate) mod region2 {
+    pub(crate) const CURVE_CHORD_REL_TOL: f64 = 1e-4;
+    pub(crate) const CURVE_CHORD_MIN_TOL: f64 = 1e-9;
+    pub(crate) const POINT_DEDUP_REL_EPS: f64 = 1e-10;
+    pub(crate) const RING_DOUBLE_AREA_REL_MIN: f64 = 1e-12;
+    pub(crate) const BOUNDARY_REL_EPS: f64 = 1e-7;
+    pub(crate) const FIELD_INTERP_DENOM_MIN: f64 = 1e-15;
+    pub(crate) const FIELD_CHAIN_QUANT_REL_EPS: f64 = 1e-9;
+    pub(crate) const ARC_MIN_LEN: f64 = 1e-12;
+    pub(crate) const ARC_DENOM_MIN: f64 = 1e-18;
+}
+
 /// 2D physical print-space tolerances (PostScript pt).
 #[derive(Debug, Clone, Copy)]
 pub struct ScreenTolerancePt {

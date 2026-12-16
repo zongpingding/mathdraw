@@ -1,6 +1,6 @@
 # MathDraw 后续规划（Roadmap）
 
-本文档记录 `MathDraw` 在 Core v3 与 `MathDraw.Plain` 稳定之后、留待后续阶段实现的能力与工程项。关于中长期几何原语、多帧动画与展开网图的深度设计调研，另见 [`CORE_EVOLUTION_REVIEW.md`](CORE_EVOLUTION_REVIEW.md)。
+本文档记录 `MathDraw` 在 Core v3、`Region2`、自动取景（`fitView`）与 `MathDraw.Plain` 稳定之后、留待后续阶段实现的能力与工程项。
 
 ## 1. 出版色彩与跨阅读器验证
 
@@ -9,23 +9,62 @@
   - Type 4 高密度三角网格（百万级三角）的打开与缩放帧率；
   - `0 w` 发丝线在各阅读器与不同 DPI 下的最小线宽表现；
   - `W* n` 奇偶裁剪路径在半透明透明度组（`/Group`）中的一致性。
+- **分形与隐式场的缩放边界**：主流静态 PDF 阅读器不会在缩放时对 `/ShadingType 1` + `/FunctionType 4` 实时重算（例如 MuPDF 复用固定 `256 × 256` 细分，Poppler 在深迭代下报 PostScript 递归过深）。静态出版与缩放动画统一通过显式重指定数学计算域（`heatmap2d` / 像素层替换）实现，不依赖 PDF 内嵌脚本重求值。
 
 ## 2. 二维盒排版弹性胶水（TeX-style Glue）
 
 - 当前 `Box2D` 已提供定长刚性间距（`strutX` / `strutY`）与基础拼盒（`hcat` / `vcat`）。
 - 后续计划引入类 TeX 的弹性胶水原语（`glueX` / `glueY`、`hfil` / `hfill` / `vfil` / `vfill`），支持自然宽度、伸长量（stretch）与收缩量（shrink）按盒模型自动分配，并补齐多面板基线对齐与页眉/图注自动居中。
 
-## 3. Core v3.x / Protocol v3.x 演进
+## 3. Core v3.x / Protocol v3.x 演进与核心原语 TODO
 
-- **SSI 符号求解降级可见性**：当前 `intersectSurfaces` 在外部 CAS / Giac 失败或超时后会静默回退至纯数值 SSI，返回类型 `Draw ([Curve3D], [Pt3])` 无法在类型层面区分是否经过符号奇点锚定。后续计划二选一或组合引入：
+### 3.1 通用动画与多帧导出接口（复用已构建场景）
+
+- **目标**：避免动画/参数步进时每帧重新编译或重复序列化整棵 `Scene3D`，同时解决长序列下 `DaemonCache` 会话期固定对象导致的内存膨胀问题。
+- **推荐分层**：
+  - **Core 负责场景复用与两层生命周期**：提供 `prepareScene`（固定持久节点 ID、拓扑与局部空间索引）与逐帧增量更新（相机、刚体姿态、材质、可见性、动态曲线/受控几何替换）；帧级临时面板与派生网格在多后端写出后自动释放，支持可恢复写出清单（按内容摘要校验已有帧）。
+  - **上层（`Std` / 用户代码）管理时间轴**：帧率、缓动、相机轨迹与路径命名留在客户端，内核只接收确定性帧增量。
+- **PDF / SVG 动画是否需要另造 `animate` 库**：**无需在 Core 内自建独立 `animate` 库**。
+  - **PDF**：编号矢量帧 PDF 为母版，可合并为多页静态 PDF 页册，或由极薄 LaTeX 包装模板调用现成 CTAN `animate` 宏包（`\animategraphics`）生成可播放 PDF；视频发布则按清单固定 DPI 栅格化后交由外部编码器。
+  - **SVG**：由导出层输出单文件动态 SVG（同 `viewBox` 帧分组 + 原生离散 `<animate>` 切换可见性，重写每帧 ID/clipPath/渐变作用域并保证首帧静态回退）。
+
+### 3.2 任意曲面与多面体的展开（评估现有 `unwrap` 接口）
+
+- **现状评估**：当前 `unwrapUVItems` / `unwrapVisibleUV` 仅覆盖自带解析参数域的 `ParametricHost`（回映其已有 UV 曲线与贴花），**不足以**表达多面体铰链展开或一般非参数曲面的展平：
+  - `meshPolyhedron` 在三角化后会丢失原始多边形面环与共享铰链拓扑，直接沿渲染三角折叠会把内部剖分线当折痕；
+  - 球面等非零高斯曲率曲面无法做全局等距展开，需要显式接缝与低畸变参数化。
+- **规划方向**：
+  - 在三角化前保留面环、半边/铰链拓扑，新增面向刚性多面体展开的原语族（如 `planNet` / `poseNet` / `net2d`），支持生成树搜索、任意展开角 `t ∈ [0, 1]` 的三维姿态、二维平面网图、切边配对与重叠检测；
+  - 区分三类展开语义并独立验收：**解析可展面**（圆柱/圆锥精确保长展开）、**刚性多面体网图**（有界无重叠搜索与失败诊断）、**一般曲面参数化**（切缝图集 + 角度/面积畸变度量）。
+
+### 3.3 二维绘图原语完备性审查（区域求解、布尔与 `colorFunction`）
+
+- **现状评估**：`Region2` 已在 Core 层统一多孤岛、孔中岛、空集、标量场等值区（`regionFromField`）、矢量字形（`regionFromAsset`）、布尔运算（`regionBool`）、分量查询（`regionComponents`）与点分类（`regionClassify`），并在 `MathDraw.Plain` 提供基础填充、裁剪与 1D 沿路径渐变着色（`curveColorFn`）。
+- **待审查与补齐项**：
+  - **区域与一维曲线的 `colorFunction` 原生支持**：审查当前在 `Region2` 内部做连续 `colorFunction` 着色（通过三角化顶点色 / Gouraud Type 4 网格或遮罩热图）与 1D 曲线沿弧长/坐标渐变的表达力、文件体积与抗锯齿表现，收敛出统一、可组合的 2D 着色原语；
+  - **二维隐式/不等式区域求解**：评估多不等式联立求解（`f(x, y) <= 0 ∧ g(x, y) >= 0`）、区域边界精确提取（带曲线/折线区分）与区域度量（面积、质心、包围盒、周长）是否需要补充为正交原语。
+
+### 3.4 维度提升算子泛化（`sweep` / `extrude` / `loft` / `revolve`）与 `Solid` 实体概念
+
+- **现状评估**：
+  - 当前 `MathDraw.Core` 仅用单一 `Mesh3D` 同时表示开放曲面与封闭壳，缺乏一等的、经拓扑验证的“实体（`Solid`）”契约（`meshBool` 依赖运行时 `is_watertight_mesh` 检查，而“所有边出现两次”不足以保证定向一致、无自交与嵌套空腔语义正确）。
+  - 现有四类构造算子各自绑定了受限输入：`meshRegion` 仅支持 XY 平面 `Region2` 沿 `+Z` 拉伸；`meshSweep` 仅支持单环/开折线 `Profile2D`；`meshLoft` 缺少通用端盖、孔对应与缝点控制；`meshRevolve` 仅支持 `(r, z)` 轮廓绕 Z 轴旋转且部分旋转缺切口端面。
+- **规划方向**：
+  - **显式 `Solid3` 实体契约**：保留网格边界表示，引入不透明 `Solid3` 类型与验证入口（如 `inspectSurface` / `asSolid` / `boundary`），校验流形性、定向、非相邻面自交、壳包含层次与有向体积；布尔、体积、体包含与实体剖切统一面向 `Solid3`，允许合法空体与多连通体；
+  - **统一维度提升模型（`1D -> 2D -> 3D`）**：按输入拓扑维度（点 / 1D 曲线 / 2D 平面区域或带边界空间曲面 / 3D 实体）与运动模型（平移 `extrude`、定轴旋转 `revolve`、路径扫掠 `sweep`、截面族放样 `loft`）正交分派，支持对一般空间曲面在横截无自交条件下升维成体，同时保留解析环带、极点与 RMF 的紧凑高效专用路径。
+
+### 3.5 通用 `cutBySurface` 曲面裁切原语
+
+- **目标**：将现有仅支持平面的 `meshCutByPlane` 泛化为通用的 `cutBySurface`（用任意参数曲面、隐式曲面或流形网格裁切目标曲面/实体）。
+- **规划要点**：
+  - 复用现有 SSI（曲面-曲面求交）与网格交线链路，在裁切面上切分目标三角网并保留两侧（正侧/负侧）子曲面或实体；
+  - 精确输出交线 `Curve3D`（供高亮描边或进一步沿线扫掠）以及剖切截面（对 `Solid3` 可按需生成曲面封盖），支持连续多次曲面裁切并保持流形与原边标志。
+
+### 3.6 SSI 符号求解降级可见性
+
+- 当前 `intersectSurfaces` 在外部 CAS / Giac 失败或超时后会静默回退至纯数值 SSI，返回类型 `Draw ([Curve3D], [Pt3])` 无法在类型层面区分是否经过符号奇点锚定。后续计划二选一或组合引入：
   - 在 `SsiSpec` 中增加 `ssiRequireSymbolic :: Bool`（开启后降级直接报错，保证出版级奇点拓扑）；
   - 或将返回值扩展为结构化 `SsiResult`（携带 `ssiBackend :: Maybe SsiBackend`，`Nothing` 表示纯数值降级）。
-- **中长期核心原语扩展**（详参 [`CORE_EVOLUTION_REVIEW.md`](CORE_EVOLUTION_REVIEW.md)）：
-  - 渲染前自动取景（`fitView`）与多帧共享视口；
-  - 一次构建、多帧静态/动态导出（PDF 页册与单文件动态 SVG）；
-  - 多面体铰链展开树与平面网图；
-  - 二维多连通区域集合运算与标量场等值区；
-  - 经拓扑验证的实体（Solid）建模与分形视窗重求值。
 
 ## 4. `MathDraw.Std` 格式层（独立于 `MathDraw.Plain`）
 
@@ -33,5 +72,5 @@
 
 - **结构化错误匹配**：基于 `DrawError String String` 提供 `DrawErrorKind` 与模式匹配助手（如 `isInvalidHandle`、`matchDrawError`），避免上层业务手写字符串比对。
 - **值域校验构造器（Smart Constructors）**：对 `Color`（分量钳位到 `[0, 1]`）与 `Mat4`（保证 16 元有限值与仿射约束）提供安全构造入口，同时保持 `Core` 层数据构造子完全透明。
-- **具名语义封装**：为参数易混淆的原语（如 `meshExtrudeAsset` 中区分 2D 资源缩放高度 `assetWorldHeight` 与 Z 向拉伸深度 `extrudeHeight`）提供高可读性具名接口。
+- **具名语义封装**：为参数易混淆的组合助手（如 `MathDraw.Plain.extrudeAsset` 中区分 2D 资源缩放高度 `assetWorldHeight` 与 Z 向拉伸深度 `extrudeHeight`）提供高可读性具名接口。
 - **高阶绘图组件**：三维坐标系与刻度、自动标注避让、出版级配色主题与多子图编号排版。

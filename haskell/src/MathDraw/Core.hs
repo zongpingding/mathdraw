@@ -3,6 +3,7 @@
 module MathDraw.Core
   ( -- * Fundamental value types
     Pt2
+  , Vec2
   , Pt3
   , Vec3
   , Mat4
@@ -14,6 +15,7 @@ module MathDraw.Core
     -- * Opaque carrier types
   , Draw
   , Mesh3D
+  , Region2
   , Wrapped3D
   , Asset2D
   , PdfDoc
@@ -24,7 +26,7 @@ module MathDraw.Core
   , withScope
   , drawError
 
-    -- * 3D mesh constructors (11)
+    -- * 3D mesh constructors (10)
   , CylinderSpec (..)
   , SphereSpec (..)
   , ConeSpec (..)
@@ -45,8 +47,19 @@ module MathDraw.Core
   , meshLoft
   , meshRegion
   , meshSweep
-  , meshExtrudeAsset
   , meshImport
+
+    -- * 2D regularized regions (6)
+  , FillRule (..)
+  , RegionOp (..)
+  , PointClass (..)
+  , Field2Spec (..)
+  , regionFromPath
+  , regionFromAsset
+  , regionFromField
+  , regionBool
+  , regionComponents
+  , regionClassify
 
     -- * 3D mesh transforms, attributes and spatial operators (6)
   , GeometrySolver (..)

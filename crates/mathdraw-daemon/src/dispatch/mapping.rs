@@ -8,7 +8,7 @@ use crate::{
 };
 use glam::DVec3;
 use mathdraw_core::{
-    unwrap_items, wrap_asset_onto_host, Asset2D, Curve3D, GeomHandle, GeomInput, UVItem, UVRect, UVView, VectorShape2D,
+    unwrap_items, wrap_asset_onto_host, wrap_region_onto_host, Asset2D, Curve3D, GeomHandle, GeomInput, UVItem, UVRect, UVView, VectorShape2D,
     WrapSpec, WrapStyle,
 };
 use std::collections::HashSet;
@@ -53,9 +53,16 @@ pub(super) fn wrap(
     check_wrap(rect, opts, style)?;
     let (h, hash) = resolve_geom_input(input, cache, pins)?;
     let mut hashes = vec![hash];
-    if let WrapSource::Asset { asset } = &source {
-        hashes.push(cache.content_hash_of(*asset).ok_or_else(missing)?);
-        cache.pin_handle(*asset, pins);
+    match &source {
+        WrapSource::Asset { asset } => {
+            hashes.push(cache.content_hash_of(*asset).ok_or_else(missing)?);
+            cache.pin_handle(*asset, pins);
+        }
+        WrapSource::Region { region, .. } => {
+            hashes.push(cache.content_hash_of(*region).ok_or_else(missing)?);
+            cache.pin_handle(*region, pins);
+        }
+        WrapSource::Polygon { .. } => {}
     }
     let params_hash = hash_serde(&(&hashes, rect, opts, &source, style));
     let key = OpCacheKey { op_name: "wrap_with", input_hashes: hashes, params_hash };
@@ -63,20 +70,28 @@ pub(super) fn wrap(
         return Ok(RpcResponse::Handle { handle: ids[0] });
     }
     let host = cache.get_mesh(h).and_then(|m| m.host.clone()).ok_or_else(host_error)?;
-    let local;
-    let asset = match source {
-        WrapSource::Asset { asset } => cache.get_asset(asset).ok_or_else(missing)?,
+    let opts = WrapSpec { wrap_lift: opts.wrap_lift, max_subdiv_step: opts.max_subdiv_step };
+    let decal = match source {
+        WrapSource::Asset { asset } => {
+            let src = cache.get_asset(asset).ok_or_else(missing)?;
+            wrap_asset_onto_host(&host, rect, opts, src, style)
+        }
         WrapSource::Polygon { points, color } => {
             if !unit(color.a) || points.len() < 3 || !points.iter().flatten().all(|v| v.is_finite()) {
                 return Err(EngineError::new("INVALID_WRAP", "invalid polygon or source alpha"));
             }
             let shape = VectorShape2D { exterior: points, holes: vec![], fill: Some(color), stroke: None };
-            local = Asset2D::Vector { width_pt: 1., height_pt: 1., shapes: vec![shape] };
-            &local
+            let local = Asset2D::Vector { width_pt: 1., height_pt: 1., shapes: vec![shape] };
+            wrap_asset_onto_host(&host, rect, opts, &local, style)
+        }
+        WrapSource::Region { region, color } => {
+            if !unit(color.a) {
+                return Err(EngineError::new("INVALID_WRAP", "invalid region source alpha"));
+            }
+            let src = cache.get_region2(region).ok_or_else(missing)?;
+            wrap_region_onto_host(&host, rect, opts, src, color, style)
         }
     };
-    let opts = WrapSpec { wrap_lift: opts.wrap_lift, max_subdiv_step: opts.max_subdiv_step };
-    let decal = wrap_asset_onto_host(&host, rect, opts, asset, style);
     let handle = cache.insert_wrapped_asset(decal, params_hash, pins);
     cache.insert_op_result(key, vec![handle]);
     Ok(RpcResponse::Handle { handle })

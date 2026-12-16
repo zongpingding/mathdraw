@@ -1,7 +1,10 @@
 use crate::cache::{hash_serde, DaemonCache, OpCacheKey};
 use crate::protocol::{CameraRef, Diagram2DRef, Overlay2DLayerRef, RpcResponse, Scene3DRef, ViewSpecRef};
 use glam::{DVec2, DVec3};
-use mathdraw_core::{Asset2D, GeomHandle, Ink, Paint, ProjectedRaster2D, RasterImage2D, RenderedScene2D, TuningSpec};
+use mathdraw_core::{
+    region_bool, region_from_path, Asset2D, AssetFlattenSpec, FillRule, GeomHandle, Ink, Paint, ProfileRegion,
+    ProjectedRaster2D, RasterImage2D, Region2Data, RegionOp, RenderedScene2D, TuningSpec,
+};
 use std::collections::HashSet;
 
 use super::scene::{build_scene_from_ref, resolve_camera, resolve_overlay_layer, scene_inputs};
@@ -196,7 +199,36 @@ pub(super) fn measure_scene(
 }
 
 
-fn raster_stamp_to_projected(image: &RasterImage2D, x_pt: f64, y_pt: f64, w_pt: f64, h_pt: f64) -> ProjectedRaster2D {
+fn clip_rings_for_rect(min: DVec2, max: DVec2, clip_region: Option<&Region2Data>) -> Vec<Vec<DVec2>> {
+    let rect_ring = vec![min, DVec2::new(max.x, min.y), max, DVec2::new(min.x, max.y)];
+    let Some(clip) = clip_region else {
+        return vec![rect_ring];
+    };
+    let rect_reg = Region2Data {
+        components: vec![ProfileRegion {
+            outer: rect_ring.iter().map(|p| p.to_array()).collect(),
+            holes: Vec::new(),
+        }],
+    };
+    let clipped = region_bool(RegionOp::Intersect, &rect_reg, clip);
+    let mut rings = Vec::new();
+    for comp in &clipped.components {
+        rings.push(comp.outer.iter().map(|&p| DVec2::from_array(p)).collect());
+        for hole in &comp.holes {
+            rings.push(hole.iter().map(|&p| DVec2::from_array(p)).collect());
+        }
+    }
+    rings
+}
+
+fn raster_stamp_to_projected(
+    image: &RasterImage2D,
+    x_pt: f64,
+    y_pt: f64,
+    w_pt: f64,
+    h_pt: f64,
+    clip_region: Option<&Region2Data>,
+) -> ProjectedRaster2D {
     let count = image.width as usize * image.height as usize;
     let mut rgb = Vec::with_capacity(count * 3);
     let mut alpha = Vec::with_capacity(count);
@@ -206,6 +238,7 @@ fn raster_stamp_to_projected(image: &RasterImage2D, x_pt: f64, y_pt: f64, w_pt: 
     }
     let min = DVec2::new(x_pt, y_pt);
     let max = DVec2::new(x_pt + w_pt, y_pt + h_pt);
+    let clip_rings = clip_rings_for_rect(min, max, clip_region);
     ProjectedRaster2D {
         interpolate: image.interpolate,
         width: image.width,
@@ -214,11 +247,15 @@ fn raster_stamp_to_projected(image: &RasterImage2D, x_pt: f64, y_pt: f64, w_pt: 
         alpha: alpha.into(),
         bbox_min: min,
         bbox_max: max,
-        clip_rings: vec![vec![min, DVec2::new(max.x, min.y), max, DVec2::new(min.x, max.y)]],
+        clip_rings,
     }
 }
 
 fn extract_overlay_rasters(layer_ref: &Overlay2DLayerRef, cache: &mut DaemonCache) -> (Vec<ProjectedRaster2D>, Vec<Paint>) {
+    let clip_region = layer_ref
+        .clip_cmds
+        .as_deref()
+        .and_then(|cmds| region_from_path(FillRule::EvenOdd, AssetFlattenSpec::default(), cmds).ok());
     let mut rasters = Vec::new();
     let mut paint = Vec::new();
     for st in &layer_ref.stamps {
@@ -226,7 +263,7 @@ fn extract_overlay_rasters(layer_ref: &Overlay2DLayerRef, cache: &mut DaemonCach
             continue;
         };
         let idx = rasters.len();
-        rasters.push(raster_stamp_to_projected(image, st.x_pt, st.y_pt, st.width_pt, st.height_pt));
+        rasters.push(raster_stamp_to_projected(image, st.x_pt, st.y_pt, st.width_pt, st.height_pt, clip_region.as_ref()));
         paint.push(Paint { before: 0, opacity: 1.0, ink: Ink::Raster(idx) });
     }
     (rasters, paint)
@@ -356,5 +393,68 @@ mod tests {
         assert!(!empty);
         assert!(behind_camera);
         assert!(z_min < 0.0 && z_max > 0.0);
+    }
+
+    #[test]
+    fn overlay_clips_raster_with_holed_and_multi_island_path_in_pdf_and_svg() {
+        use mathdraw_core::PathCmd;
+        use mathdraw_export::{write_vector_pdf, write_vector_svg, ViewportPanel};
+
+        let mut cache = DaemonCache::new(Default::default());
+        let mut pins = HashSet::new();
+        let req = PixelAssetRequest {
+            width: 2,
+            height: 2,
+            rgba: true,
+            interpolate: false,
+            pixels: vec![220, 40, 40, 255, 40, 220, 40, 255, 40, 40, 220, 255, 220, 220, 40, 255],
+        };
+        let RpcResponse::AssetInfo { handle, .. } = build_pixel_asset(req, &mut cache, &mut pins) else {
+            panic!("expected pixel asset");
+        };
+        // Outer square [10,90]^2 with hole [30,70]^2 and inner island [40,60]^2.
+        let clip_cmds = vec![
+            PathCmd::MoveTo { x: 10.0, y: 10.0 },
+            PathCmd::LineTo { x: 90.0, y: 10.0 },
+            PathCmd::LineTo { x: 90.0, y: 90.0 },
+            PathCmd::LineTo { x: 10.0, y: 90.0 },
+            PathCmd::Close,
+            PathCmd::MoveTo { x: 30.0, y: 30.0 },
+            PathCmd::LineTo { x: 70.0, y: 30.0 },
+            PathCmd::LineTo { x: 70.0, y: 70.0 },
+            PathCmd::LineTo { x: 30.0, y: 70.0 },
+            PathCmd::Close,
+            PathCmd::MoveTo { x: 40.0, y: 40.0 },
+            PathCmd::LineTo { x: 60.0, y: 40.0 },
+            PathCmd::LineTo { x: 60.0, y: 60.0 },
+            PathCmd::LineTo { x: 40.0, y: 60.0 },
+            PathCmd::Close,
+        ];
+        let layer = Overlay2DLayerRef {
+            clip_cmds: Some(clip_cmds),
+            items: vec![],
+            stamps: vec![StampedAssetRef {
+                x_pt: 0.0,
+                y_pt: 0.0,
+                width_pt: 100.0,
+                height_pt: 100.0,
+                asset: handle,
+                color_override: None,
+            }],
+        };
+        let RpcResponse::Diagram { diagram: Diagram2DRef::Panel { id, .. } } =
+            render_2d_overlay([100.0, 100.0], &layer, &mut cache, &mut pins)
+        else {
+            panic!("expected panel");
+        };
+        let panel = cache.get_panel(GeomHandle(id)).expect("panel cached");
+        assert_eq!(panel.wrapped_rasters.len(), 1);
+        assert_eq!(panel.wrapped_rasters[0].clip_rings.len(), 3);
+
+        let panels = [ViewportPanel { scene: panel, offset_x_pt: 0.0, offset_y_pt: 0.0 }];
+        let pdf_bytes = write_vector_pdf(100.0, 100.0, &panels);
+        assert!(pdf_bytes.starts_with(b"%PDF-"));
+        let svg_text = write_vector_svg(100.0, 100.0, &panels);
+        assert!(svg_text.contains("clip-rule=\"evenodd\""));
     }
 }

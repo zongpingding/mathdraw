@@ -59,7 +59,8 @@ construction = do
   spun <- meshRevolve defaultRevolve [(1.0, 0.0), (0.0, 2.0)] (0.0, 2.0 * pi) n
   lofted <- meshLoft (defaultLoft { loftUSegs = n, loftSmoothV = False }) [curvePoints ring, [(0.0, 0.0, 2.0)]]
   swept <- meshSweep defaultSweep (OpenProfile [(-1.0, -2.0), (0.0, 0.0)]) ring
-  prism <- meshRegion (Just (defaultExtrude { extrudeHeight = 2.0 })) (ProfileRegion square [])
+  sqReg <- regionFromRings FillNonZero [square]
+  prism <- meshRegion (Just (defaultExtrude { extrudeHeight = 2.0 })) sqReg
   a <- panel "Revolve" spun False 1.5
   b <- panel "Loft to point" lofted False 1.5
   c <- panel "Circular sweep" swept False 1.5
