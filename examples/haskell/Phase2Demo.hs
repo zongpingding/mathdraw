@@ -1,59 +1,127 @@
 module Main (main, renderPreview) where
 
-import Control.Arrow ((>>>))
+import Data.Maybe (fromMaybe)
 import MathDraw.Core
-import MathDraw.Core.Dual (constD)
+import MathDraw.Core.Dual (Dual, constD, evalWithDeriv)
+import System.Directory (createDirectoryIfMissing)
 import System.Environment (getArgs, lookupEnv)
 import System.Exit (exitFailure)
+import System.FilePath (takeDirectory)
 
-buildVivianiPanel :: Draw Diagram2D
+idMat4 :: Mat4
+idMat4 =
+  [ 1.0, 0.0, 0.0, 0.0
+  , 0.0, 1.0, 0.0, 0.0
+  , 0.0, 0.0, 1.0, 0.0
+  , 0.0, 0.0, 0.0, 1.0
+  ]
+
+rgb :: Double -> Double -> Double -> Color
+rgb r g b = Color r g b 1.0
+
+withAlpha :: Double -> Color -> Color
+withAlpha a (Color r g b _) = Color r g b a
+
+cobalt :: Color
+cobalt = rgb 0.16 0.36 0.72
+
+coral :: Color
+coral = rgb 0.88 0.34 0.28
+
+crimson :: Color
+crimson = rgb 0.80 0.10 0.22
+
+defaultLighting :: LightingSpec
+defaultLighting = LightingSpec (1.0, 1.0, 2.0) 0.35 0.65
+
+defaultRender :: RenderSpec
+defaultRender = RenderSpec HiddenLine OpaqueOnly Nothing Nothing
+
+sampleCurve :: (Dual -> (Dual, Dual, Dual)) -> (Double, Double) -> Int -> Curve3D
+sampleCurve f (t0, t1) n =
+  let samples =
+        [ evalWithDeriv f (t0 + (t1 - t0) * fromIntegral i / fromIntegral n)
+        | i <- [0 .. n]
+        ]
+  in Curve3D (map fst samples) (map snd samples)
+
+circle2d :: Double -> Int -> Profile2D
+circle2d r n =
+  ClosedProfile
+    [ let a = 2.0 * pi * fromIntegral i / fromIntegral n
+      in (r * cos a, r * sin a)
+    | i <- [0 .. n - 1]
+    ]
+
+arc2d :: Double -> Double -> Double -> Int -> Profile2D
+arc2d r a0 a1 n =
+  OpenProfile
+    [ let a = a0 + (a1 - a0) * fromIntegral i / fromIntegral n
+      in (r * cos a, r * sin a)
+    | i <- [0 .. n]
+    ]
+
+mkMaterial :: Color -> Double -> MaterialSpec
+mkMaterial col spec = MaterialSpec
+  { matBaseColor      = col
+  , matBackColor      = Nothing
+  , matSpecular       = spec
+  , matShininess      = 24.0
+  , matCreaseAngleDeg = 30.0
+  , matCelBands       = Nothing
+  , matMeshEdge       = Nothing
+  , matTransparency   = PerSheetGroup
+  , matShading        = Gouraud
+  }
+
+buildVivianiPanel :: Draw Box2D
 buildVivianiPanel = do
-  branches <- intersectSurfaces
-    (sym "x^2 + y^2 + z^2 == 4")
-    (sym "(x - 1)^2 + y^2 == 1")
-  _ <- firstBranch branches
+  let ssiSpec = SsiSpec ((-2.5, -2.5, -2.5), (2.5, 2.5, 2.5)) 28 Nothing 32 1.0e-9 2048
+  (branches, _) <- intersectSurfaces
+    ssiSpec
+    (ImplicitEq "x^2 + y^2 + z^2 == 4")
+    (ImplicitEq "(x - 1)^2 + y^2 == 1")
+  if null branches
+    then drawError (DrawError "EMPTY_SSI" "Viviani intersection returned no branches")
+    else pure ()
 
-  let sph = sphere defaultSphere
-      cyl = cylinder defaultCylinder { cylZMin = -2.4, cylZMax = 2.4 }
+  sph <- meshSphere (SphereSpec (0.0, 0.0, 0.0) 2.0 64 32)
+  cyl <- meshCylinder (CylinderSpec (1.0, 0.0, 0.0) 1.0 (-2.4) 2.4 64 16 True)
 
-      sphStyle =
-        material defaultMaterial { matBaseColor = withAlpha 0.42 cobalt, matSpecular = 0.25 }
-          >>> transparency PerSheetGroup
-          >>> shading Gouraud
-          >>> silhouette (stroke (Color 0.14 0.28 0.52 0.85) |> strokeWidthPt 0.75)
+  let sphMat = mkMaterial (withAlpha 0.42 cobalt) 0.25
+      sphSil = SilhouetteSpec (Just (StrokeStyle (Color 0.14 0.28 0.52 0.85) 0.75 [])) Nothing
 
-      cylStyle =
-        material defaultMaterial { matBaseColor = Color 0.90 0.52 0.22 0.45, matSpecular = 0.20 }
-          >>> transparency PerSheetGroup
-          >>> shading Gouraud
-          >>> silhouette (stroke (Color 0.55 0.28 0.10 0.80) |> strokeWidthPt 0.65)
+      cylMat = mkMaterial (Color 0.90 0.52 0.22 0.45) 0.20
+      cylSil = SilhouetteSpec (Just (StrokeStyle (Color 0.55 0.28 0.10 0.80) 0.65 [])) Nothing
 
-      visStroke = stroke crimson |> strokeWidthPt 1.6
-      hidStroke = Just (stroke crimson |> withAlphaStroke 0.75 |> strokeWidthPt 1.0 |> dashed 1.15)
-      ssiCurves = mconcat [ br |> stroke3d visStroke hidStroke | br <- branches ]
+      visStroke = StrokeStyle crimson 1.6 []
+      hidStroke = Just (StrokeStyle (withAlpha 0.75 crimson) 1.0 [1.15, 1.15])
+      ssiCurves = [CurveNode br visStroke hidStroke False Nothing [] | br <- branches]
 
-      cam = defaultCamera { camEye = (6.8, -6.2, 3.8), camTarget = (0.2, 0.0, 0.0), camFovDeg = 34.0 }
+      cam = CameraSpec (6.8, -6.2, 3.8) (0.2, 0.0, 0.0) 34.0 Nothing Nothing Nothing
+      view = ViewSpec cam defaultLighting defaultRender Nothing
+      scene = mempty
+        { sceneMeshes =
+            [ MeshNode sph idMat4 sphMat sphSil
+            , MeshNode cyl idMat4 cylMat cylSil
+            ]
+        , sceneCurves = ssiCurves
+        }
 
-  ( meshNode sph |> sphStyle
-    <> meshNode cyl |> cylStyle
-    <> ssiCurves
-    )
-    |> lighting defaultLighting
-    |> camera cam
-    |> renderWith defaultRender (viewport 250.0 230.0)
+  renderScene view (Viewport 250.0 230.0) scene
 
-buildSweepPanel :: Draw Diagram2D
+buildSweepPanel :: Draw Box2D
 buildSweepPanel = do
   let freq  = 1.65 * pi :: Double
       pitch = 1.65 :: Double
-      pipeSpine = curve3d
+      pipeSpine = sampleCurve
         (\u ->
           let a = constD freq * u
           in (constD (-1.10) + constD 0.80 * sin a, constD 0.90 * cos a, constD pitch * u)
         )
         (-1.0, 1.0)
         72
-      ribbonSpine = curve3d
+      ribbonSpine = sampleCurve
         (\u ->
           let a = constD (1.15 * pi) * u
           in (constD 1.30 + constD 0.52 * cos a, constD 0.62 * sin a, constD 1.85 * u)
@@ -61,40 +129,38 @@ buildSweepPanel = do
         (-1.0, 1.0)
         72
 
-  pipe   <- pipeSpine |> sweep (circle2d 0.24 28) defaultSweep { sweepCap = True }
-  ribbon <- ribbonSpine |> sweep (arc2d 0.32 (-pi * 0.42) (pi * 0.42) 12) defaultSweep { sweepCap = False }
+  pipe   <- meshSweep (SweepSpec True Nothing 1.0e-4) (circle2d 0.24 28) pipeSpine
+  ribbon <- meshSweep (SweepSpec False Nothing 1.0e-4) (arc2d 0.32 (-pi * 0.42) (pi * 0.42) 12) ribbonSpine
 
-  let pipeStyle =
-        material defaultMaterial { matBaseColor = Color 0.22 0.56 0.78 1.0, matSpecular = 0.32 }
-          >>> transparency PerSheetGroup
-          >>> shading Gouraud
-          >>> silhouette (stroke (rgb 0.10 0.22 0.34) |> strokeWidthPt 0.75)
+  let pipeMat = mkMaterial (Color 0.22 0.56 0.78 1.0) 0.32
+      pipeSil = SilhouetteSpec (Just (StrokeStyle (rgb 0.10 0.22 0.34) 0.75 [])) Nothing
 
-      ribbonStyle =
-        material defaultMaterial { matBaseColor = withAlpha 0.82 coral, matSpecular = 0.22 }
-          >>> transparency PerSheetGroup
-          >>> shading Gouraud
-          >>> silhouette (stroke (rgb 0.45 0.16 0.14) |> strokeWidthPt 0.65)
+      ribbonMat = mkMaterial (withAlpha 0.82 coral) 0.22
+      ribbonSil = SilhouetteSpec (Just (StrokeStyle (rgb 0.45 0.16 0.14) 0.65 [])) Nothing
 
-      cam = defaultCamera { camEye = (5.7, -5.7, 3.0), camTarget = (0.0, 0.0, 0.0), camFovDeg = 34.0 }
+      cam = CameraSpec (5.7, -5.7, 3.0) (0.0, 0.0, 0.0) 34.0 Nothing Nothing Nothing
+      view = ViewSpec cam defaultLighting defaultRender Nothing
+      scene = mempty
+        { sceneMeshes =
+            [ MeshNode pipe   idMat4 pipeMat   pipeSil
+            , MeshNode ribbon idMat4 ribbonMat ribbonSil
+            ]
+        }
 
-  ( meshNode pipe   |> pipeStyle
-    <> meshNode ribbon |> ribbonStyle
-    )
-    |> lighting defaultLighting
-    |> camera cam
-    |> renderWith defaultRender (viewport 250.0 230.0)
+  renderScene view (Viewport 250.0 230.0) scene
 
 buildPhase2Demo :: FilePath -> Draw ()
 buildPhase2Demo outPdf = do
   leftPanel  <- buildVivianiPanel
   rightPanel <- buildSweepPanel
-  outputPdf outPdf (leftPanel ||| strutX 14.0 ||| rightPanel)
+  shipoutPdf outPdf Nothing (hcat [leftPanel, strutX 14.0, rightPanel])
 
 -- Zero-argument entry point for ghcid hot-reload: ghcid --test=renderPreview
 renderPreview :: IO ()
 renderPreview = do
-  res <- runMathDrawDefault (buildPhase2Demo "review/phase2_demo.pdf")
+  createDirectoryIfMissing True "review"
+  sock <- fmap (fromMaybe "/tmp/mathdraw.sock") (lookupEnv "MATHDRAW_SOCKET")
+  res <- runMathDraw sock (buildPhase2Demo "review/phase2_demo.pdf")
   case res of
     Left err -> do
       putStrLn ("MathDraw error: " ++ show err)
@@ -104,11 +170,13 @@ renderPreview = do
 main :: IO ()
 main = do
   args <- getArgs
-  defaultSocket <- maybe "/tmp/mathdraw-daemon.sock" id <$> lookupEnv "MATHDRAW_SOCKET"
+  defaultSocket <- fmap (fromMaybe "/tmp/mathdraw.sock") (lookupEnv "MATHDRAW_SOCKET")
   let (sockPath, outPdf) = case args of
         [s, o] -> (s, o)
         [o]    -> (defaultSocket, o)
         _      -> (defaultSocket, "review/phase2_demo.pdf")
+      outDir = takeDirectory outPdf
+  if null outDir then pure () else createDirectoryIfMissing True outDir
   res <- runMathDraw sockPath (buildPhase2Demo outPdf)
   case res of
     Left err -> do

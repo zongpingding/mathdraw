@@ -1,15 +1,47 @@
 module MandelbrotDemo where
 
+import qualified Data.ByteString as BS
+import Data.Word (Word8)
 import MathDraw.Core
-import MathDraw.Std.Fields
+import MathDraw.Core.Tuning
 
 -- =========================================================================
 -- Mandelbrot Set 2D Extreme Stress Test (Asymptote 159650 reproduction)
--- Pure MathDraw.Core API:
---   Mode "overlay": 1:1 Asymptote equivalent via `render2dOverlay` (N*N Path2DItem boxes)
---   Mode "gouraud": Flat 2D vertex-colored `paramSurfaceNum` + `Gouraud` + `orthoCamera`
+-- Pure MathDraw.Core v3 API:
+--   Mode "overlay": 1:1 Asymptote equivalent via `renderOverlay` (N*N Path2DItem boxes)
+--   Mode "raster":  RGB8 pixel buffer via `assetPixels` + `renderOverlay`
+--   Mode "gouraud": Flat 2D vertex-colored `meshParamSurface` + `Gouraud` + ortho camera
 -- Timing includes evaluation and encoding. No list-spine timing.
 -- =========================================================================
+
+rgb :: Double -> Double -> Double -> Color
+rgb r g b = Color r g b 1.0
+
+white :: Color
+white = Color 1.0 1.0 1.0 1.0
+
+identityMat4 :: Mat4
+identityMat4 =
+  [ 1.0, 0.0, 0.0, 0.0
+  , 0.0, 1.0, 0.0, 0.0
+  , 0.0, 0.0, 1.0, 0.0
+  , 0.0, 0.0, 0.0, 1.0
+  ]
+
+baseTuning :: TuningSpec
+baseTuning = TuningSpec
+  { tunHlrRayBias         = 0.0025
+  , tunHlrRayBiasMin      = 0.012
+  , tunHlrPierceEps       = 1.0e-4
+  , tunSilOpenRayBias     = 0.004
+  , tunSilSmoothNormBias  = 0.0015
+  , tunSilSmoothViewBias  = 0.0004
+  , tunSilCornerSplitDeg  = 41.4
+  , tunSilSimplifyPt      = 0.35
+  , tunRasterMaxPx        = 420
+  , tunAntiSeamBevelPt    = 0.18
+  , tunPanelBorderWidthPt = 0.5
+  }
 
 -- Smooth escape-time iteration matching Asymptote source (with NaN-safe interior handling)
 mandelColor :: Int -> Double -> Double -> Color
@@ -60,37 +92,79 @@ buildOverlayItems gridN maxIter sizePt =
            y0  = fromIntegral iy * cell
            x1  = farEdge ix
            y1  = farEdge iy
-           cmds = [moveTo (x0, y0), lineTo (x1, y0), lineTo (x1, y1), lineTo (x0, y1), closePath]
-       in path2dItem cmds (Just col) Nothing
+           cmds = [MoveTo (x0, y0), LineTo (x1, y0), LineTo (x1, y1), LineTo (x0, y1), ClosePath]
+       in Path2DItem cmds (Just col) Nothing
      | iy <- [0 .. gridN - 1]
      , ix <- [0 .. gridN - 1]
      ]
 
-buildScene :: String -> Int -> Int -> Draw Diagram2D
+toByte :: Double -> Word8
+toByte v = round (max 0.0 (min 1.0 v) * 255.0)
+
+buildRasterBytes :: Int -> Int -> BS.ByteString
+buildRasterBytes n limit =
+  let invN = 1.0 / fromIntegral n
+      sample ix iy =
+        let x = (fromIntegral ix + 0.5) * invN
+            y = (fromIntegral iy + 0.5) * invN
+            Color r g b _ = mandelColor limit (3.0 * x - 2.0) (3.0 * y - 1.5)
+        in [toByte r, toByte g, toByte b]
+  in BS.pack (concat [sample ix iy | iy <- [n - 1, n - 2 .. 0], ix <- [0 .. n - 1]])
+
+buildScene :: String -> Int -> Int -> Draw Box2D
 buildScene "overlay" gridN maxIter =
-  render2dOverlay (Viewport 300 300) (Overlay2DLayer Nothing (buildOverlayItems gridN maxIter 300) [])
-buildScene "raster" n limit =
-  heatmap2d (RasterSpec n n RGB8 (Viewport 300 300) False)
-            (\(x,y) -> mandelColor limit (3*x - 2) (3*y - 1.5))
+  renderOverlay (Viewport 300.0 300.0) (Overlay2DLayer Nothing (buildOverlayItems gridN maxIter 300.0) [])
+buildScene "raster" n limit = do
+  img <- assetPixels (PixelSpec n n RGB8 False) (buildRasterBytes n limit)
+  renderOverlay (Viewport 300.0 300.0) (Overlay2DLayer Nothing [] [StampedAsset2D 0.0 0.0 300.0 300.0 img Nothing])
 buildScene _ gridN maxIter = do
   let invN = 3.0 / fromIntegral gridN
-      -- paramSurfaceNum with (gridN, gridN) produces (gridN+1)*(gridN+1) vertices in v-outer, u-inner order
+      uVals = [fromIntegral ix * invN - 2.0 | ix <- [0 .. gridN]]
+      vVals = [fromIntegral iy * invN - 1.5 | iy <- [0 .. gridN]]
+      -- v-outer, u-inner vertex ordering matching ParamGridSpec
+      pts  = [(u, v, 0.0) | v <- vVals, u <- uVals]
+      nrms = replicate ((gridN + 1) * (gridN + 1)) (0.0, 0.0, 1.0)
       cols =
-        [ let Color r g b _ = mandelColor maxIter (fromIntegral ix * invN - 2.0) (fromIntegral iy * invN - 1.5) in (r, g, b)
-        | iy <- [0 .. gridN]
-        , ix <- [0 .. gridN]
+        [ let Color r g b _ = mandelColor maxIter u v in (r, g, b)
+        | v <- vVals
+        , u <- uVals
         ]
-  rawPlane <- paramSurfaceNum (\u v -> (u, v, 0.0)) (-2.0, 1.0) (-1.5, 1.5) (gridN, gridN) (False, False)
-  colored  <- setVertexColors rawPlane cols
-  let mat = defaultMaterial
-        { matBaseColor = white
-        , matSpecular  = 0.0
-        , matShading   = Gouraud
+      grid = ParamGridSpec
+        { paramUCount    = gridN + 1
+        , paramVCount    = gridN + 1
+        , paramURange    = (-2.0, 1.0)
+        , paramVRange    = (-1.5, 1.5)
+        , paramPoints    = pts
+        , paramNormals   = nrms
+        , paramUPeriodic = False
+        , paramVPeriodic = False
         }
-      cam = orthoCamera (-0.5, 0.0, 10.0) (-0.5, 0.0, 0.0) 1.5
-      scene =
-        (meshNode colored |> material mat)
-        |> camera cam
-        |> lighting (LightingSpec (0.0, 0.0, 1.0) 1.0 0.0)
-        |> tuning (defaultTuning { tunPanelBorderWidthPt = 0.0 })
-  renderWith defaultRender (Viewport 300.0 300.0) scene
+  rawPlane <- meshParamSurface grid
+  colored  <- meshSetVertexColors cols rawPlane
+  let mat = MaterialSpec
+        { matBaseColor      = white
+        , matBackColor      = Nothing
+        , matSpecular       = 0.0
+        , matShininess      = 32.0
+        , matCreaseAngleDeg = 35.0
+        , matCelBands       = Nothing
+        , matMeshEdge       = Nothing
+        , matTransparency   = PerFacet
+        , matShading        = Gouraud
+        }
+      cam = CameraSpec
+        { camEye             = (-0.5, 0.0, 10.0)
+        , camTarget          = (-0.5, 0.0, 0.0)
+        , camFovDeg          = 45.0
+        , camOrthoHalfHeight = Just 1.5
+        , camNear            = Nothing
+        , camFar             = Nothing
+        }
+      scene = mempty { sceneMeshes = [MeshNode colored identityMat4 mat (SilhouetteSpec Nothing Nothing)] }
+      view = ViewSpec
+        { viewCamera   = cam
+        , viewLighting = LightingSpec (0.0, 0.0, 1.0) 1.0 0.0
+        , viewRender   = RenderSpec HiddenLine OpaqueOnly Nothing Nothing
+        , viewTuning   = Just (baseTuning { tunPanelBorderWidthPt = 0.0 })
+        }
+  renderScene view (Viewport 300.0 300.0) scene

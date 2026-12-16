@@ -445,7 +445,7 @@ pub fn load_raster_image(path: &Path) -> Result<Asset2D, String> {
     Ok(Asset2D::Raster {
         width_pt: width as f64,
         height_pt: height as f64,
-        image: RasterImage2D { width, height, rgba: rgba_img.into_raw() },
+        image: RasterImage2D { width, height, rgba: rgba_img.into_raw(), interpolate: true },
     })
 }
 

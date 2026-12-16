@@ -1,72 +1,152 @@
 module Main (main, renderPreview) where
 
-import Control.Arrow ((>>>))
+import Data.Maybe (fromMaybe)
 import MathDraw.Core
-import MathDraw.Core.Dual (constD)
+import MathDraw.Core.Dual (Dual, constD, evalWithDeriv)
+import System.Directory (createDirectoryIfMissing)
 import System.Environment (getArgs, lookupEnv)
 import System.Exit (exitFailure)
+import System.FilePath (takeDirectory)
 
-buildBooleanAndShadowScene :: Draw (Geometry3D, Scene3D)
+identityMat4 :: Mat4
+identityMat4 =
+  [ 1.0, 0.0, 0.0, 0.0
+  , 0.0, 1.0, 0.0, 0.0
+  , 0.0, 0.0, 1.0, 0.0
+  , 0.0, 0.0, 0.0, 1.0
+  ]
+
+rgb :: Double -> Double -> Double -> Color
+rgb r g b = Color r g b 1.0
+
+withAlpha :: Double -> Color -> Color
+withAlpha a (Color r g b _) = Color r g b a
+
+cobalt :: Color
+cobalt = rgb 0.18 0.42 0.72
+
+coral :: Color
+coral = rgb 0.90 0.42 0.36
+
+crimson :: Color
+crimson = rgb 0.80 0.14 0.22
+
+defaultLightingSpec :: LightingSpec
+defaultLightingSpec = LightingSpec (1.2, 1.4, 2.2) 0.36 0.64
+
+defaultRenderSpec :: RenderSpec
+defaultRenderSpec = RenderSpec HiddenLine OpaqueOnly Nothing Nothing
+
+orthoCam :: Pt3 -> Pt3 -> Double -> CameraSpec
+orthoCam eye target halfH = CameraSpec eye target 35.0 (Just halfH) Nothing Nothing
+
+sampleCurve :: (Dual -> (Dual, Dual, Dual)) -> (Double, Double) -> Int -> Curve3D
+sampleCurve f (t0, t1) n =
+  let pairs =
+        [ evalWithDeriv f (t0 + (t1 - t0) * fromIntegral i / fromIntegral n)
+        | i <- [0 .. n]
+        ]
+  in Curve3D (map fst pairs) (map snd pairs)
+
+circle2d :: Double -> Int -> Profile2D
+circle2d r n =
+  ClosedProfile
+    [ let a = 2.0 * pi * fromIntegral i / fromIntegral n
+      in (r * cos a, r * sin a)
+    | i <- [0 .. n - 1]
+    ]
+
+arc2d :: Double -> Double -> Double -> Int -> Profile2D
+arc2d r a0 a1 n =
+  OpenProfile
+    [ let a = a0 + (a1 - a0) * fromIntegral i / fromIntegral n
+      in (r * cos a, r * sin a)
+    | i <- [0 .. n]
+    ]
+
+projectCurveOntoPlane :: Plane3D -> Curve3D -> Curve3D
+projectCurveOntoPlane (a, b, c, d) (Curve3D pts tans) =
+  let denom = a * a + b * b + c * c
+      projPt (x, y, z) =
+        let s = (a * x + b * y + c * z + d) / denom
+        in (x - s * a, y - s * b, z - s * c)
+      projTan (tx, ty, tz) =
+        let s = (a * tx + b * ty + c * tz) / denom
+        in (tx - s * a, ty - s * b, tz - s * c)
+  in if denom <= 1.0e-12
+       then Curve3D pts tans
+       else Curve3D (map projPt pts) (map projTan tans)
+
+buildBooleanAndShadowScene :: Draw (Mesh3D, Scene3D, ViewSpec)
 buildBooleanAndShadowScene = do
-  let sph = sphere defaultSphere { sphRadius = 1.65, sphUSegs = 64, sphVSegs = 40 }
-      cyl = cylinder defaultCylinder
-              { cylCenter = (0.45, 0.0, 0.0)
-              , cylRadius = 0.78
-              , cylZMin   = -2.1
-              , cylZMax   = 2.1
-              , cylUSegs  = 64
-              , cylVSegs  = 8
-              }
+  sph <- meshSphere (SphereSpec (0.0, 0.0, 0.0) 1.65 64 40)
+  cyl <- meshCylinder (CylinderSpec (0.45, 0.0, 0.0) 0.78 (-2.1) 2.1 64 8 True)
 
-  drilled <- boolDiff sph cyl
+  drilled <- meshBool (BoolSpec SolverAuto 35.0) BoolDifference sph cyl
 
-  let floorPlane = planeXY (-2.05)
-  orthoShadow   <- drilled |> projectMeshOntoPlane floorPlane
-  obliqueShadow <- drilled |> projectMeshAlong floorPlane (0.48, 0.28, -1.0)
+  let floorPlane = (0.0, 0.0, 1.0, 2.05)
+  orthoShadow   <- meshProject floorPlane Nothing drilled
+  obliqueShadow <- meshProject floorPlane (Just (0.48, 0.28, -1.0)) drilled
 
-  let bodyStyle =
-        material defaultMaterial { matBaseColor = withAlpha 0.88 cobalt, matSpecular = 0.28 }
-          >>> transparency PerSheetGroup
-          >>> shading Gouraud
-          >>> silhouette (stroke (Color 0.08 0.20 0.38 0.95) |> strokeWidthPt 0.85)
-          >>> hiddenSilhouette (stroke (Color 0.96 0.86 0.35 0.92) |> strokeWidthPt 0.72 |> dashed 1.15)
+  let bodyMat = MaterialSpec
+        { matBaseColor      = withAlpha 0.88 cobalt
+        , matBackColor      = Nothing
+        , matSpecular       = 0.28
+        , matShininess      = 24.0
+        , matCreaseAngleDeg = 35.0
+        , matCelBands       = Nothing
+        , matMeshEdge       = Nothing
+        , matTransparency   = PerSheetGroup
+        , matShading        = Gouraud
+        }
+      bodySil = SilhouetteSpec
+        (Just (StrokeStyle (Color 0.08 0.20 0.38 0.95) 0.85 []))
+        (Just (StrokeStyle (Color 0.96 0.86 0.35 0.92) 0.72 [2.3, 1.725]))
+      orthoMat = MaterialSpec
+        { matBaseColor      = Color 0.52 0.58 0.68 0.42
+        , matBackColor      = Nothing
+        , matSpecular       = 0.0
+        , matShininess      = 24.0
+        , matCreaseAngleDeg = 35.0
+        , matCelBands       = Nothing
+        , matMeshEdge       = Nothing
+        , matTransparency   = PerSheetGroup
+        , matShading        = Faceted
+        }
+      obliqueMat = MaterialSpec
+        { matBaseColor      = Color 0.78 0.48 0.42 0.36
+        , matBackColor      = Nothing
+        , matSpecular       = 0.0
+        , matShininess      = 24.0
+        , matCreaseAngleDeg = 35.0
+        , matCelBands       = Nothing
+        , matMeshEdge       = Nothing
+        , matTransparency   = PerSheetGroup
+        , matShading        = Faceted
+        }
+      noSil = SilhouetteSpec Nothing Nothing
+      cam = CameraSpec (6.2, -5.8, 3.6) (0.3, 0.0, -0.35) 34.0 Nothing Nothing Nothing
+      scene = mempty
+        { sceneMeshes =
+            [ MeshNode orthoShadow   identityMat4 orthoMat   noSil
+            , MeshNode obliqueShadow identityMat4 obliqueMat noSil
+            , MeshNode drilled       identityMat4 bodyMat    bodySil
+            ]
+        }
+      view = ViewSpec cam defaultLightingSpec defaultRenderSpec Nothing
+  pure (drilled, scene, view)
 
-      orthoStyle =
-        material defaultMaterial { matBaseColor = Color 0.52 0.58 0.68 0.42, matSpecular = 0.0 }
-          >>> transparency PerSheetGroup
-          >>> shading Faceted
-
-      obliqueStyle =
-        material defaultMaterial { matBaseColor = Color 0.78 0.48 0.42 0.36, matSpecular = 0.0 }
-          >>> transparency PerSheetGroup
-          >>> shading Faceted
-
-      cam = defaultCamera
-              { camEye    = (6.2, -5.8, 3.6)
-              , camTarget = (0.3, 0.0, -0.35)
-              , camFovDeg = 34.0
-              }
-
-      scene =
-        ( meshNode orthoShadow   |> orthoStyle
-          <> meshNode obliqueShadow |> obliqueStyle
-          <> meshNode drilled       |> bodyStyle
-        )
-          |> lighting defaultLighting
-          |> camera cam
-  pure (drilled, scene)
-
-buildOrthoHlrPanel :: Draw Diagram2D
+buildOrthoHlrPanel :: Draw Box2D
 buildOrthoHlrPanel = do
   let freq = 1.65 * pi :: Double
-      pipeSpine = curve3d
+      pipeSpine = sampleCurve
         (\u ->
           let a = constD freq * u
           in (constD (-0.85) + constD 0.75 * sin a, constD 0.85 * cos a, constD 1.55 * u)
         )
         (-1.0, 1.0)
         64
-      ribbonSpine = curve3d
+      ribbonSpine = sampleCurve
         (\u ->
           let a = constD (1.15 * pi) * u
           in (constD 1.05 + constD 0.48 * cos a, constD 0.58 * sin a, constD 1.65 * u)
@@ -74,82 +154,107 @@ buildOrthoHlrPanel = do
         (-1.0, 1.0)
         64
 
-  pipe   <- pipeSpine |> sweep (circle2d 0.24 24) defaultSweep { sweepCap = True }
-  ribbon <- ribbonSpine |> sweep (arc2d 0.32 (-pi * 0.42) (pi * 0.42) 12) defaultSweep { sweepCap = False }
+  pipe   <- meshSweep (SweepSpec True Nothing 1.0e-4) (circle2d 0.24 24) pipeSpine
+  ribbon <- meshSweep (SweepSpec False Nothing 1.0e-4) (arc2d 0.32 (-pi * 0.42) (pi * 0.42) 12) ribbonSpine
 
-  let pipeStyle =
-        material defaultMaterial { matBaseColor = Color 0.22 0.56 0.78 0.92, matSpecular = 0.30 }
-          >>> transparency PerSheetGroup
-          >>> shading Gouraud
-          >>> silhouette (stroke (rgb 0.08 0.20 0.32) |> strokeWidthPt 0.80)
-          >>> hiddenSilhouette (stroke (Color 0.98 0.92 0.45 0.95) |> strokeWidthPt 0.72 |> dashed 1.10)
+  let pipeMat = MaterialSpec
+        { matBaseColor      = Color 0.22 0.56 0.78 0.92
+        , matBackColor      = Nothing
+        , matSpecular       = 0.30
+        , matShininess      = 24.0
+        , matCreaseAngleDeg = 35.0
+        , matCelBands       = Nothing
+        , matMeshEdge       = Nothing
+        , matTransparency   = PerSheetGroup
+        , matShading        = Gouraud
+        }
+      pipeSil = SilhouetteSpec
+        (Just (StrokeStyle (rgb 0.08 0.20 0.32) 0.80 []))
+        (Just (StrokeStyle (Color 0.98 0.92 0.45 0.95) 0.72 [2.2, 1.65]))
+      ribbonMat = MaterialSpec
+        { matBaseColor      = withAlpha 0.84 coral
+        , matBackColor      = Nothing
+        , matSpecular       = 0.22
+        , matShininess      = 24.0
+        , matCreaseAngleDeg = 35.0
+        , matCelBands       = Nothing
+        , matMeshEdge       = Nothing
+        , matTransparency   = PerSheetGroup
+        , matShading        = Gouraud
+        }
+      ribbonSil = SilhouetteSpec
+        (Just (StrokeStyle (rgb 0.45 0.16 0.14) 0.70 []))
+        (Just (StrokeStyle (Color 0.98 0.92 0.45 0.92) 0.68 [2.2, 1.65]))
+      cam = orthoCam (5.6, -5.6, 3.2) (0.0, 0.0, 0.0) 2.55
+      scene = mempty
+        { sceneMeshes =
+            [ MeshNode pipe   identityMat4 pipeMat   pipeSil
+            , MeshNode ribbon identityMat4 ribbonMat ribbonSil
+            ]
+        }
+      view = ViewSpec cam defaultLightingSpec defaultRenderSpec Nothing
+  renderScene view (Viewport 230.0 205.0) scene
 
-      ribbonStyle =
-        material defaultMaterial { matBaseColor = withAlpha 0.84 coral, matSpecular = 0.22 }
-          >>> transparency PerSheetGroup
-          >>> shading Gouraud
-          >>> silhouette (stroke (rgb 0.45 0.16 0.14) |> strokeWidthPt 0.70)
-          >>> hiddenSilhouette (stroke (Color 0.98 0.92 0.45 0.92) |> strokeWidthPt 0.68 |> dashed 1.10)
-
-      cam = orthoCamera (5.6, -5.6, 3.2) (0.0, 0.0, 0.0) 2.55
-
-  ( meshNode pipe   |> pipeStyle
-    <> meshNode ribbon |> ribbonStyle
-    )
-    |> lighting defaultLighting
-    |> camera cam
-    |> renderWith defaultRender (viewport 230.0 205.0)
-
-buildTopDownOrthoPanel :: Geometry3D -> [Curve3DData] -> Draw Diagram2D
+buildTopDownOrthoPanel :: Mesh3D -> [Curve3D] -> Draw Box2D
 buildTopDownOrthoPanel drilled branches = do
-  let bodyStyle =
-        material defaultMaterial { matBaseColor = withAlpha 0.72 cobalt, matSpecular = 0.25 }
-          >>> transparency PerSheetGroup
-          >>> shading Gouraud
-          >>> silhouette (stroke (Color 0.08 0.20 0.38 0.95) |> strokeWidthPt 0.85)
-      projStroke = stroke crimson |> strokeWidthPt 1.15
-      projCurves = mconcat
-        [ projectCurveOntoPlane (planeXY 1.75) br |> stroke3d projStroke Nothing
+  let bodyMat = MaterialSpec
+        { matBaseColor      = withAlpha 0.72 cobalt
+        , matBackColor      = Nothing
+        , matSpecular       = 0.25
+        , matShininess      = 24.0
+        , matCreaseAngleDeg = 35.0
+        , matCelBands       = Nothing
+        , matMeshEdge       = Nothing
+        , matTransparency   = PerSheetGroup
+        , matShading        = Gouraud
+        }
+      bodySil = SilhouetteSpec (Just (StrokeStyle (Color 0.08 0.20 0.38 0.95) 0.85 [])) Nothing
+      projStroke = StrokeStyle crimson 1.15 []
+      projCurves =
+        [ CurveNode (projectCurveOntoPlane (0.0, 0.0, 1.0, -1.75) br) projStroke Nothing False Nothing []
         | br <- branches
         ]
       -- True top-down Z-collinear orthographic camera exercises safe_up_vector fallback.
-      cam = orthoCamera (0.0, 0.0, 7.5) (0.0, 0.0, 0.0) 2.25
-
-  ( meshNode drilled |> bodyStyle
-    <> projCurves
-    )
-    |> lighting defaultLighting
-    |> camera cam
-    |> renderWith defaultRender (viewport 230.0 205.0)
+      cam = orthoCam (0.0, 0.0, 7.5) (0.0, 0.0, 0.0) 2.25
+      scene = mempty
+        { sceneMeshes = [MeshNode drilled identityMat4 bodyMat bodySil]
+        , sceneCurves = projCurves
+        }
+      view = ViewSpec cam defaultLightingSpec defaultRenderSpec Nothing
+  renderScene view (Viewport 230.0 205.0) scene
 
 buildPhase3Demo :: FilePath -> FilePath -> FilePath -> Draw ()
 buildPhase3Demo outPdf outSvg outGlb = do
-  (drilled, boolScene) <- buildBooleanAndShadowScene
-  branches <- intersectSurfacesWith defaultSsi { ssiTimeoutMs = Just 3000 }
-    (sym "x^2 + y^2 + z^2 == 4")
-    (sym "(x - 1)^2 + y^2 == 1")
-  _ <- firstBranch branches
+  (drilled, boolScene, boolView) <- buildBooleanAndShadowScene
+  let ssiSpec = SsiSpec ((-3.0, -3.0, -3.0), (3.0, 3.0, 3.0)) 24 (Just 3000) 12 1.0e-7 2048
+  (branches, _) <- intersectSurfaces ssiSpec
+    (ImplicitEq "x^2 + y^2 + z^2 == 4")
+    (ImplicitEq "(x - 1)^2 + y^2 == 1")
+  case branches of
+    [] -> drawError (DrawError "EMPTY_SSI" "No intersection branches found")
+    _  -> pure ()
 
-  topLeft  <- boolScene |> renderWith defaultRender (viewport 230.0 205.0)
+  topLeft  <- renderScene boolView (Viewport 230.0 205.0) boolScene
   topRight <- buildOrthoHlrPanel
   botLeft  <- buildTopDownOrthoPanel drilled branches
 
-  let cylHost = cylinder defaultCylinder { cylZMin = -2.2, cylZMax = 2.2 }
-      uvStyle = stroke crimson |> strokeWidthPt 1.35
-  botRight <- unwrapUVItems cylHost (viewport 230.0 205.0)
-    [UVCurve (styledCurve uvStyle Nothing c) | c <- branches]
+  cylHost <- meshCylinder (CylinderSpec (1.0, 0.0, 0.0) 1.0 (-2.2) 2.2 48 12 True)
+  let uvStyle = StrokeStyle crimson 1.35 []
+  botRight <- unwrapUV cylHost (Viewport 230.0 205.0) Nothing
+    [UVCurve (CurveNode c uvStyle Nothing False Nothing []) | c <- branches]
 
-  let row1 = topLeft ||| strutX 12.0 ||| topRight
-      row2 = botLeft ||| strutX 12.0 ||| botRight
-      page = row1 === strutY 12.0 === row2
-  outputPdf outPdf page
-  outputSvg outSvg page
-  outputGlb outGlb boolScene
+  let row1 = hcat [topLeft, strutX 12.0, topRight]
+      row2 = hcat [botLeft, strutX 12.0, botRight]
+      page = vcat [row1, strutY 12.0, row2]
+  shipoutPdf outPdf Nothing page
+  shipoutSvg outSvg page
+  shipoutGlb outGlb boolScene
 
--- Zero-argument entry point for ghcid hot-reload: ghcid --test=renderPreview
 renderPreview :: IO ()
 renderPreview = do
-  res <- runMathDrawDefault $
+  createDirectoryIfMissing True "review"
+  sock <- fmap (fromMaybe "/tmp/mathdraw.sock") (lookupEnv "MATHDRAW_SOCKET")
+  res <- runMathDraw sock $
     buildPhase3Demo "review/phase3_demo.pdf" "review/phase3_demo.svg" "review/phase3_demo.glb"
   case res of
     Left err -> do
@@ -160,11 +265,14 @@ renderPreview = do
 main :: IO ()
 main = do
   args <- getArgs
-  defaultSocket <- maybe "/tmp/mathdraw-daemon.sock" id <$> lookupEnv "MATHDRAW_SOCKET"
+  defaultSocket <- fmap (fromMaybe "/tmp/mathdraw.sock") (lookupEnv "MATHDRAW_SOCKET")
   let (sockPath, outPdf, outSvg, outGlb) = case args of
         [s, p, g, b] -> (s, p, g, b)
         [s, p]       -> (s, p, "review/phase3_demo.svg", "review/phase3_demo.glb")
         _            -> (defaultSocket, "review/phase3_demo.pdf", "review/phase3_demo.svg", "review/phase3_demo.glb")
+  createDirectoryIfMissing True (takeDirectory outPdf)
+  createDirectoryIfMissing True (takeDirectory outSvg)
+  createDirectoryIfMissing True (takeDirectory outGlb)
   res <- runMathDraw sockPath (buildPhase3Demo outPdf outSvg outGlb)
   case res of
     Left err -> do

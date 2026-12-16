@@ -1,15 +1,15 @@
 use crate::cache::{hash_serde, DaemonCache, OpCacheKey};
-use crate::protocol::{ConeParams, EngineError, RpcResponse};
+use crate::protocol::{EngineError, RpcResponse};
 use glam::{DMat4, DVec3};
 use mathdraw_core::{
-    build_cone, build_loft, build_polyhedron, build_revolve_with, Colormap, ConeSpec, CylinderSpec, GeomHandle,
-    GeomInput, ParamSurfaceGrid, PrimitiveSpec, RevolveSpec, SphereSpec, TriMesh3D,
+    build_cone, build_loft, build_polyhedron, build_revolve_with, ConeSpec, CylinderSpec, GeomHandle, GeomInput,
+    ParamSurfaceGrid, PrimitiveSpec, RevolveSpec, SphereSpec, TriMesh3D,
 };
 use std::collections::HashSet;
 
-fn build_primitive_mesh(spec: &PrimitiveSpec, host_id: u64) -> TriMesh3D {
+fn build_primitive_mesh(spec: &PrimitiveSpec, host_id: u64) -> Result<TriMesh3D, EngineError> {
     match spec {
-        PrimitiveSpec::Cylinder { center, radius, z_min, z_max, u_segs, v_segs, capped } => TriMesh3D::cylinder(
+        PrimitiveSpec::Cylinder { center, radius, z_min, z_max, u_segs, v_segs, capped } => Ok(TriMesh3D::cylinder(
             CylinderSpec {
                 center: DVec3::from_array(*center),
                 radius: *radius,
@@ -20,11 +20,27 @@ fn build_primitive_mesh(spec: &PrimitiveSpec, host_id: u64) -> TriMesh3D {
                 capped: *capped,
             },
             host_id,
-        ),
-        PrimitiveSpec::Sphere { center, radius, u_segs, v_segs } => TriMesh3D::sphere_with_host(
+        )),
+        PrimitiveSpec::Sphere { center, radius, u_segs, v_segs } => Ok(TriMesh3D::sphere_with_host(
             SphereSpec { center: DVec3::from_array(*center), radius: *radius, u_segs: *u_segs, v_segs: *v_segs },
             host_id,
-        ),
+        )),
+        PrimitiveSpec::Cone { center, r_bottom, r_top, height, u_segs, v_segs, capped, apex_eps_ratio } => {
+            let cone_spec = ConeSpec {
+                center: DVec3::from_array(*center),
+                r_bottom: *r_bottom,
+                r_top: *r_top,
+                height: *height,
+                u_segs: *u_segs,
+                v_segs: *v_segs,
+                capped: *capped,
+                apex_eps_ratio: *apex_eps_ratio,
+            };
+            if !cone_spec.is_valid() {
+                return Err(EngineError::new("SOLIDS_ERROR", "invalid cone dimensions or apex ratio"));
+            }
+            Ok(build_cone(cone_spec))
+        }
     }
 }
 
@@ -48,7 +64,7 @@ pub(super) fn resolve_geom_input(
             if let Some(cached) = cache.lookup_op(&key, pins) {
                 return Ok((cached[0], p_hash));
             }
-            let mesh = build_primitive_mesh(spec, p_hash);
+            let mesh = build_primitive_mesh(spec, p_hash)?;
             let h = cache.insert_mesh(mesh, p_hash, pins);
             cache.insert_op_result(key, vec![h]);
             Ok((h, p_hash))
@@ -145,27 +161,6 @@ pub(super) fn cache_mesh_with_key(
         }
         Err(msg) => RpcResponse::Err { error: EngineError::new("SOLIDS_ERROR", msg) },
     }
-}
-
-pub(super) fn register_cone(
-    params: ConeParams,
-    cache: &mut DaemonCache,
-    pins: &mut HashSet<GeomHandle>,
-) -> RpcResponse {
-    let spec = ConeSpec {
-        center: DVec3::from_array(params.center),
-        r_bottom: params.r_bottom,
-        r_top: params.r_top,
-        height: params.height,
-        u_segs: params.u_segs,
-        v_segs: params.v_segs,
-        capped: params.capped,
-        apex_eps_ratio: params.apex_eps_ratio.unwrap_or(0.),
-    };
-    if !spec.is_valid() {
-        return RpcResponse::Err { error: EngineError::new("SOLIDS_ERROR", "invalid cone dimensions or apex ratio") };
-    }
-    cache_mesh_with_key("RegisterCone", Vec::new(), hash_serde(&spec), |_| Ok(build_cone(spec)), cache, pins)
 }
 
 pub(super) fn register_loft(
@@ -269,42 +264,6 @@ pub(super) fn build_instanced_mesh(
     )
 }
 
-pub(super) fn apply_scalar_colormap(
-    target: &GeomInput,
-    scalars: &[f64],
-    palette: Colormap,
-    range: Option<(f64, f64)>,
-    cache: &mut DaemonCache,
-    pins: &mut HashSet<GeomHandle>,
-) -> RpcResponse {
-    let (h_in, hash_in) = match resolve_geom_input(target, cache, pins) {
-        Ok(v) => v,
-        Err(e) => return RpcResponse::Err { error: e },
-    };
-    if range.is_some_and(|(lo, hi)| !lo.is_finite() || !hi.is_finite() || lo >= hi)
-        || scalars.iter().any(|s| !s.is_finite())
-    {
-        return RpcResponse::Err {
-            error: EngineError::new("INVALID_SCALARS", "expected finite values and an increasing range"),
-        };
-    }
-    let params_hash = hash_serde(&(scalars, palette, range));
-    cache_mesh_with_key(
-        "ApplyScalarColormap",
-        vec![hash_in],
-        params_hash,
-        |c| {
-            let mesh = c.peek_mesh(h_in).ok_or("invalid mesh handle")?;
-            if mesh.vertices.len() != scalars.len() {
-                return Err("expected one value per vertex".into());
-            }
-            Ok(mesh.with_scalar_colormap_range(scalars, range, palette))
-        },
-        cache,
-        pins,
-    )
-}
-
 pub(super) fn set_vertex_colors(
     target: &GeomInput,
     colors: &[[f32; 3]],
@@ -315,17 +274,26 @@ pub(super) fn set_vertex_colors(
         Ok(v) => v,
         Err(e) => return RpcResponse::Err { error: e },
     };
+    let Some(mesh) = cache.peek_mesh(h_in) else {
+        return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "invalid mesh handle") };
+    };
+    if mesh.vertices.len() != colors.len() {
+        return RpcResponse::Err {
+            error: EngineError::new(
+                "VERTEX_COLOR_LENGTH_MISMATCH",
+                format!("expected {} vertex colors, got {}", mesh.vertices.len(), colors.len()),
+            ),
+        };
+    }
     let params_hash = hash_serde(&colors);
     cache_mesh_with_key(
         "SetVertexColors",
         vec![hash_in],
         params_hash,
         |c| {
-            let mesh = c.peek_mesh(h_in).ok_or("invalid mesh handle")?;
-            if mesh.vertices.len() != colors.len() {
-                return Err("expected one value per vertex".into());
-            }
-            Ok(mesh.with_vertex_colors(colors.to_vec()))
+            c.peek_mesh(h_in)
+                .map(|m| m.with_vertex_colors(colors.to_vec()))
+                .ok_or_else(|| "invalid mesh handle".into())
         },
         cache,
         pins,
@@ -342,4 +310,18 @@ pub(super) fn bounding_box(target: &GeomInput, cache: &mut DaemonCache, pins: &m
     };
     let (min, max) = mesh.bounding_box();
     RpcResponse::BBox { min, max }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vertex_color_length_mismatch_returns_specific_code() {
+        let mut cache = DaemonCache::new(Default::default());
+        let mut pins = HashSet::new();
+        let spec = PrimitiveSpec::Sphere { center: [0.; 3], radius: 1., u_segs: 6, v_segs: 3 };
+        let resp = set_vertex_colors(&GeomInput::Inline(spec), &[[1.0, 0.0, 0.0]], &mut cache, &mut pins);
+        assert!(matches!(resp, RpcResponse::Err { error } if error.code == "VERTEX_COLOR_LENGTH_MISMATCH"));
+    }
 }

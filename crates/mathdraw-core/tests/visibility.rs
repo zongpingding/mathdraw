@@ -44,7 +44,7 @@ fn raster() -> Asset2D {
     Asset2D::Raster {
         width_pt: 2.,
         height_pt: 1.,
-        image: RasterImage2D { width: 2, height: 1, rgba: vec![0, 0, 255, 0, 255, 0, 0, 128] },
+        image: RasterImage2D { width: 2, height: 1, rgba: vec![0, 0, 255, 0, 255, 0, 0, 128], interpolate: true },
     }
 }
 fn decal(host: &ParametricHost, asset: &Asset2D, rect: UVRect) -> Arc<Decal> {

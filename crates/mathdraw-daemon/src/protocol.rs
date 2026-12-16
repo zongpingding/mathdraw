@@ -1,5 +1,5 @@
 use mathdraw_core::{
-    AssetFlattenSpec, BoolOp, ColorRgba, Colormap, GeometrySolver, MaterialSpec, MeshImportSpec, Path2DItem, PathCmd,
+    AssetFlattenSpec, BoolOp, ColorRgba, GeometrySolver, MaterialSpec, MeshImportSpec, Path2DItem, PathCmd,
     PrimitiveSpec, Profile2D, RevolveSpec, StrokeStyle, SweepSpec, TuningSpec, UVRect,
 };
 use mathdraw_core::{GeomHandle, GeomInput};
@@ -73,7 +73,7 @@ pub struct RpcWrapSpec {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SceneMeshRef {
     pub target: GeomInput,
-    pub translate: [f64; 3],
+    pub transform: [f64; 16],
     pub material: MaterialSpec,
     pub silhouette_stroke: Option<StrokeStyle>,
     #[serde(default)]
@@ -88,7 +88,7 @@ pub enum ConeAlignRef {
     BaseTangent,
 }
 
-/// Wire specification for a 3D polyline curve.
+/// Wire specification for a 3D polyline curve marker.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum MarkerKindRef {
@@ -165,7 +165,7 @@ pub struct Curve3DRef {
     pub markers: Vec<CurveMarkerRef>,
 }
 
-/// Wire specification for a 3D-anchored billboard label (texLabel3d / textLabel3d).
+/// Wire specification for a 3D-anchored billboard label.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Label3DRef {
     pub anchor: [f64; 3],
@@ -177,14 +177,13 @@ pub struct Label3DRef {
     pub color_override: Option<ColorRgba>,
 }
 
-/// Asset import dispatch mode for pure-Rust `input*` operators.
+/// Asset import dispatch mode for `assetImport`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum AssetImportKind {
     Auto,
     Svg,
     Image,
-    PdfPage { page: usize },
 }
 
 /// Wire lighting specification.
@@ -209,7 +208,17 @@ pub struct CameraRef {
     pub far: Option<f64>,
 }
 
-/// Wire 3D scene description sent to RenderWith or ExportGlb.
+/// Wire view specification decoupled from Scene3DRef.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct ViewSpecRef {
+    pub camera: CameraRef,
+    pub lighting: LightingRef,
+    pub render: mathdraw_core::RenderSpec,
+    #[serde(default)]
+    pub tuning: Option<TuningSpec>,
+}
+
+/// Pure 3D scene node list sent to RenderWith, UnwrapItems, or ExportGlb.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Scene3DRef {
     pub meshes: Vec<SceneMeshRef>,
@@ -221,10 +230,6 @@ pub struct Scene3DRef {
     pub markers_3d: Vec<Marker3DRef>,
     #[serde(default)]
     pub overlays_2d: Vec<Overlay2DLayerRef>,
-    pub lighting: LightingRef,
-    pub camera: CameraRef,
-    #[serde(default)]
-    pub tuning: TuningSpec,
 }
 
 /// Composable 2D physical-pt layout tree referencing rendered panels in daemon memory.
@@ -256,19 +261,6 @@ pub struct SurfaceIntersection {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ConeParams {
-    pub center: [f64; 3],
-    pub r_bottom: f64,
-    pub r_top: f64,
-    pub height: f64,
-    pub u_segs: usize,
-    pub v_segs: usize,
-    pub capped: bool,
-    #[serde(default)]
-    pub apex_eps_ratio: Option<f64>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum WrapSource {
     Polygon { points: Vec<[f64; 2]>, color: ColorRgba },
@@ -285,13 +277,12 @@ pub enum UVItemRef {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UVViewRef {
     pub scene: Scene3DRef,
-    pub options: mathdraw_core::RenderSpec,
+    pub view: ViewSpecRef,
     pub viewport_pt: [f64; 2],
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct RasterRequest {
-    pub viewport_pt: [f64; 2],
+pub struct PixelAssetRequest {
     pub width: u32,
     pub height: u32,
     pub rgba: bool,
@@ -333,13 +324,15 @@ pub struct TexLabel {
     pub latex: String,
 }
 
-/// Immediate Unix Domain Socket RPC request (MessagePack).
+/// Immediate Unix Domain Socket RPC request (MessagePack, Protocol v3).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op")]
 pub enum RpcRequest {
     RequireProtocol {
         version: u32,
     },
+    BeginScope,
+    EndScope,
     RegisterPrimitive {
         spec: PrimitiveSpec,
     },
@@ -383,18 +376,8 @@ pub enum RpcRequest {
         viewport_pt: [f64; 2],
         view: Option<Box<UVViewRef>>,
     },
-    FormulaLayout {
-        backend: mathdraw_core::FormulaBackend,
-        source: String,
-    },
     FormulaAsset {
         backend: mathdraw_core::FormulaBackend,
-        source: String,
-    },
-    TexLayout {
-        source: String,
-    },
-    TexAsset {
         source: String,
     },
     TextLayout {
@@ -448,7 +431,7 @@ pub enum RpcRequest {
         #[serde(default)]
         flatten_opts: Option<AssetFlattenSpec>,
     },
-    RegisterCone(ConeParams),
+    BuildPixelAsset(PixelAssetRequest),
     RegisterLoft {
         sections: Vec<Vec<[f64; 3]>>,
         u_segs: usize,
@@ -481,13 +464,6 @@ pub enum RpcRequest {
         target: GeomInput,
         instances: Vec<([f64; 16], Option<[f32; 3]>)>,
     },
-    ApplyScalarColormap {
-        target: GeomInput,
-        scalars: Vec<f64>,
-        palette: Colormap,
-        #[serde(default)]
-        range: Option<(f64, f64)>,
-    },
     SetVertexColors {
         target: GeomInput,
         colors: Vec<[f32; 3]>,
@@ -505,13 +481,12 @@ pub enum RpcRequest {
         viewport_pt: [f64; 2],
         point: [f64; 3],
     },
-    RenderRaster(RasterRequest),
     Render2DOverlay {
         viewport_pt: [f64; 2],
         layer: Overlay2DLayerRef,
     },
     RenderWith {
-        options: mathdraw_core::RenderSpec,
+        view: ViewSpecRef,
         viewport_pt: [f64; 2],
         scene: Scene3DRef,
     },
@@ -541,7 +516,6 @@ pub enum RpcResponse {
     Points3D { points: Vec<[f64; 3]> },
     BBox { min: [f64; 3], max: [f64; 3] },
     ProjectedPt { point: Option<[f64; 2]> },
-    FormulaLayout { width_pt: f64, height_pt: f64, paths: Vec<Vec<[f64; 2]>> },
     AssetInfo { handle: GeomHandle, width_pt: f64, height_pt: f64 },
     PdfDocInfo { handle: GeomHandle, page_count: usize },
     Diagram { diagram: Diagram2DRef },

@@ -1,11 +1,11 @@
 use crate::cache::DaemonCache;
 use crate::protocol::{
-    CameraRef, CurveMarkerRef, EngineError, Marker3DRef, MarkerKindRef, Overlay2DLayerRef, Scene3DRef,
+    CameraRef, CurveMarkerRef, EngineError, Marker3DRef, MarkerKindRef, Overlay2DLayerRef, Scene3DRef, ViewSpecRef,
 };
-use glam::{DVec2, DVec3};
+use glam::{DMat4, DVec2, DVec3, DVec4};
 use mathdraw_core::{
     Asset2D, CameraSpec, Curve3D, CurveMarker, GeomHandle, Label3D, LightingSpec, Marker3D, MarkerKind, Overlay2DLayer,
-    Scene3D, SceneMesh, StampedAsset2D,
+    Scene3D, SceneMesh, StampedAsset2D, TriMesh3D, TuningSpec,
 };
 use std::collections::HashSet;
 
@@ -46,8 +46,20 @@ pub(super) fn scene_inputs(
     Ok(inputs)
 }
 
+fn transform_mesh_node(base_mesh: &TriMesh3D, raw: &[f64; 16]) -> Result<TriMesh3D, EngineError> {
+    if *raw == DMat4::IDENTITY.to_cols_array() {
+        return Ok(base_mesh.clone());
+    }
+    let mat = DMat4::from_cols_array(raw);
+    if !mat.inverse().is_finite() || mat.row(3) != DVec4::W {
+        return Err(EngineError::new("INVALID_TRANSFORM", "expected an invertible affine matrix"));
+    }
+    Ok(base_mesh.transform_affine(mat))
+}
+
 pub(super) fn build_scene_from_ref(
     scene_ref: &Scene3DRef,
+    view_ref: Option<&ViewSpecRef>,
     cache: &mut DaemonCache,
     handles: Vec<GeomHandle>,
 ) -> Result<Scene3D, EngineError> {
@@ -66,8 +78,7 @@ pub(super) fn build_scene_from_ref(
         {
             return Err(EngineError::new("MISSING_GRID", "missing original parameter grid topology"));
         }
-        let delta = DVec3::from_array(sm.translate);
-        let mesh = if delta.length_squared() > 0.0 { base_mesh.translate(delta) } else { base_mesh.clone() };
+        let mesh = transform_mesh_node(base_mesh, &sm.transform)?;
         meshes.push(SceneMesh {
             mesh,
             material: sm.material.clone(),
@@ -99,12 +110,12 @@ pub(super) fn build_scene_from_ref(
         });
     }
 
-    let scene = assemble_scene_3d(scene_ref, meshes, decals, labels, cache);
-    Ok(scene)
+    Ok(assemble_scene_3d(scene_ref, view_ref, meshes, decals, labels, cache))
 }
 
 fn assemble_scene_3d(
     scene_ref: &Scene3DRef,
+    view_ref: Option<&ViewSpecRef>,
     meshes: Vec<SceneMesh>,
     decals: Vec<std::sync::Arc<mathdraw_core::Decal>>,
     labels: Vec<Label3D>,
@@ -122,6 +133,22 @@ fn assemble_scene_3d(
             markers: resolve_curve_markers(&c.markers, cache),
         })
         .collect();
+    let (lighting, camera, tuning) = match view_ref {
+        Some(v) => (
+            LightingSpec {
+                dir: DVec3::from_array(v.lighting.dir).normalize_or_zero(),
+                ambient: v.lighting.ambient,
+                diffuse: v.lighting.diffuse,
+            },
+            resolve_camera(&v.camera),
+            v.tuning.unwrap_or_default(),
+        ),
+        None => (
+            LightingSpec { dir: DVec3::Z, ambient: 0.3, diffuse: 0.7 },
+            CameraSpec::perspective_with_clip(DVec3::new(0.0, 0.0, 5.0), DVec3::ZERO, 45.0, 0.05, 500.0),
+            TuningSpec::default(),
+        ),
+    };
     Scene3D {
         meshes,
         curves,
@@ -129,13 +156,9 @@ fn assemble_scene_3d(
         labels,
         markers_3d: resolve_markers_3d(&scene_ref.markers_3d, cache),
         overlays_2d: scene_ref.overlays_2d.iter().map(|l| resolve_overlay_layer(l, cache)).collect(),
-        lighting: LightingSpec {
-            dir: DVec3::from_array(scene_ref.lighting.dir).normalize_or_zero(),
-            ambient: scene_ref.lighting.ambient,
-            diffuse: scene_ref.lighting.diffuse,
-        },
-        camera: resolve_camera(&scene_ref.camera),
-        tuning: scene_ref.tuning,
+        lighting,
+        camera,
+        tuning,
     }
 }
 

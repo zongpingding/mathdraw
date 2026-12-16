@@ -18,19 +18,19 @@ flowchart LR
 
 | 组件 | 职责 |
 | --- | --- |
-| [haskell/](../haskell) | 维持纯 Haskell2010。使用具体的 `Double` 坐标类型和 `Dual` 严格采样。公开 `MathDraw.Core` 门面，类型、几何、编码、会话、算子、场景及容差实现留在内部模块。排版与领域组合由 `MathDraw.Std` 下的公开模块提供。 |
+| [haskell/](../haskell) | 维持纯 Haskell2010（零 `LANGUAGE` 扩展）。使用具体的 `Double` 坐标类型与 `Dual` 一阶前向自动微分严格采样。公开微核门面 `MathDraw.Core`、调优模块 `MathDraw.Core.Tuning` 与对偶数模块 `MathDraw.Core.Dual`；类型、布局、编码、会话、算子、场景留在内部模块，上层 `plain` / `std` 组合库完全构建于微核之上。 |
 | [mathdraw-core](../crates/mathdraw-core) | 按 geometry、primitives、operations、visibility、mapping 和 scene 划分。维护几何、映射、容差和画序，网格投影与着色集中在 `scene/mesh.rs`。 |
 | [mathdraw-daemon](../crates/mathdraw-daemon) | 管理 Unix Socket、内容缓存、会话与句柄，分派运算、布局与导出。统一 CLI `mathdraw` 也由该 crate 提供。 |
 | [mathdraw-export](../crates/mathdraw-export) | PDF 和 SVG 消费相同的有序二维绘制内容，分别写原生路径、裁剪、图像和透明组。GLB 从三维场景导出网格，采用独立路径。 |
 | [mathdraw-cas-worker](../crates/mathdraw-cas-worker) | 托管 Giac，处理受限的符号请求。进程隔离规避把 Giac 或其他 C/C++ 求解器及其 GMP 全局状态引入 GHCi 或 Rust 渲染进程。 |
 
-核心维持少量正交原语，领域层接口放在纯 Haskell 模块中。样式与变换沿用对象放在最后及 `infixl 8 |>`，可用 `>>>` 组合。成熟库承担通用工作，包括 Parry 空间查询、Manifold 实体布尔、`i_overlay` 二维裁剪、`earcutr` 三角化、`usvg` 和 `hayro-svg` 导入、`ttf-parser` 字形轮廓与 `pdf-writer` 编码。微核规模以职责边界和源码规范约束。
+核心维持少量正交原语（39 个 `Draw` 原语 + 4 个纯二维盒排版原语，零默认预设与语法糖），上层领域组合与语法糖留给纯 Haskell 扩展库。成熟库承担通用工作，包括 Parry 空间查询、Manifold 实体布尔、`i_overlay` 二维裁剪、`earcutr` 三角化、`usvg` 和 `hayro-svg` 导入、`ttf-parser` 字形轮廓与 `pdf-writer` 编码。微核规模以职责边界和源码规范约束。
 
 ### 即时 RPC 与会话
 
-Haskell 的轻量构造、变换和样式可以纯值表达。数值闭包在 Haskell 中严格采样，重算子在 `Draw` 中立即发送请求并返回句柄、数值或结构化错误。`Geometry3D` 的纯值和远端句柄通过协议的内联值和句柄分支归一。发送前合并纯值平移，派生缓存键由操作类型、输入内容哈希和参数哈希组成。
+数值闭包在 Haskell 中严格采样，所有重算子在 `Draw` 中立即发送请求并返回不可变句柄（`Mesh3D`、`Asset2D`、`Wrapped3D`、`Box2D`）、数值或结构化错误。派生缓存键由操作类型、输入内容哈希和参数哈希组成。
 
-`runMathDraw` 管理套接字的异常释放。连接开始时以 `RequireProtocol` 校验 Core RPC v2。会话引用的几何会被钉住，连接结束或断开后解除。守护进程默认以 512 MB 字节预算管理 LRU，未改动的绘图可在热重载后命中原有缓存。协议和数据结构以 [Rust 请求定义](../crates/mathdraw-daemon/src/protocol.rs) 与 [Haskell 编解码](../haskell/src/MathDraw/Core/Encode.hs) 为准。发布时 Haskell 库、daemon 和 Worker 使用配套版本，内部 Rust API 可随重构调整。
+`runMathDraw` 管理套接字的异常释放，连接开始时以 `RequireProtocol` 校验 Core RPC v3。会话引用的几何会被钉住，支持 `withScope`（`BeginScope`/`EndScope`）词法作用域即时回收局部句柄，同时将作用域内产出的面板提升至根作用域以便外层排版引用。守护进程默认以 512 MB 字节预算管理 LRU，未改动的绘图可在热重载后命中原有缓存。协议和数据结构以 [Rust 请求定义](../crates/mathdraw-daemon/src/protocol.rs) 与 [Haskell 编解码](../haskell/src/MathDraw/Core/Encode.hs) 为准。发布时 Haskell 库、daemon 和 Worker 使用配套版本，内部 Rust API 可随重构调整。
 
 每个 Core RPC 请求帧最多 256 MiB，读取端先检查长度再分配。协议、发行清单、CLI 和 Haskell 库配套更新。外部 CAS 独立使用 JSON Lines v1。
 
@@ -60,13 +60,13 @@ Haskell 的轻量构造、变换和样式可以纯值表达。数值闭包在 Ha
 
 ### 贴面与 UV 展开
 
-`wrapWith` 统一单环、公式、多色矢量与位图，分开控制宿主几何和样式。宿主以未抬升位置裁剪，再逐局部面选择正反侧并沿该侧法向抬升。只有相符的局部支撑面可豁免自遮挡。宿主其他部分、切分后产生的相邻实体和移位副本仍能参与比较。背面选样式之后仍遵守正常画序。
+`wrapOnto` 统一单环、公式、多色矢量与位图，分开控制宿主几何和样式。宿主以未抬升位置裁剪，再逐局部面选择正反侧并沿该侧法向抬升。只有相符的局部支撑面可豁免自遮挡。宿主其他部分、切分后产生的相邻实体和移位副本仍能参与比较。背面选样式之后仍遵守正常画序。
 
 构建遮挡掩模时，按 `ScreenTolerancePt::CONTOUR_SNAP_PT` 对齐相邻交点，再一次合并覆盖区，避免对零抬升贴带的每个碎片重复求并。
 
 同一贴花先保留源内容顺序，再施加整组不透明度。两个不透明色块重叠且设置整组 alpha 0.4 时，重叠处仍为 0.4。前景透射由合成步骤负责，每个实际分组合成一次。位图保留像素 alpha，矢量保留外环、孔洞与裁剪路径。
 
-`unwrapUVItems` 按宿主的有效域展开完整内容。周期 U/V 的跨缝线段断开并插值。切分或布尔只在能追溯到一致宿主时保留对应参数域。`unwrapVisibleUV` 另外使用观察场景与视口，按来源和透视权重回映正面局部，对目标图案乘前景透射率。前景颜色只参与三维成图。缺少法向或逆映射存在多解时，按原语手册处理。导入网格无自动低畸变 UV 图集。
+`unwrapUV` 按宿主的有效域展开完整内容，周期 U/V 的跨缝线段断开并插值；切分或布尔只在能追溯到一致宿主时保留对应参数域。传入 `Just UVVisibilitySpec` 时，额外按观察场景与视口回映正面局部并对目标图案乘前景透射率。前景颜色只参与三维成图。缺少法向或逆映射存在多解时，按原语手册处理。导入网格无自动低畸变 UV 图集。
 
 ### PDF 和 SVG 合成
 
@@ -90,7 +90,7 @@ Haskell 的轻量构造、变换和样式可以纯值表达。数值闭包在 Ha
 | 箱壁撕裂或内部曲线画序翻转。单一深度值无法表达局部覆盖。 | 平面对比和循环局部切分，回归含透明平板和不透明立方体。运行 `boundary_demo` 和 `luadraw-sugar-box-demo`。 |
 | PDF 局部切分后出现异色细线。近共线三角形面积极小，防缝描边仍有固定宽度。 | 以屏幕空间的最长边对应高度滤除退化片段。裁剪补边方案用精确环和孔洞，保留立方体硬棱。运行 `boundary_demo` 和 `type4-clip-stress-demo`。 |
 | 隐藏虚线跨透明层反复重置，逐顶点颜色的短划互相叠黑。 | 深度查询与 HLR 共用射线起点，虚线沿整条投影弧长保留相位。同曲线同绘制层先合成逐段 RGB，再施加一次透明度。回归见 [export_regression.rs](../crates/mathdraw-export/tests/export_regression.rs)。 |
-| 贴花跨玻璃深度边界穿帮、色彩过暗或孔洞丢失。 | 使用局部覆盖分割、矢量偶奇裁剪、共享位图资源及整组透明度。运行 `decal-visibility-demo`，对照不同材质及正背面。 |
+| 贴花跨玻璃深度边界穿帮、色彩过暗或孔洞丢失；不透明墙面裁剪地板文字时在重合边残留零宽度尖刺或细线空洞。 | 使用局部覆盖分割、矢量偶奇裁剪、共享位图资源及整组透明度；不透明遮挡改为逐面精确三角形差集，并在 `decal::contours` 以 `SPIKE_PRUNE_PT` 滤除退化尖刺与细条。运行 `decal-visibility-demo` 与压测 `05` / `05-reverse`。 |
 | 环面经线抬升后误报多解，跨缝出现长线。场景只有展开曲线时还曾漏掉遮挡边切分。 | 反查在局部候选经插值法向回投收敛时消除伪歧义，周期域显式断链。仅有 UV 曲线也构建必要的可见性索引。见 [visibility.rs](../crates/mathdraw-core/tests/visibility.rs) 和 `unwrap-visibility-demo`。 |
 | 锥体箭头的轴线穿入锥身，或弯曲末端的底面和线段错位。 | 消隐前按弧长让出箭头长度，按场景需要选择弦对齐或底面切向对齐。运行 `phase39-path-arrow-demo` 和 `luadraw-villarceau-demo`。 |
 | 平面切分时共面环或相切点导致错误封盖，布尔后折边变软。 | 切分统一归一平面与分类，封盖由开边环生成。按来源传递颜色及宿主，按边分类恢复折角。见 [audit_regression.rs](../crates/mathdraw-core/tests/audit_regression.rs) 与 `phase3-csg-demo`。 |
@@ -203,6 +203,6 @@ python3 scripts/test_release.py
 | Phase 1–3 | 建立几何切分、消隐与透明排序，加入即时 RPC、持久缓存、Giac 辅助 SSI 和场景导出。 |
 | Phase 3.5 / 3.9 | 收口绘图原语、资产、标记和逐顶点颜色，扩展展平、扫掠与调优接口。历史阶段的冻结仅记录该阶段验收基线。 |
 | Phase 3.10 与后续收口 | 统一物理容差和核心模块，修正几何、会话、可见性、尖顶及 UV 展开。统一 CLI 与双公式后端，发布 CAS v1 契约，补齐安装自检和回滚。提交 `8fe7279` 记录最近一轮接口精简，维护者完成 23 PDF、18 SVG、2 GLB 的人工验收。 |
-| Phase 4（实施中） | 已提供 `MathDraw.Std.{Color,Surfaces,Plot,Fields,Decorations,Spherical,Hyperbolic,Mol}` 的首批组合以及 `.pdf` 加 `.pdf_tex` 的 LaTeX 双文件出口。按实际需求发展 `MathDraw.Symbolic`，外部 CAS 协议独立版本化。 |
+| Core v3 微核重构 | 确立 TeX 风格微核边界与 Core RPC v3（39 个 `Draw` 原语 + 4 个纯二维盒排版原语、词法作用域 `withScope`、独立 `Tuning` 与 `Dual` 模块）；全部 29 个 Haskell 示例与压测套件迁移至纯 Core 原语，完成 44 份纯矢量 PDF 视觉验收。下一步在微核之上设计 `plain` / `std` 组合库。 |
 
 早期竞品比较、完整阶段清单、归档示例和旧计划仍可在 `8fe7279` 的根架构及 `docs/PRIMITIVE_RELEASE_PLAN.md`、`docs/PRIMITIVE_VISIBILITY_PLAN.md`、`docs/PRIMITIVE_REFACTOR.md` 中查阅。

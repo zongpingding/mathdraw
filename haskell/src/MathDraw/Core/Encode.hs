@@ -1,10 +1,9 @@
 module MathDraw.Core.Encode where
 
+import MathDraw.Core.Layout (Box2D (..), Viewport (..))
+import MathDraw.Core.Tuning (TuningSpec (..))
 import MathDraw.Core.Types
-import MathDraw.Std.Layout (Viewport (..))
-import MathDraw.Std.Layout.Internal (Diagram2D (..))
 import MathDraw.Wire.MsgPack (MpVal (..), expectDouble, expectUInt, lookupKey)
-
 
 encVec3 :: Vec3 -> MpVal
 encVec3 (x, y, z) = MpArr [MpFloat x, MpFloat y, MpFloat z]
@@ -40,28 +39,8 @@ encShading :: ShadingMode -> MpVal
 encShading Faceted = MpStr "Faceted"
 encShading Gouraud = MpStr "Gouraud"
 
-encGeomInput :: Geometry3D -> MpVal
-encGeomInput g = case geomRef g of
-  GeomHandleRef h -> MpMap [("Handle", MpUInt h)]
-  GeomInlineCyl c ->
-    let cylMap = MpMap
-          [ ("center", encVec3 (cylCenter c))
-          , ("radius", MpFloat (cylRadius c))
-          , ("z_min", MpFloat (cylZMin c))
-          , ("z_max", MpFloat (cylZMax c))
-          , ("u_segs", MpInt (cylUSegs c))
-          , ("v_segs", MpInt (cylVSegs c))
-          , ("capped", MpBool (cylCapped c))
-          ]
-    in MpMap [("Inline", MpMap [("Cylinder", cylMap)])]
-  GeomInlineSphere s ->
-    let sphMap = MpMap
-          [ ("center", encVec3 (sphCenter s))
-          , ("radius", MpFloat (sphRadius s))
-          , ("u_segs", MpInt (sphUSegs s))
-          , ("v_segs", MpInt (sphVSegs s))
-          ]
-    in MpMap [("Inline", MpMap [("Sphere", sphMap)])]
+encMeshHandle :: Mesh3D -> MpVal
+encMeshHandle (Mesh3D h) = MpMap [("Handle", MpUInt h)]
 
 encProfile :: Profile2D -> MpVal
 encProfile (ClosedProfile pts) =
@@ -109,28 +88,27 @@ encFlattenSpec o = MpMap
   , ("miter_min_cos", MpFloat (flattenMiterMinCos o))
   ]
 
-encDiagram :: Diagram2D -> MpVal
-encDiagram d = case d of
+encBox2D :: Box2D -> MpVal
+encBox2D b = case b of
   Panel2D pid w h ->
     MpMap [("kind", MpStr "Panel"), ("id", MpUInt pid), ("width_pt", MpFloat w), ("height_pt", MpFloat h)]
-  HCat2D xs -> MpMap [("kind", MpStr "HCat"), ("items", MpArr (map encDiagram xs))]
-  VCat2D xs -> MpMap [("kind", MpStr "VCat"), ("items", MpArr (map encDiagram xs))]
+  HCat2D xs  -> MpMap [("kind", MpStr "HCat"), ("items", MpArr (map encBox2D xs))]
+  VCat2D xs  -> MpMap [("kind", MpStr "VCat"), ("items", MpArr (map encBox2D xs))]
   StrutX2D w -> MpMap [("kind", MpStr "StrutX"), ("width_pt", MpFloat w)]
   StrutY2D h -> MpMap [("kind", MpStr "StrutY"), ("height_pt", MpFloat h)]
 
 encSource :: WrapSource -> MpVal
 encSource (WrapPolygon ps color) = MpMap
   [ ("kind", MpStr "Polygon")
-  , ("points", MpArr [MpArr [MpFloat x, MpFloat y] | (x,y) <- ps])
+  , ("points", MpArr [MpArr [MpFloat x, MpFloat y] | (x, y) <- ps])
   , ("color", encColor color)
   ]
 encSource (WrapAsset a) = MpMap [("kind", MpStr "Asset"), ("asset", MpUInt (assetHandle a))]
 
 encBack :: WrapBack -> MpVal
-encBack HideBack = MpNil
-encBack ShowBack = MpFloat 1
+encBack HideBack     = MpNil
+encBack ShowBack     = MpFloat 1
 encBack (FadeBack k) = MpFloat k
-
 
 encBoolOp :: BoolOp -> MpVal
 encBoolOp op = MpStr $ case op of
@@ -138,57 +116,68 @@ encBoolOp op = MpStr $ case op of
   BoolIntersect  -> "Intersect"
   BoolDifference -> "Difference"
 
-encSceneItem :: SceneItem -> MpVal
-encSceneItem (SceneMeshItem g mat sil hsil) = MpMap
-  [ ("target", encGeomInput g)
-  , ("translate", encVec3 (geomTranslate g))
-  , ("material", encMaterial mat)
-  , ("silhouette_stroke", encMaybe encStroke sil)
-  , ("hidden_silhouette_stroke", encMaybe encStroke hsil)
+encMeshNode :: MeshNode -> MpVal
+encMeshNode n = MpMap
+  [ ("target", encMeshHandle (nodeMesh n))
+  , ("transform", MpArr (map MpFloat (nodeTransform n)))
+  , ("material", encMaterial (nodeMaterial n))
+  , ("silhouette_stroke", encMaybe encStroke (visibleOutline (nodeSilhouette n)))
+  , ("hidden_silhouette_stroke", encMaybe encStroke (hiddenOutline (nodeSilhouette n)))
+  ]
+
+encCurveNode :: CurveNode -> MpVal
+encCurveNode c = MpMap
+  [ ("points", MpArr (map encVec3 (curvePoints (curveGeometry c))))
+  , ("visible_stroke", encStroke (curveVisible c))
+  , ("hidden_stroke", encMaybe encStroke (curveHidden c))
+  , ("engineering_lines", MpBool (curveEngineering c))
+  , ("vertex_colors", encMaybe (MpArr . map encColor) (curveColors c))
+  , ("markers", MpArr (map encCurveMarker (curveMarkers c)))
   ]
 
 encScene3D :: Scene3D -> MpVal
 encScene3D scene = MpMap
-  [ ("meshes", MpArr (map encSceneItem (sceneMeshes scene)))
-  , ("curves", MpArr (map encCurve (sceneCurves scene) ++ map (uncurry encMarkedCurve) (sceneMarkedCurves scene)))
+  [ ("meshes", MpArr (map encMeshNode (sceneMeshes scene)))
+  , ("curves", MpArr (map encCurveNode (sceneCurves scene)))
   , ("decals", MpArr [MpUInt h | Wrapped3D h <- sceneWrapped scene])
   , ("labels", MpArr (map encLabel3D (sceneLabels scene)))
   , ("markers_3d", MpArr (map encMarker3D (sceneMarkers3d scene)))
   , ("overlays_2d", MpArr (map encOverlay2D (sceneOverlays2d scene)))
-  , ("lighting", MpMap
-      [ ("dir", encVec3 (lightDir (sceneLighting scene)))
-      , ("ambient", MpFloat (lightAmbient (sceneLighting scene)))
-      , ("diffuse", MpFloat (lightDiffuse (sceneLighting scene)))
-      ])
-  , ("camera", MpMap
-      [ ("eye", encVec3 (camEye (sceneCamera scene)))
-      , ("target", encVec3 (camTarget (sceneCamera scene)))
-      , ("fov_y_deg", MpFloat (camFovDeg (sceneCamera scene)))
-      , ("ortho_half_height", encMaybe MpFloat (camOrthoHalfHeight (sceneCamera scene)))
-      , ("near", encMaybe MpFloat (fmap fst (sceneCameraClip scene)))
-      , ("far", encMaybe MpFloat (fmap snd (sceneCameraClip scene)))
-      ])
-  , ("tuning", encTuning (sceneTuning scene))
   ]
 
-encCurve :: Curve3D -> MpVal
-encCurve c = MpMap
-  [ ("points", MpArr (map encVec3 (curvePoints c)))
-  , ("visible_stroke", encStroke (curveVisible c))
-  , ("hidden_stroke", encMaybe encStroke (curveHidden c))
-  , ("engineering_lines", MpBool (curveEngineering c))
-  , ("vertex_colors", encMaybe (MpArr . map encColor) (curveVertexColors c))
+encLighting :: LightingSpec -> MpVal
+encLighting l = MpMap
+  [ ("dir", encVec3 (lightDir l))
+  , ("ambient", MpFloat (lightAmbient l))
+  , ("diffuse", MpFloat (lightDiffuse l))
   ]
 
+encCamSpec :: CameraSpec -> MpVal
+encCamSpec cam = MpMap
+  [ ("eye", encVec3 (camEye cam))
+  , ("target", encVec3 (camTarget cam))
+  , ("fov_y_deg", MpFloat (camFovDeg cam))
+  , ("ortho_half_height", encMaybe MpFloat (camOrthoHalfHeight cam))
+  , ("near", encMaybe MpFloat (camNear cam))
+  , ("far", encMaybe MpFloat (camFar cam))
+  ]
+
+encViewSpec :: ViewSpec -> MpVal
+encViewSpec v = MpMap
+  [ ("camera", encCamSpec (viewCamera v))
+  , ("lighting", encLighting (viewLighting v))
+  , ("render", encRenderSpec (viewRender v))
+  , ("tuning", encMaybe encTuning (viewTuning v))
+  ]
 
 encUVItem :: UVItem -> MpVal
-encUVItem (UVCurve c) = MpMap [("kind", MpStr "Curve"), ("curve", encCurve c)]
+encUVItem (UVCurve c)             = MpMap [("kind", MpStr "Curve"), ("curve", encCurveNode c)]
 encUVItem (UVDecal (Wrapped3D h)) = MpMap [("kind", MpStr "Decal"), ("decal", MpUInt h)]
 
 encFog :: FogSpec -> MpVal
 encFog f = MpMap [("kind", MpStr tag), ("color", encColor col), ("start", MpFloat start), (key, MpFloat value)]
   where (tag, col, start, key, value) = case f of
-          LinearFog c a b -> ("Linear", c, a, "end", b)
+          LinearFog c a b      -> ("Linear", c, a, "end", b)
           ExponentialFog c a k -> ("Exponential", c, a, "density", k)
 
 encRenderSpec :: RenderSpec -> MpVal
@@ -202,13 +191,12 @@ encRenderSpec opts = MpMap
 encViewport :: Viewport -> MpVal
 encViewport (Viewport w h) = MpArr [MpFloat w, MpFloat h]
 
-encView :: UVView -> MpVal
-encView (UVView opts vp scene) = MpMap
-  [ ("options", encRenderSpec opts)
-  , ("viewport_pt", encViewport vp)
-  , ("scene", encScene3D scene)
+encUVView :: UVView -> MpVal
+encUVView uv = MpMap
+  [ ("scene", encScene3D (uvScene uv))
+  , ("view", encViewSpec (uvViewSpec uv))
+  , ("viewport_pt", encViewport (uvViewport uv))
   ]
-
 
 encLabel3D :: Label3D -> MpVal
 encLabel3D lbl = MpMap
@@ -220,14 +208,12 @@ encLabel3D lbl = MpMap
   , ("color_override", encMaybe encColor (labelColor lbl))
   ]
 
-
 parseAssetInfo :: [(String, MpVal)] -> Either String Asset2D
 parseAssetInfo kvs = do
-  h <- lookupKey "handle" kvs >>= expectUInt
-  w <- lookupKey "width_pt" kvs >>= expectDouble
+  h  <- lookupKey "handle" kvs >>= expectUInt
+  w  <- lookupKey "width_pt" kvs >>= expectDouble
   ht <- lookupKey "height_pt" kvs >>= expectDouble
   Right (Asset2D h w ht)
-
 
 encPathCmd :: PathCmd -> MpVal
 encPathCmd (MoveTo (x, y)) =
@@ -285,11 +271,9 @@ encConeAlign ConeAlignChord       = MpStr "Chord"
 encConeAlign ConeAlignBaseTangent = MpStr "BaseTangent"
 
 encMarkerKind :: MarkerKind -> MpVal
-encMarkerKind (ArrowMarker a w h col) = encScreen True a w h (Just col)
+encMarkerKind (ArrowMarker a w h col)  = encScreen True a w h (Just col)
 encMarkerKind (ScreenMarker a w h col) = encScreen False a w h col
-encMarkerKind (ConeMarker3D r len col) =
-  encMarkerKind (ConeMarker3DAligned r len col ConeAlignChord)
-encMarkerKind (ConeMarker3DAligned r len col aln) = MpMap
+encMarkerKind (ConeMarker3D r len col aln) = MpMap
   [ ("kind", MpStr "Cone3D")
   , ("radius", MpFloat r)
   , ("length", MpFloat len)
@@ -303,16 +287,6 @@ encCurveMarker cmk = MpMap
   , ("kind", encMarkerKind (markerKind cmk))
   ]
 
-encMarkedCurve :: Curve3D -> [CurveMarker] -> MpVal
-encMarkedCurve c mks = MpMap
-  [ ("points", MpArr (map encVec3 (curvePoints c)))
-  , ("visible_stroke", encStroke (curveVisible c))
-  , ("hidden_stroke", maybe MpNil encStroke (curveHidden c))
-  , ("engineering_lines", MpBool (curveEngineering c))
-  , ("vertex_colors", encMaybe (MpArr . map encColor) (curveVertexColors c))
-  , ("markers", MpArr (map encCurveMarker mks))
-  ]
-
 encMarker3D :: Marker3D -> MpVal
 encMarker3D m = MpMap
   [ ("position", encVec3 (marker3dPos m))
@@ -323,23 +297,25 @@ encMarker3D m = MpMap
   , ("depth_test", MpBool (marker3dDepthTest m))
   ]
 
-encColormap :: Colormap -> MpVal
-encColormap Viridis  = MpStr "Viridis"
-encColormap Plasma   = MpStr "Plasma"
-encColormap CoolWarm = MpStr "CoolWarm"
-encColormap Turbo    = MpStr "Turbo"
-
-encCamSpec :: CameraSpec -> MpVal
-encCamSpec cam = MpMap
-  [ ("eye", encVec3 (camEye cam))
-  , ("target", encVec3 (camTarget cam))
-  , ("fov_y_deg", MpFloat (camFovDeg cam))
-  , ("ortho_half_height", encMaybe MpFloat (camOrthoHalfHeight cam))
-  ]
-
 encScreen :: Bool -> Asset2D -> Double -> Double -> Maybe Color -> MpVal
 encScreen tip a w h col = MpMap
   [ ("kind", MpStr "ScreenAsset"), ("tip", MpBool tip)
   , ("asset", MpUInt (assetHandle a)), ("width_pt", MpFloat w)
   , ("height_pt", MpFloat h), ("color", maybe MpNil encColor col)
+  ]
+
+encImportKind :: AssetImportKind -> MpVal
+encImportKind AssetAuto        = MpMap [("kind", MpStr "Auto")]
+encImportKind AssetSvg         = MpMap [("kind", MpStr "Svg")]
+encImportKind AssetImage       = MpMap [("kind", MpStr "Image")]
+
+encFormulaBackend :: FormulaBackend -> MpVal
+encFormulaBackend FormulaLaTeX = MpStr "LaTeX"
+encFormulaBackend FormulaTypst = MpStr "Typst"
+
+encExtrude :: ExtrudeSpec -> MpVal
+encExtrude (ExtrudeSpec h n cap) = MpMap
+  [ ("height", MpFloat h)
+  , ("v_segs", MpInt n)
+  , ("capped", MpBool cap)
   ]

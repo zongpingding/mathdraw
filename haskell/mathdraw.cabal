@@ -1,7 +1,7 @@
 cabal-version:      2.4
 name:               mathdraw
-version:            0.1.0.0
-synopsis:           Pure Haskell2010 EDSL client for mathdraw-daemon (Phase 3.9)
+version:            0.3.0.0
+synopsis:           Pure Haskell2010 microkernel client for mathdraw-daemon (Core v3)
 license:            MIT
 build-type:         Simple
 
@@ -11,28 +11,19 @@ library
   ghc-options:      -Wall
   exposed-modules:
     MathDraw.Core
+    MathDraw.Core.Tuning
     MathDraw.Core.Dual
-    MathDraw.Std.Layout
-    MathDraw.Std.Color
-    MathDraw.Std.Fields
-    MathDraw.Std.Spherical
-    MathDraw.Std.Hyperbolic
-    MathDraw.Std.Plot
-    MathDraw.Std.Mol
-    MathDraw.Std.Surfaces
-    MathDraw.Std.Decorations
   other-modules:
-    MathDraw.Std.Layout.Internal
-    MathDraw.Core.Wire
-    MathDraw.Wire.Client
-    MathDraw.Wire.MsgPack
     MathDraw.Core.Encode
-    MathDraw.Core.Geometry
+    MathDraw.Core.Layout
     MathDraw.Core.Ops
     MathDraw.Core.Scene
     MathDraw.Core.Session
     MathDraw.Core.Tolerance
     MathDraw.Core.Types
+    MathDraw.Core.Wire
+    MathDraw.Wire.Client
+    MathDraw.Wire.MsgPack
   build-depends:
     base       >= 4.14 && < 5,
     bytestring >= 0.10 && < 0.13,
@@ -48,26 +39,17 @@ test-suite mathdraw-test
   other-modules:
     MathDraw.Core
     MathDraw.Core.Dual
-    MathDraw.Std.Layout
-    MathDraw.Std.Color
-    MathDraw.Std.Fields
-    MathDraw.Std.Spherical
-    MathDraw.Std.Hyperbolic
-    MathDraw.Std.Plot
-    MathDraw.Std.Mol
-    MathDraw.Std.Surfaces
-    MathDraw.Std.Decorations
-    MathDraw.Std.Layout.Internal
-    MathDraw.Core.Wire
-    MathDraw.Wire.Client
-    MathDraw.Wire.MsgPack
     MathDraw.Core.Encode
-    MathDraw.Core.Geometry
+    MathDraw.Core.Layout
     MathDraw.Core.Ops
     MathDraw.Core.Scene
     MathDraw.Core.Session
     MathDraw.Core.Tolerance
     MathDraw.Core.Types
+    MathDraw.Core.Tuning
+    MathDraw.Core.Wire
+    MathDraw.Wire.Client
+    MathDraw.Wire.MsgPack
   build-depends:
     base       >= 4.14 && < 5,
     bytestring >= 0.10 && < 0.13,

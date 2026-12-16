@@ -138,16 +138,25 @@ impl Index {
 pub(crate) type Region = Vec<Vec<[f64; 2]>>;
 
 fn mask(f: &Face, b: &Index) -> Region {
-    mask_with_bias(f, b, |_| WorldTolerance::DEPTH_TIE_REL_EPS)
+    mask_with_bias(f, b, |_| WorldTolerance::DEPTH_TIE_REL_EPS, false)
 }
-fn mask_with_bias(f: &Face, b: &Index, bias: impl Fn(usize) -> f64) -> Region {
+fn mask_with_bias(f: &Face, b: &Index, bias: impl Fn(usize) -> f64, full_blocker: bool) -> Region {
     let (mut ids, mut poly) = (Vec::new(), Vec::new());
     let mut result = Vec::new();
     b.candidates(f, &mut ids);
     for id in ids {
         let other = &b.faces[id];
         let Some(d) = f.overlap(other, &mut poly) else { continue };
-        if poly.iter().all(|w| w.dot(d) <= f.z.abs().max_element().max(1.) * bias(id)) {
+        let eps = f.z.abs().max_element().max(1.) * bias(id);
+        if poly.iter().all(|w| w.dot(d) <= eps) {
+            continue;
+        }
+        if full_blocker && poly.iter().all(|w| w.dot(d) > eps) {
+            let mut tri = other.p.map(|p| p.to_array());
+            if other.area < 0. {
+                tri.swap(1, 2);
+            }
+            result.push(tri.to_vec());
             continue;
         }
         crate::geometry::clip::clip_weights(&mut poly, d);
@@ -523,16 +532,15 @@ impl Cover {
         decal: &crate::Decal,
         attenuate: bool,
     ) -> Vec<Piece> {
-        let mut subject = Vec::new();
-        let mut opaque = Vec::new();
+        let mut visible_parts: Region = Vec::new();
         let mut layers = BTreeMap::<usize, (f32, Region)>::new();
         let host = decal.host_id();
         for tri in tris {
             let (p, z) = (tri.p, tri.depth);
             let uv = decal.host_uv(tri.uv);
             let Some(t) = ccw_tri_2d(p[0], p[1], p[2]) else { continue };
-            subject.push(t);
             let face = Face::new(p, depth_key(z, self.perspective));
+            let mut tri_opaque = Vec::new();
             for b in &self.blockers {
                 let bias = |id| {
                     if host.is_some() && b.host == host && local_cell(b.cells[id], uv, decal) {
@@ -541,25 +549,34 @@ impl Cover {
                         WorldTolerance::DEPTH_TIE_REL_EPS
                     }
                 };
-                let covered = mask_with_bias(&face, &b.index, bias);
+                let covered = mask_with_bias(&face, &b.index, bias, b.alpha >= 1.);
                 if covered.is_empty() {
                     continue;
                 }
                 if b.alpha >= 1. {
-                    opaque.extend(covered);
+                    tri_opaque.extend(covered);
                 } else {
                     layers.entry(b.before).or_insert_with(|| (b.alpha, Vec::new())).1.extend(covered);
                 }
             }
+            if tri_opaque.is_empty() {
+                visible_parts.push(t.to_vec());
+            } else {
+                let rem = [t.as_slice()].overlay(&tri_opaque, OverlayRule::Difference, FillRule::NonZero);
+                visible_parts.extend(rem.into_iter().flatten());
+            }
         }
-        if subject.is_empty() {
+        if visible_parts.is_empty() {
             return vec![];
         }
-        let visible: Region = if opaque.is_empty() && subject.len() == 1 {
-            vec![subject[0].to_vec()]
+        let visible: Region = if visible_parts.len() == 1 {
+            visible_parts
         } else {
-            let refs: Vec<_> = subject.iter().map(|t| t.as_slice()).collect();
-            refs.overlay(&opaque, OverlayRule::Difference, FillRule::NonZero).into_iter().flatten().collect()
+            i_overlay::float::overlay::FloatOverlay::with_subj(&visible_parts)
+                .overlay(OverlayRule::Union, FillRule::NonZero)
+                .into_iter()
+                .flatten()
+                .collect()
         };
         if visible.is_empty() {
             return vec![];

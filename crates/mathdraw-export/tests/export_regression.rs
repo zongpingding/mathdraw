@@ -130,7 +130,7 @@ fn raster_keeps_alpha_in_both_exports() {
             normals_3d: vec![P::Z; 4],
             uv_norm: vec![V::ZERO, V::X, V::ONE, V::Y],
             triangles: vec![[0, 1, 2], [0, 2, 3]],
-            image: RasterImage2D { width: 1, height: 1, rgba: vec![200, 20, 0, 128] },
+            image: RasterImage2D { width: 1, height: 1, rgba: vec![200, 20, 0, 128], interpolate: true },
         }))
         .into(),
     );

@@ -8,13 +8,13 @@ mod render;
 mod scene;
 
 use mathdraw_cas_worker::CasWorkerClient;
-use mathdraw_core::{FormulaBackend, GeomHandle, ParamSurfaceGrid};
+use mathdraw_core::{GeomHandle, ParamSurfaceGrid};
 use std::collections::HashSet;
 
 use crate::cache::DaemonCache;
 use crate::protocol::{RpcRequest, RpcResponse};
 
-/// Dispatches a single RPC request against the shared DaemonCache and active session pins.
+/// Dispatches a single RPC request against the shared DaemonCache and active scope pins.
 pub(super) fn dispatch_request(
     req: RpcRequest,
     cache: &mut DaemonCache,
@@ -23,10 +23,11 @@ pub(super) fn dispatch_request(
 ) -> RpcResponse {
     use RpcRequest::*;
     match req {
-        RequireProtocol { version: 2 } => RpcResponse::Ok,
+        RequireProtocol { version: 3 } => RpcResponse::Ok,
         RequireProtocol { .. } => RpcResponse::Err {
-            error: crate::protocol::EngineError::new("PROTOCOL_MISMATCH", "expected MathDraw protocol 2"),
+            error: crate::protocol::EngineError::new("PROTOCOL_MISMATCH", "expected MathDraw protocol 3"),
         },
+        BeginScope | EndScope => RpcResponse::Ok,
         RegisterPrimitive { spec } => geometry::register_primitive(spec, cache, pins),
         RegisterParamSurface { u_count, v_count, u_range, v_range, points, normals, u_periodic, v_periodic } => {
             geometry::register_param_surface(
@@ -36,7 +37,6 @@ pub(super) fn dispatch_request(
             )
         }
         TransformMesh { target, matrix } => geometry::transform_mesh(&target, matrix, cache, pins),
-        RegisterCone(params) => geometry::register_cone(params, cache, pins),
         RegisterLoft { sections, u_segs, v_subdivs, closed_u, smooth_v } => {
             geometry::register_loft(&sections, u_segs, v_subdivs, closed_u, smooth_v, cache, pins)
         }
@@ -51,9 +51,6 @@ pub(super) fn dispatch_request(
             geometry::register_region(mathdraw_core::ProfileRegion { outer, holes }, extrusion, cache, pins)
         }
         BuildInstancedMesh { target, instances } => geometry::build_instanced_mesh(&target, &instances, cache, pins),
-        ApplyScalarColormap { target, scalars, palette, range } => {
-            geometry::apply_scalar_colormap(&target, &scalars, palette, range, cache, pins)
-        }
         SetVertexColors { target, colors } => geometry::set_vertex_colors(&target, &colors, cache, pins),
         BoundingBox { target } => geometry::bounding_box(&target, cache, pins),
 
@@ -74,10 +71,7 @@ pub(super) fn dispatch_request(
         Sweep { spine, tangents, profile, opts } => operations::sweep(&spine, &tangents, &profile, opts, cache, pins),
         IntersectSurfaces(params) => operations::intersect_surfaces(params, cache, pins, cas_client),
 
-        FormulaLayout { backend, source } => assets::formula(backend, &source, false, cache, pins),
-        FormulaAsset { backend, source } => assets::formula(backend, &source, true, cache, pins),
-        TexLayout { source } => assets::formula(FormulaBackend::LaTeX, &source, false, cache, pins),
-        TexAsset { source } => assets::formula(FormulaBackend::LaTeX, &source, true, cache, pins),
+        FormulaAsset { backend, source } => assets::formula(backend, &source, cache, pins),
         TextLayout { text, font_size_pt, font_path, color, flatten_opts } => {
             assets::text_layout(&text, font_size_pt, font_path.as_deref(), color, flatten_opts, cache, pins)
         }
@@ -88,12 +82,12 @@ pub(super) fn dispatch_request(
         ParseSvgPath { d, fill, stroke, flatten_opts } => {
             assets::parse_svg_path(&d, fill, stroke, flatten_opts, cache, pins)
         }
+        BuildPixelAsset(req) => raster::build_pixel_asset(req, cache, pins),
         ImportMesh3D { path, opts } => assets::import_mesh3d(&path, opts, cache, pins),
 
         ProjectPoint { camera, viewport_pt, point } => render::project_point(camera, viewport_pt, point),
-        RenderRaster(r) => raster::render(r, cache, pins),
         Render2DOverlay { viewport_pt, layer } => render::render_2d_overlay(viewport_pt, &layer, cache, pins),
-        RenderWith { viewport_pt, scene, options } => render::render_2d(viewport_pt, &scene, options, cache, pins),
+        RenderWith { view, viewport_pt, scene } => render::render_2d(viewport_pt, &scene, &view, cache, pins),
 
         ExportPdf { path, diagram, tex_labels } => export::pdf(&path, &diagram, tex_labels.as_deref(), cache),
         ExportSvg { path, diagram } => export::svg(&path, &diagram, cache),

@@ -175,6 +175,7 @@ impl ScreenTolerancePt {
     pub(crate) const CONTOUR_PROBE_MAX_PT: f64 = 0.25;
     pub(crate) const GOURAUD_BLEED_PT: f64 = 0.50;
     pub(crate) const CONTOUR_SNAP_PT: f64 = 1e-5;
+    pub(crate) const SPIKE_PRUNE_PT: f64 = 1e-4;
     pub(crate) const OVERLAP_AREA_PT2: f64 = 1e-10;
     pub(crate) const TRI_AREA_MIN_PT2: f64 = 1e-8;
     pub(crate) const GRID_SPAN_MIN_PT: f64 = 1e-8;

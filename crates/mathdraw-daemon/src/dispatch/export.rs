@@ -123,7 +123,8 @@ pub(super) fn glb(
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
     let scene =
-        match scene_inputs(scene_ref, cache, pins).and_then(|i| build_scene_from_ref(scene_ref, cache, i.meshes)) {
+        match scene_inputs(scene_ref, cache, pins).and_then(|i| build_scene_from_ref(scene_ref, None, cache, i.meshes))
+        {
             Ok(v) => v,
             Err(error) => return RpcResponse::Err { error },
         };

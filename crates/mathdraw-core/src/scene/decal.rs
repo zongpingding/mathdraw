@@ -120,8 +120,63 @@ impl Decal {
     }
 }
 
+fn is_hairpin(a: DVec2, b: DVec2, c: DVec2, eps: f64) -> bool {
+    let u = a - b;
+    let v = c - b;
+    if u.dot(v) <= 0.0 {
+        return false;
+    }
+    let longest = u.length().max(v.length());
+    u.perp_dot(v).abs() <= eps * longest
+}
+
+// Overlay difference against coincident blocker edges can leave zero-width
+// hairpin spikes extending into the occluded region, which PDF viewers render
+// as faint anti-aliased hairlines.
+fn clean_ring(mut pts: Vec<DVec2>) -> Option<Vec<DVec2>> {
+    let eps = crate::ScreenTolerancePt::SPIKE_PRUNE_PT;
+    let eps_sq = eps * eps;
+    loop {
+        let before = pts.len();
+        pts.dedup_by(|a, b| a.distance_squared(*b) <= eps_sq);
+        while pts.len() >= 2 && pts[0].distance_squared(*pts.last().unwrap()) <= eps_sq {
+            pts.pop();
+        }
+        if pts.len() < 3 {
+            return None;
+        }
+        let n = pts.len();
+        let mut kept = Vec::with_capacity(n);
+        for i in 0..n {
+            let prev = pts[(i + n - 1) % n];
+            let curr = pts[i];
+            let next = pts[(i + 1) % n];
+            if !is_hairpin(prev, curr, next, eps) {
+                kept.push(curr);
+            }
+        }
+        pts = kept;
+        if pts.len() == before {
+            break;
+        }
+    }
+    if pts.len() < 3 {
+        return None;
+    }
+    let n = pts.len();
+    let mut twice_area = 0.0;
+    let mut perim = 0.0;
+    for i in 0..n {
+        let a = pts[i];
+        let b = pts[(i + 1) % n];
+        twice_area += a.perp_dot(b);
+        perim += a.distance(b);
+    }
+    (twice_area.abs() > eps * perim).then_some(pts)
+}
+
 pub(crate) fn contours(region: order::Region) -> Vec<Vec<DVec2>> {
-    region.into_iter().map(|r| r.into_iter().map(DVec2::from_array).collect()).collect()
+    region.into_iter().filter_map(|r| clean_ring(r.into_iter().map(DVec2::from_array).collect())).collect()
 }
 
 impl RenderedScene2D {
@@ -264,5 +319,37 @@ pub(super) fn render(
         let mut ordered: Vec<_> = ranks.into_iter().zip(panel.paint.drain(..)).collect();
         ordered.sort_by_key(|(rank, p)| (p.before, *rank));
         panel.paint.extend(ordered.into_iter().map(|(_, p)| p));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_ring_prunes_overlay_hairpin_spike() {
+        // Exact contour from clipped floor glyph with a 5.5pt zero-width spike.
+        let ring = vec![
+            DVec2::new(208.14745, 165.97711),
+            DVec2::new(204.07646, 162.27650),
+            DVec2::new(211.91866, 169.40523),
+            DVec2::new(210.66410, 169.78111),
+            DVec2::new(206.88463, 166.36046),
+            DVec2::new(207.49797, 166.17427),
+        ];
+        let cleaned = clean_ring(ring).expect("visible trapezoid should survive");
+        assert_eq!(cleaned.len(), 5);
+        assert!(cleaned.iter().all(|p| p.y > 165.0), "occluded spike vertex must be removed");
+    }
+
+    #[test]
+    fn clean_ring_drops_zero_width_sliver_polygon() {
+        let sliver = vec![
+            DVec2::new(0.0, 0.0),
+            DVec2::new(10.0, 0.0),
+            DVec2::new(10.0, 1e-6),
+            DVec2::new(0.0, 1e-6),
+        ];
+        assert!(clean_ring(sliver).is_none());
     }
 }

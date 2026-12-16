@@ -1,14 +1,8 @@
 module Main (main) where
 
-import qualified MathDraw.Core as M
 import qualified Data.ByteString as BS
-import Data.List (nub,sort)
-import MathDraw.Std.Color
-import MathDraw.Std.Hyperbolic
-import MathDraw.Std.Plot
-import MathDraw.Std.Spherical
-import MathDraw.Std.Surfaces
-import MathDraw.Wire.MsgPack (MpVal (..), encodeMp, decodeMp)
+import MathDraw.Core
+import MathDraw.Core.Types (Mesh3D (..), unDraw)
 import MathDraw.Core.Dual
   ( Dual (..)
   , constD
@@ -16,6 +10,10 @@ import MathDraw.Core.Dual
   , evalSurfaceWithNormal
   , evalWithDeriv
   )
+import qualified MathDraw.Core.Tolerance as Tol
+import MathDraw.Wire.MsgPack (MpVal (..), decodeMp, encodeMp)
+import System.Directory (doesFileExist, getFileSize)
+import System.Environment (lookupEnv)
 import System.Exit (exitFailure)
 
 assertNear :: String -> Double -> Double -> Double -> IO ()
@@ -34,28 +32,92 @@ assertTrue label cond =
       putStrLn ("FAIL [" ++ label ++ "]")
       exitFailure
 
-solidCheck :: (Platonic, Int, Int, Int) -> IO ()
-solidCheck (solid,v,e,f) = do
-  let (points,faces) = platonicFaces solid 2
-      edges is = zipWith (\i j -> sort [i,j]) is (tail is ++ take 1 is)
-      outward (i:j:k:_) =
-        let (a,b,c) = points !! i
-            (x,y,z) = points !! j
-            (u,w,t) = points !! k
-        in a*(y*t-z*w)+b*(z*u-x*t)+c*(x*w-y*u) > 0
-      outward _ = False
-  assertTrue (show solid) (length points == v && length faces == f &&
-    length (nub (concatMap edges faces)) == e && all outward faces)
-  mapM_ (\(x,y,z) -> assertNear "radius" (x*x+y*y+z*z) 4 1e-12) points
+identityMat4 :: Mat4
+identityMat4 =
+  [ 1, 0, 0, 0
+  , 0, 1, 0, 0
+  , 0, 0, 1, 0
+  , 0, 0, 0, 1
+  ]
+
+translateMat4 :: Vec3 -> Mat4
+translateMat4 (tx, ty, tz) =
+  [ 1, 0, 0, 0
+  , 0, 1, 0, 0
+  , 0, 0, 1, 0
+  , tx, ty, tz, 1
+  ]
+
+runLiveIntegration :: FilePath -> FilePath -> IO ()
+runLiveIntegration sockPath outDir = do
+  let pdfPath = outDir ++ "/core_v3_test.pdf"
+      svgPath = outDir ++ "/core_v3_test.svg"
+      glbPath = outDir ++ "/core_v3_test.glb"
+      mat = MaterialSpec
+        { matBaseColor      = Color 0.25 0.55 0.85 1.0
+        , matBackColor      = Nothing
+        , matSpecular       = 0.2
+        , matShininess      = 24.0
+        , matCreaseAngleDeg = 32.0
+        , matCelBands       = Nothing
+        , matMeshEdge       = Nothing
+        , matTransparency   = PerSheetGroup
+        , matShading        = Gouraud
+        }
+      sil = SilhouetteSpec (Just (StrokeStyle (Color 0.1 0.1 0.1 1.0) 0.6 [])) Nothing
+      view = ViewSpec
+        { viewCamera   = CameraSpec (4.0, 3.0, 2.5) (0.0, 0.0, 0.0) 35.0 Nothing (Just 0.05) (Just 500.0)
+        , viewLighting = LightingSpec (1.0, 1.0, 2.0) 0.35 0.65
+        , viewRender   = RenderSpec HiddenLine OpaqueOnly Nothing Nothing
+        , viewTuning   = Nothing
+        }
+      vp = Viewport 180.0 120.0
+  res <- runMathDraw sockPath $ do
+    cyl <- meshCylinder (CylinderSpec (0, 0, 0) 0.7 (-0.8) 0.8 24 4 True)
+    cn  <- meshCone (ConeSpec (0, 0, -0.5) 0.6 0.0 1.2 24 6 True 0.0)
+    cut <- meshBool (BoolSpec SolverManifold 32.0) BoolDifference cyl cn
+    (bmin, bmax) <- meshBounds cut
+    let scene = mempty
+          { sceneMeshes =
+              [ MeshNode cut identityMat4 mat sil
+              , MeshNode cn (translateMat4 (1.5, 0.0, 0.0)) mat sil
+              ]
+          }
+    panel3d <- renderScene view vp scene
+    pix <- assetPixels (PixelSpec 2 1 RGBA8 False) (BS.pack [255, 0, 0, 255, 0, 128, 255, 200])
+    let stamp = StampedAsset2D 4.0 4.0 40.0 20.0 pix Nothing
+        ovLayer = Overlay2DLayer Nothing [] [stamp]
+    panel2d <- renderOverlay (Viewport 48.0 28.0) ovLayer
+    let composed = hcat [panel3d, strutX 8.0, vcat [panel2d, strutY 4.0]]
+    shipoutPdf pdfPath Nothing composed
+    shipoutSvg svgPath composed
+    shipoutGlb glbPath scene
+    scopedBounds <- withScope $ do
+      tmp <- meshSphere (SphereSpec (0, 0, 0) 0.5 12 6)
+      meshBounds tmp
+    pure (bmin, bmax, assetSizePt pix, scopedBounds)
+  case res of
+    Left err -> do
+      putStrLn ("FAIL [live daemon]: " ++ show err)
+      exitFailure
+    Right ((_, _, _), (_, _, _), (pw, ph), _) -> do
+      assertNear "pixel asset width" pw 2.0 Tol.arcLengthMin
+      assertNear "pixel asset height" ph 1.0 Tol.arcLengthMin
+      mapM_ (\p -> do
+        ex <- doesFileExist p
+        assertTrue ("output exists: " ++ p) ex
+        sz <- getFileSize p
+        assertTrue ("output non-empty: " ++ p) (sz > 0)) [pdfPath, svgPath, glbPath]
+      putStrLn "Live Core v3 daemon integration test passed."
 
 main :: IO ()
 main = do
-  -- 1. Eq and Ord compare real parts only (never derivative mismatch).
+  let eps = Tol.arcLengthMin
+  -- 1. Dual Eq/Ord and pole protection.
   assertTrue "Dual Eq ignores derivative" (Dual pi 1.0 == Dual pi 0.0)
   assertTrue "Dual Ord compares real part" (compare (Dual 2.0 9.0) (Dual 2.0 (-3.0)) == EQ)
   assertTrue "Dual Ord ordering" (Dual 1.0 10.0 < Dual 2.0 0.0)
 
-  -- 2. Pole zero-protection produces finite 0.0 derivatives instead of NaN/Infinity.
   let dSqrt = dualDeriv (sqrt (Dual 0.0 1.0))
       dAsin = dualDeriv (asin (Dual 1.0 1.0))
       dAcos = dualDeriv (acos (Dual (-1.0) 1.0))
@@ -63,53 +125,64 @@ main = do
   assertTrue "asin(1) finite" (not (isNaN dAsin) && not (isInfinite dAsin) && dAsin == 0.0)
   assertTrue "acos(-1) finite" (not (isNaN dAcos) && not (isInfinite dAcos) && dAcos == 0.0)
 
-  -- 3. Analytic curve derivative with constD.
+  -- 2. Analytic curve derivative and surface normal.
   let pitch = 0.35 :: Double
       ((_, _, _), (dx, dy, dz)) =
         evalWithDeriv (\t -> (cos t, sin t, constD pitch * t)) (pi / 4.0)
-  assertNear "helix dx" dx (-sin (pi / 4.0)) 1e-12
-  assertNear "helix dy" dy (cos (pi / 4.0)) 1e-12
-  assertNear "helix dz" dz pitch 1e-12
+  assertNear "helix dx" dx (-sin (pi / 4.0)) eps
+  assertNear "helix dy" dy (cos (pi / 4.0)) eps
+  assertNear "helix dz" dz pitch eps
 
-  -- 4. Analytic surface normal on unit sphere at equator (u = 0, v = pi/2).
   let ((px, py, pz), (nx, ny, nz)) =
         evalSurfaceWithNormal
           (\u v -> (sin v * cos u, sin v * sin u, cos v))
           0.0
           (pi / 2.0)
-  assertNear "sphere x" px 1.0 1e-12
-  assertNear "sphere y" py 0.0 1e-12
-  assertNear "sphere z" pz 0.0 1e-12
-  assertNear "sphere |nx|" (abs nx) 1.0 1e-12
-  assertNear "sphere ny" ny 0.0 1e-12
-  assertNear "sphere nz" nz 0.0 1e-12
+  assertNear "sphere x" px 1.0 eps
+  assertNear "sphere y" py 0.0 eps
+  assertNear "sphere z" pz 0.0 eps
+  assertNear "sphere |nx|" (abs nx) 1.0 eps
+  assertNear "sphere ny" ny 0.0 eps
+  assertNear "sphere nz" nz 0.0 eps
 
-  let (_, tangent) = evalWithDeriv (\t -> (t*t, t*t*t, 0)) 0
+  let (_, tangent) = evalWithDeriv (\t -> (t * t, t * t * t, 0)) 0
       (_, pole) = evalSurfaceWithNormal (\u v -> (sin v * cos u, sin v * sin u, cos v)) 0 0
-  assertTrue "stationary tangent" (tangent == (0,0,0))
-  assertTrue "degenerate polar cross product" (pole == (0,0,0))
+  assertTrue "stationary tangent" (tangent == (0, 0, 0))
+  assertTrue "degenerate polar cross product" (pole == (0, 0, 0))
 
-  let num = M.curve3dNum (\t -> (t, t*t, -t)) (0,1) 10
-      ts = M.curveDataTangents num
-      (_, slope, _) = ts !! 5
-      dup = M.curve3dFromPts [(0,0,0),(0,0,0),(0,2,0)]
-      scene = M.meshNode (M.sphere M.defaultSphere)
-      label = MpStr "\20013\25991\945\128512.pdf"
-  assertTrue "numeric sample count" (length ts == 11)
-  assertNear "central difference" slope 1 1e-12
-  assertTrue "zero length segment" (M.evalCurveAtArc 1 dup == (0,2,0))
-  assertTrue "scene identity" (scene <> mempty == scene && mempty <> scene == scene)
+  -- 3. Pure Scene3D Monoid, CurveNode accessor, Box2D layout, and local Mat4 validation.
+  let cNode = CurveNode (Curve3D [(0, 0, 0), (1, 0, 0)] []) (StrokeStyle (Color 0 0 0 1) 0.5 []) Nothing False Nothing []
+      s1 = mempty { sceneCurves = [cNode] }
+      box = hcat [strutX 10.0, vcat [strutY 5.0]]
+      dummyMat = MaterialSpec (Color 1 0 0 1) Nothing 0.2 24.0 32.0 Nothing Nothing PerSheetGroup Gouraud
+      dummySil = SilhouetteSpec Nothing Nothing
+      dummyView = ViewSpec (CameraSpec (3, 3, 2) (0, 0, 0) 35 Nothing Nothing Nothing) (LightingSpec (1, 1, 2) 0.3 0.7) (RenderSpec HiddenLine HiddenLine Nothing Nothing) Nothing
+      badScene = mempty { sceneMeshes = [MeshNode (Mesh3D 1) [1, 2, 3] dummyMat dummySil] }
+      isInvalidTransform (Left (DrawError "INVALID_TRANSFORM" _)) = True
+      isInvalidTransform _                                        = False
+  assertTrue "CurveNode curveGeometry" (curvePoints (curveGeometry cNode) == [(0, 0, 0), (1, 0, 0)])
+  assertTrue "Scene3D Monoid identity" (s1 <> mempty == s1 && mempty <> s1 == s1)
+  assertTrue "Box2D equality" (box == hcat [strutX 10.0, vcat [strutY 5.0]])
+  e1 <- unDraw (meshTransform [1, 2, 3] (Mesh3D 1)) (error "should not touch conn")
+  e2 <- unDraw (meshInstanced (Mesh3D 1) [([1, 2, 3], Nothing)]) (error "should not touch conn")
+  e3 <- unDraw (renderScene dummyView (Viewport 100 100) badScene) (error "should not touch conn")
+  e4 <- unDraw (shipoutGlb "unused.glb" badScene) (error "should not touch conn")
+  assertTrue "meshTransform rejects bad Mat4" (isInvalidTransform e1)
+  assertTrue "meshInstanced rejects bad Mat4" (isInvalidTransform e2)
+  assertTrue "renderScene rejects bad nodeTransform" (isInvalidTransform e3)
+  assertTrue "shipoutGlb rejects bad nodeTransform" (isInvalidTransform e4)
+
+  -- 4. MessagePack UTF-8 and binary round trips.
+  let label = MpStr "\20013\25991\945\128512.pdf"
+      binary = MpBin (BS.pack [0 .. 255])
   assertTrue "UTF-8 round trip" (decodeMp (encodeMp label) == Right label)
-  mapM_ solidCheck [(Cube,8,12,6),(Tetrahedron,4,6,4),(Octahedron,6,12,8),
-                    (Dodecahedron,20,30,12),(Icosahedron,12,30,20)]
-  let binary = MpBin (BS.pack [0..255])
-      line = polyline3d [(0,0,0),(1,0,0),(1,0,0),(4,0,0)]
-      (u,v,w) = hyperboloidPoint 1 2
-      (x,y) = poincareDisk 1 2
-  assertNear "hyperboloid" (w*w-u*u-v*v) 1 1e-12
-  assertNear "disk" (x*x+y*y) ((w-1)/(w+1)) 1e-12
-  assertTrue "equator" (spherePoint 1 0 0 == (1,0,0))
-  assertTrue "arc length" (colorsByArc (M.evalColormapHs M.Turbo) line ==
-                           map (M.evalColormapHs M.Turbo) [0,0.25,1])
   assertTrue "binary round trip" (decodeMp (encodeMp binary) == Right binary)
-  putStrLn "All MathDraw Haskell2010 tests passed."
+
+  -- 5. Optional live daemon end-to-end test.
+  mSock <- lookupEnv "MATHDRAW_TEST_SOCKET"
+  mOut  <- lookupEnv "MATHDRAW_TEST_OUTDIR"
+  case (mSock, mOut) of
+    (Just sock, Just outDir) -> runLiveIntegration sock outDir
+    _                        -> pure ()
+
+  putStrLn "All MathDraw Haskell2010 Core v3 tests passed."

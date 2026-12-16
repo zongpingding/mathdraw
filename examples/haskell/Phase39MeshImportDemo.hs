@@ -1,81 +1,128 @@
 module Main (main, renderPreview) where
 
-import System.Exit (exitFailure)
+import Data.Maybe (fromMaybe)
 import MathDraw.Core
+import System.Directory (createDirectoryIfMissing)
+import System.Environment (lookupEnv)
+import System.Exit (exitFailure)
 
-bboxWireframe :: (Pt3, Pt3) -> StrokeStyle -> Scene3D
+idMat4 :: Mat4
+idMat4 =
+  [ 1.0, 0.0, 0.0, 0.0
+  , 0.0, 1.0, 0.0, 0.0
+  , 0.0, 0.0, 1.0, 0.0
+  , 0.0, 0.0, 0.0, 1.0
+  ]
+
+rgb :: Double -> Double -> Double -> Color
+rgb r g b = Color r g b 1.0
+
+withAlpha :: Double -> Color -> Color
+withAlpha a (Color r g b _) = Color r g b a
+
+strokeSolid :: Color -> Double -> StrokeStyle
+strokeSolid col w = StrokeStyle col w []
+
+strokeDashed :: Color -> Double -> Double -> Double -> StrokeStyle
+strokeDashed col w onPt offPt = StrokeStyle col w [onPt, offPt]
+
+defaultTextSpec :: TextLayoutSpec
+defaultTextSpec = TextLayoutSpec (AssetFlattenSpec 10 0.35) Nothing
+
+defaultRender :: RenderSpec
+defaultRender = RenderSpec HiddenLine OpaqueOnly Nothing Nothing
+
+bboxWireframe :: (Pt3, Pt3) -> StrokeStyle -> [CurveNode]
 bboxWireframe ((x0, y0, z0), (x1, y1, z1)) st =
-  let seg a b = stroke3d st Nothing (segment3d a b)
-  in mconcat
-      [ seg (x0, y0, z0) (x1, y0, z0), seg (x1, y0, z0) (x1, y1, z0)
-      , seg (x1, y1, z0) (x0, y1, z0), seg (x0, y1, z0) (x0, y0, z0)
-      , seg (x0, y0, z1) (x1, y0, z1), seg (x1, y0, z1) (x1, y1, z1)
-      , seg (x1, y1, z1) (x0, y1, z1), seg (x0, y1, z1) (x0, y0, z1)
-      , seg (x0, y0, z0) (x0, y0, z1), seg (x1, y0, z0) (x1, y0, z1)
-      , seg (x1, y1, z0) (x1, y1, z1), seg (x0, y1, z0) (x0, y1, z1)
-      ]
+  let seg a b = CurveNode (Curve3D [a, b] []) st Nothing False Nothing []
+  in [ seg (x0, y0, z0) (x1, y0, z0), seg (x1, y0, z0) (x1, y1, z0)
+     , seg (x1, y1, z0) (x0, y1, z0), seg (x0, y1, z0) (x0, y0, z0)
+     , seg (x0, y0, z1) (x1, y0, z1), seg (x1, y0, z1) (x1, y1, z1)
+     , seg (x1, y1, z1) (x0, y1, z1), seg (x0, y1, z1) (x0, y0, z1)
+     , seg (x0, y0, z0) (x0, y0, z1), seg (x1, y0, z0) (x1, y0, z1)
+     , seg (x1, y1, z0) (x1, y1, z1), seg (x0, y1, z0) (x0, y1, z1)
+     ]
 
-panelTitle :: String -> String -> Draw Scene3D
+panelTitle :: String -> String -> Draw Overlay2DLayer
 panelTitle mainTxt subTxt = do
-  aMain <- textLayout mainTxt 9.0
-  aSub  <- textLayout subTxt 7.2
-  let wMain = 9.5 * assetWidthPt aMain / max 1.0e-3 (assetHeightPt aMain)
-      wSub  = 7.4 * assetWidthPt aSub / max 1.0e-3 (assetHeightPt aSub)
-  return $ overlay2d $ Overlay2DLayer Nothing []
-    [ stampAsset2d 12.0 174.0 (min 200.0 wMain) 9.5 (Just (rgb 0.10 0.16 0.24)) aMain
-    , stampAsset2d 12.0 162.0 (min 200.0 wSub) 7.4 (Just (rgb 0.36 0.42 0.50)) aSub
+  let inkMain = rgb 0.10 0.16 0.24
+      inkSub  = rgb 0.36 0.42 0.50
+  aMain <- assetText defaultTextSpec mainTxt 9.0 inkMain
+  aSub  <- assetText defaultTextSpec subTxt 7.2 inkSub
+  let (mw, mh) = assetSizePt aMain
+      (sw, sh) = assetSizePt aSub
+      wMain = 9.5 * mw / max 1.0e-3 mh
+      wSub  = 7.4 * sw / max 1.0e-3 sh
+  pure $ Overlay2DLayer Nothing []
+    [ StampedAsset2D 12.0 174.0 (min 200.0 wMain) 9.5 aMain (Just inkMain)
+    , StampedAsset2D 12.0 162.0 (min 200.0 wSub) 7.4 aSub (Just inkSub)
     ]
 
 buildDemo :: Draw ()
 buildDemo = do
-  let vp = viewport 225.0 195.0
+  let vp = Viewport 225.0 195.0
       visSil = strokeSolid (rgb 0.14 0.18 0.24) 0.78
-      hidSil = strokeDashed (rgb 0.22 0.28 0.36 |> withAlpha 0.45) 0.48 2.4 2.0
-      bbStroke = strokeDashed (rgb 0.46 0.54 0.64 |> withAlpha 0.48) 0.50 2.5 2.0
+      hidSil = strokeDashed (withAlpha 0.45 (rgb 0.22 0.28 0.36)) 0.48 2.4 2.0
+      bothSil = SilhouetteSpec (Just visSil) (Just hidSil)
+      bbStroke = strokeDashed (withAlpha 0.48 (rgb 0.46 0.54 0.64)) 0.50 2.5 2.0
+      importSpec = MeshImportSpec 35.0 False True
 
   -- Panel 1: External Wavefront .obj (Trefoil Torus Knot with explicit vn normals)
-  knotObj <- importObj "assets/meshes/trefoil_knot.obj"
-  knotBB  <- boundingBox knotObj
+  knotObj <- meshImport importSpec "assets/meshes/trefoil_knot.obj"
+  knotBB  <- meshBounds knotObj
   t1      <- panelTitle "importObj (Wavefront .obj)" "trefoil_knot.obj + Gouraud + BBox"
-  let knotMat = defaultMaterial
-        { matBaseColor = rgb 0.46 0.72 0.90 |> withAlpha 0.92
-        , matSpecular = 0.30
-        , matTransparency = PerSheetGroup
-        , matShading = Gouraud
+  let knotMat = MaterialSpec
+        { matBaseColor      = withAlpha 0.92 (rgb 0.46 0.72 0.90)
+        , matBackColor      = Nothing
+        , matSpecular       = 0.30
+        , matShininess      = 24.0
+        , matCreaseAngleDeg = 30.0
+        , matCelBands       = Nothing
+        , matMeshEdge       = Nothing
+        , matTransparency   = PerSheetGroup
+        , matShading        = Gouraud
         }
-      sc1 = (
-        (knotObj |> meshNode |> material knotMat |> silhouette visSil |> hiddenSilhouette hidSil)
-        <> bboxWireframe knotBB bbStroke
-        <> t1
-        ) |> lighting (LightingSpec (1.4, 1.3, 2.4) 0.38 0.62)
-        |> camera (CameraSpec (3.4, 3.6, 2.5) (0.0, 0.0, 0.12) 34.0 Nothing)
-  p1 <- renderWith defaultRender vp sc1
+      sc1 = mempty
+        { sceneMeshes     = [MeshNode knotObj idMat4 knotMat bothSil]
+        , sceneCurves     = bboxWireframe knotBB bbStroke
+        , sceneOverlays2d = [t1]
+        }
+      view1 = ViewSpec
+        (CameraSpec (3.4, 3.6, 2.5) (0.0, 0.0, 0.12) 34.0 Nothing Nothing Nothing)
+        (LightingSpec (1.4, 1.3, 2.4) 0.38 0.62)
+        defaultRender
+        Nothing
+  p1 <- renderScene view1 vp sc1
 
   -- Panel 2: External Binary .stl (10-Tooth Spur Gear with crease-angle smooth normals)
-  gearStl <- importMesh3d "assets/meshes/bevel_gear.stl" (defaultMeshImport { importCreaseAngleDeg = 35.0 })
-  gearBB  <- boundingBox gearStl
+  gearStl <- meshImport importSpec "assets/meshes/bevel_gear.stl"
+  gearBB  <- meshBounds gearStl
   t2      <- panelTitle "importStl (Binary .stl)" "bevel_gear.stl + 35 deg crease normals"
-  let gearMat = defaultMaterial
-        { matBaseColor = rgb 0.88 0.74 0.54 |> withAlpha 0.90
-        , matSpecular = 0.26
-        , matTransparency = PerSheetGroup
-        , matShading = Gouraud
+  let gearMat = knotMat
+        { matBaseColor = withAlpha 0.90 (rgb 0.88 0.74 0.54)
+        , matSpecular  = 0.26
         }
-      sc2 = (
-        (gearStl |> meshNode |> material gearMat |> silhouette visSil |> hiddenSilhouette hidSil)
-        <> bboxWireframe gearBB bbStroke
-        <> t2
-        ) |> lighting (LightingSpec (1.3, 1.5, 2.4) 0.38 0.62)
-        |> camera (CameraSpec (3.2, 3.3, 2.6) (0.0, 0.0, 0.10) 34.0 Nothing)
-  p2 <- renderWith defaultRender vp sc2
+      sc2 = mempty
+        { sceneMeshes     = [MeshNode gearStl idMat4 gearMat bothSil]
+        , sceneCurves     = bboxWireframe gearBB bbStroke
+        , sceneOverlays2d = [t2]
+        }
+      view2 = ViewSpec
+        (CameraSpec (3.2, 3.3, 2.6) (0.0, 0.0, 0.10) 34.0 Nothing Nothing Nothing)
+        (LightingSpec (1.3, 1.5, 2.4) 0.38 0.62)
+        defaultRender
+        Nothing
+  p2 <- renderScene view2 vp sc2
 
-  let page = p1 ||| strutX 12.0 ||| p2
-  outputPdf "review/phase39_mesh_import_demo.pdf" page
-  outputSvg "review/phase39_mesh_import_demo.svg" page
+  let page = hcat [p1, strutX 12.0, p2]
+  shipoutPdf "review/phase39_mesh_import_demo.pdf" Nothing page
+  shipoutSvg "review/phase39_mesh_import_demo.svg" page
 
 renderPreview :: IO ()
 renderPreview = do
-  res <- runMathDrawDefault buildDemo
+  createDirectoryIfMissing True "review"
+  sock <- fmap (fromMaybe "/tmp/mathdraw.sock") (lookupEnv "MATHDRAW_SOCKET")
+  res <- runMathDraw sock buildDemo
   case res of
     Right () -> putStrLn "Rendered review/phase39_mesh_import_demo.pdf and .svg"
     Left err -> do

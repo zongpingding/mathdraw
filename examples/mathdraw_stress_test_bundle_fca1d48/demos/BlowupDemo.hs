@@ -1,16 +1,34 @@
-module BlowupDemo where
+module BlowupDemo
+  ( buildScene
+  ) where
 
 import Data.List (foldl')
 import MathDraw.Core
-import MathDraw.Std.Decorations
-import MathDraw.Std.Plot
 
 -- =========================================================================
 -- Blow-up of P^2 at a point (reproducing Charles Staats's Asymptote figure)
--- Pure MathDraw.Core API: single unified paramSurfaceNum (no manual sBack/
--- sFront split), orthoCamera, automatic HLR on UV isolines & exceptional
--- divisor, texLabel3d for \pi_1, and planar wrapWith + texAsset for \mathbb{P}^2.
+-- Pure MathDraw.Core v3 API: single unified meshParamSurface (no manual
+-- sBack/sFront split), orthographic CameraSpec, automatic HLR on UV isolines
+-- and exceptional divisor, LaTeX assetFormula for \pi_1, and planar wrapOnto
+-- for \mathbb{P}^2.
 -- =========================================================================
+
+mm :: Double -> Double
+mm x = x * (72.0 / 25.4)
+
+rgb :: Double -> Double -> Double -> Color
+rgb r g b = Color r g b 1.0
+
+strokeSolid :: Color -> Double -> StrokeStyle
+strokeSolid c w = StrokeStyle c w []
+
+matIdentity :: Mat4
+matIdentity =
+  [ 1.0, 0.0, 0.0, 0.0
+  , 0.0, 1.0, 0.0, 0.0
+  , 0.0, 0.0, 1.0, 0.0
+  , 0.0, 0.0, 0.0, 1.0
+  ]
 
 rMax :: Double
 rMax = 8.0
@@ -46,29 +64,78 @@ projPt r v =
   in (x, y, baseZ)
 
 poly3d :: StrokeStyle -> Maybe StrokeStyle -> [Pt3] -> Scene3D
-poly3d vis hid pts = stroke3d vis hid (polyline3d pts)
+poly3d vis hid pts =
+  mempty { sceneCurves = [CurveNode (Curve3D pts []) vis hid False Nothing []] }
 
-buildScene :: Bool -> Draw Diagram2D
+sampleNumSurface
+  :: (Double -> Double -> Pt3)
+  -> (Double, Double)
+  -> (Double, Double)
+  -> (Int, Int)
+  -> (Bool, Bool)
+  -> Draw Mesh3D
+sampleNumSurface f (u0, u1) (v0, v1) (uSegs, vSegs) (uPer, vPer) =
+  let uCount = uSegs + 1
+      vCount = vSegs + 1
+      us = [u0 + (u1 - u0) * fromIntegral i / fromIntegral uSegs | i <- [0 .. uSegs]]
+      vs = [v0 + (v1 - v0) * fromIntegral j / fromIntegral vSegs | j <- [0 .. vSegs]]
+      pts = [f u v | v <- vs, u <- us]
+  in meshParamSurface ParamGridSpec
+       { paramUCount    = uCount
+       , paramVCount    = vCount
+       , paramURange    = (u0, u1)
+       , paramVRange    = (v0, v1)
+       , paramPoints    = pts
+       , paramNormals   = []
+       , paramUPeriodic = uPer
+       , paramVPeriodic = vPer
+       }
+
+mkOpenTexArrow :: Double -> Double -> Color -> Draw MarkerKind
+mkOpenTexArrow wPt hPt col = do
+  let item = Path2DItem
+        { pathCmds   =
+            [ MoveTo (0.0, 0.0)
+            , QuadTo (0.55 * wPt, 0.42 * hPt) (wPt, 0.5 * hPt)
+            , QuadTo (0.55 * wPt, 0.58 * hPt) (0.0, hPt)
+            ]
+        , pathFill   = Nothing
+        , pathStroke = Just (strokeSolid col 1.05)
+        }
+  a <- assetPath [item]
+  pure (ArrowMarker a wPt hPt col)
+
+label3dAt :: Pt3 -> Pt2 -> Double -> Maybe Color -> Asset2D -> Scene3D
+label3dAt pos off hPt mCol a =
+  let (w0, h0) = assetSizePt a
+      wPt = if h0 > 1.0e-6 then hPt * (w0 / h0) else hPt
+  in mempty { sceneLabels = [Label3D pos off a wPt hPt mCol] }
+
+buildScene :: Bool -> Draw Box2D
 buildScene native = do
-  -- 1. Single unified semi-transparent blow-up surface (NO manual sBack/sFront split!)
-  surfMesh <- paramSurfaceNum
+  -- 1. Single unified semi-transparent blow-up surface (NO manual sBack/sFront split)
+  surfMesh <- sampleNumSurface
     blowupPt
     (-rMax, rMax)
     (vMin, vMax)
     (32, 48)
     (False, False)
 
-  let surfMat = defaultMaterial
+  let surfMat = MaterialSpec
         { matBaseColor      = Color 0.91 0.91 0.93 0.48
+        , matBackColor      = Nothing
         , matSpecular       = 0.14
         , matShininess      = 18.0
-        , matShading        = Gouraud
-        , matTransparency   = PerFacet
         , matCreaseAngleDeg = 60.0
+        , matCelBands       = Nothing
+        , matMeshEdge       = if native
+                                then Just (ParameterGrid (strokeSolid (rgb 0.24 0.24 0.26) 0.34))
+                                else Nothing
+        , matTransparency   = PerFacet
+        , matShading        = Gouraud
         }
 
-      surfNode = meshNode surfMesh |> material surfMat
-        { matMeshEdge = if native then Just (ParameterGrid (strokeSolid (rgb 0.24 0.24 0.26) 0.34)) else Nothing }
+      surfNode = mempty { sceneMeshes = [MeshNode surfMesh matIdentity surfMat (SilhouetteSpec Nothing Nothing)] }
 
   -- 2. Surface UV mesh isolines (exact Asymptote nu=10 per half => 20 u-intervals, 20 v-intervals)
   let meshVis = strokeSolid (rgb 0.24 0.24 0.26) 0.34
@@ -100,8 +167,18 @@ buildScene native = do
   let zTop = scaleTheta vMin - 0.6
       zBot = baseZ + 0.6
       arrowPen = strokeSolid (rgb 0.04 0.04 0.05) 1.05
-      arrowShaft = poly3d arrowPen Nothing [(0.0, 0.0, zTop), (0.0, 0.0, zBot)]
-  arrow <- screenArrow OpenTexArrow2D 9 8 (strokeColor arrowPen)
+  arrow <- mkOpenTexArrow 9.0 8.0 (strokeColor arrowPen)
+  let arrowNode = mempty
+        { sceneCurves =
+            [ CurveNode
+                (Curve3D [(0.0, 0.0, zTop), (0.0, 0.0, zBot)] [])
+                arrowPen
+                Nothing
+                False
+                Nothing
+                [CurveMarker 1.0 arrow]
+            ]
+        }
 
   -- 5. Bottom plane P^2: square outline, 10 concentric circles, 20 radial lines
   let planePen = strokeSolid (rgb 0.08 0.08 0.10) 0.36
@@ -125,43 +202,54 @@ buildScene native = do
         | j <- [0 .. 2 * resN - 1]
         ]
 
-  -- 6. Labels: \pi_1 beside arrow (screen-facing texLabel3d) and \mathbb{P}^2 embedded flat on the plane
-  piAsset <- texAsset "\\pi_1"
+  -- 6. Labels: \pi_1 beside arrow (screen-facing Label3D) and \mathbb{P}^2 embedded flat on the plane
+  piAsset <- assetFormula FormulaLaTeX "\\pi_1"
   let piLabel = label3dAt (0.0, 0.0, 0.5 * (zTop + zBot)) (-19.0, -3.0) 10.5 (Just (rgb 0.04 0.04 0.05)) piAsset
 
-  p2Asset <- texAsset "\\mathbb{P}^2"
-  planePatch <- paramSurfaceNum
+  p2Asset <- assetFormula FormulaLaTeX "\\mathbb{P}^2"
+  planePatch <- sampleNumSurface
     (\x y -> (x, y, baseZ))
     (-pr, pr)
     (-pr, pr)
     (2, 2)
     (False, False)
-  let p2Aspect = assetWidthPt p2Asset / max 1.0 (assetHeightPt p2Asset)
+  let (p2W0, p2H0) = assetSizePt p2Asset
+      p2Aspect = p2W0 / max 1.0 p2H0
       p2H = 1.45
       p2W = p2H * p2Aspect
       cx = pr - 1.65
       cy = pr - 1.55
-      p2Rect = uvRect (cx - 0.5 * p2W, cx + 0.5 * p2W) (cy - 0.5 * p2H, cy + 0.5 * p2H)
-  p2Wrapped <- wrapWith planePatch p2Rect (WrapSpec 0.02 0.25) (WrapStyle 1.0 (Just (rgb 0.06 0.06 0.08)) HideBack) (WrapAsset p2Asset)
-  let p2Node = wrappedNode p2Wrapped
+      p2Rect = UVRect (cx - 0.5 * p2W) (cx + 0.5 * p2W) (cy - 0.5 * p2H) (cy + 0.5 * p2H)
+  p2Wrapped <- wrapOnto planePatch p2Rect (WrapSpec 0.02 0.25) (WrapStyle 1.0 (Just (rgb 0.06 0.06 0.08)) HideBack) (WrapAsset p2Asset)
+  let p2Node = mempty { sceneWrapped = [p2Wrapped] }
 
   -- 7. Orthographic camera matching Asymptote's orthographic(5, -10, 4)
   let targetZ = -5.45
-      cam = orthoCamera (25.0, -50.0, targetZ + 20.0) (0.0, 0.0, targetZ) 17.8
+      cam = CameraSpec
+        { camEye             = (25.0, -50.0, targetZ + 20.0)
+        , camTarget          = (0.0, 0.0, targetZ)
+        , camFovDeg          = 35.0
+        , camOrthoHalfHeight = Just 17.8
+        , camNear            = Nothing
+        , camFar             = Nothing
+        }
 
       scene =
-        ( surfNode
+        surfNode
         <> (if native then mempty else mconcat (uCurves ++ vCurves))
         <> excNode
-        <> (arrowShaft |> endMarker arrow)
+        <> arrowNode
         <> planeOutline
         <> foldl' (<>) mempty circleNodes
         <> foldl' (<>) mempty radialNodes
         <> piLabel
         <> p2Node
-        )
-        |> camera cam
-        |> lighting (LightingSpec (0.45, -0.85, 0.55) 0.62 0.38)
 
-  diag <- renderWith defaultRender (viewport (mm 135) (mm 188)) scene
-  pure diag
+      view = ViewSpec
+        { viewCamera   = cam
+        , viewLighting = LightingSpec (0.45, -0.85, 0.55) 0.62 0.38
+        , viewRender   = RenderSpec HiddenLine OpaqueOnly Nothing Nothing
+        , viewTuning   = Nothing
+        }
+
+  renderScene view (Viewport (mm 135) (mm 188)) scene

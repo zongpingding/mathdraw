@@ -1,53 +1,121 @@
 module Main (main) where
 
+import Data.Maybe (fromMaybe)
 import MathDraw.Core
+import System.Directory (createDirectoryIfMissing)
+import System.Environment (lookupEnv)
 import System.Exit (die)
 
-title :: String -> Draw Scene3D
+identityMat4 :: Mat4
+identityMat4 =
+  [ 1.0, 0.0, 0.0, 0.0
+  , 0.0, 1.0, 0.0, 0.0
+  , 0.0, 0.0, 1.0, 0.0
+  , 0.0, 0.0, 0.0, 1.0
+  ]
+
+rgb :: Double -> Double -> Double -> Color
+rgb r g b = Color r g b 1.0
+
+withAlpha :: Double -> Color -> Color
+withAlpha a (Color r g b _) = Color r g b a
+
+cobalt :: Color
+cobalt = rgb 0.18 0.42 0.72
+
+coral :: Color
+coral = rgb 0.90 0.42 0.36
+
+defaultTextLayout :: TextLayoutSpec
+defaultTextLayout = TextLayoutSpec (AssetFlattenSpec 8 0.15) Nothing
+
+defaultLightingSpec :: LightingSpec
+defaultLightingSpec = LightingSpec (1.2, 1.4, 2.2) 0.36 0.64
+
+defaultRenderSpec :: RenderSpec
+defaultRenderSpec = RenderSpec HiddenLine OpaqueOnly Nothing Nothing
+
+title :: String -> Draw Overlay2DLayer
 title txt = do
-  a <- textLayout txt 9
-  let w = 9 * assetWidthPt a / assetHeightPt a
-      label = stampAsset2d ((200 - w) / 2) 153 w 9 (Just (rgb 0.10 0.16 0.24)) a
-  pure (overlay2d (Overlay2DLayer Nothing [] [label]))
+  let ink = rgb 0.10 0.16 0.24
+  a <- assetText defaultTextLayout txt 9.0 ink
+  let (aw, ah) = assetSizePt a
+      w = 9.0 * aw / ah
+      label = StampedAsset2D ((200.0 - w) / 2.0) 153.0 w 9.0 a (Just ink)
+  pure (Overlay2DLayer Nothing [] [label])
 
-row :: Geometry3D -> Wrapped3D -> Double -> Draw Diagram2D
+row :: Mesh3D -> Wrapped3D -> Double -> Draw Box2D
 row host ink shift = do
-  let vp = viewport 200 170
-      p d z = (-1.4,shift+d+0.3*z,z)
-      surface = meshNode host |> material defaultMaterial { matBaseColor = withAlpha 0.5 cobalt, matShading = Gouraud }
-  bar <- polyhedron [p 0 (-0.98),p 0 0.98,p 0.22 0.98,p 0.22 (-0.98)] [[0,1,2,3]]
+  let vp = Viewport 200.0 170.0
+      p d z = (-1.4, shift + d + 0.3 * z, z)
+      noSil = SilhouetteSpec Nothing Nothing
+      surfMat = MaterialSpec
+        { matBaseColor      = withAlpha 0.5 cobalt
+        , matBackColor      = Nothing
+        , matSpecular       = 0.20
+        , matShininess      = 24.0
+        , matCreaseAngleDeg = 35.0
+        , matCelBands       = Nothing
+        , matMeshEdge       = Nothing
+        , matTransparency   = PerFacet
+        , matShading        = Gouraud
+        }
+      barMat = MaterialSpec
+        { matBaseColor      = coral
+        , matBackColor      = Nothing
+        , matSpecular       = 0.20
+        , matShininess      = 24.0
+        , matCreaseAngleDeg = 35.0
+        , matCelBands       = Nothing
+        , matMeshEdge       = Nothing
+        , matTransparency   = PerFacet
+        , matShading        = Faceted
+        }
+  bar <- meshPolyhedron [p 0.0 (-0.98), p 0.0 0.98, p 0.22 0.98, p 0.22 (-0.98)] [[0, 1, 2, 3]]
   heading <- title "Camera"
-  let red = meshNode bar |> material defaultMaterial { matBaseColor = coral }
-      scene = (surface <> wrappedNode ink <> red <> heading)
-                |> camera (orthoCamera (-6,0,0.6) (0,0,0.08) 1.32)
+  let cam = CameraSpec (-6.0, 0.0, 0.6) (0.0, 0.0, 0.08) 35.0 (Just 1.32) Nothing Nothing
+      viewSpec = ViewSpec cam defaultLightingSpec defaultRenderSpec Nothing
+      scene = mempty
+        { sceneMeshes =
+            [ MeshNode host identityMat4 surfMat noSil
+            , MeshNode bar  identityMat4 barMat  noSil
+            ]
+        , sceneWrapped    = [ink]
+        , sceneOverlays2d = [heading]
+        }
       items = [UVDecal ink]
-      view = UVView defaultRender vp scene
-  cameraPanel <- renderWith defaultRender vp scene
-  flat <- unwrapUVItems host vp items
-  seen <- unwrapVisibleUV host vp view items
-  pure (cameraPanel ||| flat ||| seen)
+      uvView = UVView viewSpec vp scene
+  cameraPanel <- renderScene viewSpec vp scene
+  flat <- unwrapUV host vp Nothing items
+  seen <- unwrapUV host vp (Just uvView) items
+  pure (hcat [cameraPanel, flat, seen])
 
-caption :: String -> Draw Diagram2D
+caption :: String -> Draw Box2D
 caption txt = do
-  asset <- textLayout txt 10
-  let w = 10 * assetWidthPt asset / assetHeightPt asset
-      stamp = stampAsset2d ((200-w)/2) 6 w 10 (Just (rgb 0.1 0.16 0.24)) asset
-  render2dOverlay (viewport 200 22) (Overlay2DLayer Nothing [] [stamp])
+  let ink = rgb 0.1 0.16 0.24
+  asset <- assetText defaultTextLayout txt 10.0 ink
+  let (aw, ah) = assetSizePt asset
+      w = 10.0 * aw / ah
+      stamp = StampedAsset2D ((200.0 - w) / 2.0) 6.0 w 10.0 asset (Just ink)
+  renderOverlay (Viewport 200.0 22.0) (Overlay2DLayer Nothing [] [stamp])
 
 example :: Draw ()
 example = do
-  source <- inputSvg "assets/p35_samples/badge_multicolor.svg"
-  let host = cylinder (CylinderSpec (0,0,0) 1 (-0.94) 0.94 80 12 True)
-      rect = uvRect (pi-1.32,pi+1.32) (-0.61,0.61)
-  ink <- wrapWith host rect defaultWrap defaultWrapStyle (WrapAsset source)
+  source <- assetImport AssetSvg "assets/p35_samples/badge_multicolor.svg"
+  host <- meshCylinder (CylinderSpec (0.0, 0.0, 0.0) 1.0 (-0.94) 0.94 80 12 True)
+  let rect = UVRect (pi - 1.32) (pi + 1.32) (-0.61) 0.61
+  ink <- wrapOnto host rect (WrapSpec 0.015 0.05) (WrapStyle 1.0 Nothing HideBack) (WrapAsset source)
   a <- caption "Moving occluder"
   b <- caption "Full UV"
   c <- caption "Visible UV"
   upper <- row host ink (-0.55)
   lower <- row host ink 0.38
-  let page = (a ||| b ||| c) === upper === lower
-  outputPdf "review/unwrap_visibility.pdf" page
-  outputSvg "review/unwrap_visibility.svg" page
+  let page = vcat [hcat [a, b, c], upper, lower]
+  shipoutPdf "review/unwrap_visibility.pdf" Nothing page
+  shipoutSvg "review/unwrap_visibility.svg" page
 
 main :: IO ()
-main = runMathDrawDefault example >>= either (die . show) pure
+main = do
+  createDirectoryIfMissing True "review"
+  sock <- fmap (fromMaybe "/tmp/mathdraw.sock") (lookupEnv "MATHDRAW_SOCKET")
+  runMathDraw sock example >>= either (die . show) pure

@@ -17,7 +17,49 @@ use mathdraw_core::GeomHandle;
 
 use crate::cache::DaemonCache;
 use crate::dispatch::dispatch_request;
-use crate::protocol::{EngineError, RpcRequest, RpcResponse};
+use crate::protocol::{Diagram2DRef, EngineError, RpcRequest, RpcResponse};
+
+/// Lexical pin stack supporting `BeginScope` / `EndScope` handle reclamation.
+struct PinStack {
+    scopes: Vec<HashSet<GeomHandle>>,
+}
+
+impl PinStack {
+    fn new() -> Self {
+        Self { scopes: vec![HashSet::new()] }
+    }
+
+    fn push(&mut self) {
+        self.scopes.push(HashSet::new());
+    }
+
+    fn pop(&mut self, cache: &mut DaemonCache) -> Result<(), EngineError> {
+        if self.scopes.len() <= 1 {
+            return Err(EngineError::new("INVALID_SCOPE", "no active lexical scope to end"));
+        }
+        if let Some(mut inner) = self.scopes.pop() {
+            cache.unpin_session(&mut inner);
+        }
+        Ok(())
+    }
+
+    fn top_mut(&mut self) -> &mut HashSet<GeomHandle> {
+        self.scopes.last_mut().expect("root session scope always exists")
+    }
+
+    fn promote_to_root(&mut self, handle: GeomHandle, cache: &mut DaemonCache) {
+        if self.scopes.len() >= 2 {
+            cache.pin_handle(handle, &mut self.scopes[0]);
+        }
+    }
+
+    fn release_all(&mut self, cache: &mut DaemonCache) {
+        while let Some(mut scope) = self.scopes.pop() {
+            cache.unpin_session(&mut scope);
+        }
+        self.scopes.push(HashSet::new());
+    }
+}
 
 /// Reads a single 4-byte big-endian length-prefixed MessagePack frame.
 /// Returns Ok(None) on clean EOF.
@@ -49,20 +91,52 @@ fn write_frame(stream: &mut impl Write, resp: &RpcResponse) -> io::Result<()> {
 fn stage(req: &RpcRequest) -> &'static str {
     use RpcRequest::*;
     match req {
-        RequireProtocol { .. } | EndSession => "session",
-        FormulaLayout { .. } | FormulaAsset { .. } | TexLayout { .. } | TexAsset { .. } | TextLayout { .. } => "text",
+        RequireProtocol { .. } | BeginScope | EndScope | EndSession => "session",
+        FormulaAsset { .. } | TextLayout { .. } => "text",
         WrapWith { .. } => "wrap",
-        ImportAsset { .. } | ImportPdfDoc { .. } | ExtractPdfPage { .. } | BuildPath2D { .. } | ParseSvgPath { .. } => {
-            "asset"
-        }
-        RenderRaster(_) | Render2DOverlay { .. } | RenderWith { .. } | UnwrapItems { .. } => "render",
+        ImportAsset { .. }
+        | ImportPdfDoc { .. }
+        | ExtractPdfPage { .. }
+        | BuildPath2D { .. }
+        | ParseSvgPath { .. }
+        | BuildPixelAsset(_) => "asset",
+        Render2DOverlay { .. } | RenderWith { .. } | UnwrapItems { .. } => "render",
         ExportPdf { .. } | ExportSvg { .. } | ExportGlb { .. } => "export",
         _ => "geometry",
     }
 }
 
+fn dispatch_scoped(
+    req: RpcRequest,
+    cache: &mut DaemonCache,
+    pin_stack: &mut PinStack,
+    cas_client: &mut CasWorkerClient,
+) -> RpcResponse {
+    match req {
+        RpcRequest::BeginScope => {
+            pin_stack.push();
+            RpcResponse::Ok
+        }
+        RpcRequest::EndScope => match pin_stack.pop(cache) {
+            Ok(()) => RpcResponse::Ok,
+            Err(error) => RpcResponse::Err { error },
+        },
+        RpcRequest::EndSession => {
+            pin_stack.release_all(cache);
+            RpcResponse::Ok
+        }
+        other => {
+            let resp = dispatch_request(other, cache, pin_stack.top_mut(), cas_client);
+            if let RpcResponse::Diagram { diagram: Diagram2DRef::Panel { id, .. } } = &resp {
+                pin_stack.promote_to_root(GeomHandle(*id), cache);
+            }
+            resp
+        }
+    }
+}
+
 fn handle_client(mut stream: impl Read + Write, cache: &mut DaemonCache, cas_client: &mut CasWorkerClient) {
-    let mut session_pins: HashSet<GeomHandle> = HashSet::new();
+    let mut pin_stack = PinStack::new();
 
     while let Ok(Some(payload)) = read_frame(&mut stream) {
         let profile = std::env::var_os("MATHDRAW_PROFILE").is_some();
@@ -71,7 +145,7 @@ fn handle_client(mut stream: impl Read + Write, cache: &mut DaemonCache, cas_cli
         let decode = start.elapsed().as_micros();
         let stage = decoded.as_ref().map_or("invalid", stage);
         let resp = match decoded {
-            Ok(req) => dispatch_request(req, cache, &mut session_pins, cas_client),
+            Ok(req) => dispatch_scoped(req, cache, &mut pin_stack, cas_client),
             Err(e) => RpcResponse::Err { error: EngineError::new("DECODE_ERROR", e.to_string()) },
         };
         if profile {
@@ -86,8 +160,8 @@ fn handle_client(mut stream: impl Read + Write, cache: &mut DaemonCache, cas_cli
         }
     }
 
-    // Always unpin handles when the socket disconnects to prevent cache leaks.
-    cache.unpin_session(&mut session_pins);
+    // Always unpin handles across all scopes when the socket disconnects to prevent cache leaks.
+    pin_stack.release_all(cache);
 }
 
 #[derive(Default)]
@@ -189,5 +263,74 @@ mod tests {
         let response = read_frame(&mut stream).unwrap().unwrap();
         assert!(matches!(rmp_serde::from_slice::<RpcResponse>(&response), Ok(RpcResponse::Handle { .. })));
         assert_eq!(cache.total_bytes(), 0);
+    }
+
+    #[test]
+    fn lexical_scope_releases_inner_handles_while_keeping_outer_handles() {
+        let mut cache = DaemonCache::new(DaemonCacheConfig { max_bytes: 1 });
+        let mut pins = PinStack::new();
+        let mut cas = CasWorkerClient::new("unused".into());
+
+        let outer_spec = PrimitiveSpec::Sphere { center: [0.; 3], radius: 1., u_segs: 8, v_segs: 4 };
+        let RpcResponse::Handle { handle: outer_h } =
+            dispatch_scoped(RpcRequest::RegisterPrimitive { spec: outer_spec }, &mut cache, &mut pins, &mut cas)
+        else {
+            panic!("expected outer handle");
+        };
+        assert!(matches!(dispatch_scoped(RpcRequest::BeginScope, &mut cache, &mut pins, &mut cas), RpcResponse::Ok));
+        let inner_spec = PrimitiveSpec::Sphere { center: [2., 0., 0.], radius: 1., u_segs: 8, v_segs: 4 };
+        let RpcResponse::Handle { handle: inner_h } =
+            dispatch_scoped(RpcRequest::RegisterPrimitive { spec: inner_spec }, &mut cache, &mut pins, &mut cas)
+        else {
+            panic!("expected inner handle");
+        };
+        assert!(cache.peek_mesh(outer_h).is_some());
+        assert!(cache.peek_mesh(inner_h).is_some());
+
+        assert!(matches!(dispatch_scoped(RpcRequest::EndScope, &mut cache, &mut pins, &mut cas), RpcResponse::Ok));
+        assert!(cache.peek_mesh(outer_h).is_some());
+        assert!(cache.peek_mesh(inner_h).is_none());
+
+        let underflow = dispatch_scoped(RpcRequest::EndScope, &mut cache, &mut pins, &mut cas);
+        assert!(matches!(underflow, RpcResponse::Err { error } if error.code == "INVALID_SCOPE"));
+    }
+
+    #[test]
+    fn panel_produced_inside_scope_survives_end_scope_while_mesh_evicts() {
+        use crate::protocol::Overlay2DLayerRef;
+
+        let mut cache = DaemonCache::new(DaemonCacheConfig { max_bytes: 1 });
+        let mut pins = PinStack::new();
+        let mut cas = CasWorkerClient::new("unused".into());
+
+        assert!(matches!(dispatch_scoped(RpcRequest::BeginScope, &mut cache, &mut pins, &mut cas), RpcResponse::Ok));
+        assert!(matches!(dispatch_scoped(RpcRequest::BeginScope, &mut cache, &mut pins, &mut cas), RpcResponse::Ok));
+
+        let spec = PrimitiveSpec::Sphere { center: [0.; 3], radius: 1., u_segs: 8, v_segs: 4 };
+        let RpcResponse::Handle { handle: mesh_h } =
+            dispatch_scoped(RpcRequest::RegisterPrimitive { spec }, &mut cache, &mut pins, &mut cas)
+        else {
+            panic!("expected mesh handle");
+        };
+        let layer = Overlay2DLayerRef::default();
+        let RpcResponse::Diagram { diagram: Diagram2DRef::Panel { id: panel_id, .. } } = dispatch_scoped(
+            RpcRequest::Render2DOverlay { viewport_pt: [100.0, 80.0], layer },
+            &mut cache,
+            &mut pins,
+            &mut cas,
+        ) else {
+            panic!("expected panel diagram");
+        };
+        let panel_h = GeomHandle(panel_id);
+
+        assert!(matches!(dispatch_scoped(RpcRequest::EndScope, &mut cache, &mut pins, &mut cas), RpcResponse::Ok));
+        assert!(cache.peek_mesh(mesh_h).is_none());
+        assert!(cache.get_panel(panel_h).is_some());
+
+        assert!(matches!(dispatch_scoped(RpcRequest::EndScope, &mut cache, &mut pins, &mut cas), RpcResponse::Ok));
+        assert!(cache.get_panel(panel_h).is_some());
+
+        assert!(matches!(dispatch_scoped(RpcRequest::EndSession, &mut cache, &mut pins, &mut cas), RpcResponse::Ok));
+        assert!(cache.get_panel(panel_h).is_none());
     }
 }

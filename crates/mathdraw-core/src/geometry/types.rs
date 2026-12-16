@@ -31,6 +31,18 @@ pub enum PrimitiveSpec {
         u_segs: usize,
         v_segs: usize,
     },
+    Cone {
+        center: [f64; 3],
+        r_bottom: f64,
+        r_top: f64,
+        height: f64,
+        u_segs: usize,
+        v_segs: usize,
+        #[serde(default = "default_capped_true")]
+        capped: bool,
+        #[serde(default)]
+        apex_eps_ratio: f64,
+    },
 }
 
 /// Unified geometry input accepting either a cached handle or an inline primitive.
@@ -502,12 +514,18 @@ pub struct VectorShape2D {
     pub stroke: Option<StrokeStyle>,
 }
 
-/// Decoded RGBA8 raster image for curved-surface UV mapping.
+fn default_interpolate_true() -> bool {
+    true
+}
+
+/// Decoded RGBA8 raster image for 2D stamping and curved-surface UV mapping.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RasterImage2D {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    #[serde(default = "default_interpolate_true")]
+    pub interpolate: bool,
 }
 
 /// Unified 2D external or synthesized asset (SVG, PDF page, PNG/JPG, or plain text outlines).

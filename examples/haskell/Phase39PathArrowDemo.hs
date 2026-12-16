@@ -1,8 +1,46 @@
 module Main (main, renderPreview) where
 
-import System.Exit (exitFailure)
+import Data.Maybe (fromMaybe)
 import MathDraw.Core
-import MathDraw.Core.Dual (Dual, constD)
+import MathDraw.Core.Dual (Dual, constD, evalWithDeriv)
+import System.Directory (createDirectoryIfMissing)
+import System.Environment (lookupEnv)
+import System.Exit (exitFailure)
+
+identityMat4 :: Mat4
+identityMat4 =
+  [ 1.0, 0.0, 0.0, 0.0
+  , 0.0, 1.0, 0.0, 0.0
+  , 0.0, 0.0, 1.0, 0.0
+  , 0.0, 0.0, 0.0, 1.0
+  ]
+
+rgb :: Double -> Double -> Double -> Color
+rgb r g b = Color r g b 1.0
+
+withAlpha :: Double -> Color -> Color
+withAlpha a (Color r g b _) = Color r g b a
+
+strokeSolid :: Color -> Double -> StrokeStyle
+strokeSolid c w = StrokeStyle c w []
+
+strokeDashed :: Color -> Double -> Double -> Double -> StrokeStyle
+strokeDashed c w d g = StrokeStyle c w [d, g]
+
+defaultFlatten :: AssetFlattenSpec
+defaultFlatten = AssetFlattenSpec 8 0.15
+
+defaultTextLayout :: TextLayoutSpec
+defaultTextLayout = TextLayoutSpec defaultFlatten Nothing
+
+defaultRenderSpec :: RenderSpec
+defaultRenderSpec = RenderSpec HiddenLine OpaqueOnly Nothing Nothing
+
+defaultLightingSpec :: LightingSpec
+defaultLightingSpec = LightingSpec (1.2, 1.4, 2.2) 0.36 0.64
+
+defaultCamSpec :: CameraSpec
+defaultCamSpec = CameraSpec (4.5, 4.0, 2.5) (0.0, 0.0, 0.0) 34.0 Nothing Nothing Nothing
 
 -- Smooth 3D helical arc winding around a translucent sphere.
 orbitArc :: Dual -> (Dual, Dual, Dual)
@@ -10,139 +48,184 @@ orbitArc t =
   let r = constD 1.28
   in (r * cos t, r * sin t, constD 0.42 * sin (constD 2.0 * t))
 
--- Build a crisp rounded rectangle using raw PDF PathCmds (moveTo/lineTo/arcTo/closePath).
+sampleCurve :: (Dual -> (Dual, Dual, Dual)) -> (Double, Double) -> Int -> Curve3D
+sampleCurve f (t0, t1) n =
+  let pairs =
+        [ evalWithDeriv f (t0 + (t1 - t0) * fromIntegral i / fromIntegral n)
+        | i <- [0 .. n]
+        ]
+  in Curve3D (map fst pairs) (map snd pairs)
+
+dist3 :: Pt3 -> Pt3 -> Double
+dist3 (x0, y0, z0) (x1, y1, z1) =
+  let dx = x1 - x0
+      dy = y1 - y0
+      dz = z1 - z0
+  in sqrt (dx * dx + dy * dy + dz * dz)
+
+evalCurveAtArc :: Double -> Curve3D -> Pt3
+evalCurveAtArc frac c =
+  case curvePoints c of
+    [] -> (0.0, 0.0, 0.0)
+    [p] -> p
+    pts ->
+      let segLens = zipWith dist3 pts (tail pts)
+          cumLens = scanl (+) 0.0 segLens
+          total = last cumLens
+          target = max 0.0 (min 1.0 frac) * total
+          walk ((p0, l0) : (p1, l1) : rest)
+            | target <= l1 || null rest =
+                let spanLen = l1 - l0
+                    u = if spanLen <= 1.0e-12 then 0.0 else (target - l0) / spanLen
+                    (x0, y0, z0) = p0
+                    (x1, y1, z1) = p1
+                in (x0 + u * (x1 - x0), y0 + u * (y1 - y0), z0 + u * (z1 - z0))
+            | otherwise = walk ((p1, l1) : rest)
+          walk [(p0, _)] = p0
+          walk [] = (0.0, 0.0, 0.0)
+      in walk (zip pts cumLens)
+
+-- Build a crisp rounded rectangle using raw PDF PathCmds.
 roundedRectCmds :: Double -> Double -> Double -> Double -> Double -> [PathCmd]
 roundedRectCmds x y w h r =
-  [ moveTo (x + r, y)
-  , lineTo (x + w - r, y)
-  , arcTo r r 0.0 False True (x + w, y + r)
-  , lineTo (x + w, y + h - r)
-  , arcTo r r 0.0 False True (x + w - r, y + h)
-  , lineTo (x + r, y + h)
-  , arcTo r r 0.0 False True (x, y + h - r)
-  , lineTo (x, y + r)
-  , arcTo r r 0.0 False True (x + r, y)
-  , closePath
+  [ MoveTo (x + r, y)
+  , LineTo (x + w - r, y)
+  , ArcTo r r 0.0 False True (x + w, y + r)
+  , LineTo (x + w, y + h - r)
+  , ArcTo r r 0.0 False True (x + w - r, y + h)
+  , LineTo (x + r, y + h)
+  , ArcTo r r 0.0 False True (x, y + h - r)
+  , LineTo (x, y + r)
+  , ArcTo r r 0.0 False True (x + r, y)
+  , ClosePath
   ]
 
 buildDemo :: Draw ()
 buildDemo = do
-  let vp = viewport 225.0 195.0
+  let vp = Viewport 225.0 195.0
+      inkDark = rgb 0.10 0.16 0.24
 
-  -- 1. Hand-written PDF Path2D primitives (moveTo, lineTo, cubicTo, quadTo, arcTo, closePath)
-  stealthArrow <- path2d
-    [ path2dItem
-        [ moveTo (0.0, 0.15)
-        , lineTo (1.0, 0.50)
-        , lineTo (0.0, 0.85)
-        , cubicTo (0.28, 0.62) (0.28, 0.38) (0.0, 0.15)
-        , closePath
+  -- 1. Hand-written PDF Path2D primitives
+  stealthArrow <- assetPath
+    [ Path2DItem
+        [ MoveTo (0.0, 0.15)
+        , LineTo (1.0, 0.50)
+        , LineTo (0.0, 0.85)
+        , CubicTo (0.28, 0.62) (0.28, 0.38) (0.0, 0.15)
+        , ClosePath
         ]
         (Just (rgb 0.78 0.14 0.18))
         Nothing
     ]
 
   -- 2. SVG path `d` string primitives parsed via pure-Rust usvg
-  svgStar <- svgPath
+  svgStar <- assetSvgPath defaultFlatten
     "M50 5 L61 36 L95 36 L68 56 L78 88 L50 68 L22 88 L32 56 L5 36 L39 36 Z"
     (Just (rgb 0.92 0.66 0.10))
     (Just (strokeSolid (rgb 0.45 0.28 0.04) 2.5))
 
-  svgDiamond <- svgPath
+  svgDiamond <- assetSvgPath defaultFlatten
     "M10 0 L20 10 L10 20 L0 10 Z"
     (Just (rgb 0.10 0.45 0.72))
     Nothing
 
-  svgDot <- svgPath
+  svgDot <- assetSvgPath defaultFlatten
     "M10 2 A8 8 0 1 0 10 18 A8 8 0 1 0 10 2 Z"
     (Just (rgb 0.08 0.52 0.42))
     Nothing
 
-  -- Panel 1: Pure 2D vector sheet demonstrating PDF PathCmds, clipBy2d, and svgPath stamps
-  titleL  <- textLayout "PDF Path2D + clipBy2d + svgPath" 9.5
-  lblCub  <- textLayout "cubicTo / quadTo" 7.8
-  lblClip <- textLayout "clipBy2d (arcTo)" 7.8
-  lblSvg  <- textLayout "svgPath d=\"...\"" 7.8
+  -- Panel 1: Pure 2D vector sheet demonstrating PDF PathCmds, clip, and svgPath stamps
+  titleL  <- assetText defaultTextLayout "PDF Path2D + clipBy2d + svgPath" 9.5 inkDark
+  lblCub  <- assetText defaultTextLayout "cubicTo / quadTo" 7.8 (rgb 0.14 0.36 0.56)
+  lblClip <- assetText defaultTextLayout "clipBy2d (arcTo)" 7.8 (rgb 0.12 0.28 0.46)
+  lblSvg  <- assetText defaultTextLayout "svgPath d=\"...\"" 7.8 (rgb 0.22 0.26 0.34)
 
   let clipCircle =
-        [ moveTo (62.0, 118.0)
-        , arcTo 34.0 34.0 0.0 True True (62.0, 50.0)
-        , arcTo 34.0 34.0 0.0 True True (62.0, 118.0)
-        , closePath
+        [ MoveTo (62.0, 118.0)
+        , ArcTo 34.0 34.0 0.0 True True (62.0, 50.0)
+        , ArcTo 34.0 34.0 0.0 True True (62.0, 118.0)
+        , ClosePath
         ]
       stripeItems =
-        [ path2dItem
-            [ moveTo (24.0 + d, 46.0)
-            , lineTo (54.0 + d, 124.0)
+        [ Path2DItem
+            [ MoveTo (24.0 + d, 46.0)
+            , LineTo (54.0 + d, 124.0)
             ]
             Nothing
-            (Just (strokeSolid (rgb 0.22 0.48 0.76 |> withAlpha 0.45) 3.2))
+            (Just (strokeSolid (withAlpha 0.45 (rgb 0.22 0.48 0.76)) 3.2))
         | d <- [0.0, 10.0 .. 70.0]
         ]
-      clipBg = path2dItem clipCircle (Just (rgb 0.92 0.96 0.99)) Nothing
-      cubicRibbon = path2dItem
-        [ moveTo (112.0, 122.0)
-        , cubicTo (136.0, 158.0) (168.0, 88.0) (204.0, 134.0)
-        , lineTo (204.0, 118.0)
-        , cubicTo (168.0, 72.0) (136.0, 142.0) (112.0, 106.0)
-        , closePath
+      clipBg = Path2DItem clipCircle (Just (rgb 0.92 0.96 0.99)) Nothing
+      cubicRibbon = Path2DItem
+        [ MoveTo (112.0, 122.0)
+        , CubicTo (136.0, 158.0) (168.0, 88.0) (204.0, 134.0)
+        , LineTo (204.0, 118.0)
+        , CubicTo (168.0, 72.0) (136.0, 142.0) (112.0, 106.0)
+        , ClosePath
         ]
-        (Just (rgb 0.14 0.42 0.68 |> withAlpha 0.85))
+        (Just (withAlpha 0.85 (rgb 0.14 0.42 0.68)))
         (Just (strokeSolid (rgb 0.08 0.22 0.38) 0.9))
-      quadArch = path2dItem
-        [ moveTo (112.0, 78.0)
-        , quadTo (158.0, 112.0) (204.0, 78.0)
+      quadArch = Path2DItem
+        [ MoveTo (112.0, 78.0)
+        , QuadTo (158.0, 112.0) (204.0, 78.0)
         ]
         Nothing
         (Just (strokeDashed (rgb 0.78 0.16 0.20) 1.4 4.0 2.4))
-      svgCard = path2dItem
+      svgCard = Path2DItem
         (roundedRectCmds 112.0 22.0 96.0 46.0 7.0)
         (Just (rgb 0.96 0.97 0.98))
         (Just (strokeSolid (rgb 0.52 0.60 0.70) 0.8))
-      circleOutline = path2dItem
+      circleOutline = Path2DItem
         clipCircle
         Nothing
         (Just (strokeSolid (rgb 0.12 0.28 0.46) 1.25))
 
-      leftScene = (
-        overlay2d (clipBy2d clipCircle (Overlay2DLayer Nothing (clipBg : stripeItems) []))
-        <> overlay2d
-            (Overlay2DLayer
-              Nothing
-              [circleOutline, cubicRibbon, quadArch, svgCard]
-              [ stampAsset2d 18.0 172.0 160.0 11.0 (Just (rgb 0.10 0.16 0.24)) titleL
-              , stampAsset2d 28.0 34.0 68.0 8.5 (Just (rgb 0.12 0.28 0.46)) lblClip
-              , stampAsset2d 124.0 144.0 68.0 8.5 (Just (rgb 0.14 0.36 0.56)) lblCub
-              , stampAsset2d 122.0 54.0 60.0 8.5 (Just (rgb 0.22 0.26 0.34)) lblSvg
-              , stampAsset2d 120.0 26.0 26.0 26.0 Nothing svgStar
-              , stampAsset2d 154.0 31.0 18.0 16.0 Nothing stealthArrow
-              , stampAsset2d 180.0 30.0 18.0 18.0 Nothing svgDiamond
-              ])
-        )
-  pLeft <- renderWith defaultRender vp leftScene
+      leftScene = mempty
+        { sceneOverlays2d =
+            [ Overlay2DLayer (Just clipCircle) (clipBg : stripeItems) []
+            , Overlay2DLayer
+                Nothing
+                [circleOutline, cubicRibbon, quadArch, svgCard]
+                [ StampedAsset2D 18.0 172.0 160.0 11.0 titleL (Just inkDark)
+                , StampedAsset2D 28.0 34.0 68.0 8.5 lblClip (Just (rgb 0.12 0.28 0.46))
+                , StampedAsset2D 124.0 144.0 68.0 8.5 lblCub (Just (rgb 0.14 0.36 0.56))
+                , StampedAsset2D 122.0 54.0 60.0 8.5 lblSvg (Just (rgb 0.22 0.26 0.34))
+                , StampedAsset2D 120.0 26.0 26.0 26.0 svgStar Nothing
+                , StampedAsset2D 154.0 31.0 18.0 16.0 stealthArrow Nothing
+                , StampedAsset2D 180.0 30.0 18.0 18.0 svgDiamond Nothing
+                ]
+            ]
+        }
+      leftView = ViewSpec defaultCamSpec defaultLightingSpec defaultRenderSpec Nothing
+  pLeft <- renderScene leftView vp leftScene
 
-  -- Panel 2: 3D Scene with custom Path2D/svgPath 2D markers, 3D ConeMarker3D, marker3d, and projectPoint callout
-  let camR = CameraSpec (4.5, 4.0, 2.5) (0.0, 0.0, 0.0) 34.0 Nothing
-      sph  = sphere (SphereSpec (0.0, 0.0, 0.0) 0.92 60 40)
-      arcC = curve3d orbitArc (-0.4, 3.85) 140
+  -- Panel 2: 3D Scene with custom Path2D/svgPath 2D markers, 3D ConeMarker3D, Marker3D, and projectPoint callout
+  let camR = CameraSpec (4.5, 4.0, 2.5) (0.0, 0.0, 0.0) 34.0 Nothing Nothing Nothing
+      arcC = sampleCurve orbitArc (-0.4, 3.85) 140
       visSil = strokeSolid (rgb 0.14 0.19 0.26) 0.85
-      hidSil = strokeDashed (rgb 0.20 0.28 0.38 |> withAlpha 0.65) 0.55 2.5 2.0
-      sphMat = defaultMaterial
-        { matBaseColor = rgb 0.72 0.83 0.94 |> withAlpha 0.60
-        , matSpecular = 0.28
-        , matTransparency = PerSheetGroup
-        , matShading = Gouraud
+      hidSil = strokeDashed (withAlpha 0.65 (rgb 0.20 0.28 0.38)) 0.55 2.5 2.0
+      sphMat = MaterialSpec
+        { matBaseColor      = withAlpha 0.60 (rgb 0.72 0.83 0.94)
+        , matBackColor      = Nothing
+        , matSpecular       = 0.28
+        , matShininess      = 24.0
+        , matCreaseAngleDeg = 35.0
+        , matCelBands       = Nothing
+        , matMeshEdge       = Nothing
+        , matTransparency   = PerSheetGroup
+        , matShading        = Gouraud
         }
       calloutAnchor3D = evalCurveAtArc 0.28 arcC
       frontPt3D = (0.72, 0.58, 0.15)
       backPt3D  = (-0.75, -0.52, -0.15)
 
+  sph <- meshSphere (SphereSpec (0.0, 0.0, 0.0) 0.92 60 40)
   mProj <- projectPoint camR vp calloutAnchor3D
-  calloutTxt <- textLayout "projectPoint + overlay2d" 7.8
-  titleR     <- textLayout "Custom 2D/3D Arrows + Callout" 9.5
+  calloutTxt <- assetText defaultTextLayout "projectPoint + overlay2d" 7.8 (rgb 0.10 0.24 0.42)
+  titleR     <- assetText defaultTextLayout "Custom 2D/3D Arrows + Callout" 9.5 inkDark
 
   let titleOverlay = Overlay2DLayer Nothing []
-        [stampAsset2d 18.0 172.0 165.0 11.0 (Just (rgb 0.10 0.16 0.24)) titleR]
+        [StampedAsset2D 18.0 172.0 165.0 11.0 titleR (Just inkDark)]
       calloutLayer = case mProj of
         Nothing -> Overlay2DLayer Nothing [] []
         Just (px, py) ->
@@ -150,44 +233,54 @@ buildDemo = do
               by = 16.0
               bw = 102.0
               bh = 20.0
-              leader = path2dItem
-                [ moveTo (px, py)
-                , lineTo (bx + 26.0, by + bh)
+              leader = Path2DItem
+                [ MoveTo (px, py)
+                , LineTo (bx + 26.0, by + bh)
                 ]
                 Nothing
                 (Just (strokeSolid (rgb 0.10 0.34 0.58) 0.85))
-              box = path2dItem
+              box = Path2DItem
                 (roundedRectCmds bx by bw bh 4.0)
-                (Just (rgb 0.97 0.98 1.0 |> withAlpha 0.96))
+                (Just (withAlpha 0.96 (rgb 0.97 0.98 1.0)))
                 (Just (strokeSolid (rgb 0.14 0.38 0.62) 0.80))
           in Overlay2DLayer Nothing [leader, box]
-               [stampAsset2d (bx + 6.0) (by + 5.5) 90.0 8.5 (Just (rgb 0.10 0.24 0.42)) calloutTxt]
+               [StampedAsset2D (bx + 6.0) (by + 5.5) 90.0 8.5 calloutTxt (Just (rgb 0.10 0.24 0.42))]
 
-      rightScene = (
-        (sph |> meshNode |> material sphMat |> silhouette visSil |> hiddenSilhouette hidSil)
-        <> ( stroke3d
-               (strokeSolid (rgb 0.78 0.14 0.18) 1.45)
-               (Just (strokeDashed (rgb 0.78 0.14 0.18 |> withAlpha 0.55) 1.0 2.6 2.0))
-               arcC
-             |> startMarker (ScreenMarker svgDiamond 7.0 7.0 Nothing)
-             |> midMarkers [(0.28, ScreenMarker stealthArrow 9.5 7.5 Nothing)]
-             |> endMarker (ConeMarker3DAligned 0.095 0.28 (rgb 0.78 0.14 0.18) ConeAlignBaseTangent)
-           )
-        <> marker3d frontPt3D svgDot 7.0 7.0 (Just (rgb 0.06 0.54 0.40)) True
-        <> marker3d backPt3D svgDot 7.0 7.0 (Just (rgb 0.06 0.54 0.40)) True
-        <> overlay2d titleOverlay
-        <> overlay2d calloutLayer
-        ) |> lighting (LightingSpec (1.3, 1.3, 2.2) 0.36 0.64)
-        |> camera camR
-  pRight <- renderWith defaultRender vp rightScene
+      arcNode = CurveNode
+        { curveGeometry    = arcC
+        , curveVisible     = strokeSolid (rgb 0.78 0.14 0.18) 1.45
+        , curveHidden      = Just (strokeDashed (withAlpha 0.55 (rgb 0.78 0.14 0.18)) 1.0 2.6 2.0)
+        , curveEngineering = False
+        , curveColors      = Nothing
+        , curveMarkers     =
+            [ CurveMarker 0.0 (ScreenMarker svgDiamond 7.0 7.0 Nothing)
+            , CurveMarker 0.28 (ScreenMarker stealthArrow 9.5 7.5 Nothing)
+            , CurveMarker 1.0 (ConeMarker3D 0.095 0.28 (rgb 0.78 0.14 0.18) ConeAlignBaseTangent)
+            ]
+        }
+      rightScene = Scene3D
+        { sceneMeshes     = [MeshNode sph identityMat4 sphMat (SilhouetteSpec (Just visSil) (Just hidSil))]
+        , sceneCurves     = [arcNode]
+        , sceneWrapped    = []
+        , sceneLabels     = []
+        , sceneMarkers3d  =
+            [ Marker3D frontPt3D svgDot 7.0 7.0 (Just (rgb 0.06 0.54 0.40)) True
+            , Marker3D backPt3D svgDot 7.0 7.0 (Just (rgb 0.06 0.54 0.40)) True
+            ]
+        , sceneOverlays2d = [titleOverlay, calloutLayer]
+        }
+      rightView = ViewSpec camR (LightingSpec (1.3, 1.3, 2.2) 0.36 0.64) defaultRenderSpec Nothing
+  pRight <- renderScene rightView vp rightScene
 
-  let page = pLeft ||| strutX 12.0 ||| pRight
-  outputPdf "review/phase39_path_arrow_demo.pdf" page
-  outputSvg "review/phase39_path_arrow_demo.svg" page
+  let page = hcat [pLeft, strutX 12.0, pRight]
+  shipoutPdf "review/phase39_path_arrow_demo.pdf" Nothing page
+  shipoutSvg "review/phase39_path_arrow_demo.svg" page
 
 renderPreview :: IO ()
 renderPreview = do
-  res <- runMathDrawDefault buildDemo
+  createDirectoryIfMissing True "review"
+  sock <- fmap (fromMaybe "/tmp/mathdraw.sock") (lookupEnv "MATHDRAW_SOCKET")
+  res <- runMathDraw sock buildDemo
   case res of
     Right () -> putStrLn "Rendered review/phase39_path_arrow_demo.pdf and .svg"
     Left err -> do

@@ -1,8 +1,36 @@
 module Main (main, renderPreview) where
 
-import System.Exit (exitFailure)
+import Data.Maybe (fromMaybe)
 import MathDraw.Core
-import MathDraw.Core.Dual (Dual, constD)
+import MathDraw.Core.Dual (Dual, constD, evalSurfaceWithNormal)
+import System.Directory (createDirectoryIfMissing)
+import System.Environment (lookupEnv)
+import System.Exit (exitFailure)
+
+data Colormap = Viridis | Plasma | CoolWarm | Turbo deriving (Show, Eq)
+
+idMat4 :: Mat4
+idMat4 =
+  [ 1.0, 0.0, 0.0, 0.0
+  , 0.0, 1.0, 0.0, 0.0
+  , 0.0, 0.0, 1.0, 0.0
+  , 0.0, 0.0, 0.0, 1.0
+  ]
+
+rgb :: Double -> Double -> Double -> Color
+rgb r g b = Color r g b 1.0
+
+withAlpha :: Double -> Color -> Color
+withAlpha a (Color r g b _) = Color r g b a
+
+strokeSolid :: Color -> Double -> StrokeStyle
+strokeSolid col w = StrokeStyle col w []
+
+defaultTextSpec :: TextLayoutSpec
+defaultTextSpec = TextLayoutSpec (AssetFlattenSpec 10 0.35) Nothing
+
+defaultRender :: RenderSpec
+defaultRender = RenderSpec HiddenLine OpaqueOnly Nothing Nothing
 
 -- 1. Torus surface and exact analytical Gaussian curvature K(v) = cos v / (r * (R + r * cos v))
 torusSurf :: Double -> Double -> Dual -> Dual -> (Dual, Dual, Dual)
@@ -66,9 +94,9 @@ potentialPolarSurf r th =
 potentialPolarScalar :: Double -> Double -> Double
 potentialPolarScalar r th = potentialVal (r * cos th) (r * sin th)
 
--- Evaluate matching palette RGB in Haskell for drawing a crisp 2D PDF colorbar overlay.
-paletteStop :: Colormap -> Double -> Color
-paletteStop pal tIn =
+-- Evaluate matching palette RGB in Haskell for drawing a crisp 2D PDF colorbar overlay and vertex colors.
+paletteRgb :: Colormap -> Double -> (Double, Double, Double)
+paletteRgb pal tIn =
   let t = max 0.0 (min 1.0 tIn)
       stops = case pal of
         Viridis ->
@@ -88,20 +116,65 @@ paletteStop pal tIn =
       f  = scaled - fromIntegral i0
       (r0, g0, b0) = stops !! i0
       (r1, g1, b1) = stops !! (i0 + 1)
-  in rgb (r0 + (r1 - r0) * f) (g0 + (g1 - g0) * f) (b0 + (b1 - b0) * f)
+  in (r0 + (r1 - r0) * f, g0 + (g1 - g0) * f, b0 + (b1 - b0) * f)
+
+paletteStop :: Colormap -> Double -> Color
+paletteStop pal tIn =
+  let (r, g, b) = paletteRgb pal tIn
+  in rgb r g b
+
+paramSurfaceWithScalar
+  :: Colormap
+  -> (Dual -> Dual -> (Dual, Dual, Dual))
+  -> (Double -> Double -> Double)
+  -> (Double, Double)
+  -> (Double, Double)
+  -> (Int, Int)
+  -> (Bool, Bool)
+  -> Draw Mesh3D
+paramSurfaceWithScalar pal f scalarFn (u0, u1) (v0, v1) (nu, nv) (up, vp) = do
+  let uCount = nu + 1
+      vCount = nv + 1
+      uvs =
+        [ (u, v)
+        | iv <- [0 .. vCount - 1]
+        , let v = v0 + (v1 - v0) * fromIntegral iv / fromIntegral nv
+        , iu <- [0 .. uCount - 1]
+        , let u = u0 + (u1 - u0) * fromIntegral iu / fromIntegral nu
+        ]
+      samples = [evalSurfaceWithNormal f u v | (u, v) <- uvs]
+      vals = [scalarFn u v | (u, v) <- uvs]
+      lo = minimum vals
+      hi = maximum vals
+      spanVal = if hi - lo < 1.0e-12 then 1.0 else hi - lo
+      vColors = [paletteRgb pal ((val - lo) / spanVal) | val <- vals]
+  mesh <- meshParamSurface ParamGridSpec
+    { paramUCount    = uCount
+    , paramVCount    = vCount
+    , paramURange    = (u0, u1)
+    , paramVRange    = (v0, v1)
+    , paramPoints    = map fst samples
+    , paramNormals   = map snd samples
+    , paramUPeriodic = up
+    , paramVPeriodic = vp
+    }
+  meshSetVertexColors vColors mesh
 
 -- Scale Asset2D width proportionally from target height to preserve exact typography aspect ratio.
 scaledWidth :: Double -> Asset2D -> Double
 scaledWidth targetH a =
-  let h = max 1.0e-3 (assetHeightPt a)
-  in targetH * (assetWidthPt a / h)
+  let (aw, ah) = assetSizePt a
+      h = max 1.0e-3 ah
+  in targetH * (aw / h)
 
 -- Builds a crisp vertical 2D colorbar overlay + top-left TeX title overlay.
 panelOverlay :: Colormap -> String -> String -> String -> Double -> Draw Overlay2DLayer
 panelOverlay pal loTxt hiTxt texTitle texH = do
-  aLo  <- textLayout loTxt 6.8
-  aHi  <- textLayout hiTxt 6.8
-  aTex <- texAsset texTitle
+  let inkTick = rgb 0.18 0.22 0.28
+      inkTex  = rgb 0.10 0.16 0.24
+  aLo  <- assetText defaultTextSpec loTxt 6.8 inkTick
+  aHi  <- assetText defaultTextSpec hiTxt 6.8 inkTick
+  aTex <- assetFormula FormulaLaTeX texTitle
   let x0 = 188.0
       y0 = 26.0
       bw = 7.5
@@ -109,20 +182,20 @@ panelOverlay pal loTxt hiTxt texTitle texH = do
       nSegs = 28 :: Int
       dy = bh / fromIntegral nSegs
       rects =
-        [ path2dItem
-            [ moveTo (x0, y0 + dy * fromIntegral i)
-            , lineTo (x0 + bw, y0 + dy * fromIntegral i)
-            , lineTo (x0 + bw, y0 + dy * fromIntegral (i + 1) + 0.35)
-            , lineTo (x0, y0 + dy * fromIntegral (i + 1) + 0.35)
-            , closePath
+        [ Path2DItem
+            [ MoveTo (x0, y0 + dy * fromIntegral i)
+            , LineTo (x0 + bw, y0 + dy * fromIntegral i)
+            , LineTo (x0 + bw, y0 + dy * fromIntegral (i + 1) + 0.35)
+            , LineTo (x0, y0 + dy * fromIntegral (i + 1) + 0.35)
+            , ClosePath
             ]
             (Just (paletteStop pal ((fromIntegral i + 0.5) / fromIntegral nSegs)))
             Nothing
         | i <- [0 .. nSegs - 1]
         ]
-      frame = path2dItem
-        [ moveTo (x0, y0), lineTo (x0 + bw, y0)
-        , lineTo (x0 + bw, y0 + bh), lineTo (x0, y0 + bh), closePath
+      frame = Path2DItem
+        [ MoveTo (x0, y0), LineTo (x0 + bw, y0)
+        , LineTo (x0 + bw, y0 + bh), LineTo (x0, y0 + bh), ClosePath
         ]
         Nothing
         (Just (strokeSolid (rgb 0.24 0.28 0.34) 0.55))
@@ -132,72 +205,93 @@ panelOverlay pal loTxt hiTxt texTitle texH = do
       texW = min 162.0 (scaledWidth texH aTex)
       loX = min (211.0 - loW) (x0 + bw * 0.5 - loW * 0.5)
       hiX = min (211.0 - hiW) (x0 + bw * 0.5 - hiW * 0.5)
-  return $ Overlay2DLayer
+  pure $ Overlay2DLayer
     Nothing
     (rects ++ [frame])
-    [ stampAsset2d 12.0 (176.0 - texH) texW texH (Just (rgb 0.10 0.16 0.24)) aTex
-    , stampAsset2d loX (y0 - 11.0) loW tickH (Just (rgb 0.18 0.22 0.28)) aLo
-    , stampAsset2d hiX (y0 + bh + 4.0) hiW tickH (Just (rgb 0.18 0.22 0.28)) aHi
+    [ StampedAsset2D 12.0 (176.0 - texH) texW texH aTex (Just inkTex)
+    , StampedAsset2D loX (y0 - 11.0) loW tickH aLo (Just inkTick)
+    , StampedAsset2D hiX (y0 + bh + 4.0) hiW tickH aHi (Just inkTick)
     ]
 
 buildDemo :: Draw ()
 buildDemo = do
-  let vp = viewport 215.0 185.0
-      visSil = strokeSolid (rgb 0.16 0.20 0.26 |> withAlpha 0.85) 0.70
-      scalarMat = defaultMaterial
-        { matBaseColor = rgb 1.0 1.0 1.0 |> withAlpha 0.96
-        , matSpecular = 0.20
-        , matTransparency = PerFacet
-        , matShading = Gouraud
+  let vp = Viewport 215.0 185.0
+      visSil = SilhouetteSpec (Just (strokeSolid (withAlpha 0.85 (rgb 0.16 0.20 0.26)) 0.70)) Nothing
+      scalarMat = MaterialSpec
+        { matBaseColor      = withAlpha 0.96 (rgb 1.0 1.0 1.0)
+        , matBackColor      = Nothing
+        , matSpecular       = 0.20
+        , matShininess      = 24.0
+        , matCreaseAngleDeg = 30.0
+        , matCelBands       = Nothing
+        , matMeshEdge       = Nothing
+        , matTransparency   = PerFacet
+        , matShading        = Gouraud
         }
 
   -- Panel 1: Gaussian Curvature K on Torus (CoolWarm)
-  torusK <- paramSurfaceWithScalar (ScalarSpec CoolWarm AutoRange)
+  torusK <- paramSurfaceWithScalar CoolWarm
     (torusSurf 1.48 0.56)
     (torusGaussK 1.48 0.56)
     (-pi, pi) (-pi, pi) (64, 40) (True, True)
   ov1 <- panelOverlay CoolWarm "-K" "+K" "K = \\frac{\\cos v}{r(R + r\\cos v)}" 19.0
-  let sc1 = (
-        (torusK |> meshNode |> material scalarMat |> silhouette visSil)
-        <> overlay2d ov1
-        ) |> lighting (LightingSpec (1.3, 1.4, 2.3) 0.44 0.56)
-        |> camera (CameraSpec (4.9, 4.0, 3.2) (0.28, 0.0, 0.15) 34.0 Nothing)
-  p1 <- renderWith defaultRender vp sc1
+  let sc1 = mempty
+        { sceneMeshes     = [MeshNode torusK idMat4 scalarMat visSil]
+        , sceneOverlays2d = [ov1]
+        }
+      view1 = ViewSpec
+        (CameraSpec (4.9, 4.0, 3.2) (0.28, 0.0, 0.15) 34.0 Nothing Nothing Nothing)
+        (LightingSpec (1.3, 1.4, 2.3) 0.44 0.56)
+        defaultRender
+        Nothing
+  p1 <- renderScene view1 vp sc1
 
   -- Panel 2: Mean Curvature H on Wavy Saddle (Plasma)
-  saddleH <- paramSurfaceWithScalar (ScalarSpec Plasma AutoRange)
+  saddleH <- paramSurfaceWithScalar Plasma
     wavySaddleSurf
     wavySaddleMeanH
     (-1.45, 1.45) (-1.45, 1.45) (48, 48) (False, False)
   ov2 <- panelOverlay Plasma "-H" "+H" "H = \\frac{1}{2}(\\kappa_1 + \\kappa_2)" 17.0
-  let sc2 = (
-        (saddleH |> meshNode |> material scalarMat |> silhouette visSil)
-        <> overlay2d ov2
-        ) |> lighting (LightingSpec (1.2, 1.3, 2.4) 0.46 0.54)
-        |> camera (CameraSpec (4.6, 4.1, 3.0) (0.25, 0.0, 0.18) 34.0 Nothing)
-  p2 <- renderWith defaultRender vp sc2
+  let sc2 = mempty
+        { sceneMeshes     = [MeshNode saddleH idMat4 scalarMat visSil]
+        , sceneOverlays2d = [ov2]
+        }
+      view2 = ViewSpec
+        (CameraSpec (4.6, 4.1, 3.0) (0.25, 0.0, 0.18) 34.0 Nothing Nothing Nothing)
+        (LightingSpec (1.2, 1.3, 2.4) 0.46 0.54)
+        defaultRender
+        Nothing
+  p2 <- renderScene view2 vp sc2
 
   -- Panel 3: Elevation Heatmap z(x, y) on Radial Ripple (Viridis)
-  rippleM <- paramSurfaceWithScalar (ScalarSpec Viridis AutoRange)
+  rippleM <- paramSurfaceWithScalar Viridis
     rippleSurf
     rippleZ
     (-2.0, 2.0) (-2.0, 2.0) (56, 56) (False, False)
   ov3 <- panelOverlay Viridis "min z" "max z" "z(r) = \\mathrm{sinc}(2.6\\,r)" 11.5
-  let sc3 = (
-        (rippleM |> meshNode |> material scalarMat |> silhouette visSil)
-        <> overlay2d ov3
-        ) |> lighting (LightingSpec (1.2, 1.3, 2.5) 0.46 0.54)
-        |> camera (CameraSpec (5.6, 4.9, 3.5) (0.28, 0.0, 0.22) 34.0 Nothing)
-  p3 <- renderWith defaultRender vp sc3
+  let sc3 = mempty
+        { sceneMeshes     = [MeshNode rippleM idMat4 scalarMat visSil]
+        , sceneOverlays2d = [ov3]
+        }
+      view3 = ViewSpec
+        (CameraSpec (5.6, 4.9, 3.5) (0.28, 0.0, 0.22) 34.0 Nothing Nothing Nothing)
+        (LightingSpec (1.2, 1.3, 2.5) 0.46 0.54)
+        defaultRender
+        Nothing
+  p3 <- renderScene view3 vp sc3
 
   -- Panel 4: Circular-domain Mexican-hat Potential Energy Surface V(x, y) (Turbo)
-  potM <- paramSurfaceWithScalar (ScalarSpec Turbo AutoRange)
+  potM <- paramSurfaceWithScalar Turbo
     potentialPolarSurf
     potentialPolarScalar
     (0.0, 1.62) (-pi, pi) (36, 64) (False, True)
   ov4 <- panelOverlay Turbo "min V" "max V" "V(x,y) = 0.38(r^2-1.25)^2 + 0.1x" 11.5
-  eqDot <- svgPath "M8 1 A7 7 0 1 0 8 15 A7 7 0 1 0 8 1 Z" (Just (rgb 0.98 0.98 1.0)) (Just (strokeSolid (rgb 0.08 0.12 0.20) 2.2))
-  let minRing = curve3dFromPts
+  eqDot <- assetSvgPath
+    (AssetFlattenSpec 10 0.35)
+    "M8 1 A7 7 0 1 0 8 15 A7 7 0 1 0 8 1 Z"
+    (Just (rgb 0.98 0.98 1.0))
+    (Just (strokeSolid (rgb 0.08 0.12 0.20) 2.2))
+  let minRing = Curve3D
         [ let a = 2.0 * pi * fromIntegral i / 80.0
               r = sqrt 1.25
               x = r * cos a
@@ -205,23 +299,34 @@ buildDemo = do
           in (x, y, potentialVal x y + 0.025)
         | i <- [0 .. 80 :: Int]
         ]
+        []
       minPt = (-sqrt 1.25, 0.0, potentialVal (-sqrt 1.25) 0.0 + 0.04)
-      sc4 = (
-        (potM |> meshNode |> material scalarMat |> silhouette visSil)
-        <> stroke3d (strokeSolid (rgb 0.10 0.12 0.18 |> withAlpha 0.85) 1.05) Nothing minRing
-        <> marker3d minPt eqDot 7.5 7.5 Nothing True
-        <> overlay2d ov4
-        ) |> lighting (LightingSpec (1.2, 1.3, 2.5) 0.46 0.54)
-        |> camera (CameraSpec (4.9, 4.4, 3.5) (0.26, 0.0, 0.18) 34.0 Nothing)
-  p4 <- renderWith defaultRender vp sc4
+      sc4 = mempty
+        { sceneMeshes     = [MeshNode potM idMat4 scalarMat visSil]
+        , sceneCurves     = [CurveNode minRing (strokeSolid (withAlpha 0.85 (rgb 0.10 0.12 0.18)) 1.05) Nothing False Nothing []]
+        , sceneMarkers3d  = [Marker3D minPt eqDot 7.5 7.5 Nothing True]
+        , sceneOverlays2d = [ov4]
+        }
+      view4 = ViewSpec
+        (CameraSpec (4.9, 4.4, 3.5) (0.26, 0.0, 0.18) 34.0 Nothing Nothing Nothing)
+        (LightingSpec (1.2, 1.3, 2.5) 0.46 0.54)
+        defaultRender
+        Nothing
+  p4 <- renderScene view4 vp sc4
 
-  let page = (p1 ||| strutX 10.0 ||| p2) === strutY 10.0 === (p3 ||| strutX 10.0 ||| p4)
-  outputPdf "review/phase39_curvature_heatmap_demo.pdf" page
-  outputSvg "review/phase39_curvature_heatmap_demo.svg" page
+  let page = vcat
+        [ hcat [p1, strutX 10.0, p2]
+        , strutY 10.0
+        , hcat [p3, strutX 10.0, p4]
+        ]
+  shipoutPdf "review/phase39_curvature_heatmap_demo.pdf" Nothing page
+  shipoutSvg "review/phase39_curvature_heatmap_demo.svg" page
 
 renderPreview :: IO ()
 renderPreview = do
-  res <- runMathDrawDefault buildDemo
+  createDirectoryIfMissing True "review"
+  sock <- fmap (fromMaybe "/tmp/mathdraw.sock") (lookupEnv "MATHDRAW_SOCKET")
+  res <- runMathDraw sock buildDemo
   case res of
     Right () -> putStrLn "Rendered review/phase39_curvature_heatmap_demo.pdf and .svg"
     Left err -> do

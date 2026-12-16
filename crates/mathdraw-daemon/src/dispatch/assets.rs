@@ -64,9 +64,6 @@ pub(super) fn import_asset(
         AssetImportKind::Auto => load_asset_auto(path),
         AssetImportKind::Svg => load_svg_file(path).map_err(|m| ("ASSET_PARSE_ERROR".to_string(), m)),
         AssetImportKind::Image => load_raster_image(path).map_err(|m| ("ASSET_PARSE_ERROR".to_string(), m)),
-        AssetImportKind::PdfPage { page } => load_pdf_doc(path)
-            .and_then(|doc| mathdraw_core::extract_pdf_page(&doc, *page))
-            .map_err(|m| ("ASSET_PARSE_ERROR".to_string(), m)),
     };
 
     match loaded {
@@ -171,7 +168,6 @@ pub(super) fn text_layout(
 pub(super) fn formula(
     backend: FormulaBackend,
     source: &str,
-    as_asset: bool,
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
@@ -183,26 +179,21 @@ pub(super) fn formula(
     };
     let params_hash = hash_serde(&(stamp, source));
     let key = OpCacheKey { op_name: "formula", input_hashes: Vec::new(), params_hash };
-    let (asset, layout) = match cache.lookup_op(&key, pins) {
-        Some(pair) => (pair[0], pair[1]),
+    let asset_handle = match cache.lookup_op(&key, pins) {
+        Some(handles) => handles[0],
         None => {
             let compiled = match backend.provider().compile(source) {
                 Ok(c) => c,
                 Err(e) => return fail(e),
             };
             let a = cache.insert_asset(compiled.asset, hash_serde(&(params_hash, "asset")), pins);
-            let l = cache.insert_formula(compiled.layout, hash_serde(&(params_hash, "layout")), pins);
-            cache.insert_op_result(key, vec![a, l]);
-            (a, l)
+            cache.insert_op_result(key, vec![a]);
+            a
         }
     };
-    if as_asset {
-        let Some(a) = cache.get_asset(asset) else { return fail("missing formula asset".into()) };
-        let (width_pt, height_pt) = a.size_pt();
-        return RpcResponse::AssetInfo { handle: asset, width_pt, height_pt };
-    }
-    let Some(l) = cache.get_formula(layout) else { return fail("missing formula layout".into()) };
-    RpcResponse::FormulaLayout { width_pt: l.width_pt, height_pt: l.height_pt, paths: l.paths.clone() }
+    let Some(a) = cache.get_asset(asset_handle) else { return fail("missing formula asset".into()) };
+    let (width_pt, height_pt) = a.size_pt();
+    RpcResponse::AssetInfo { handle: asset_handle, width_pt, height_pt }
 }
 
 fn asset_dims(asset: &Asset2D) -> (f64, f64) {
@@ -287,8 +278,9 @@ pub(super) fn import_mesh3d(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn formula_handles_are_shared_within_a_backend() {
+    fn formula_handles_are_cached_per_backend() {
         let mut cache = DaemonCache::new(crate::cache::DaemonCacheConfig { max_bytes: 1 << 20 });
         let mut pins = HashSet::new();
         let mut assets = HashSet::new();
@@ -296,13 +288,16 @@ mod tests {
             if backend.fingerprint().is_err() {
                 continue;
             }
-            assert!(matches!(formula(backend, "x", false, &mut cache, &mut pins), RpcResponse::FormulaLayout { .. }));
-            let old = pins.clone();
-            let RpcResponse::AssetInfo { handle, .. } = formula(backend, "x", true, &mut cache, &mut pins) else {
+            let RpcResponse::AssetInfo { handle: first, .. } = formula(backend, "x", &mut cache, &mut pins) else {
                 panic!("expected asset")
             };
+            let old = pins.clone();
+            let RpcResponse::AssetInfo { handle: second, .. } = formula(backend, "x", &mut cache, &mut pins) else {
+                panic!("expected cached asset")
+            };
+            assert_eq!(first, second);
             assert_eq!(pins, old);
-            assert!(assets.insert(handle));
+            assert!(assets.insert(first));
         }
     }
 }
