@@ -129,7 +129,7 @@ renderPreview = do
 main :: IO ()
 main = do
   args <- getArgs
-  defaultSocket <- fmap (fromMaybe "/tmp/mathdraw.sock") (lookupEnv "MATHDRAW_SOCKET")
+  defaultSocket <- fmap (fromMaybe "/tmp/mathdraw-daemon.sock") (lookupEnv "MATHDRAW_SOCKET")
   let (sockPath, outPdf, outSvg) = case args of
         [s, p, g] -> (s, p, g)
         [s, p]    -> (s, p, "review/phase3_tex_wrap_demo.svg")

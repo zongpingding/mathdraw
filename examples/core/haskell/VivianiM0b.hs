@@ -111,7 +111,7 @@ buildBenchmark outPdf = do
 main :: IO ()
 main = do
   args <- getArgs
-  defaultSocket <- fmap (fromMaybe "/tmp/mathdraw.sock") (lookupEnv "MATHDRAW_SOCKET")
+  defaultSocket <- fmap (fromMaybe "/tmp/mathdraw-daemon.sock") (lookupEnv "MATHDRAW_SOCKET")
   let (sockPath, outPdf) = case args of
         [s, o] -> (s, o)
         [o]    -> (defaultSocket, o)

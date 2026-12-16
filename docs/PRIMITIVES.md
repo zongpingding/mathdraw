@@ -86,7 +86,7 @@ meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 ```
 
 - `meshRegion Nothing region` builds a single planar thin sheet (non-watertight, no `ParametricHost`); `meshRegion (Just spec) region` extrudes it along `+Z` by `extrudeHeight`.
-- `meshExtrudeAsset spec heightWorld asset`: `heightWorld` is the target 2D XY world height used to scale the 2D vector asset before extrusion, while `extrudeHeight` inside `ExtrudeSpec` is the 3D Z extrusion depth.
+- `meshExtrudeAsset spec assetHeightWorld asset`: note the two distinct heights — `assetHeightWorld` scales the 2D vector asset's XY world height before extrusion, whereas `ExtrudeSpec.extrudeHeight` sets the 3D Z extrusion depth.
 - `meshParamSurface` uploads the full grid of points and normals on first registration (cached by content hash thereafter); very dense grids incur proportional MessagePack IPC serialization cost on cache misses.
 
 #### Capability Matrix
@@ -128,7 +128,7 @@ meshBounds            :: Mesh3D -> Draw (Pt3, Pt3)
 projectPoint          :: CameraSpec -> Viewport -> Pt3 -> Draw (Maybe Pt2)
 ```
 
-- `intersectSurfaces` returns `(branches, singularities)`, invoking the internal CAS worker only when needed to anchor singularities.
+- `intersectSurfaces` returns `(branches, singularities)`, invoking the CAS backend when needed to anchor singularities. If CAS solving fails or times out, the daemon falls back to pure numerical SSI (whose branch topology near singularities may differ; tighten `SsiSpec.ssiTimeoutMs` / `ssiTol` or inspect daemon `[CAS]` logs to verify symbolic anchoring).
 
 ### 2.5 2D Asset Constructors, Import & Accessors (8 + 2)
 
@@ -196,3 +196,122 @@ shipoutGlb    :: FilePath -> Scene3D -> Draw ()
 - **2D Assets (8)**: `ImportAsset`, `ImportPdfDoc`, `ExtractPdfPage`, `FormulaAsset`, `TextLayout`, `BuildPath2D`, `ParseSvgPath`, `BuildPixelAsset`
 - **UV Mapping & Rendering (4)**: `WrapWith`, `UnwrapItems`, `Render2DOverlay`, `RenderWith`
 - **Export (3)**: `ExportPdf`, `ExportSvg`, `ExportGlb`
+
+## 4. Core Data Types & Record Fields Appendix
+
+All types below are exported with constructors and field accessors by `MathDraw.Core` (except `TuningSpec`, exported by `MathDraw.Core.Tuning`).
+
+### 4.1 Geometry & Spec Records
+
+```haskell
+data CylinderSpec = CylinderSpec
+  { cylCenter :: Pt3, cylRadius :: Double, cylZMin :: Double, cylZMax :: Double
+  , cylUSegs :: Int, cylVSegs :: Int, cylCapped :: Bool }
+
+data SphereSpec = SphereSpec
+  { sphCenter :: Pt3, sphRadius :: Double, sphUSegs :: Int, sphVSegs :: Int }
+
+data ConeSpec = ConeSpec
+  { coneCenter :: Pt3, coneBottomRadius :: Double, coneTopRadius :: Double
+  , coneHeight :: Double, coneUSegs :: Int, coneVSegs :: Int
+  , coneCapped :: Bool, coneApexEpsRatio :: Double }
+
+data ParamGridSpec = ParamGridSpec
+  { paramUCount :: Int, paramVCount :: Int
+  , paramURange :: (Double, Double), paramVRange :: (Double, Double)
+  , paramPoints :: [Pt3], paramNormals :: [Vec3]
+  , paramUPeriodic :: Bool, paramVPeriodic :: Bool }
+
+data LoftSpec       = LoftSpec { loftUSegs :: Int, loftVSubdivs :: Int, loftClosedU :: Bool, loftSmoothV :: Bool }
+data ExtrudeSpec    = ExtrudeSpec { extrudeHeight :: Double, extrudeVSegs :: Int, extrudeCapped :: Bool }
+data ProfileRegion  = ProfileRegion { profileOuter :: [Pt2], profileHoles :: [[Pt2]] }
+data Profile2D      = ClosedProfile [Pt2] | OpenProfile [Pt2]
+data SweepSpec      = SweepSpec { sweepCap :: Bool, sweepClosed :: Maybe Bool, sweepClosureEps :: Double }
+data RevolveSpec    = RevolveSpec { revolveClampFull :: Bool, revolveClosedV :: Bool }
+data GeometrySolver = SolverAuto | SolverLightCut | SolverManifold
+data BoolOp         = BoolUnion | BoolIntersect | BoolDifference
+data BoolSpec       = BoolSpec { boolSolver :: GeometrySolver, boolCreaseAngleDeg :: Double }
+data CutSpec        = CutSpec { cutSolver :: GeometrySolver, cutCap :: Bool, cutPlaneEps :: Double, cutCapWeldEps :: Double }
+data CutResult      = CutResult { cutLower :: Mesh3D, cutUpper :: Mesh3D }
+data MeshImportSpec = MeshImportSpec { importCreaseAngleDeg :: Double, importRecomputeNormals :: Bool, importNormalizeUnit :: Bool }
+newtype ImplicitEq  = ImplicitEq String
+data SsiSpec        = SsiSpec
+  { ssiBbox :: (Pt3, Pt3), ssiGridRes :: Int, ssiTimeoutMs :: Maybe Int
+  , ssiMaxNewtonIters :: Int, ssiTol :: Double, ssiMaxTraceSteps :: Int }
+```
+
+### 4.2 Appearance, Camera, Render & Tuning Records
+
+```haskell
+data StrokeStyle      = StrokeStyle { strokeColor :: Color, strokeWidth :: Double, strokeDash :: [Double] }
+data TransparencyMode = PerFacet | PerSheetGroup | WholeObjectGroup
+data ShadingMode      = Faceted | Gouraud
+data MeshEdge         = TriangleEdges StrokeStyle | ParameterGrid StrokeStyle
+data SilhouetteSpec   = SilhouetteSpec { visibleOutline :: Maybe StrokeStyle, hiddenOutline :: Maybe StrokeStyle }
+data LineVisibility   = HiddenLine | OpaqueOnly
+data FogSpec          = LinearFog Color Double Double | ExponentialFog Color Double Double
+
+data MaterialSpec = MaterialSpec
+  { matBaseColor :: Color, matBackColor :: Maybe Color
+  , matSpecular :: Double, matShininess :: Double, matCreaseAngleDeg :: Double
+  , matCelBands :: Maybe Int, matMeshEdge :: Maybe MeshEdge
+  , matTransparency :: TransparencyMode, matShading :: ShadingMode }
+
+data LightingSpec = LightingSpec { lightDir :: Vec3, lightAmbient :: Double, lightDiffuse :: Double }
+data CameraSpec   = CameraSpec
+  { camEye :: Pt3, camTarget :: Pt3, camFovDeg :: Double
+  , camOrthoHalfHeight :: Maybe Double, camNear :: Maybe Double, camFar :: Maybe Double }
+data RenderSpec   = RenderSpec
+  { curveVisibility :: LineVisibility, outlineVisibility :: LineVisibility
+  , bgColor :: Maybe Color, renderFog :: Maybe FogSpec }
+data ViewSpec     = ViewSpec
+  { viewCamera :: CameraSpec, viewLighting :: LightingSpec
+  , viewRender :: RenderSpec, viewTuning :: Maybe TuningSpec }
+
+-- Exported by MathDraw.Core.Tuning
+data TuningSpec = TuningSpec
+  { tunHlrRayBias :: Double, tunHlrRayBiasMin :: Double, tunHlrPierceEps :: Double
+  , tunSilOpenRayBias :: Double, tunSilSmoothNormBias :: Double, tunSilSmoothViewBias :: Double
+  , tunSilCornerSplitDeg :: Double, tunSilSimplifyPt :: Double
+  , tunRasterMaxPx :: Int, tunAntiSeamBevelPt :: Double, tunPanelBorderWidthPt :: Double }
+```
+
+### 4.3 2D Assets, UV Wrapping, Scene Nodes & Annotations
+
+```haskell
+data AssetImportKind  = AssetAuto | AssetSvg | AssetImage
+data FormulaBackend   = FormulaLaTeX | FormulaTypst
+data PixelFormat      = RGB8 | RGBA8
+data PixelSpec        = PixelSpec { pixelWidth :: Int, pixelHeight :: Int, pixelFormat :: PixelFormat, pixelInterpolate :: Bool }
+data AssetFlattenSpec = AssetFlattenSpec { flattenCurveSteps :: Int, flattenMiterMinCos :: Double }
+data TextLayoutSpec   = TextLayoutSpec { textFlatten :: AssetFlattenSpec, textFontPath :: Maybe FilePath }
+
+data PathCmd
+  = MoveTo Pt2 | LineTo Pt2 | CubicTo Pt2 Pt2 Pt2 | QuadTo Pt2 Pt2
+  | ArcTo Double Double Double Bool Bool Pt2 | ClosePath
+data Path2DItem       = Path2DItem { pathCmds :: [PathCmd], pathFill :: Maybe Color, pathStroke :: Maybe StrokeStyle }
+data StampedAsset2D   = StampedAsset2D { stampXPt :: Double, stampYPt :: Double, stampWidthPt :: Double, stampHeightPt :: Double, stampAsset :: Asset2D, stampColor :: Maybe Color }
+data Overlay2DLayer   = Overlay2DLayer { overlayClip :: Maybe [PathCmd], overlayItems :: [Path2DItem], overlayStamps :: [StampedAsset2D] }
+
+data UVRect     = UVRect Double Double Double Double
+data WrapSpec   = WrapSpec { wrapLift :: Double, wrapSubdivMax :: Double }
+data WrapSource = WrapPolygon [Pt2] Color | WrapAsset Asset2D
+data WrapBack   = HideBack | ShowBack | FadeBack Double
+data WrapStyle  = WrapStyle { wrapOpacity :: Double, wrapTint :: Maybe Color, wrapBack :: WrapBack }
+data UVItem     = UVCurve CurveNode | UVDecal Wrapped3D
+data UVView     = UVView { uvViewSpec :: ViewSpec, uvViewport :: Viewport, uvScene :: Scene3D }
+
+data Curve3D     = Curve3D { curvePoints :: [Pt3], curveTangents :: [Vec3] }
+data ConeAlign   = ConeAlignChord | ConeAlignBaseTangent
+data MarkerKind  = ScreenMarker Asset2D Double Double (Maybe Color)
+                 | ArrowMarker Asset2D Double Double Color
+                 | ConeMarker3D Double Double Color ConeAlign
+data CurveMarker = CurveMarker { markerPos :: Double, markerKind :: MarkerKind }
+data Label3D     = Label3D { labelAnchor :: Pt3, labelOffsetPt :: Pt2, labelAsset :: Asset2D, labelWidthPt :: Double, labelHeightPt :: Double, labelColor :: Maybe Color }
+data Marker3D    = Marker3D { marker3dPos :: Pt3, marker3dAsset :: Asset2D, marker3dWidthPt :: Double, marker3dHeightPt :: Double, marker3dColor :: Maybe Color, marker3dDepthTest :: Bool }
+data TexLabel    = TexLabel Int Pt2 String
+
+data MeshNode  = MeshNode { nodeMesh :: Mesh3D, nodeTransform :: Mat4, nodeMaterial :: MaterialSpec, nodeSilhouette :: SilhouetteSpec }
+data CurveNode = CurveNode { curveGeometry :: Curve3D, curveVisible :: StrokeStyle, curveHidden :: Maybe StrokeStyle, curveEngineering :: Bool, curveColors :: Maybe [Color], curveMarkers :: [CurveMarker] }
+data Scene3D   = Scene3D { sceneMeshes :: [MeshNode], sceneCurves :: [CurveNode], sceneWrapped :: [Wrapped3D], sceneLabels :: [Label3D], sceneMarkers3d :: [Marker3D], sceneOverlays2d :: [Overlay2DLayer] }
+```

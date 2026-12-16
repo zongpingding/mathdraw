@@ -177,6 +177,8 @@ defaultSsi        :: SsiSpec
 | `defaultWrapStyle` | `WrapStyle` | `opacity=1.0`、`tint=Nothing`、`backPolicy=HideBack` |
 | `defaultSsi` | `SsiSpec` | `bbox=((-2.5, -2.5, -2.5), (2.5, 2.5, 2.5))`、`gridRes=24`、`stepSize=Nothing`、`maxSubdiv=12`、`tol=1e-10`、`maxSteps=4000` |
 
+- `defaultView` 默认设置 `viewTuning = Nothing`。`mathdraw-daemon` 在计算渲染缓存键前会通过 `unwrap_or_default()` 归一化，因此 `Nothing` 与 `Just defaultTuning` 在语义和缓存键上完全等价（不会造成双倍缓存）。日常推荐保留 `Nothing`，需要局部覆写调优字段时使用 `Just defaultTuning { ... }`。
+
 ### 2.5 画笔、轮廓与场景节点构造器（15）
 
 ```haskell
@@ -259,7 +261,7 @@ runMathDrawDefault :: Draw a -> IO (Either DrawError a)
 - `hcatSep gap xs` 与 `vcatSep gap xs` 在元素间插入 `strutX gap` / `strutY gap` 后调用 `hcat` / `vcat`。
 - `grid2D gapX gapY rows` 按水平间距 `gapX`、垂直间距 `gapY` 排布二维面板列表。
 - `padBox px py b` 在 `b` 的左右添加 `strutX px`、上下添加 `strutY py`。
-- `runMathDrawDefault` 读取环境变量 `MATHDRAW_SOCKET` 中的套接字路径，未设置时默认连接 `/tmp/mathdraw.sock`。
+- `runMathDrawDefault` 读取环境变量 `MATHDRAW_SOCKET` 中的套接字路径，未设置时默认连接 `/tmp/mathdraw-daemon.sock`。
 
 ## 3. 示例集对照
 

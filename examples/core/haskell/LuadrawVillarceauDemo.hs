@@ -325,7 +325,7 @@ buildVillarceau = do
 renderPreview :: IO ()
 renderPreview = do
   createDirectoryIfMissing True "review"
-  sock <- fmap (fromMaybe "/tmp/mathdraw.sock") (lookupEnv "MATHDRAW_SOCKET")
+  sock <- fmap (fromMaybe "/tmp/mathdraw-daemon.sock") (lookupEnv "MATHDRAW_SOCKET")
   runMathDraw sock buildVillarceau >>= either (error . show) pure
 
 main :: IO ()

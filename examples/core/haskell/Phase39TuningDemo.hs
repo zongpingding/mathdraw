@@ -353,7 +353,7 @@ buildTuningDemo outPdf outSvg = do
 renderPreview :: IO ()
 renderPreview = do
   createDirectoryIfMissing True "review"
-  sock <- fmap (fromMaybe "/tmp/mathdraw.sock") (lookupEnv "MATHDRAW_SOCKET")
+  sock <- fmap (fromMaybe "/tmp/mathdraw-daemon.sock") (lookupEnv "MATHDRAW_SOCKET")
   res <- runMathDraw sock $
     buildTuningDemo "review/phase39_tuning_demo.pdf" "review/phase39_tuning_demo.svg"
   case res of
@@ -365,7 +365,7 @@ renderPreview = do
 main :: IO ()
 main = do
   args <- getArgs
-  defaultSocket <- fmap (fromMaybe "/tmp/mathdraw.sock") (lookupEnv "MATHDRAW_SOCKET")
+  defaultSocket <- fmap (fromMaybe "/tmp/mathdraw-daemon.sock") (lookupEnv "MATHDRAW_SOCKET")
   let (sockPath, outPdf, outSvg) = case args of
         [s, p, g] -> (s, p, g)
         [s, p]    -> (s, p, "review/phase39_tuning_demo.svg")

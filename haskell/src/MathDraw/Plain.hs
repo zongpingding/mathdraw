@@ -611,5 +611,5 @@ padBox px py b =
 
 runMathDrawDefault :: Draw a -> IO (Either DrawError a)
 runMathDrawDefault action = do
-  sock <- fmap (fromMaybe "/tmp/mathdraw.sock") (lookupEnv "MATHDRAW_SOCKET")
+  sock <- fmap (fromMaybe "/tmp/mathdraw-daemon.sock") (lookupEnv "MATHDRAW_SOCKET")
   runMathDraw sock action

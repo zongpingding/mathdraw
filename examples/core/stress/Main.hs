@@ -53,7 +53,7 @@ select _ = Nothing
 main :: IO ()
 main = do
   args <- getArgs
-  sock <- fmap (fromMaybe "/tmp/mathdraw.sock") (lookupEnv "MATHDRAW_SOCKET")
+  sock <- fmap (fromMaybe "/tmp/mathdraw-daemon.sock") (lookupEnv "MATHDRAW_SOCKET")
   case args of
     [dir, fmt, "05-relief"] | fmt `elem` ["pdf", "svg"] -> do
       root <- makeAbsolute dir

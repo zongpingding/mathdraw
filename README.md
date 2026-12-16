@@ -2,7 +2,7 @@
 
 MathDraw 是一套基于 Rust 几何与渲染引擎和 Haskell2010 前端（零 `LANGUAGE` 扩展）的纯矢量三维数学绘图系统，支持参数曲面、解析自动微分、空间隐式交线（SSI）、布尔运算与平面剖切、精确消隐（HLR）及曲面 UV 贴图。PDF 与 SVG 输出保留完整矢量几何，并支持透明位图与公式嵌入；同时可导出 GLB 网格在三维查看器中交互检查。
 
-[示例成品合集 PDF](review/mathdraw_showcase.pdf) · [核心原语](docs/PRIMITIVES.md)（[中文](docs/PRIMITIVES.zh-CN.md)） · [Plain 格式库](docs/PLAIN.md)（[中文](docs/PLAIN.zh-CN.md)） · [接入外部 CAS](docs/CAS_ADAPTER.md) · [架构与开发](docs/ARCHITECTURE.md)
+[示例成品合集 PDF](review/mathdraw_showcase.pdf) · [核心原语](docs/PRIMITIVES.md)（[中文](docs/PRIMITIVES.zh-CN.md)） · [Plain 格式库](docs/PLAIN.md)（[中文](docs/PLAIN.zh-CN.md)） · [接入外部 CAS](docs/CAS_ADAPTER.md) · [架构与开发](docs/ARCHITECTURE.md) · [后续规划](docs/ROADMAP.md)
 
 ## 模块分层
 
@@ -65,7 +65,7 @@ cd my-drawing
 cabal run --offline exe:mathdraw-example
 ```
 
-运行后会在当前目录生成 `sphere.pdf`、`sphere.svg` 与 `sphere.glb`。`runMathDrawDefault` 默认读取环境变量 `MATHDRAW_SOCKET`，未设置时连接 `/tmp/mathdraw.sock`；自定义套接字路径时请保持守护进程与绘图终端一致。
+运行后会在当前目录生成 `sphere.pdf`、`sphere.svg` 与 `sphere.glb`。`runMathDrawDefault` 默认读取环境变量 `MATHDRAW_SOCKET`，未设置时连接 `/tmp/mathdraw-daemon.sock`；自定义套接字路径时请保持守护进程与绘图终端一致。
 
 ## 仓库目录与示例
 

@@ -159,7 +159,7 @@ buildPhase2Demo outPdf = do
 renderPreview :: IO ()
 renderPreview = do
   createDirectoryIfMissing True "review"
-  sock <- fmap (fromMaybe "/tmp/mathdraw.sock") (lookupEnv "MATHDRAW_SOCKET")
+  sock <- fmap (fromMaybe "/tmp/mathdraw-daemon.sock") (lookupEnv "MATHDRAW_SOCKET")
   res <- runMathDraw sock (buildPhase2Demo "review/phase2_demo.pdf")
   case res of
     Left err -> do
@@ -170,7 +170,7 @@ renderPreview = do
 main :: IO ()
 main = do
   args <- getArgs
-  defaultSocket <- fmap (fromMaybe "/tmp/mathdraw.sock") (lookupEnv "MATHDRAW_SOCKET")
+  defaultSocket <- fmap (fromMaybe "/tmp/mathdraw-daemon.sock") (lookupEnv "MATHDRAW_SOCKET")
   let (sockPath, outPdf) = case args of
         [s, o] -> (s, o)
         [o]    -> (defaultSocket, o)

@@ -129,7 +129,7 @@ buildCsgDemo outPdf outSvg outGlb = do
 renderPreview :: IO ()
 renderPreview = do
   createDirectoryIfMissing True "review"
-  sock <- fmap (fromMaybe "/tmp/mathdraw.sock") (lookupEnv "MATHDRAW_SOCKET")
+  sock <- fmap (fromMaybe "/tmp/mathdraw-daemon.sock") (lookupEnv "MATHDRAW_SOCKET")
   res <- runMathDraw sock $
     buildCsgDemo "review/phase3_csg_demo.pdf" "review/phase3_csg_demo.svg" "review/phase3_csg_demo.glb"
   case res of
@@ -141,7 +141,7 @@ renderPreview = do
 main :: IO ()
 main = do
   args <- getArgs
-  defaultSocket <- fmap (fromMaybe "/tmp/mathdraw.sock") (lookupEnv "MATHDRAW_SOCKET")
+  defaultSocket <- fmap (fromMaybe "/tmp/mathdraw-daemon.sock") (lookupEnv "MATHDRAW_SOCKET")
   let (sockPath, outPdf, outSvg, outGlb) = case args of
         [s, p, g, b] -> (s, p, g, b)
         [s, p]       -> (s, p, "review/phase3_csg_demo.svg", "review/phase3_csg_demo.glb")

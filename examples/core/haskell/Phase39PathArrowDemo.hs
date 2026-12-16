@@ -279,7 +279,7 @@ buildDemo = do
 renderPreview :: IO ()
 renderPreview = do
   createDirectoryIfMissing True "review"
-  sock <- fmap (fromMaybe "/tmp/mathdraw.sock") (lookupEnv "MATHDRAW_SOCKET")
+  sock <- fmap (fromMaybe "/tmp/mathdraw-daemon.sock") (lookupEnv "MATHDRAW_SOCKET")
   res <- runMathDraw sock buildDemo
   case res of
     Right () -> putStrLn "Rendered review/phase39_path_arrow_demo.pdf and .svg"

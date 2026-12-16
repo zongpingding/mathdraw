@@ -177,6 +177,8 @@ defaultSsi        :: SsiSpec
 | `defaultWrapStyle` | `WrapStyle` | `opacity=1.0`, `tint=Nothing`, `backPolicy=HideBack` |
 | `defaultSsi` | `SsiSpec` | `bbox=((-2.5, -2.5, -2.5), (2.5, 2.5, 2.5))`, `gridRes=24`, `stepSize=Nothing`, `maxSubdiv=12`, `tol=1e-10`, `maxSteps=4000` |
 
+- `defaultView` sets `viewTuning = Nothing`. In `mathdraw-daemon`, `Nothing` is normalized via `unwrap_or_default()` before render-cache hashing, so `viewTuning = Nothing` and `viewTuning = Just defaultTuning` are both semantically and cache-key identical (no double caching). Use `Nothing` by default and `Just defaultTuning { ... }` whenever overriding individual tuning fields.
+
 ### 2.5 Strokes, Silhouettes & Scene Node Builders (15)
 
 ```haskell
@@ -259,7 +261,7 @@ runMathDrawDefault :: Draw a -> IO (Either DrawError a)
 - `hcatSep gap xs` and `vcatSep gap xs` intersperse `strutX gap` / `strutY gap` between elements before calling `hcat` / `vcat`.
 - `grid2D gapX gapY rows` arranges a 2D list of panels with horizontal spacing `gapX` and vertical spacing `gapY`.
 - `padBox px py b` surrounds `b` with `strutX px` on left/right and `strutY py` on top/bottom.
-- `runMathDrawDefault` connects to the socket path in `MATHDRAW_SOCKET`, falling back to `/tmp/mathdraw.sock` when unset.
+- `runMathDrawDefault` connects to the socket path in `MATHDRAW_SOCKET`, falling back to `/tmp/mathdraw-daemon.sock` when unset.
 
 ## 3. Example Suites
 

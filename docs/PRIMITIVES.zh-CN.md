@@ -86,7 +86,7 @@ meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 ```
 
 - `meshRegion Nothing region` 构建单层平面薄片（非水密，无 `ParametricHost`）；`meshRegion (Just spec) region` 沿 `+Z` 方向拉伸 `extrudeHeight` 形成实体。
-- `meshExtrudeAsset spec heightWorld asset`：`heightWorld` 指定拉伸前将二维矢量资源缩放到的 XY 世界高度，而 `ExtrudeSpec` 中的 `extrudeHeight` 为三维 Z 向拉伸深度。
+- `meshExtrudeAsset spec assetHeightWorld asset`：注意区分两个不同语义的高度——`assetHeightWorld` 指定拉伸前将二维矢量资源缩放到的 XY 世界高度，而 `ExtrudeSpec.extrudeHeight` 指定三维 Z 向拉伸厚度。
 - `meshParamSurface` 在首次注册时会上传完整点阵与法向网格（此后按内容哈希缓存）；极高密度的网格在缓存未命中时会产生相应的 MessagePack IPC 序列化开销。
 
 #### 能力矩阵
@@ -128,7 +128,7 @@ meshBounds            :: Mesh3D -> Draw (Pt3, Pt3)
 projectPoint          :: CameraSpec -> Viewport -> Pt3 -> Draw (Maybe Pt2)
 ```
 
-- `intersectSurfaces` 返回 `(branches, singularities)`，仅在需要锚定奇点时调用内部 CAS Worker。
+- `intersectSurfaces` 返回 `(branches, singularities)`，仅在需要锚定奇点时调用 CAS 后端。若 CAS 求解失败或超时，守护进程会自动降级至纯数值 SSI（奇点附近分支拓扑可能与符号解不同；可通过收紧 `SsiSpec.ssiTimeoutMs` / `ssiTol` 或查看守护进程 `[CAS]` 日志确认是否命中符号解）。
 
 ### 2.5 二维资源构造、导入与访问器（8 + 2）
 
@@ -196,3 +196,122 @@ shipoutGlb    :: FilePath -> Scene3D -> Draw ()
 - **二维资源（8）**：`ImportAsset`、`ImportPdfDoc`、`ExtractPdfPage`、`FormulaAsset`、`TextLayout`、`BuildPath2D`、`ParseSvgPath`、`BuildPixelAsset`
 - **UV 映射与渲染（4）**：`WrapWith`、`UnwrapItems`、`Render2DOverlay`、`RenderWith`
 - **导出（3）**：`ExportPdf`、`ExportSvg`、`ExportGlb`
+
+## 4. 核心数据类型与完整字段附录
+
+以下全部类型及其构造子、字段访问器均由 `MathDraw.Core` 导出（`TuningSpec` 由 `MathDraw.Core.Tuning` 导出）。
+
+### 4.1 几何与空间算子规格记录
+
+```haskell
+data CylinderSpec = CylinderSpec
+  { cylCenter :: Pt3, cylRadius :: Double, cylZMin :: Double, cylZMax :: Double
+  , cylUSegs :: Int, cylVSegs :: Int, cylCapped :: Bool }
+
+data SphereSpec = SphereSpec
+  { sphCenter :: Pt3, sphRadius :: Double, sphUSegs :: Int, sphVSegs :: Int }
+
+data ConeSpec = ConeSpec
+  { coneCenter :: Pt3, coneBottomRadius :: Double, coneTopRadius :: Double
+  , coneHeight :: Double, coneUSegs :: Int, coneVSegs :: Int
+  , coneCapped :: Bool, coneApexEpsRatio :: Double }
+
+data ParamGridSpec = ParamGridSpec
+  { paramUCount :: Int, paramVCount :: Int
+  , paramURange :: (Double, Double), paramVRange :: (Double, Double)
+  , paramPoints :: [Pt3], paramNormals :: [Vec3]
+  , paramUPeriodic :: Bool, paramVPeriodic :: Bool }
+
+data LoftSpec       = LoftSpec { loftUSegs :: Int, loftVSubdivs :: Int, loftClosedU :: Bool, loftSmoothV :: Bool }
+data ExtrudeSpec    = ExtrudeSpec { extrudeHeight :: Double, extrudeVSegs :: Int, extrudeCapped :: Bool }
+data ProfileRegion  = ProfileRegion { profileOuter :: [Pt2], profileHoles :: [[Pt2]] }
+data Profile2D      = ClosedProfile [Pt2] | OpenProfile [Pt2]
+data SweepSpec      = SweepSpec { sweepCap :: Bool, sweepClosed :: Maybe Bool, sweepClosureEps :: Double }
+data RevolveSpec    = RevolveSpec { revolveClampFull :: Bool, revolveClosedV :: Bool }
+data GeometrySolver = SolverAuto | SolverLightCut | SolverManifold
+data BoolOp         = BoolUnion | BoolIntersect | BoolDifference
+data BoolSpec       = BoolSpec { boolSolver :: GeometrySolver, boolCreaseAngleDeg :: Double }
+data CutSpec        = CutSpec { cutSolver :: GeometrySolver, cutCap :: Bool, cutPlaneEps :: Double, cutCapWeldEps :: Double }
+data CutResult      = CutResult { cutLower :: Mesh3D, cutUpper :: Mesh3D }
+data MeshImportSpec = MeshImportSpec { importCreaseAngleDeg :: Double, importRecomputeNormals :: Bool, importNormalizeUnit :: Bool }
+newtype ImplicitEq  = ImplicitEq String
+data SsiSpec        = SsiSpec
+  { ssiBbox :: (Pt3, Pt3), ssiGridRes :: Int, ssiTimeoutMs :: Maybe Int
+  , ssiMaxNewtonIters :: Int, ssiTol :: Double, ssiMaxTraceSteps :: Int }
+```
+
+### 4.2 外观、相机、渲染与调优记录
+
+```haskell
+data StrokeStyle      = StrokeStyle { strokeColor :: Color, strokeWidth :: Double, strokeDash :: [Double] }
+data TransparencyMode = PerFacet | PerSheetGroup | WholeObjectGroup
+data ShadingMode      = Faceted | Gouraud
+data MeshEdge         = TriangleEdges StrokeStyle | ParameterGrid StrokeStyle
+data SilhouetteSpec   = SilhouetteSpec { visibleOutline :: Maybe StrokeStyle, hiddenOutline :: Maybe StrokeStyle }
+data LineVisibility   = HiddenLine | OpaqueOnly
+data FogSpec          = LinearFog Color Double Double | ExponentialFog Color Double Double
+
+data MaterialSpec = MaterialSpec
+  { matBaseColor :: Color, matBackColor :: Maybe Color
+  , matSpecular :: Double, matShininess :: Double, matCreaseAngleDeg :: Double
+  , matCelBands :: Maybe Int, matMeshEdge :: Maybe MeshEdge
+  , matTransparency :: TransparencyMode, matShading :: ShadingMode }
+
+data LightingSpec = LightingSpec { lightDir :: Vec3, lightAmbient :: Double, lightDiffuse :: Double }
+data CameraSpec   = CameraSpec
+  { camEye :: Pt3, camTarget :: Pt3, camFovDeg :: Double
+  , camOrthoHalfHeight :: Maybe Double, camNear :: Maybe Double, camFar :: Maybe Double }
+data RenderSpec   = RenderSpec
+  { curveVisibility :: LineVisibility, outlineVisibility :: LineVisibility
+  , bgColor :: Maybe Color, renderFog :: Maybe FogSpec }
+data ViewSpec     = ViewSpec
+  { viewCamera :: CameraSpec, viewLighting :: LightingSpec
+  , viewRender :: RenderSpec, viewTuning :: Maybe TuningSpec }
+
+-- 由 MathDraw.Core.Tuning 导出
+data TuningSpec = TuningSpec
+  { tunHlrRayBias :: Double, tunHlrRayBiasMin :: Double, tunHlrPierceEps :: Double
+  , tunSilOpenRayBias :: Double, tunSilSmoothNormBias :: Double, tunSilSmoothViewBias :: Double
+  , tunSilCornerSplitDeg :: Double, tunSilSimplifyPt :: Double
+  , tunRasterMaxPx :: Int, tunAntiSeamBevelPt :: Double, tunPanelBorderWidthPt :: Double }
+```
+
+### 4.3 二维资源、UV 贴图、场景节点与标注
+
+```haskell
+data AssetImportKind  = AssetAuto | AssetSvg | AssetImage
+data FormulaBackend   = FormulaLaTeX | FormulaTypst
+data PixelFormat      = RGB8 | RGBA8
+data PixelSpec        = PixelSpec { pixelWidth :: Int, pixelHeight :: Int, pixelFormat :: PixelFormat, pixelInterpolate :: Bool }
+data AssetFlattenSpec = AssetFlattenSpec { flattenCurveSteps :: Int, flattenMiterMinCos :: Double }
+data TextLayoutSpec   = TextLayoutSpec { textFlatten :: AssetFlattenSpec, textFontPath :: Maybe FilePath }
+
+data PathCmd
+  = MoveTo Pt2 | LineTo Pt2 | CubicTo Pt2 Pt2 Pt2 | QuadTo Pt2 Pt2
+  | ArcTo Double Double Double Bool Bool Pt2 | ClosePath
+data Path2DItem       = Path2DItem { pathCmds :: [PathCmd], pathFill :: Maybe Color, pathStroke :: Maybe StrokeStyle }
+data StampedAsset2D   = StampedAsset2D { stampXPt :: Double, stampYPt :: Double, stampWidthPt :: Double, stampHeightPt :: Double, stampAsset :: Asset2D, stampColor :: Maybe Color }
+data Overlay2DLayer   = Overlay2DLayer { overlayClip :: Maybe [PathCmd], overlayItems :: [Path2DItem], overlayStamps :: [StampedAsset2D] }
+
+data UVRect     = UVRect Double Double Double Double
+data WrapSpec   = WrapSpec { wrapLift :: Double, wrapSubdivMax :: Double }
+data WrapSource = WrapPolygon [Pt2] Color | WrapAsset Asset2D
+data WrapBack   = HideBack | ShowBack | FadeBack Double
+data WrapStyle  = WrapStyle { wrapOpacity :: Double, wrapTint :: Maybe Color, wrapBack :: WrapBack }
+data UVItem     = UVCurve CurveNode | UVDecal Wrapped3D
+data UVView     = UVView { uvViewSpec :: ViewSpec, uvViewport :: Viewport, uvScene :: Scene3D }
+
+data Curve3D     = Curve3D { curvePoints :: [Pt3], curveTangents :: [Vec3] }
+data ConeAlign   = ConeAlignChord | ConeAlignBaseTangent
+data MarkerKind  = ScreenMarker Asset2D Double Double (Maybe Color)
+                 | ArrowMarker Asset2D Double Double Color
+                 | ConeMarker3D Double Double Color ConeAlign
+data CurveMarker = CurveMarker { markerPos :: Double, markerKind :: MarkerKind }
+data Label3D     = Label3D { labelAnchor :: Pt3, labelOffsetPt :: Pt2, labelAsset :: Asset2D, labelWidthPt :: Double, labelHeightPt :: Double, labelColor :: Maybe Color }
+data Marker3D    = Marker3D { marker3dPos :: Pt3, marker3dAsset :: Asset2D, marker3dWidthPt :: Double, marker3dHeightPt :: Double, marker3dColor :: Maybe Color, marker3dDepthTest :: Bool }
+data TexLabel    = TexLabel Int Pt2 String
+
+data MeshNode  = MeshNode { nodeMesh :: Mesh3D, nodeTransform :: Mat4, nodeMaterial :: MaterialSpec, nodeSilhouette :: SilhouetteSpec }
+data CurveNode = CurveNode { curveGeometry :: Curve3D, curveVisible :: StrokeStyle, curveHidden :: Maybe StrokeStyle, curveEngineering :: Bool, curveColors :: Maybe [Color], curveMarkers :: [CurveMarker] }
+data Scene3D   = Scene3D { sceneMeshes :: [MeshNode], sceneCurves :: [CurveNode], sceneWrapped :: [Wrapped3D], sceneLabels :: [Label3D], sceneMarkers3d :: [Marker3D], sceneOverlays2d :: [Overlay2DLayer] }
+```
