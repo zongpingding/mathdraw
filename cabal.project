@@ -1,3 +1,5 @@
 packages: haskell/mathdraw.cabal
-          examples/haskell/mathdraw-examples.cabal
-          examples/mathdraw_stress_test_bundle_fca1d48/mathdraw-stress.cabal
+          examples/plain/haskell/mathdraw-examples.cabal
+          examples/plain/stress/mathdraw-stress.cabal
+          examples/core/haskell/mathdraw-core-examples.cabal
+          examples/core/stress/mathdraw-core-stress.cabal

@@ -13,6 +13,7 @@ library
     MathDraw.Core
     MathDraw.Core.Tuning
     MathDraw.Core.Dual
+    MathDraw.Plain
   other-modules:
     MathDraw.Core.Encode
     MathDraw.Core.Layout
@@ -48,6 +49,7 @@ test-suite mathdraw-test
     MathDraw.Core.Types
     MathDraw.Core.Tuning
     MathDraw.Core.Wire
+    MathDraw.Plain
     MathDraw.Wire.Client
     MathDraw.Wire.MsgPack
   build-depends:

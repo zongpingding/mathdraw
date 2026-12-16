@@ -1,0 +1,198 @@
+# MathDraw 核心原语参考（Core v3 / Protocol v3）
+
+> English version: [`PRIMITIVES.md`](PRIMITIVES.md)
+
+`MathDraw.Core` 是一个类 TeX 风格的不可约纯矢量三维数学绘图微核，通过 Unix Domain Socket 上的 MessagePack RPC（Protocol v3）与 `mathdraw-daemon` 通信。
+
+## 1. 架构与模块接口
+
+`mathdraw` 库仅暴露四个纯 Haskell2010 模块（零 `LANGUAGE` 扩展）：
+
+- `MathDraw.Core`：完整的不可约原语集合（39 个 `Draw` 原语 + 4 个纯二维盒排版原语，以及核心类型与访问器）。不含任何默认值（`default*`）、预设、语法糖或向上依赖。
+- `MathDraw.Core.Tuning`：面向专家的数值容差与拟合控制（`TuningSpec`，通过 `ViewSpec.viewTuning` 可选挂载）。
+- `MathDraw.Core.Dual`：独立的一阶前向自动微分对偶数模块（`Dual`、`constD`、`evalWithDeriv`、`evalSurfaceWithNormal`），用于计算精确解析导数与曲面法向。它有意不被 `MathDraw.Core` 重导出；用户可直接导入 `MathDraw.Core.Dual`，或通过 `MathDraw.Plain` 一并引入。
+- `MathDraw.Plain`：直接构建在 `MathDraw.Core` 之上的单文件 `plain.tex` 风格格式库（见 [`PLAIN.zh-CN.md`](PLAIN.zh-CN.md)），独立于未来的 `MathDraw.Std` 格式。
+
+### 求值模型
+
+- 每个 `Draw a` 原语都会立即向 `mathdraw-daemon` 发送一次 RPC，以下情况除外：
+  - `drawError`：在本地直接短路返回错误，不发 RPC；
+  - `withScope`：以 `BeginScope` / `EndScope` 包裹词法句柄固定作用域；
+  - 本地参数合法性校验（分段数、`Mat4` 长度、`assetPixels` 缓冲区边界）：在发送 RPC 前即以 `DrawError` 失败返回。
+- 纯值构造子（`Scene3D`、`MeshNode`、`CurveNode`、`ViewSpec`、`Box2D`、`hcat`、`vcat`、`strutX`、`strutY`）以及缓存访问器（`assetSizePt`、`pdfDocPageCount`）均不产生任何 RPC。
+
+### 参数顺序约定
+
+构造器与算子一律先接受配置记录（`*Spec`），最后接受主要几何数据（例如 `meshRevolve :: RevolveSpec -> [(Double, Double)] -> (Double, Double) -> Int -> Draw Mesh3D`、`meshLoft :: LoftSpec -> [[Pt3]] -> Draw Mesh3D`、`meshSweep :: SweepSpec -> Profile2D -> Curve3D -> Draw Mesh3D`），从而保证配置在 Haskell 中易于柯里化与部分应用。
+
+### 核心载体类型
+
+| 类型 | 角色 |
+| --- | --- |
+| `Draw a` | 带词法 `withScope` 内存控制的守护进程会话计算 |
+| `Mesh3D` | 指向远端有向三角网格（`TriMesh3D`）的不透明句柄 |
+| `Curve3D` | 纯三维折线点列及可选的解析切向量列表 |
+| `Asset2D` / `PdfDoc` | 单个二维矢量/位图资源句柄（含缓存的 `pt` 尺寸）/ 缓存的多页 PDF 句柄 |
+| `Wrapped3D` | 附着在 `ParametricHost` 曲面上的三维贴图句柄 |
+| `Scene3D` | 纯结合性节点列表（`Monoid` 即列表拼接），与相机和光照完全解耦 |
+| `ViewSpec` | 相机、光照、渲染可见性/雾效与可选的 `TuningSpec` |
+| `Box2D` | 由已渲染面板与固定间距支柱组成的可组合 `pt` 物理排版树 |
+
+### 基础值类型
+
+```haskell
+type Pt2     = (Double, Double)
+type Pt3     = (Double, Double, Double)
+type Vec3    = (Double, Double, Double)
+type Mat4    = [Double]                          -- 16-element column-major 4x4 affine matrix
+type Plane3D = (Double, Double, Double, Double)  -- ax + by + cz + d = 0
+
+data DrawError = DrawError String String
+data Viewport  = Viewport { vpWidthPt :: Double, vpHeightPt :: Double }
+data Color     = Color Double Double Double Double  -- sRGB RGBA in [0, 1]
+```
+
+- `Mat4` 为 16 元列主序 4×4 仿射矩阵。所有接受 `Mat4` 的原语（`meshTransform`、`meshInstanced`、`renderScene`、`shipoutGlb`、`unwrapUV`）均在本地校验 `length == 16`，不符时返回 `DrawError "INVALID_TRANSFORM" ...`；守护进程还会进一步校验矩阵可逆性及末行仿射约束 `[0, 0, 0, 1]`。
+
+## 2. 不可约原语清单
+
+### 2.1 运行时会话与作用域（3）
+
+```haskell
+runMathDraw :: FilePath -> Draw a -> IO (Either DrawError a)
+withScope   :: Draw a -> Draw a
+drawError   :: DrawError -> Draw a
+```
+
+- `runMathDraw`：连接守护进程 Unix 套接字，执行 Protocol v3 握手，并在正常退出或异常退出时均保证发送 `EndSession`。
+- `withScope`：采用异常安全的 `bracket` 语义，进入时发送 `BeginScope`，退出时（即便发生错误或异常）必定发送 `EndScope`。支持嵌套：每次内层 `EndScope` 仅解除该内层新固定句柄（`Mesh3D`、`Asset2D`、`PdfDoc`、`Wrapped3D`）的固定标记，使其可被 LRU 回收。将非面板句柄带出其作用域属于运行时错误（被回收后触发 `INVALID_HANDLE`），而非编译期错误。
+- **面板提升规则**：在任意层（含嵌套）`withScope` 中由 `renderScene`、`renderOverlay` 或 `unwrapUV` 生成的 `Box2D` 渲染面板会自动提升至根会话作用域，从而保证返回的 `Box2D` 排版树在 `EndSession` 之前始终有效，可供 `shipoutPdf` / `shipoutSvg` 输出。
+- `drawError`：在本地以结构化 `DrawError` 短路终止 `Draw` 计算。
+
+### 2.2 三维网格构造器（11）
+
+```haskell
+meshCylinder     :: CylinderSpec -> Draw Mesh3D
+meshSphere       :: SphereSpec -> Draw Mesh3D
+meshCone         :: ConeSpec -> Draw Mesh3D
+meshParamSurface :: ParamGridSpec -> Draw Mesh3D
+meshPolyhedron   :: [Pt3] -> [[Int]] -> Draw Mesh3D
+meshRevolve      :: RevolveSpec -> [(Double, Double)] -> (Double, Double) -> Int -> Draw Mesh3D
+meshLoft         :: LoftSpec -> [[Pt3]] -> Draw Mesh3D
+meshRegion       :: Maybe ExtrudeSpec -> ProfileRegion -> Draw Mesh3D
+meshSweep        :: SweepSpec -> Profile2D -> Curve3D -> Draw Mesh3D
+meshExtrudeAsset :: ExtrudeSpec -> Double -> Asset2D -> Draw Mesh3D
+meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
+```
+
+- `meshRegion Nothing region` 构建单层平面薄片（非水密，无 `ParametricHost`）；`meshRegion (Just spec) region` 沿 `+Z` 方向拉伸 `extrudeHeight` 形成实体。
+- `meshExtrudeAsset spec heightWorld asset`：`heightWorld` 指定拉伸前将二维矢量资源缩放到的 XY 世界高度，而 `ExtrudeSpec` 中的 `extrudeHeight` 为三维 Z 向拉伸深度。
+- `meshParamSurface` 在首次注册时会上传完整点阵与法向网格（此后按内容哈希缓存）；极高密度的网格在缓存未命中时会产生相应的 MessagePack IPC 序列化开销。
+
+#### 能力矩阵
+
+| 构造器 | `ParametricHost` | `ParameterGrid` 网格线 | 可用于 `meshBool` 的水密性 |
+| --- | --- | --- | --- |
+| `meshCylinder` / `meshCone` | 是（侧面） | 是 | 当 `capped = True` 时 |
+| `meshSphere` | 是 | 是 | 是 |
+| `meshParamSurface` | 是 | 是 | 当拓扑封闭且无自交时 |
+| `meshRevolve` | 是 | 是 | 当整周封闭轮廓或沿轴封闭时 |
+| `meshLoft` | 是 | 是 | 当 `u` 方向封闭且两端封盖/收口时 |
+| `meshSweep` | 是 | 是 | 当使用 `ClosedProfile` 且封盖或脊线封闭时 |
+| `meshPolyhedron` | 否 | 否 | 当为封闭外法向流形时 |
+| `meshRegion` | 否 | 否 | 当使用 `Just spec` 且 `extrudeCapped = True` 时 |
+| `meshExtrudeAsset` | 否 | 否 | 当字形轮廓封闭且 `extrudeCapped = True` 时 |
+| `meshImport` | 否 | 否 | 当输入 OBJ/STL 为封闭水密网格时 |
+
+### 2.3 网格变换、属性与空间算子（6）
+
+```haskell
+meshTransform       :: Mat4 -> Mesh3D -> Draw Mesh3D
+meshInstanced       :: Mesh3D -> [(Mat4, Maybe (Double, Double, Double))] -> Draw Mesh3D
+meshSetVertexColors :: [(Double, Double, Double)] -> Mesh3D -> Draw Mesh3D
+meshCutByPlane      :: CutSpec -> Plane3D -> Mesh3D -> Draw CutResult
+meshBool            :: BoolSpec -> BoolOp -> Mesh3D -> Mesh3D -> Draw Mesh3D
+meshProject         :: Plane3D -> Maybe Vec3 -> Mesh3D -> Draw Mesh3D
+```
+
+- `meshTransform` 将 4×4 仿射矩阵烘焙到世界空间顶点中，供后续布尔运算、平面剖切或包围盒查询使用。若仅需渲染期摆放而不想烘焙顶点或重建 BVH，请设置 `MeshNode` 上的 `nodeTransform`（仅影响渲染缓存键）。
+- 逐顶点颜色（`meshSetVertexColors`）与逐实例颜色（`meshInstanced`）采用不含透明通道的 sRGB `(r, g, b)` 三元组；表面透明度由 `MaterialSpec.matBaseColor` 控制。若颜色列表长度与网格顶点数不一致，`meshSetVertexColors` 返回 `VERTEX_COLOR_LENGTH_MISMATCH`。
+- `meshProject plane Nothing m` 执行正交投影；`meshProject plane (Just dir) m` 执行斜投影。
+
+### 2.4 空间求交与查询（4）
+
+```haskell
+intersectSurfaces     :: SsiSpec -> ImplicitEq -> ImplicitEq -> Draw ([Curve3D], [Pt3])
+intersectCurveSurface :: Curve3D -> Mesh3D -> Draw [Pt3]
+meshBounds            :: Mesh3D -> Draw (Pt3, Pt3)
+projectPoint          :: CameraSpec -> Viewport -> Pt3 -> Draw (Maybe Pt2)
+```
+
+- `intersectSurfaces` 返回 `(branches, singularities)`，仅在需要锚定奇点时调用内部 CAS Worker。
+
+### 2.5 二维资源构造、导入与访问器（8 + 2）
+
+```haskell
+assetImport     :: AssetImportKind -> FilePath -> Draw Asset2D
+pdfDocOpen      :: FilePath -> Draw PdfDoc
+pdfDocPage      :: Int -> PdfDoc -> Draw Asset2D
+assetFormula    :: FormulaBackend -> String -> Draw Asset2D
+assetText       :: TextLayoutSpec -> String -> Double -> Color -> Draw Asset2D
+assetPath       :: [Path2DItem] -> Draw Asset2D
+assetSvgPath    :: AssetFlattenSpec -> String -> Maybe Color -> Maybe StrokeStyle -> Draw Asset2D
+assetPixels     :: PixelSpec -> ByteString -> Draw Asset2D
+
+assetSizePt     :: Asset2D -> (Double, Double)
+pdfDocPageCount :: PdfDoc -> Int
+```
+
+- `AssetImportKind` 支持 `AssetAuto | AssetSvg | AssetImage`。单页或多页 PDF 均通过 `pdfDocOpen` + `pdfDocPage` 加载。
+- `assetFormula` 以自然 10pt 排版字号编译 LaTeX 或 Typst（在放置时通过 `Label3D` / `StampedAsset2D` / `UVRect` 缩放）；`assetText` 则按显式指定的 `fontSizePt` 渲染纯文本。
+- `assetPixels` 将行主序 8 位 `RGB8` 或 `RGBA8` `ByteString` 缓冲区上传为一等 `Asset2D`，既可用于 `Overlay2DLayer`（`renderOverlay`），也可用于三维曲面贴图（`wrapOnto`）。
+- `assetSizePt` 与 `pdfDocPageCount` 为纯 $O(1)$ 访问器，直接读取创建时缓存在 Haskell 句柄中的元数据（零 RPC）。
+
+### 2.6 曲面 UV 贴图与展开（2）
+
+```haskell
+wrapOnto :: Mesh3D -> UVRect -> WrapSpec -> WrapStyle -> WrapSource -> Draw Wrapped3D
+unwrapUV :: Mesh3D -> Viewport -> Maybe UVView -> [UVItem] -> Draw Box2D
+```
+
+### 2.7 纯场景组装、视图配置与二维盒排版（4 个纯盒算子）
+
+```haskell
+hcat   :: [Box2D] -> Box2D
+vcat   :: [Box2D] -> Box2D
+strutX :: Double -> Box2D
+strutY :: Double -> Box2D
+```
+
+- `Scene3D` 仅承载几何节点（`sceneMeshes`、`sceneCurves`、`sceneWrapped`、`sceneLabels`、`sceneMarkers3d`、`sceneOverlays2d`），其 `Semigroup` / `Monoid` 实例为满足结合律的列表拼接。
+- `MeshNode` 包含 `nodeMesh`、`nodeTransform`、`nodeMaterial` 与 `nodeSilhouette`：
+  - `MaterialSpec` 支持 `matBackColor :: Maybe Color`（独立背面着色）与 `matMeshEdge :: Maybe MeshEdge`（`TriangleEdges StrokeStyle | ParameterGrid StrokeStyle`）。
+  - `SilhouetteSpec` 控制 `visibleOutline` 与 `hiddenOutline`。
+- `CurveNode` 包含 `curveGeometry :: Curve3D`、`curveVisible`、`curveHidden`、`curveEngineering`、`curveColors` 与 `curveMarkers`：
+  - `curveEngineering = True` 将曲线路由至工程线 HLR 通道（例如中心线或辅助构造线，不受普通曲面遮挡）。
+- `ViewSpec` 包含 `viewCamera`、`viewLighting`、`viewRender`（`curveVisibility`、`outlineVisibility`、`bgColor`、`renderFog`）与 `viewTuning :: Maybe TuningSpec`。
+
+### 2.8 渲染与输出（5）
+
+```haskell
+renderScene   :: ViewSpec -> Viewport -> Scene3D -> Draw Box2D
+renderOverlay :: Viewport -> Overlay2DLayer -> Draw Box2D
+shipoutPdf    :: FilePath -> Maybe [TexLabel] -> Box2D -> Draw ()
+shipoutSvg    :: FilePath -> Box2D -> Draw ()
+shipoutGlb    :: FilePath -> Scene3D -> Draw ()
+```
+
+- `Label3D` 将 `Asset2D` 公告牌锚定在三维空间中（直接渲染进 PDF/SVG 几何）；而 `shipoutPdf` 中的 `TexLabel` 会输出配套的 `.pdf_tex` 叠层文件，供外部 LaTeX 编译使用。
+- `shipoutGlb` 仅导出 `sceneMeshes`，并将每个节点的 `nodeTransform` 烘焙进 glTF 网格节点（二维叠层、曲线与标注不导出至 `.glb`）。
+
+## 3. 守护进程 Protocol v3（`RpcRequest`，38 个变体）
+
+- **会话与作用域（4）**：`RequireProtocol`（`version: 3`）、`BeginScope`、`EndScope`、`EndSession`
+- **三维网格构造（10）**：`RegisterPrimitive`（`Cylinder` / `Sphere` / `Cone`）、`RegisterParamSurface`、`RegisterPolyhedron`、`RegisterRevolve`、`RegisterLoft`、`RegisterRegion`、`Sweep`、`ExtrudeAsset`、`ImportMesh3D`、`BuildInstancedMesh`
+- **三维网格算子与查询（9）**：`TransformMesh`、`SetVertexColors`、`CutByPlane`、`BoolOp`、`ProjectMesh`、`IntersectSurfaces`、`IntersectCurveSurface`、`BoundingBox`、`ProjectPoint`
+- **二维资源（8）**：`ImportAsset`、`ImportPdfDoc`、`ExtractPdfPage`、`FormulaAsset`、`TextLayout`、`BuildPath2D`、`ParseSvgPath`、`BuildPixelAsset`
+- **UV 映射与渲染（4）**：`WrapWith`、`UnwrapItems`、`Render2DOverlay`、`RenderWith`
+- **导出（3）**：`ExportPdf`、`ExportSvg`、`ExportGlb`

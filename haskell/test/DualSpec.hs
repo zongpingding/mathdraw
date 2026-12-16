@@ -11,6 +11,8 @@ import MathDraw.Core.Dual
   , evalWithDeriv
   )
 import qualified MathDraw.Core.Tolerance as Tol
+import qualified MathDraw.Plain as P
+import MathDraw.Plain ((|>))
 import MathDraw.Wire.MsgPack (MpVal (..), decodeMp, encodeMp)
 import System.Directory (doesFileExist, getFileSize)
 import System.Environment (lookupEnv)
@@ -110,6 +112,68 @@ runLiveIntegration sockPath outDir = do
         assertTrue ("output non-empty: " ++ p) (sz > 0)) [pdfPath, svgPath, glbPath]
       putStrLn "Live Core v3 daemon integration test passed."
 
+testPlainLayer :: Double -> IO ()
+testPlainLayer eps = do
+  -- Units & colors
+  assertNear "mm conversion" (P.mm 25.4) 72.0 eps
+  assertNear "cm conversion" (P.cm 2.54) 72.0 eps
+  assertNear "inch conversion" (P.inch 1.0) 72.0 eps
+  assertTrue "withAlpha" (P.withAlpha 0.4 P.black == Color 0.0 0.0 0.0 0.4)
+  assertTrue "mixColor midpoint" (P.mixColor 0.5 P.black P.white == Color 0.5 0.5 0.5 1.0)
+
+  -- Vector, plane, and matrix algebra
+  let (ux, uy, uz) = P.vUnit (3.0, 4.0, 0.0)
+  assertNear "vUnit x" ux 0.6 eps
+  assertNear "vUnit y" uy 0.8 eps
+  assertNear "vUnit z" uz 0.0 eps
+  assertTrue "vUnit zero safe" (P.vUnit (0.0, 0.0, 0.0) == (0.0, 0.0, 0.0))
+  let (pa, pb, pc, pd) = P.planeFromPointNormal (0.0, 0.0, 3.0) (0.0, 0.0, 5.0)
+  assertNear "plane a" pa 0.0 eps
+  assertNear "plane b" pb 0.0 eps
+  assertNear "plane c" pc 1.0 eps
+  assertNear "plane d" pd (-3.0) eps
+  let xf = P.matMul (P.matTranslate (1.0, 2.0, 3.0)) (P.matRotateZ (pi / 2.0))
+      (px, py, pz) = P.matApplyPt xf (1.0, 0.0, 0.0)
+      (vx, vy, vz) = P.matApplyVec xf (1.0, 0.0, 0.0)
+  assertNear "matApplyPt x" px 1.0 eps
+  assertNear "matApplyPt y" py 3.0 eps
+  assertNear "matApplyPt z" pz 3.0 eps
+  assertNear "matApplyVec x" vx 0.0 eps
+  assertNear "matApplyVec y" vy 1.0 eps
+  assertNear "matApplyVec z" vz 0.0 eps
+  let (rx, ry, rz) = P.matApplyPt (P.matRotateAxis (0.0, 0.0, 2.0) (pi / 2.0)) (1.0, 0.0, 0.0)
+  assertNear "matRotateAxis x" rx 0.0 eps
+  assertNear "matRotateAxis y" ry 1.0 eps
+  assertNear "matRotateAxis z" rz 0.0 eps
+
+  -- Canonical defaults and (|>) + with* modifiers
+  assertTrue "defaultCylinder centered at origin" (cylCenter P.defaultCylinder == (0.0, 0.0, 0.0))
+  assertTrue "defaultRender uses OpaqueOnly" (outlineVisibility P.defaultRender == OpaqueOnly)
+  assertTrue "defaultCut uses SolverAuto" (cutSolver P.defaultCut == SolverAuto)
+  assertTrue "defaultMeshImport normalizes unit" (importNormalizeUnit P.defaultMeshImport)
+  let mat = P.defaultMaterial
+        |> P.withBaseColor (P.rgb 0.2 0.3 0.4)
+        |> P.withShading Gouraud
+        |> P.withSpecular 0.5
+      cam = P.defaultCamera
+        |> P.withOrtho 2.5
+        |> P.withClip 0.1 100.0
+      vw  = P.defaultView
+        |> P.withCamera cam
+        |> P.withRender (P.defaultRender |> P.withBgColor (Just P.white))
+  assertTrue "withBaseColor" (matBaseColor mat == Color 0.2 0.3 0.4 1.0)
+  assertTrue "withShading" (matShading mat == Gouraud)
+  assertNear "withSpecular" (matSpecular mat) 0.5 eps
+  assertTrue "withOrtho" (camOrthoHalfHeight (viewCamera vw) == Just 2.5)
+  assertTrue "withClip" (camNear (viewCamera vw) == Just 0.1 && camFar (viewCamera vw) == Just 100.0)
+  assertTrue "withBgColor" (bgColor (viewRender vw) == Just P.white)
+
+  -- Sampling and 2D layout combinators
+  let c = P.sampleCurve (\t -> (cos t, sin t, 0)) (0.0, pi) 4
+  assertTrue "sampleCurve point count" (length (curvePoints c) == 5 && length (curveTangents c) == 5)
+  assertTrue "hcatSep" (P.hcatSep 4.0 [strutX 1.0, strutX 2.0] == hcat [strutX 1.0, strutX 4.0, strutX 2.0])
+  assertTrue "vcatSep" (P.vcatSep 3.0 [strutY 1.0, strutY 2.0] == vcat [strutY 1.0, strutY 3.0, strutY 2.0])
+
 main :: IO ()
 main = do
   let eps = Tol.arcLengthMin
@@ -172,17 +236,20 @@ main = do
   assertTrue "renderScene rejects bad nodeTransform" (isInvalidTransform e3)
   assertTrue "shipoutGlb rejects bad nodeTransform" (isInvalidTransform e4)
 
-  -- 4. MessagePack UTF-8 and binary round trips.
+  -- 4. MathDraw.Plain format helpers.
+  testPlainLayer eps
+
+  -- 5. MessagePack UTF-8 and binary round trips.
   let label = MpStr "\20013\25991\945\128512.pdf"
       binary = MpBin (BS.pack [0 .. 255])
   assertTrue "UTF-8 round trip" (decodeMp (encodeMp label) == Right label)
   assertTrue "binary round trip" (decodeMp (encodeMp binary) == Right binary)
 
-  -- 5. Optional live daemon end-to-end test.
+  -- 6. Optional live daemon end-to-end test.
   mSock <- lookupEnv "MATHDRAW_TEST_SOCKET"
   mOut  <- lookupEnv "MATHDRAW_TEST_OUTDIR"
   case (mSock, mOut) of
     (Just sock, Just outDir) -> runLiveIntegration sock outDir
     _                        -> pure ()
 
-  putStrLn "All MathDraw Haskell2010 Core v3 tests passed."
+  putStrLn "All MathDraw Haskell2010 Core v3 + Plain tests passed."

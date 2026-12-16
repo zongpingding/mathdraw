@@ -141,20 +141,35 @@ def ghc_build(root, src, name, env):
 
 @contextmanager
 def managed_daemon(root, release, env, requested):
+    daemon_bin = release / "mathdraw-daemon"
+    if not daemon_bin.is_file():
+        raise RuntimeError(f"Missing mathdraw-daemon binary: {daemon_bin}")
     with tempfile.TemporaryDirectory(prefix="mathdraw-") as tmp:
         sock = Path(requested).absolute() if requested else Path(tmp) / "demo.sock"
         if os.path.lexists(sock):
             raise RuntimeError(f"Already in use: {sock}")
         log = root / ".build_demos_cache/mathdraw-daemon.log"
         log.parent.mkdir(exist_ok=True)
+        print(f"[4/4] Starting mathdraw-daemon on {sock}...", flush=True)
         with log.open("w") as stream:
-            proc = subprocess.Popen([str(release / "mathdraw-daemon"), "--socket", str(sock)],
+            proc = subprocess.Popen([str(daemon_bin), "--socket", str(sock)],
                                     cwd=root, env=env, stdout=stream, stderr=subprocess.STDOUT)
         inode = None
         try:
-            wait_for_socket(sock, proc)
+            try:
+                wait_for_socket(sock, proc)
+            except Exception as exc:
+                tail = log.read_text(encoding="utf-8", errors="replace")[-1000:].strip()
+                raise RuntimeError(f"{exc}\n--- mathdraw-daemon log ---\n{tail}") from exc
             inode = sock.lstat().st_ino
-            yield dict(env, MATHDRAW_SOCKET=str(sock))
+            test_out = Path(tmp) / "dual_spec_out"
+            test_out.mkdir(exist_ok=True)
+            yield dict(
+                env,
+                MATHDRAW_SOCKET=str(sock),
+                MATHDRAW_TEST_SOCKET=str(sock),
+                MATHDRAW_TEST_OUTDIR=str(test_out),
+            )
         finally:
             stop_daemon(proc, sock, inode)
 
@@ -172,16 +187,12 @@ def stop_daemon(proc, sock, inode):
 
 def run_haskell(args, root, release, env, summary):
     hs = root / "haskell"
-    examples = root / "examples/haskell"
+    examples = root / "examples/plain/haskell"
     use_cabal = not args.use_ghc and shutil.which("cabal") is not None
     if args.use_cabal and not use_cabal:
         raise RuntimeError("cabal is not available")
     demos = [(name, src) for name, src in parse_cabal_executables(examples / "mathdraw-examples.cabal")
              if args.filter.lower() in (name + " " + src).lower()]
-    if args.test:
-        cmd = (["cabal", "test", "mathdraw-test"] if use_cabal else
-               [str(ghc_build(root, hs / "test/DualSpec.hs", "dual_spec", env))])
-        summary.append(("dual-spec", "PASS", run_cmd(cmd, root, env, "dual-spec")))
     if not demos and not args.test:
         return
     if use_cabal and demos:
@@ -189,9 +200,9 @@ def run_haskell(args, root, release, env, summary):
         summary.append(("cabal-build", "PASS", run_cmd(cmd, root, env, "cabal build")))
     with managed_daemon(root, release, env, args.socket) as session:
         if args.test:
-            cmd = (["cabal", "exec", "--", "runghc", "-package=mathdraw", "haskell/test/SessionSpec.hs"]
-                   if use_cabal else [str(ghc_build(root, hs / "test/SessionSpec.hs", "session_spec", env))])
-            summary.append(("session-spec", "PASS", run_cmd(cmd, root, session, "session-spec")))
+            cmd = (["cabal", "test", "mathdraw-test"] if use_cabal else
+                   [str(ghc_build(root, hs / "test/DualSpec.hs", "dual_spec", env))])
+            summary.append(("dual-spec", "PASS", run_cmd(cmd, root, session, "dual-spec")))
         for name, src in demos:
             path = examples / src
             text = path.read_text()

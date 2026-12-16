@@ -1,8 +1,0 @@
-obj 100000 bytes=5428195 vertices=300000 parse+normals=185.467925ms VmHWM:	   60556 kB
-intersection=19.291678ms VmHWM:	   68588 kB
-uv 100000 bytes=6628225 vertices=300000 parse+normals=121.359923ms VmHWM:	   53484 kB
-intersection=25.220942ms VmHWM:	   62764 kB
-obj 1000000 bytes=60234896 vertices=3000000 parse+normals=2.559245884s VmHWM:	  593536 kB
-intersection=305.220762ms VmHWM:	  593536 kB
-uv 1000000 bytes=72234926 vertices=3000000 parse+normals=1.468845692s VmHWM:	  476324 kB
-intersection=293.705528ms VmHWM:	  476324 kB

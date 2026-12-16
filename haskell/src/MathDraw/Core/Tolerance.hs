@@ -23,5 +23,8 @@ surfaceStep = 1.0e-5
 ssiResidualDefault :: Double
 ssiResidualDefault = 1.0e-9
 
+ssiTolDefault :: Double
+ssiTolDefault = 1.0e-10
+
 labelHeightMinPt :: Double
 labelHeightMinPt = 1.0e-6

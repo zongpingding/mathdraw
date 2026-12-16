@@ -1,16 +1,17 @@
 module Main (main) where
 
-import MathDraw.Core
+import MathDraw.Plain
 import System.Exit (die)
 
 example :: Draw ()
 example = do
-  let ball = sphere defaultSphere { sphRadius = 1, sphUSegs = 24, sphVSegs = 12 }
-      scene = meshNode ball |> shading Gouraud
-  page <- renderWith defaultRender (viewport 144 144) scene
-  outputPdf "sphere.pdf" page
-  outputSvg "sphere.svg" page
-  outputGlb "sphere.glb" scene
+  ball <- meshSphere defaultSphere { sphRadius = 1.0, sphUSegs = 24, sphVSegs = 12 }
+  let mat   = defaultMaterial |> withShading Gouraud
+      scene = meshNode ball mat defaultSilhouette
+  page <- renderScene defaultView (Viewport 144.0 144.0) scene
+  shipoutPdf "sphere.pdf" Nothing page
+  shipoutSvg "sphere.svg" page
+  shipoutGlb "sphere.glb" scene
 
 main :: IO ()
 main = runMathDrawDefault example >>= either (die . show) pure

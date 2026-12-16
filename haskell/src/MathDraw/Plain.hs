@@ -1,0 +1,615 @@
+-- MathDraw.Plain: plain.tex-style ergonomic format built directly on MathDraw.Core.
+-- Pure Haskell2010, zero LANGUAGE pragmas, zero upward dependencies.
+module MathDraw.Plain
+  ( -- * Re-exported Core microkernel
+    module MathDraw.Core
+  , module MathDraw.Core.Tuning
+  , module MathDraw.Core.Dual
+
+    -- * Pipe operator
+  , (|>)
+
+    -- * Physical units (PostScript pt)
+  , pt
+  , mm
+  , cm
+  , inch
+
+    -- * Color helpers
+  , rgb
+  , rgba
+  , gray
+  , withAlpha
+  , mixColor
+  , black
+  , white
+  , ink
+
+    -- * 3D vector, plane and 4x4 transform algebra
+  , vAdd
+  , vSub
+  , vScale
+  , vDot
+  , vCross
+  , vNormSq
+  , vNorm
+  , vUnit
+  , vLerp
+  , planeXY
+  , planeXZ
+  , planeYZ
+  , planeFromPointNormal
+  , matIdentity
+  , matTranslate
+  , matScale
+  , matScaleXYZ
+  , matRotateX
+  , matRotateY
+  , matRotateZ
+  , matRotateAxis
+  , matMul
+  , matApplyPt
+  , matApplyVec
+
+    -- * Canonical defaults aligned with mathdraw-core
+  , defaultCamera
+  , defaultLighting
+  , defaultRender
+  , defaultTuning
+  , defaultView
+  , defaultMaterial
+  , defaultSilhouette
+  , defaultCylinder
+  , defaultSphere
+  , defaultCone
+  , defaultLoft
+  , defaultExtrude
+  , defaultSweep
+  , defaultRevolve
+  , defaultCut
+  , defaultBool
+  , defaultMeshImport
+  , defaultFlatten
+  , defaultTextSpec
+  , defaultWrap
+  , defaultWrapStyle
+  , defaultSsi
+
+    -- * Strokes, silhouettes and scene node builders
+  , strokeSolid
+  , strokeDashed
+  , strokeDotted
+  , silSolid
+  , silBoth
+  , noSilhouette
+  , meshNode
+  , meshNodeAt
+  , curveNode
+  , poly3d
+  , seg3d
+  , wrappedNode
+  , labelNode
+  , marker3dNode
+  , overlayNode
+
+    -- * Record modifiers for (|>) pipelines
+  , withBaseColor
+  , withBackColor
+  , withShading
+  , withTransparency
+  , withMeshEdge
+  , withSpecular
+  , withCamera
+  , withLighting
+  , withRender
+  , withTuning
+  , withBgColor
+  , withFog
+  , withOrtho
+  , withClip
+
+    -- * Parametric sampling (Dual analytical and numeric)
+  , sampleSurface
+  , sampleSurfaceNum
+  , sampleCurve
+  , sampleCurveNum
+
+    -- * 2D box layout combinators
+  , hcatSep
+  , vcatSep
+  , grid2D
+  , padBox
+
+    -- * Default daemon runner
+  , runMathDrawDefault
+  ) where
+
+import Data.List (intersperse)
+import Data.Maybe (fromMaybe)
+import MathDraw.Core
+import MathDraw.Core.Dual
+import qualified MathDraw.Core.Tolerance as Tol
+import MathDraw.Core.Tuning
+import System.Environment (lookupEnv)
+
+-- ---------------------------------------------------------------------------
+-- Pipe operator
+-- ---------------------------------------------------------------------------
+
+infixl 8 |>
+
+(|>) :: a -> (a -> b) -> b
+x |> f = f x
+
+-- ---------------------------------------------------------------------------
+-- Physical units (PostScript points)
+-- ---------------------------------------------------------------------------
+
+pt :: Double -> Double
+pt x = x
+
+mm :: Double -> Double
+mm x = x * (72.0 / 25.4)
+
+cm :: Double -> Double
+cm x = x * (72.0 / 2.54)
+
+inch :: Double -> Double
+inch x = x * 72.0
+
+-- ---------------------------------------------------------------------------
+-- Colors
+-- ---------------------------------------------------------------------------
+
+rgb :: Double -> Double -> Double -> Color
+rgb r g b = Color r g b 1.0
+
+rgba :: Double -> Double -> Double -> Double -> Color
+rgba = Color
+
+gray :: Double -> Color
+gray v = Color v v v 1.0
+
+withAlpha :: Double -> Color -> Color
+withAlpha a (Color r g b _) = Color r g b a
+
+mixColor :: Double -> Color -> Color -> Color
+mixColor t (Color r1 g1 b1 a1) (Color r2 g2 b2 a2) =
+  let u = 1.0 - t
+  in Color (u * r1 + t * r2) (u * g1 + t * g2) (u * b1 + t * b2) (u * a1 + t * a2)
+
+black :: Color
+black = Color 0.0 0.0 0.0 1.0
+
+white :: Color
+white = Color 1.0 1.0 1.0 1.0
+
+ink :: Color
+ink = Color 0.11 0.14 0.19 1.0
+
+-- ---------------------------------------------------------------------------
+-- 3D vectors, planes and column-major 4x4 matrices
+-- ---------------------------------------------------------------------------
+
+vAdd :: Vec3 -> Vec3 -> Vec3
+vAdd (x1, y1, z1) (x2, y2, z2) = (x1 + x2, y1 + y2, z1 + z2)
+
+vSub :: Vec3 -> Vec3 -> Vec3
+vSub (x1, y1, z1) (x2, y2, z2) = (x1 - x2, y1 - y2, z1 - z2)
+
+vScale :: Double -> Vec3 -> Vec3
+vScale s (x, y, z) = (s * x, s * y, s * z)
+
+vDot :: Vec3 -> Vec3 -> Double
+vDot (x1, y1, z1) (x2, y2, z2) = x1 * x2 + y1 * y2 + z1 * z2
+
+vCross :: Vec3 -> Vec3 -> Vec3
+vCross (x1, y1, z1) (x2, y2, z2) =
+  (y1 * z2 - z1 * y2, z1 * x2 - x1 * z2, x1 * y2 - y1 * x2)
+
+vNormSq :: Vec3 -> Double
+vNormSq v = vDot v v
+
+vNorm :: Vec3 -> Double
+vNorm = sqrt . vNormSq
+
+vUnit :: Vec3 -> Vec3
+vUnit v =
+  let n = vNorm v
+  in if n <= Tol.directionLengthMin then (0.0, 0.0, 0.0) else vScale (1.0 / n) v
+
+vLerp :: Double -> Vec3 -> Vec3 -> Vec3
+vLerp t a b = vAdd (vScale (1.0 - t) a) (vScale t b)
+
+planeXY :: Double -> Plane3D
+planeXY z0 = (0.0, 0.0, 1.0, -z0)
+
+planeXZ :: Double -> Plane3D
+planeXZ y0 = (0.0, 1.0, 0.0, -y0)
+
+planeYZ :: Double -> Plane3D
+planeYZ x0 = (1.0, 0.0, 0.0, -x0)
+
+planeFromPointNormal :: Pt3 -> Vec3 -> Plane3D
+planeFromPointNormal p n =
+  let (nx, ny, nz) = vUnit n
+  in (nx, ny, nz, -(vDot (nx, ny, nz) p))
+
+matIdentity :: Mat4
+matIdentity =
+  [ 1.0, 0.0, 0.0, 0.0
+  , 0.0, 1.0, 0.0, 0.0
+  , 0.0, 0.0, 1.0, 0.0
+  , 0.0, 0.0, 0.0, 1.0
+  ]
+
+matTranslate :: Vec3 -> Mat4
+matTranslate (tx, ty, tz) =
+  [ 1.0, 0.0, 0.0, 0.0
+  , 0.0, 1.0, 0.0, 0.0
+  , 0.0, 0.0, 1.0, 0.0
+  , tx,  ty,  tz,  1.0
+  ]
+
+matScale :: Double -> Mat4
+matScale s = matScaleXYZ (s, s, s)
+
+matScaleXYZ :: Vec3 -> Mat4
+matScaleXYZ (sx, sy, sz) =
+  [ sx,  0.0, 0.0, 0.0
+  , 0.0, sy,  0.0, 0.0
+  , 0.0, 0.0, sz,  0.0
+  , 0.0, 0.0, 0.0, 1.0
+  ]
+
+matRotateX :: Double -> Mat4
+matRotateX a =
+  let c = cos a
+      s = sin a
+  in [ 1.0, 0.0, 0.0, 0.0
+     , 0.0, c,   s,   0.0
+     , 0.0, -s,  c,   0.0
+     , 0.0, 0.0, 0.0, 1.0
+     ]
+
+matRotateY :: Double -> Mat4
+matRotateY a =
+  let c = cos a
+      s = sin a
+  in [ c,   0.0, -s,  0.0
+     , 0.0, 1.0, 0.0, 0.0
+     , s,   0.0, c,   0.0
+     , 0.0, 0.0, 0.0, 1.0
+     ]
+
+matRotateZ :: Double -> Mat4
+matRotateZ a =
+  let c = cos a
+      s = sin a
+  in [ c,   s,   0.0, 0.0
+     , -s,  c,   0.0, 0.0
+     , 0.0, 0.0, 1.0, 0.0
+     , 0.0, 0.0, 0.0, 1.0
+     ]
+
+matRotateAxis :: Vec3 -> Double -> Mat4
+matRotateAxis axis a =
+  let (ux, uy, uz) = vUnit axis
+      c = cos a
+      s = sin a
+      t = 1.0 - c
+  in [ t * ux * ux + c,      t * ux * uy + s * uz, t * ux * uz - s * uy, 0.0
+     , t * ux * uy - s * uz, t * uy * uy + c,      t * uy * uz + s * ux, 0.0
+     , t * ux * uz + s * uy, t * uy * uz - s * ux, t * uz * uz + c,      0.0
+     , 0.0,                  0.0,                  0.0,                  1.0
+     ]
+
+matElem :: Mat4 -> Int -> Int -> Double
+matElem m r c = m !! (c * 4 + r)
+
+-- Column-major 4x4 matrix product (a * b).
+matMul :: Mat4 -> Mat4 -> Mat4
+matMul a b =
+  [ sum [matElem a r k * matElem b k c | k <- [0 .. 3]]
+  | c <- [0 .. 3]
+  , r <- [0 .. 3]
+  ]
+
+matApplyPt :: Mat4 -> Pt3 -> Pt3
+matApplyPt m (x, y, z) =
+  let gx r = matElem m r 0 * x + matElem m r 1 * y + matElem m r 2 * z + matElem m r 3
+      w = gx 3
+  in if abs w <= Tol.directionLengthMin
+       then (gx 0, gx 1, gx 2)
+       else (gx 0 / w, gx 1 / w, gx 2 / w)
+
+matApplyVec :: Mat4 -> Vec3 -> Vec3
+matApplyVec m (x, y, z) =
+  let gx r = matElem m r 0 * x + matElem m r 1 * y + matElem m r 2 * z
+  in (gx 0, gx 1, gx 2)
+
+-- ---------------------------------------------------------------------------
+-- Canonical defaults aligned with mathdraw-core
+-- ---------------------------------------------------------------------------
+
+defaultCamera :: CameraSpec
+defaultCamera = CameraSpec (7.4, 5.4, 3.6) (0.95, 0.0, 0.32) 35.0 Nothing Nothing Nothing
+
+defaultLighting :: LightingSpec
+defaultLighting = LightingSpec (1.2, 1.0, 2.0) 0.34 0.66
+
+defaultRender :: RenderSpec
+defaultRender = RenderSpec HiddenLine OpaqueOnly Nothing Nothing
+
+defaultTuning :: TuningSpec
+defaultTuning = TuningSpec
+  { tunHlrRayBias         = 0.0025
+  , tunHlrRayBiasMin      = 0.012
+  , tunHlrPierceEps       = Tol.hlrPierceDefault
+  , tunSilOpenRayBias     = 0.004
+  , tunSilSmoothNormBias  = 0.0015
+  , tunSilSmoothViewBias  = 0.0004
+  , tunSilCornerSplitDeg  = 41.4
+  , tunSilSimplifyPt      = 0.35
+  , tunRasterMaxPx        = 420
+  , tunAntiSeamBevelPt    = 0.18
+  , tunPanelBorderWidthPt = 0.5
+  }
+
+defaultView :: ViewSpec
+defaultView = ViewSpec defaultCamera defaultLighting defaultRender Nothing
+
+defaultMaterial :: MaterialSpec
+defaultMaterial = MaterialSpec
+  { matBaseColor      = Color 0.70 0.78 0.87 0.56
+  , matBackColor      = Nothing
+  , matSpecular       = 0.18
+  , matShininess      = 24.0
+  , matCreaseAngleDeg = 32.0
+  , matCelBands       = Nothing
+  , matMeshEdge       = Nothing
+  , matTransparency   = PerSheetGroup
+  , matShading        = Faceted
+  }
+
+defaultSilhouette :: SilhouetteSpec
+defaultSilhouette = SilhouetteSpec Nothing Nothing
+
+defaultCylinder :: CylinderSpec
+defaultCylinder = CylinderSpec (0.0, 0.0, 0.0) 1.0 (-2.0) 2.0 48 12 True
+
+defaultSphere :: SphereSpec
+defaultSphere = SphereSpec (0.0, 0.0, 0.0) 2.0 48 24
+
+defaultCone :: ConeSpec
+defaultCone = ConeSpec (0.0, 0.0, 0.0) 1.0 0.0 2.0 48 12 True 0.0
+
+defaultLoft :: LoftSpec
+defaultLoft = LoftSpec 32 1 True True
+
+defaultExtrude :: ExtrudeSpec
+defaultExtrude = ExtrudeSpec 1.0 1 True
+
+defaultSweep :: SweepSpec
+defaultSweep = SweepSpec True Nothing Tol.sweepClosureDefault
+
+defaultRevolve :: RevolveSpec
+defaultRevolve = RevolveSpec True False
+
+defaultCut :: CutSpec
+defaultCut = CutSpec SolverAuto True Tol.cutPlaneDefault Tol.cutWeldDefault
+
+defaultBool :: BoolSpec
+defaultBool = BoolSpec SolverAuto 35.0
+
+defaultMeshImport :: MeshImportSpec
+defaultMeshImport = MeshImportSpec 35.0 False True
+
+defaultFlatten :: AssetFlattenSpec
+defaultFlatten = AssetFlattenSpec 10 0.35
+
+defaultTextSpec :: TextLayoutSpec
+defaultTextSpec = TextLayoutSpec defaultFlatten Nothing
+
+defaultWrap :: WrapSpec
+defaultWrap = WrapSpec 0.015 0.04
+
+defaultWrapStyle :: WrapStyle
+defaultWrapStyle = WrapStyle 1.0 Nothing HideBack
+
+defaultSsi :: SsiSpec
+defaultSsi = SsiSpec ((-2.5, -2.5, -2.5), (2.5, 2.5, 2.5)) 24 Nothing 12 Tol.ssiTolDefault 4000
+
+-- ---------------------------------------------------------------------------
+-- Strokes, silhouettes and scene node builders
+-- ---------------------------------------------------------------------------
+
+strokeSolid :: Color -> Double -> StrokeStyle
+strokeSolid c w = StrokeStyle c w []
+
+strokeDashed :: Color -> Double -> Double -> Double -> StrokeStyle
+strokeDashed c w dashOn dashOff = StrokeStyle c w [dashOn, dashOff]
+
+strokeDotted :: Color -> Double -> Double -> StrokeStyle
+strokeDotted c w gap = StrokeStyle c w [w, gap]
+
+silSolid :: StrokeStyle -> SilhouetteSpec
+silSolid s = SilhouetteSpec (Just s) Nothing
+
+silBoth :: StrokeStyle -> StrokeStyle -> SilhouetteSpec
+silBoth vis hid = SilhouetteSpec (Just vis) (Just hid)
+
+noSilhouette :: SilhouetteSpec
+noSilhouette = SilhouetteSpec Nothing Nothing
+
+meshNode :: Mesh3D -> MaterialSpec -> SilhouetteSpec -> Scene3D
+meshNode = meshNodeAt matIdentity
+
+meshNodeAt :: Mat4 -> Mesh3D -> MaterialSpec -> SilhouetteSpec -> Scene3D
+meshNodeAt xf m mat sil = mempty { sceneMeshes = [MeshNode m xf mat sil] }
+
+curveNode :: Curve3D -> StrokeStyle -> Maybe StrokeStyle -> Scene3D
+curveNode geom vis hid =
+  mempty { sceneCurves = [CurveNode geom vis hid False Nothing []] }
+
+poly3d :: StrokeStyle -> Maybe StrokeStyle -> [Pt3] -> Scene3D
+poly3d vis hid pts = curveNode (Curve3D pts []) vis hid
+
+seg3d :: StrokeStyle -> Maybe StrokeStyle -> Pt3 -> Pt3 -> Scene3D
+seg3d vis hid a b = poly3d vis hid [a, b]
+
+wrappedNode :: Wrapped3D -> Scene3D
+wrappedNode w = mempty { sceneWrapped = [w] }
+
+labelNode :: Label3D -> Scene3D
+labelNode l = mempty { sceneLabels = [l] }
+
+marker3dNode :: Marker3D -> Scene3D
+marker3dNode m = mempty { sceneMarkers3d = [m] }
+
+overlayNode :: Overlay2DLayer -> Scene3D
+overlayNode o = mempty { sceneOverlays2d = [o] }
+
+-- ---------------------------------------------------------------------------
+-- Record modifiers for (|>) pipelines
+-- ---------------------------------------------------------------------------
+
+withBaseColor :: Color -> MaterialSpec -> MaterialSpec
+withBaseColor c m = m { matBaseColor = c }
+
+withBackColor :: Maybe Color -> MaterialSpec -> MaterialSpec
+withBackColor c m = m { matBackColor = c }
+
+withShading :: ShadingMode -> MaterialSpec -> MaterialSpec
+withShading sh m = m { matShading = sh }
+
+withTransparency :: TransparencyMode -> MaterialSpec -> MaterialSpec
+withTransparency tr m = m { matTransparency = tr }
+
+withMeshEdge :: Maybe MeshEdge -> MaterialSpec -> MaterialSpec
+withMeshEdge me m = m { matMeshEdge = me }
+
+withSpecular :: Double -> MaterialSpec -> MaterialSpec
+withSpecular sp m = m { matSpecular = sp }
+
+withCamera :: CameraSpec -> ViewSpec -> ViewSpec
+withCamera c v = v { viewCamera = c }
+
+withLighting :: LightingSpec -> ViewSpec -> ViewSpec
+withLighting l v = v { viewLighting = l }
+
+withRender :: RenderSpec -> ViewSpec -> ViewSpec
+withRender r v = v { viewRender = r }
+
+withTuning :: Maybe TuningSpec -> ViewSpec -> ViewSpec
+withTuning t v = v { viewTuning = t }
+
+withBgColor :: Maybe Color -> RenderSpec -> RenderSpec
+withBgColor c r = r { bgColor = c }
+
+withFog :: Maybe FogSpec -> RenderSpec -> RenderSpec
+withFog f r = r { renderFog = f }
+
+withOrtho :: Double -> CameraSpec -> CameraSpec
+withOrtho hh c = c { camOrthoHalfHeight = Just hh }
+
+withClip :: Double -> Double -> CameraSpec -> CameraSpec
+withClip near far c = c { camNear = Just near, camFar = Just far }
+
+-- ---------------------------------------------------------------------------
+-- Parametric surface and curve sampling
+-- ---------------------------------------------------------------------------
+
+linSpace :: Double -> Double -> Int -> [Double]
+linSpace a b segs =
+  let n = max 1 segs
+  in [a + (b - a) * fromIntegral i / fromIntegral n | i <- [0 .. n]]
+
+sampleSurface
+  :: (Dual -> Dual -> (Dual, Dual, Dual))
+  -> (Double, Double)
+  -> (Double, Double)
+  -> (Int, Int)
+  -> (Bool, Bool)
+  -> Draw Mesh3D
+sampleSurface f (u0, u1) (v0, v1) (uSegs, vSegs) (uPer, vPer) =
+  let us = linSpace u0 u1 uSegs
+      vs = linSpace v0 v1 vSegs
+      evals = [evalSurfaceWithNormal f u v | v <- vs, u <- us]
+      pts = map fst evals
+      nrms = map snd evals
+  in meshParamSurface ParamGridSpec
+       { paramUCount    = length us
+       , paramVCount    = length vs
+       , paramURange    = (u0, u1)
+       , paramVRange    = (v0, v1)
+       , paramPoints    = pts
+       , paramNormals   = nrms
+       , paramUPeriodic = uPer
+       , paramVPeriodic = vPer
+       }
+
+sampleSurfaceNum
+  :: (Double -> Double -> Pt3)
+  -> (Double, Double)
+  -> (Double, Double)
+  -> (Int, Int)
+  -> (Bool, Bool)
+  -> Draw Mesh3D
+sampleSurfaceNum f (u0, u1) (v0, v1) (uSegs, vSegs) (uPer, vPer) =
+  let us = linSpace u0 u1 uSegs
+      vs = linSpace v0 v1 vSegs
+      pts = [f u v | v <- vs, u <- us]
+  in meshParamSurface ParamGridSpec
+       { paramUCount    = length us
+       , paramVCount    = length vs
+       , paramURange    = (u0, u1)
+       , paramVRange    = (v0, v1)
+       , paramPoints    = pts
+       , paramNormals   = []
+       , paramUPeriodic = uPer
+       , paramVPeriodic = vPer
+       }
+
+sampleCurve
+  :: (Dual -> (Dual, Dual, Dual))
+  -> (Double, Double)
+  -> Int
+  -> Curve3D
+sampleCurve f (t0, t1) segs =
+  let evals = [evalWithDeriv f t | t <- linSpace t0 t1 segs]
+  in Curve3D (map fst evals) (map snd evals)
+
+sampleCurveNum
+  :: (Double -> Pt3)
+  -> (Double, Double)
+  -> Int
+  -> Curve3D
+sampleCurveNum f (t0, t1) segs =
+  Curve3D [f t | t <- linSpace t0 t1 segs] []
+
+-- ---------------------------------------------------------------------------
+-- 2D box layout combinators
+-- ---------------------------------------------------------------------------
+
+hcatSep :: Double -> [Box2D] -> Box2D
+hcatSep gap xs = hcat (intersperse (strutX gap) xs)
+
+vcatSep :: Double -> [Box2D] -> Box2D
+vcatSep gap xs = vcat (intersperse (strutY gap) xs)
+
+grid2D :: Double -> Double -> [[Box2D]] -> Box2D
+grid2D gapX gapY rows = vcatSep gapY (map (hcatSep gapX) rows)
+
+padBox :: Double -> Double -> Box2D -> Box2D
+padBox px py b =
+  vcat [strutY py, hcat [strutX px, b, strutX px], strutY py]
+
+-- ---------------------------------------------------------------------------
+-- Default daemon runner
+-- ---------------------------------------------------------------------------
+
+runMathDrawDefault :: Draw a -> IO (Either DrawError a)
+runMathDrawDefault action = do
+  sock <- fmap (fromMaybe "/tmp/mathdraw.sock") (lookupEnv "MATHDRAW_SOCKET")
+  runMathDraw sock action

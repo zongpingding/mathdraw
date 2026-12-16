@@ -1,14 +1,17 @@
 # MathDraw Core Primitives Reference (Core v3 / Protocol v3)
 
+> 中文版：[`PRIMITIVES.zh-CN.md`](PRIMITIVES.zh-CN.md)
+
 `MathDraw.Core` is a TeX-style irreducible microkernel for pure-vector 3D mathematical graphics, paired with `mathdraw-daemon` over Unix Domain Socket MessagePack RPC (Protocol v3).
 
 ## 1. Architecture & Module Surface
 
-Only three Haskell2010 modules (zero `LANGUAGE` pragmas) are exposed by the `mathdraw` library:
+Four Haskell2010 modules (zero `LANGUAGE` pragmas) are exposed by the `mathdraw` library:
 
-- `MathDraw.Core`: The complete irreducible primitive set (39 `Draw` primitives + 4 pure 2D box layout primitives + core types and accessors). Zero defaults (`default*`), zero presets, zero syntax sugar, and zero upward dependencies. Upper `MathDraw.Std.*` libraries provide ergonomic record defaults (such as `defaultMaterial` and `defaultCamera`).
+- `MathDraw.Core`: The complete irreducible primitive set (39 `Draw` primitives + 4 pure 2D box layout primitives + core types and accessors). Zero defaults (`default*`), zero presets, zero syntax sugar, and zero upward dependencies.
 - `MathDraw.Core.Tuning`: Expert numerical tolerances and fitting controls (`TuningSpec`, attached optionally via `ViewSpec.viewTuning`).
-- `MathDraw.Core.Dual`: Standalone pure first-order forward-mode dual numbers (`Dual`, `constD`, `evalWithDeriv`, `evalSurfaceWithNormal`) for analytic derivatives and surface normals. It is intentionally not re-exported by `MathDraw.Core`; users import `MathDraw.Core.Dual` directly (and future `MathDraw.Std.Curve` should re-export it).
+- `MathDraw.Core.Dual`: Standalone pure first-order forward-mode dual numbers (`Dual`, `constD`, `evalWithDeriv`, `evalSurfaceWithNormal`) for analytic derivatives and surface normals. It is intentionally not re-exported by `MathDraw.Core`; users import `MathDraw.Core.Dual` directly or via `MathDraw.Plain`.
+- `MathDraw.Plain`: Single-file `plain.tex`-style format layer built directly on `MathDraw.Core` (see `docs/PLAIN.md`), independent of any future `MathDraw.Std` format.
 
 ### Evaluation Model
 

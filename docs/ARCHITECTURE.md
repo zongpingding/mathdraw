@@ -2,7 +2,7 @@
 
 MathDraw 面向数学与工程出版。Haskell2010 EDSL 负责采样、组合与物理排版，Rust 守护进程负责即时求值、几何缓存和渲染，独立 CAS 进程为数值求解提供符号辅助。当前输出为矢量 PDF、SVG 和二进制 glTF（GLB）。PDF 和 SVG 将已导入的位图按图像保留。
 
-公开函数的签名、单位和默认值见 [PRIMITIVES.md](PRIMITIVES.md)。外部 CAS 实现的线协议见 [CAS_ADAPTER.md](CAS_ADAPTER.md)。开发约束与架构改动规则见 [AGENTS.md](../AGENTS.md)。
+微核原语签名见 [PRIMITIVES.md](PRIMITIVES.md)，通用格式库见 [PLAIN.md](PLAIN.md)。外部 CAS 实现的线协议见 [CAS_ADAPTER.md](CAS_ADAPTER.md)。开发约束与架构改动规则见 [AGENTS.md](../AGENTS.md)。
 
 ## 系统边界
 
@@ -18,7 +18,7 @@ flowchart LR
 
 | 组件 | 职责 |
 | --- | --- |
-| [haskell/](../haskell) | 维持纯 Haskell2010（零 `LANGUAGE` 扩展）。使用具体的 `Double` 坐标类型与 `Dual` 一阶前向自动微分严格采样。公开微核门面 `MathDraw.Core`、调优模块 `MathDraw.Core.Tuning` 与对偶数模块 `MathDraw.Core.Dual`；类型、布局、编码、会话、算子、场景留在内部模块，上层 `plain` / `std` 组合库完全构建于微核之上。 |
+| [haskell/](../haskell) | 维持纯 Haskell2010（零 `LANGUAGE` 扩展）。使用具体的 `Double` 坐标类型与 `Dual` 一阶前向自动微分严格采样。公开微核门面 `MathDraw.Core`、`MathDraw.Core.Tuning`、`MathDraw.Core.Dual` 以及单文件通用格式库 `MathDraw.Plain`；类型、布局、编码、会话、算子、场景留在内部模块。 |
 | [mathdraw-core](../crates/mathdraw-core) | 按 geometry、primitives、operations、visibility、mapping 和 scene 划分。维护几何、映射、容差和画序，网格投影与着色集中在 `scene/mesh.rs`。 |
 | [mathdraw-daemon](../crates/mathdraw-daemon) | 管理 Unix Socket、内容缓存、会话与句柄，分派运算、布局与导出。统一 CLI `mathdraw` 也由该 crate 提供。 |
 | [mathdraw-export](../crates/mathdraw-export) | PDF 和 SVG 消费相同的有序二维绘制内容，分别写原生路径、裁剪、图像和透明组。GLB 从三维场景导出网格，采用独立路径。 |
@@ -96,28 +96,6 @@ flowchart LR
 | 平面切分时共面环或相切点导致错误封盖，布尔后折边变软。 | 切分统一归一平面与分类，封盖由开边环生成。按来源传递颜色及宿主，按边分类恢复折角。见 [audit_regression.rs](../crates/mathdraw-core/tests/audit_regression.rs) 与 `phase3-csg-demo`。 |
 | GHC 直编报找不到 `Network.Socket`，已安装依赖实际位于 Cabal store。 | 示例默认使用 Cabal。直编模式需让 GHC 看到兼容的包数据库。两种构建从仓库根运行，以统一素材与产物路径。 |
 
-### 历史测量
-
-早期原语重构在 x86-64 Linux 上用 Rust 1.100.1 release 构建比较 `13c4e6a` 和初次完成的重构版本。视口 200 × 200 pt，球面 48 × 24 格（2208 片）。预热一次后各取五次中位数，两版交替五轮，再取轮次中位数。不含 RPC、文件写入和公式排版。
-
-| 工作负载 | 基线耗时 | 重构后耗时 |
-| --- | ---: | ---: |
-| 单球场景 | 2.327 ms | 0.681 ms |
-| 100 个开启测深的标记 | 84.228 ms | 0.962 ms |
-| 1000 次 UV 反查，32 × 32 | 1.962 ms | 1.916 ms |
-| 1000 次 UV 反查，128 × 128 | 33.887 ms | 2.045 ms |
-
-当时 UV 反查在预热后测量，未计首次建树。大网格受益于包围盒剪枝，折叠和重叠严重的参数面仍可能查询大部分单元。单次 DHAT 完整进程测量的累计分配约从 1.64 GB 降到 0.135 GB，峰值存活堆约 3.23 MB，在两版间基本持平。结果反映整轮重构。
-
-后续可见性重构用同样尺寸的场景与当时基线进行另一轮交替测量。基础场景 0.762 → 0.590 ms，100 个测深标记 1.063 → 0.925 ms。来源与 UV 信息增加后，基础负载的进程峰值 RSS 中位数 6520 → 7740 KiB，其中包含可执行文件和运行库。内核首次实现的按视角展开约 225 ms，去除多余边界细分、复用中点和跳过整片裁剪后约 28.271 ms；同一批测量的普通展开为 3.587 ms。两组历史测量的基线和功能范围有差异。
-
-用当前 [primitive_bench.rs](../crates/mathdraw-core/examples/primitive_bench.rs) 复测。历史表和基线命令位于 Git 的 `8fe7279:docs/PRIMITIVE_REFACTOR.md`。
-
-```sh
-cargo run --release --locked -p mathdraw-core --example primitive_bench
-cargo run --release --locked -p mathdraw-core --example primitive_bench -- --base-only
-```
-
 ## 开发与发布
 
 以下命令从仓库根目录运行。源码开发需要 Rust/Cargo、GHC/Cabal、Python 3 和 Giac。全量示例与严格发布验收另需 `latex`、amsmath、amssymb、`dvisvgm`、Typst 和 `pdfinfo`。离线运行前准备好 Cargo 和 Cabal 所需依赖。
@@ -139,7 +117,7 @@ cargo run --release -p mathdraw-examples --bin boundary_demo
 热重载也从仓库根启动。守护进程保持运行，PDF 阅读器打开对应的 `review/` 文件。这里通过 `cabal exec` 从仓库根启动 GHCi，使示例继续以根目录解析素材和产物路径。修改库代码时，`ghcid` 会重启命令并重新构建库。
 
 ```sh
-ghcid --command='cabal build lib:mathdraw && cabal exec -- ghci -package mathdraw examples/haskell/LuadrawVillarceauDemo.hs' \
+ghcid --command='cabal build lib:mathdraw && cabal exec -- ghci -package mathdraw examples/plain/haskell/LuadrawVillarceauDemo.hs' \
   --restart=haskell/src --test=renderPreview
 ```
 
@@ -156,7 +134,7 @@ python3 scripts/build_all_demos.py --test
 
 末条命令还会运行 Rust 测试、Haskell DualSpec 和跨会话 SessionSpec，由脚本启动临时 daemon。通过独立套接字避免干扰正在运行的服务，必要时用 `--socket` 指定空闲路径。默认使用 Cabal 构建全部匹配的 Haskell 目标，也支持 `--use-ghc`。后者要求 `ghc-pkg` 或 `GHC_PACKAGE_PATH` 能找到 `network` 等依赖。
 
-Rust 示例目标为 `mathdraw-export`、`phase1_demo`、`boundary_demo`。Haskell 目标与源码见 [mathdraw-examples.cabal](../examples/haskell/mathdraw-examples.cabal)，共有 20 个。脚本支持 `--filter`、`--skip-rust-build`、`--skip-rust-demos` 和 `--skip-haskell`。例如只重跑贴花示例：
+Rust 示例目标为 `mathdraw-export`、`phase1_demo`、`boundary_demo`。Haskell 目标与源码见 [mathdraw-examples.cabal](../examples/plain/haskell/mathdraw-examples.cabal)，共有 20 个。脚本支持 `--filter`、`--skip-rust-build`、`--skip-rust-demos` 和 `--skip-haskell`。例如只重跑贴花示例：
 
 ```sh
 python3 scripts/build_all_demos.py --skip-rust-build --filter decal-visibility
@@ -166,7 +144,7 @@ python3 scripts/build_all_demos.py --skip-rust-build --filter decal-visibility
 
 ### 九图原语压测
 
-独立 Cabal 目标 `mathdraw-stress` 使用公开 API。原始图与报告保留在压测包，原始示例源码以提交 `805fbf7` 为准。以下命令分别跑轻量集、全尺寸 PDF 和单图重复测量。
+独立 Cabal 目标 `mathdraw-stress` 使用公开 API。压测样例位于 `examples/plain/stress`（纯微核对照版位于 `examples/core/stress`）。以下命令分别跑轻量集、全尺寸 PDF 和单图重复测量。
 
 ```sh
 python3 -B scripts/run_stress.py
@@ -194,15 +172,3 @@ python3 scripts/test_release.py
 安装器校验清单并写入版本化目录。`<prefix>/libexec/mathdraw/<version>/` 存放配套程序，`<prefix>/share/mathdraw/<version>/` 存放模板、库、文档和适配器。通过离线自检后切换 `bin/mathdraw`。升级用同一前缀，`python3 install.py --activate <version>` 可重新校验并切换版本，`--uninstall <version>` 校验后删除所属文件，改动过的文件会阻止卸载。切换后重启服务。
 
 `mathdraw --check` 用私有套接字验证真实 Giac、两次绘图会话、几何与消隐、公式和离线模板输出。指定 `--cas-adapter` 时会额外验证适配器。`--strict` 将缺失可选排版工具等警告提升为失败，完整发布要求两套公式都能出图。退出码 0 表示必需项通过，1 表示检查失败，2 表示参数错误。发布测试还验证安装、版本切换、拒绝破损或被篡改的文件和卸载流程。
-
-## 历史与已批准路线
-
-| 阶段 | 主要交付 |
-| --- | --- |
-| M0a / M0b | Rust 直接绘制维维安尼曲线作为渲染基准，Haskell 客户端随后通过 Unix Socket 复现。 |
-| Phase 1–3 | 建立几何切分、消隐与透明排序，加入即时 RPC、持久缓存、Giac 辅助 SSI 和场景导出。 |
-| Phase 3.5 / 3.9 | 收口绘图原语、资产、标记和逐顶点颜色，扩展展平、扫掠与调优接口。历史阶段的冻结仅记录该阶段验收基线。 |
-| Phase 3.10 与后续收口 | 统一物理容差和核心模块，修正几何、会话、可见性、尖顶及 UV 展开。统一 CLI 与双公式后端，发布 CAS v1 契约，补齐安装自检和回滚。提交 `8fe7279` 记录最近一轮接口精简，维护者完成 23 PDF、18 SVG、2 GLB 的人工验收。 |
-| Core v3 微核重构 | 确立 TeX 风格微核边界与 Core RPC v3（39 个 `Draw` 原语 + 4 个纯二维盒排版原语、词法作用域 `withScope`、独立 `Tuning` 与 `Dual` 模块）；全部 29 个 Haskell 示例与压测套件迁移至纯 Core 原语，完成 44 份纯矢量 PDF 视觉验收。下一步在微核之上设计 `plain` / `std` 组合库。 |
-
-早期竞品比较、完整阶段清单、归档示例和旧计划仍可在 `8fe7279` 的根架构及 `docs/PRIMITIVE_RELEASE_PLAN.md`、`docs/PRIMITIVE_VISIBILITY_PLAN.md`、`docs/PRIMITIVE_REFACTOR.md` 中查阅。

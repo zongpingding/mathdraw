@@ -1,9 +1,0 @@
-{"iterations": 64, "tool": "pdftoppm", "pdf": 973, "code": 11052, "seconds": 0.018290417036041617, "diagnostic": "", "size": [32, 32], "levels": 29, "max_error": 231, "mean_error": 9.169921875}
-{"iterations": 64, "tool": "gs", "pdf": 973, "code": 11052, "seconds": 0.06705265998607501, "diagnostic": "", "size": [32, 32], "levels": 39, "max_error": 140, "mean_error": 1.578125}
-{"iterations": 64, "tool": "QtPdf", "pdf": 973, "code": 11052, "seconds": 0.17569722898770124, "diagnostic": "", "size": [32, 32], "levels": 28, "max_error": 235, "mean_error": 9.7080078125}
-{"iterations": 128, "tool": "pdftoppm", "pdf": 1021, "code": 22061, "seconds": 0.024766793998423964, "diagnostic": "", "size": [32, 32], "levels": 31, "max_error": 243, "mean_error": 8.4462890625}
-{"iterations": 128, "tool": "gs", "pdf": 1021, "code": 22061, "seconds": 0.09308298700489104, "diagnostic": "", "size": [32, 32], "levels": 30, "max_error": 162, "mean_error": 1.4521484375}
-{"iterations": 128, "tool": "QtPdf", "pdf": 1021, "code": 22061, "seconds": 0.18341600301209837, "diagnostic": "", "size": [32, 32], "levels": 28, "max_error": 245, "mean_error": 9.3544921875}
-{"iterations": 2048, "tool": "pdftoppm", "pdf": 2304, "code": 352302, "seconds": 0.01593810401391238, "diagnostic": "Syntax Error: PostScript function recursion too deep\n", "size": [32, 32], "levels": 1, "max_error": 255, "mean_error": 209.921875}
-{"iterations": 2048, "tool": "gs", "pdf": 2304, "code": 352302, "seconds": 0.7592933380510658, "diagnostic": "", "size": [32, 32], "levels": 11, "max_error": 250, "mean_error": 0.5966796875}
-{"iterations": 2048, "tool": "QtPdf", "pdf": 2304, "code": 352302, "seconds": 0.4055036030476913, "diagnostic": "", "size": [32, 32], "levels": 9, "max_error": 254, "mean_error": 9.447265625}
