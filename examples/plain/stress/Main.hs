@@ -1,8 +1,9 @@
 module Main where
 
+import Control.Exception (finally)
 import Data.List (intercalate)
 import MathDraw.Plain
-import System.Directory (createDirectoryIfMissing, makeAbsolute)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, makeAbsolute, removeDirectoryRecursive)
 import System.Environment (getArgs)
 import System.Exit (die)
 import System.FilePath ((</>), (<.>))
@@ -16,6 +17,7 @@ import qualified OctaMoleculeDemo
 import qualified KeplerDemo
 import qualified PerforatedCubeDemo
 import qualified MandelbrotDemo
+import qualified DodecaNetDemo
 
 figures :: [(String, Draw Box2D)]
 figures =
@@ -37,6 +39,7 @@ figures =
   , ("07-double", KeplerDemo.buildScene KeplerDemo.DoubleWall)
   , ("08", PerforatedCubeDemo.buildScene False)
   , ("08-double", PerforatedCubeDemo.buildScene True)
+  , ("10", DodecaNetDemo.buildNetPage)
   ]
 
 select :: [String] -> Maybe (Draw Box2D)
@@ -53,6 +56,21 @@ main :: IO ()
 main = do
   args <- getArgs
   case args of
+    [dir, fmt, "10-anim"] | fmt `elem` ["pdf", "svg"] -> do
+      root <- makeAbsolute dir
+      createDirectoryIfMissing True root
+      let path = root </> "10-anim" <.> fmt
+          tmpDir = root </> ".dodeca-anim-tmp"
+      createDirectoryIfMissing True tmpDir
+      let cleanup = do
+            ex <- doesDirectoryExist tmpDir
+            if ex then removeDirectoryRecursive tmpDir else pure ()
+      finally
+        (do result <- runMathDrawDefault (DodecaNetDemo.renderAnimFrames tmpDir fmt)
+            either (die . show) pure result
+            DodecaNetDemo.packageAnim tmpDir fmt path
+            putStrLn path)
+        cleanup
     [dir, fmt, "05-relief"] | fmt `elem` ["pdf", "svg"] -> do
       root <- makeAbsolute dir
       createDirectoryIfMissing True root
@@ -78,4 +96,4 @@ main = do
             shipoutPdf (root </> "04-publication.pdf") (Just labels) base
       result <- runMathDrawDefault (build >>= export path)
       either (die . show) (const (putStrLn path)) result
-    _ -> die "Usage: mathdraw-stress DIR pdf|svg (01..08 | 09 overlay|gouraud|raster GRID ITERATIONS)"
+    _ -> die "Usage: mathdraw-stress DIR pdf|svg (01..08 | 09 overlay|gouraud|raster GRID ITERATIONS | 10 | 10-anim)"

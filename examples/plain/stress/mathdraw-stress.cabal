@@ -9,7 +9,7 @@ executable mathdraw-stress
   main-is: Main.hs
   default-language: Haskell2010
   ghc-options: -Wall -Werror
-  build-depends: base, bytestring, directory, filepath, mathdraw
+  build-depends: base, bytestring, directory, filepath, mathdraw, process
   other-modules:
     NormalSectionDemo
     RuledRodsDemo
@@ -20,3 +20,4 @@ executable mathdraw-stress
     KeplerDemo
     PerforatedCubeDemo
     MandelbrotDemo
+    DodecaNetDemo

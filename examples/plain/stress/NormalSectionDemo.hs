@@ -116,8 +116,8 @@ mkTextLabel pos txt hPt col = do
 
 -- Keep the view direction fixed. At a 90 degree vertical FOV the normalized
 -- offsets give the tangents needed to fit these anchors into the viewport.
-fitView :: CameraSpec -> Viewport -> [Pt3] -> Draw CameraSpec
-fitView cam vp@(Viewport w h) anchors = do
+fitAnchorFov :: CameraSpec -> Viewport -> [Pt3] -> Draw CameraSpec
+fitAnchorFov cam vp@(Viewport w h) anchors = do
   let probe = cam { camFovDeg = 90.0 }
       padding = 22.0
       extent (x, y) = max (abs (2.0 * x - w) / (w - 2.0 * padding)) (abs (2.0 * y - h) / (h - 2.0 * padding))
@@ -220,7 +220,7 @@ buildScene = do
         { camEye    = (2.4, -6.75, 2.0)
         , camTarget = (-0.10, 0.0, -0.26)
         }
-  cam <- fitView baseCam vp anchors
+  cam <- fitAnchorFov baseCam vp anchors
   let scene =
         borderNodes
         <> saddleGrid gridStyle
