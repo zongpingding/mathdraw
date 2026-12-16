@@ -8,7 +8,9 @@
 
 `MathDraw.Plain` 遵循 `plain.tex` 的定位：面向日常数学与工程绘图的轻量格式层，直接构建在 `MathDraw.Core` 微核之上，独立于未来的 `MathDraw.Std` 格式（两者互不依赖）。
 
-- **单行导入入口**：`import MathDraw.Plain` 完整重导出 `MathDraw.Core`、`MathDraw.Core.Tuning` 与 `MathDraw.Core.Dual`，并同时提供全部 97 个 `Plain` 辅助符号。
+> **两份手册怎么配合使用？** 日常绘图优先直接使用 `MathDraw.Plain`（本手册）；仅在需要底层不可约原语或查阅完整记录字段列表时再查 [`PRIMITIVES.zh-CN.md`](PRIMITIVES.zh-CN.md)。绘制教科书/论文示意图的常见范式与避坑技巧（正交布局相机、居中标注、任意斜平面与绕序排查）见 [`COOKBOOK.zh-CN.md`](COOKBOOK.zh-CN.md)。
+
+- **单行导入入口**：`import MathDraw.Plain` 完整重导出 `MathDraw.Core`、`MathDraw.Core.Tuning` 与 `MathDraw.Core.Dual`，并同时提供全部 98 个 `Plain` 辅助符号。
 - **原生 Core 载体**：所有 `Plain` 辅助函数构造或变换的都是标准 `MathDraw.Core` 值（`Mesh3D`、`Curve3D`、`Scene3D`、`ViewSpec`、`Box2D`、`Draw a`）。可随时与底层 `Core` 原语及记录构造子自由混用，无需任何转换。
 - **零命名冲突**：`Core` 保留大写数据构造子与底层原语名；`Plain` 统一采用小写前缀（`default*`、`v*`、`plane*`、`mat*`、`stroke*`、`sil*`、`with*`、`*Node`、`sample*`）。
 
@@ -19,7 +21,27 @@
 - **仅不透明轮廓默认**：`defaultRender` 对曲线采用 `HiddenLine`，对网格轮廓采用 `OpaqueOnly`，与标准出版级消隐配置一致。
 - **参数顺序**：纯修改器（`with*`、`withAlpha`、`mixColor`、`vScale`、`vLerp`、`hcatSep`、`vcatSep`、`padBox`）均以配置参数在前、目标值在后，便于配合 `(|>)` 链式书写与部分应用。
 
-### 最小示例
+### 快速上手：从零到第一张图
+
+仅用几行代码即可画出一条线段与一个空间三角形并导出 PDF：
+
+```haskell
+module Main (main) where
+
+import MathDraw.Plain
+
+main :: IO ()
+main = runMathDrawDefault work >>= either (error . show) pure
+  where
+    work = do
+      tri <- meshPolyhedron [(0, 0, 0), (1.4, 0, 0), (0.5, 1.2, 0.8)] [[0, 1, 2]]
+      let scene = seg3d (strokeSolid ink 1.0) Nothing (-1, 0, 0) (1.6, 0, 0)
+               <> meshNode tri defaultMaterial (silSolid (strokeSolid ink 0.8))
+      panel <- renderScene defaultView (Viewport (mm 80) (mm 60)) scene
+      shipoutPdf "first.pdf" Nothing panel
+```
+
+### 完整示例：平面剖切与管道组合
 
 ```haskell
 module Main (main) where
@@ -100,7 +122,7 @@ vNorm   :: Vec3 -> Double
 vUnit   :: Vec3 -> Vec3
 vLerp   :: Double -> Vec3 -> Vec3 -> Vec3
 
--- Planes ax + by + cz + d = 0 (4)
+-- Planes ax + by + cz + d = 0 (4; 任意斜平面请直接用 planeFromPointNormal)
 planeXY              :: Double -> Plane3D
 planeXZ              :: Double -> Plane3D
 planeYZ              :: Double -> Plane3D
@@ -179,31 +201,33 @@ defaultSsi        :: SsiSpec
 
 - `defaultView` 默认设置 `viewTuning = Nothing`。`mathdraw-daemon` 在计算渲染缓存键前会通过 `unwrap_or_default()` 归一化，因此 `Nothing` 与 `Just defaultTuning` 在语义和缓存键上完全等价（不会造成双倍缓存）。日常推荐保留 `Nothing`，需要局部覆写调优字段时使用 `Just defaultTuning { ... }`。
 
-### 2.5 画笔、轮廓与场景节点构造器（15）
+### 2.5 画笔、轮廓与场景节点构造器（16）
 
 ```haskell
-strokeSolid  :: Color -> Double -> StrokeStyle
-strokeDashed :: Color -> Double -> Double -> Double -> StrokeStyle
-strokeDotted :: Color -> Double -> Double -> StrokeStyle
+strokeSolid      :: Color -> Double -> StrokeStyle
+strokeDashed     :: Color -> Double -> Double -> Double -> StrokeStyle
+strokeDotted     :: Color -> Double -> Double -> StrokeStyle
 
-silSolid     :: StrokeStyle -> SilhouetteSpec
-silBoth      :: StrokeStyle -> StrokeStyle -> SilhouetteSpec
-noSilhouette :: SilhouetteSpec
+silSolid         :: StrokeStyle -> SilhouetteSpec
+silBoth          :: StrokeStyle -> StrokeStyle -> SilhouetteSpec
+noSilhouette     :: SilhouetteSpec
 
-meshNode     :: Mesh3D -> MaterialSpec -> SilhouetteSpec -> Scene3D
-meshNodeAt   :: Mat4 -> Mesh3D -> MaterialSpec -> SilhouetteSpec -> Scene3D
-curveNode    :: Curve3D -> StrokeStyle -> Maybe StrokeStyle -> Scene3D
-poly3d       :: StrokeStyle -> Maybe StrokeStyle -> [Pt3] -> Scene3D
-seg3d        :: StrokeStyle -> Maybe StrokeStyle -> Pt3 -> Pt3 -> Scene3D
-wrappedNode  :: Wrapped3D -> Scene3D
-labelNode    :: Label3D -> Scene3D
-marker3dNode :: Marker3D -> Scene3D
-overlayNode  :: Overlay2DLayer -> Scene3D
+meshNode         :: Mesh3D -> MaterialSpec -> SilhouetteSpec -> Scene3D
+meshNodeAt       :: Mat4 -> Mesh3D -> MaterialSpec -> SilhouetteSpec -> Scene3D
+curveNode        :: Curve3D -> StrokeStyle -> Maybe StrokeStyle -> Scene3D
+poly3d           :: StrokeStyle -> Maybe StrokeStyle -> [Pt3] -> Scene3D
+seg3d            :: StrokeStyle -> Maybe StrokeStyle -> Pt3 -> Pt3 -> Scene3D
+doubleArrowCurve :: StrokeStyle -> Maybe StrokeStyle -> MarkerKind -> [Pt3] -> Scene3D
+wrappedNode      :: Wrapped3D -> Scene3D
+labelNode        :: Label3D -> Scene3D
+marker3dNode     :: Marker3D -> Scene3D
+overlayNode      :: Overlay2DLayer -> Scene3D
 ```
 
 - `strokeDotted c w gap` 将虚线模式设为 `[w, gap]`（点长等于线宽）。
 - `meshNode` 以 `matIdentity` 放置网格；`meshNodeAt xf` 设置 `nodeTransform = xf` 而不烘焙顶点。
-- `curveNode`、`poly3d` 与 `seg3d` 构造标准非工程线 `CurveNode`（`curveEngineering = False`、`curveColors = Nothing`、`curveMarkers = []`）。若需工程中心线、逐顶点曲线着色或箭头/圆点标记，请直接构造 `CurveNode`。
+- `curveNode`、`poly3d` 与 `seg3d` 构造标准非工程线 `CurveNode`（`curveEngineering = False`、`curveColors = Nothing`、`curveMarkers = []`）。若需工程中心线、逐顶点曲线着色或自定义标记，请直接构造 `CurveNode`。
+- `doubleArrowCurve vis hid mk pts` 在 `pts` 两端放置朝外箭头：`ConeMarker3D` 直接复用引擎原生双端箭杆裁剪，二维 `ArrowMarker` 则附加一条零透明度反向伴随曲线以保证主线只绘制一次。
 
 ### 2.6 记录修改器（14）
 

@@ -8,7 +8,9 @@
 
 `MathDraw.Plain` follows the `plain.tex` model: it is an ergonomic everyday format built directly over the `MathDraw.Core` microkernel, independent of any future `MathDraw.Std` format (neither depends on the other).
 
-- **Single-import entry**: `import MathDraw.Plain` re-exports `MathDraw.Core`, `MathDraw.Core.Tuning`, and `MathDraw.Core.Dual` in full alongside all 97 `Plain` helpers.
+> **Which manual should I read?** Use `MathDraw.Plain` (`PLAIN.md`) for everyday figures. Consult [`PRIMITIVES.md`](PRIMITIVES.md) only when you need raw microkernel primitives or full record field tables, and see [`COOKBOOK.md`](COOKBOOK.md) for schematic/textbook diagramming recipes (orthographic layout cameras, centered labels, oblique planes, and winding checks).
+
+- **Single-import entry**: `import MathDraw.Plain` re-exports `MathDraw.Core`, `MathDraw.Core.Tuning`, and `MathDraw.Core.Dual` in full alongside all 98 `Plain` helpers.
 - **Native Core carriers**: Every `Plain` helper constructs or transforms standard `MathDraw.Core` values (`Mesh3D`, `Curve3D`, `Scene3D`, `ViewSpec`, `Box2D`, `Draw a`). Core primitives and record constructors can be mixed freely without conversion.
 - **Zero naming collisions**: Core retains uppercase data constructors and primitive names; `Plain` uses lowercase prefixes (`default*`, `v*`, `plane*`, `mat*`, `stroke*`, `sil*`, `with*`, `*Node`, `sample*`).
 
@@ -19,7 +21,27 @@
 - **Opaque-only silhouette default**: `defaultRender` uses `HiddenLine` for curves and `OpaqueOnly` for mesh silhouettes, matching the standard publication HLR setup.
 - **Parameter order**: Pure modifiers (`with*`, `withAlpha`, `mixColor`, `vScale`, `vLerp`, `hcatSep`, `vcatSep`, `padBox`) take configuration parameters first and the target value last so they compose cleanly with `(|>)` and partial application.
 
-### Minimal Example
+### Quickstart: From Zero to Your First Figure
+
+A complete scene drawing a line segment, a tilted polygon, and an origin sphere takes just a few lines:
+
+```haskell
+module Main (main) where
+
+import MathDraw.Plain
+
+main :: IO ()
+main = runMathDrawDefault work >>= either (error . show) pure
+  where
+    work = do
+      tri <- meshPolyhedron [(0, 0, 0), (1.4, 0, 0), (0.5, 1.2, 0.8)] [[0, 1, 2]]
+      let scene = seg3d (strokeSolid ink 1.0) Nothing (-1, 0, 0) (1.6, 0, 0)
+               <> meshNode tri defaultMaterial (silSolid (strokeSolid ink 0.8))
+      panel <- renderScene defaultView (Viewport (mm 80) (mm 60)) scene
+      shipoutPdf "first.pdf" Nothing panel
+```
+
+### Complete Example: Plane Cut & Pipeline
 
 ```haskell
 module Main (main) where
@@ -100,7 +122,7 @@ vNorm   :: Vec3 -> Double
 vUnit   :: Vec3 -> Vec3
 vLerp   :: Double -> Vec3 -> Vec3 -> Vec3
 
--- Planes ax + by + cz + d = 0 (4)
+-- Planes ax + by + cz + d = 0 (4; use planeFromPointNormal for arbitrary oblique planes)
 planeXY              :: Double -> Plane3D
 planeXZ              :: Double -> Plane3D
 planeYZ              :: Double -> Plane3D
@@ -179,31 +201,33 @@ defaultSsi        :: SsiSpec
 
 - `defaultView` sets `viewTuning = Nothing`. In `mathdraw-daemon`, `Nothing` is normalized via `unwrap_or_default()` before render-cache hashing, so `viewTuning = Nothing` and `viewTuning = Just defaultTuning` are both semantically and cache-key identical (no double caching). Use `Nothing` by default and `Just defaultTuning { ... }` whenever overriding individual tuning fields.
 
-### 2.5 Strokes, Silhouettes & Scene Node Builders (15)
+### 2.5 Strokes, Silhouettes & Scene Node Builders (16)
 
 ```haskell
-strokeSolid  :: Color -> Double -> StrokeStyle
-strokeDashed :: Color -> Double -> Double -> Double -> StrokeStyle
-strokeDotted :: Color -> Double -> Double -> StrokeStyle
+strokeSolid      :: Color -> Double -> StrokeStyle
+strokeDashed     :: Color -> Double -> Double -> Double -> StrokeStyle
+strokeDotted     :: Color -> Double -> Double -> StrokeStyle
 
-silSolid     :: StrokeStyle -> SilhouetteSpec
-silBoth      :: StrokeStyle -> StrokeStyle -> SilhouetteSpec
-noSilhouette :: SilhouetteSpec
+silSolid         :: StrokeStyle -> SilhouetteSpec
+silBoth          :: StrokeStyle -> StrokeStyle -> SilhouetteSpec
+noSilhouette     :: SilhouetteSpec
 
-meshNode     :: Mesh3D -> MaterialSpec -> SilhouetteSpec -> Scene3D
-meshNodeAt   :: Mat4 -> Mesh3D -> MaterialSpec -> SilhouetteSpec -> Scene3D
-curveNode    :: Curve3D -> StrokeStyle -> Maybe StrokeStyle -> Scene3D
-poly3d       :: StrokeStyle -> Maybe StrokeStyle -> [Pt3] -> Scene3D
-seg3d        :: StrokeStyle -> Maybe StrokeStyle -> Pt3 -> Pt3 -> Scene3D
-wrappedNode  :: Wrapped3D -> Scene3D
-labelNode    :: Label3D -> Scene3D
-marker3dNode :: Marker3D -> Scene3D
-overlayNode  :: Overlay2DLayer -> Scene3D
+meshNode         :: Mesh3D -> MaterialSpec -> SilhouetteSpec -> Scene3D
+meshNodeAt       :: Mat4 -> Mesh3D -> MaterialSpec -> SilhouetteSpec -> Scene3D
+curveNode        :: Curve3D -> StrokeStyle -> Maybe StrokeStyle -> Scene3D
+poly3d           :: StrokeStyle -> Maybe StrokeStyle -> [Pt3] -> Scene3D
+seg3d            :: StrokeStyle -> Maybe StrokeStyle -> Pt3 -> Pt3 -> Scene3D
+doubleArrowCurve :: StrokeStyle -> Maybe StrokeStyle -> MarkerKind -> [Pt3] -> Scene3D
+wrappedNode      :: Wrapped3D -> Scene3D
+labelNode        :: Label3D -> Scene3D
+marker3dNode     :: Marker3D -> Scene3D
+overlayNode      :: Overlay2DLayer -> Scene3D
 ```
 
 - `strokeDotted c w gap` sets the dash pattern to `[w, gap]` (dot length equal to stroke width).
 - `meshNode` places a mesh with `matIdentity`; `meshNodeAt xf` sets `nodeTransform = xf` without baking vertices.
-- `curveNode`, `poly3d`, and `seg3d` construct standard non-engineering `CurveNode` values (`curveEngineering = False`, `curveColors = Nothing`, `curveMarkers = []`). For engineering centerlines, per-vertex curve colors, or arrow/dot markers, construct `CurveNode` directly.
+- `curveNode`, `poly3d`, and `seg3d` construct standard non-engineering `CurveNode` values (`curveEngineering = False`, `curveColors = Nothing`, `curveMarkers = []`). For engineering centerlines, per-vertex curve colors, or custom markers, construct `CurveNode` directly.
+- `doubleArrowCurve vis hid mk pts` places outward-pointing markers at both endpoints of `pts`: it uses native dual-end shaft trimming for `ConeMarker3D` and a zero-alpha reversed companion curve for 2D `ArrowMarker` so the stroke is painted once.
 
 ### 2.6 Record Modifiers (14)
 

@@ -87,6 +87,7 @@ module MathDraw.Plain
   , curveNode
   , poly3d
   , seg3d
+  , doubleArrowCurve
   , wrappedNode
   , labelNode
   , marker3dNode
@@ -457,6 +458,19 @@ poly3d vis hid pts = curveNode (Curve3D pts []) vis hid
 
 seg3d :: StrokeStyle -> Maybe StrokeStyle -> Pt3 -> Pt3 -> Scene3D
 seg3d vis hid a b = poly3d vis hid [a, b]
+
+-- | Curve with outward-pointing markers at both endpoints.
+-- Uses native dual-end trimming for ConeMarker3D, and a zero-alpha reversed
+-- companion curve for 2D ArrowMarker so the stroke is painted only once.
+doubleArrowCurve :: StrokeStyle -> Maybe StrokeStyle -> MarkerKind -> [Pt3] -> Scene3D
+doubleArrowCurve vis hid mk pts = case mk of
+  ConeMarker3D _ _ _ _ ->
+    mempty { sceneCurves = [CurveNode (Curve3D pts []) vis hid False Nothing [CurveMarker 0.0 mk, CurveMarker 1.0 mk]] }
+  _ ->
+    let ghost = StrokeStyle (Color 0.0 0.0 0.0 0.0) 0.0 []
+        fwd = CurveNode (Curve3D pts []) vis hid False Nothing [CurveMarker 1.0 mk]
+        rev = CurveNode (Curve3D (reverse pts) []) ghost Nothing False Nothing [CurveMarker 1.0 mk]
+    in mempty { sceneCurves = [fwd, rev] }
 
 wrappedNode :: Wrapped3D -> Scene3D
 wrappedNode w = mempty { sceneWrapped = [w] }

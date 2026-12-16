@@ -1,0 +1,54 @@
+# MathDraw Diagramming Cookbook
+
+> 中文版：[`COOKBOOK.zh-CN.md`](COOKBOOK.zh-CN.md)
+
+Practical patterns for drawing mathematical schematics, textbook figures, and annotated 3D diagrams with `MathDraw.Plain`.
+
+## 1. Schematic & Textbook Diagrams (Orthographic Layout Camera)
+
+For publication schematics where parallel lines and proportions must stay distortion-free, switch `defaultCamera` to orthographic projection with `withOrtho`:
+
+```haskell
+let cam = defaultCamera
+      { camEye    = (8.0, -10.0, 5.5)
+      , camTarget = (0.0, 0.0, 0.0)
+      } |> withOrtho 4.2
+    view = defaultView |> withCamera cam
+```
+
+- `CameraSpec` is right-handed (`+Z` up by default, falling back to `+Y` if the view direction is nearly collinear with `Z`).
+- To draw a 3D scene illustrating *another* camera (such as a perspective projection diagram), keep the **layout camera** orthographic while computing ray-plane intersections analytically in Haskell using `vAdd`, `vSub`, `vDot`, and `vScale`.
+- When you need exact screen coordinates of a 3D anchor (for 2D callouts or `Overlay2DLayer` badges), call `projectPoint cam viewport pt3`.
+
+## 2. Labels & Alignment (`Label3D` + LaTeX `graphicx`)
+
+`Label3D` places the **bottom-left corner `(0, 0)`** of an `Asset2D` at `project(labelAnchor) + labelOffsetPt` (PostScript `pt`, `+X` right, `+Y` up). To center a label on its 3D anchor:
+
+```haskell
+labelCentered :: Pt3 -> Pt2 -> Double -> Color -> Asset2D -> Scene3D
+labelCentered anchor (dx, dy) heightPt col asset =
+  let (aw, ah) = assetSizePt asset
+      w = heightPt * aw / max 1.0e-6 ah
+  in labelNode (Label3D anchor (dx - 0.5 * w, dy - 0.5 * heightPt) asset w heightPt (Just col))
+```
+
+- `assetFormula FormulaLaTeX` compiles raw LaTeX document body with `amsmath`, `amssymb`, and `graphicx` preloaded (no implicit `$...$`):
+  - Math: `assetFormula FormulaLaTeX "$\varphi$"`
+  - Mixed rotated label: `assetFormula FormulaLaTeX "\rotatebox{32}{$d$ = distance}"`
+- `assetFormula FormulaTypst` likewise accepts raw Typst markup (`"$alpha + beta$"`, `"#rotate(32deg)[$d$ = distance]"`).
+
+## 3. Arrows & Double-Ended Dimension Lines
+
+- `CurveMarker.markerPos` is a **normalized arc-length fraction** clamped to `[0.0, 1.0]`.
+- `ArrowMarker` expects its 2D `Asset2D` to point along **`+X`** in math Y-up coordinates (e.g., `assetPath` with tip at `(1, 0)` and tail at `(0, ±0.4)`).
+- `ConeMarker3D` places a true 3D cone whose base center sits on the curve, pointing along the 3D tangent (and automatically reversing & trimming the shaft at `markerPos = 0.0`).
+- For bidirectional dimension arrows, use `doubleArrowCurve`:
+
+```haskell
+let dimLine = doubleArrowCurve (strokeSolid ink 0.7) Nothing arrowMk [pA, pB]
+```
+
+## 4. Oblique Planes & Polyhedron Winding
+
+- **Arbitrary tilted planes**: pass any point on the plane and its normal vector to `planeFromPointNormal p n` (no manual 4-tuple needed). To build a visible planar rectangle in 3D, use `meshPolyhedron` or `sampleSurfaceNum` spanning two orthonormal basis vectors `u, v` orthogonal to `n`.
+- **CCW outward winding**: `meshPolyhedron vertices faces` uses 0-based indices and expects counter-clockwise (CCW) outward winding. If a face looks missing or wrongly shaded, temporarily set `withBackColor (Just (rgb 0.90 0.25 0.25))` on `MaterialSpec` to spot inverted faces immediately.
