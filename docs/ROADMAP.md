@@ -37,12 +37,16 @@
   - 在三角化前保留面环、半边/铰链拓扑，新增面向刚性多面体展开的原语族（如 `planNet` / `poseNet` / `net2d`），支持生成树搜索、任意展开角 `t ∈ [0, 1]` 的三维姿态、二维平面网图、切边配对与重叠检测；
   - 区分三类展开语义并独立验收：**解析可展面**（圆柱/圆锥精确保长展开）、**刚性多面体网图**（有界无重叠搜索与失败诊断）、**一般曲面参数化**（切缝图集 + 角度/面积畸变度量）。
 
-### 3.3 二维绘图原语完备性审查（区域求解、布尔与 `colorFunction`）
+### 3.3 二维绘图原语完备性审查（已完成）
 
-- **现状评估**：`Region2` 已在 Core 层统一多孤岛、孔中岛、空集、标量场等值区（`regionFromField`）、矢量字形（`regionFromAsset`）、布尔运算（`regionBool`）、分量查询（`regionComponents`）与点分类（`regionClassify`），并在 `MathDraw.Plain` 提供基础填充、裁剪与 1D 沿路径渐变着色（`curveColorFn`）。
-- **待审查与补齐项**：
-  - **区域与一维曲线的 `colorFunction` 原生支持**：审查当前在 `Region2` 内部做连续 `colorFunction` 着色（通过三角化顶点色 / Gouraud Type 4 网格或遮罩热图）与 1D 曲线沿弧长/坐标渐变的表达力、文件体积与抗锯齿表现，收敛出统一、可组合的 2D 着色原语；
-  - **二维隐式/不等式区域求解**：评估多不等式联立求解（`f(x, y) <= 0 ∧ g(x, y) >= 0`）、区域边界精确提取（带曲线/折线区分）与区域度量（面积、质心、包围盒、周长）是否需要补充为正交原语。
+- **已完成（零新增 Core 原语收尾）**：
+  - **区域求解与布尔**：`Region2` 已在 Core 层统一多孤岛、孔中岛、空集、标量场子水平集（`regionFromField`，支持与 `regionBool` 组合求解多不等式区域 `f(x, y) <= 0 ∧ g(x, y) >= 0`）、矢量字形（`regionFromAsset`）、路径正则化（`regionFromPath`）、分量提取（`regionComponents`）与点分类（`regionClassify`）。面积、质心、包围盒与周长等区域度量可直接基于 `regionComponents` 在 Haskell 侧计算，无需下沉至 Core。
+  - **2D / 1D / 3D `colorFunction` 标准组合模式**（完整对照表见 `docs/PRIMITIVES.md` / `docs/PRIMITIVES.zh-CN.md`）：
+    - **2D 区域热力图**：走 `Region2` 矢量裁切（`Overlay2DLayer.overlayClip`）+ `assetPixels`（平滑插值 `pixelInterpolate = True`，PDF `/Subtype /Image` + `/Interpolate true`，SVG `<image>` + `<clipPath>`），见 `examples/core/stress/Region2Demo.hs` Panel 2；规则参数域亦可走 $z=0$ `meshParamSurface` + `meshSetVertexColors` + `Gouraud`（见 `09-gouraud-300-512`）。
+    - **1D 曲线**：2D 走分段 `Path2DItem` 描边（`MathDraw.Plain` 提供 `curveColorFn`），3D 走 `CurveNode.curveColors`，均为 100% 纯矢量。
+    - **3D 曲面**：走 `meshSetVertexColors` + `MaterialSpec.matShading = Gouraud`（PDF `/ShadingType 4` + `clip_contour` 矢量边界裁切），或 `assetPixels` + `wrapWith` 曲面贴图。
+- **已知边界（明确记录，暂不扩充 Core）**：
+  - **任意带孔 `Region2` 内部强要求 PDF 100% 零光栅（必须使用 Type 4 Gouraud）**：当前 `meshRegion` 仅对边界环做耳切（`earcutr`，无内部加密顶点），因此任意带孔 `Region2` 的内部连续 `colorFunction` 着色统一走 `assetPixels`（`/Interpolate true`）+ 精确矢量裁切。在 MuPDF 等阅读器放大至 1600% 下，该方案视觉上与 Type 4 几乎无差异，且轮廓与镂空保持 100% 矢量锐度；仅当未来存在严格“PDF 内禁止任何 `/Subtype /Image` 对象”的出版硬约束时，再考虑补充内部三角剖分与 2D Type 4 原语。
 
 ### 3.4 维度提升算子泛化（`sweep` / `extrude` / `loft` / `revolve`）与 `Solid` 实体概念
 

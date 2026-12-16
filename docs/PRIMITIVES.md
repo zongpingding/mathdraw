@@ -223,6 +223,18 @@ regionClassify   :: Region2 -> [Pt2] -> Draw [PointClass]
 - `regionBool op a b` computes exact `RegionUnion`, `RegionIntersect`, `RegionDifference`, or `RegionXor` in local-origin coordinates to preserve precision under large translations.
 - `regionComponents` returns canonical `[ProfileRegion]` components; `regionClassify` batch-classifies 2D query points as `PtInside`, `PtBoundary`, or `PtOutside`.
 
+### Canonical `colorFunction` Composition Patterns (3D / 2D / 1D)
+
+`MathDraw.Core` does not introduce a separate `ColorFunction` primitive; user-defined color functions are evaluated in Haskell and composed onto existing primitives:
+
+| Dimension | Type 4 Gouraud (Pure-Vector Gradient) | Raster (`assetPixels` Interpolated) | Vector Boundary Clipping |
+| :--- | :--- | :--- | :--- |
+| **3D Surfaces / Solids** | **Supported**: `meshSetVertexColors` + `MaterialSpec.matShading = Gouraud` (PDF `/ShadingType 4`) | **Supported**: `assetPixels` + `wrapWith` surface decal mapping | **Both**: Type 4 uses `clip_contour` + `W* n`; decals use `ProjectedRaster2D` exact `clip_rings` (including 3D occlusion clipping) |
+| **2D Regions** | **Regular domains supported** ($z = 0$ `meshParamSurface` + `meshSetVertexColors` + `Gouraud` + ortho top-down camera, e.g. `09-gouraud-300-512`); **arbitrary holed `Region2` not directly supported** (`meshRegion` ear-clips boundary rings without interior Steiner vertices) | **Fully supported**: `assetPixels` (`pixelInterpolate = True`, PDF `/Subtype /Image` + `/Interpolate true`, SVG `<image>` + `<clipPath>`) inside `Overlay2DLayer` (e.g. `Region2Demo` Panel 2) | **Both**: Type 4 uses `clip_contour`; raster uses `overlayClip` with exact `regionComponents` vector paths |
+| **1D Curves (2D & 3D)** | Not needed (100% pure-vector segmented strokes) | Not needed (3D uses `CurveNode.curveColors`; 2D uses segmented `Path2DItem` strokes) | **Supported**: 2D curves respect `overlayClip`; 3D curves use exact HLR occlusion clipping |
+
+- **Known boundary**: The only uncovered combination is interior continuous `colorFunction` shading on an **arbitrary holed `Region2`** under a strict **"zero `/Subtype /Image` objects in PDF" (mandatory Type 4)** constraint. In practice, `Region2` vector clipping paired with `assetPixels` (`pixelInterpolate = True`) keeps all outer/hole boundaries 100% vector-sharp and renders visually indistinguishable from Type 4 at up to 1600% zoom in viewers such as MuPDF.
+
 ## 3. Daemon Protocol v3 (`RpcRequest`, 46 Variants)
 
 - **Session & Scope (4)**: `RequireProtocol` (`version: 3`), `BeginScope`, `EndScope`, `EndSession`

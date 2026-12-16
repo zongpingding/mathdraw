@@ -350,3 +350,15 @@ regionClassify   :: Region2 -> [Pt2] -> Draw [PointClass]
 
 - `Region2` 为守护进程托管的不透明正则化二维点集句柄（数学 Y-up：外环 CCW、孔洞 CW，支持空集、多孤岛、孔中岛），自动纳入 `withScope` 词法释放与内容哈希缓存。
 - `regionFromPath` 为 Core 唯一路径构造入口，支持曲线自适应展平、未闭合子路径隐式闭合与 `FillNonZero`/`FillEvenOdd` 正则化；`regionFromAsset` 将矢量资产提取为 `Region2`；`regionFromField` 从行主序小端 `f64` 标量场提取 `f(x, y) <= level` 子水平集；`regionBool` 执行并/交/差/异或；`regionComponents` 与 `regionClassify` 提供分量读取与批量点内外/边界分类。
+
+### `colorFunction` 标准组合模式（3D / 2D / 1D）
+
+`MathDraw.Core` 不单独引入额外的 `ColorFunction` 原语；用户自定义的任意颜色函数均在 Haskell 侧求值后组合到现有原语上：
+
+| 维度 | Type 4 Gouraud（纯矢量渐变） | Raster（`assetPixels` 平滑插值） | 是否有矢量边界裁切 |
+| :--- | :--- | :--- | :--- |
+| **3D 物体（曲面/实体）** | **支持**：`meshSetVertexColors` + `MaterialSpec.matShading = Gouraud`（PDF `/ShadingType 4`） | **支持**：`assetPixels` + `wrapWith` 曲面贴图 | **二者都有**：Type 4 走 `clip_contour` + `W* n`；贴图走 `ProjectedRaster2D` 精确 `clip_rings`（含 3D 遮挡裁切） |
+| **2D 区域** | **规则域支持**（$z = 0$ `meshParamSurface` + `meshSetVertexColors` + `Gouraud` + 正交顶视，如 `09-gouraud-300-512`）；**任意带孔 `Region2` 不直接支持**（`meshRegion` 仅做边界耳切，内部无加密顶点） | **全支持**：`assetPixels`（`pixelInterpolate = True`，PDF `/Subtype /Image` + `/Interpolate true`，SVG `<image>` + `<clipPath>`）配合 `Overlay2DLayer`（如 `Region2Demo` Panel 2） | **二者都有**：Type 4 走 `clip_contour`；Raster 走 `overlayClip`（`regionComponents` 精确矢量路径） |
+| **1D 曲线（2D & 3D）** | 不需要（100% 纯矢量分段描边） | 不需要（3D 走 `CurveNode.curveColors`；2D 走分段 `Path2DItem` 描边） | **支持**：2D 曲线受 `overlayClip` 裁切；3D 曲线受 HLR 精确遮挡裁切 |
+
+- **已知边界**：当前唯一未原生覆盖的组合是**“任意带孔 `Region2` 内部连续着色 + 强要求 PDF 内 100% 零 `/Subtype /Image` 光栅对象（必须使用 Type 4）”**。实际使用中，`Region2` 矢量裁切配合 `assetPixels`（`pixelInterpolate = True`）既保证轮廓与孔洞 100% 矢量锐利，又在 MuPDF 等阅读器放大至 1600% 时呈现出与 Type 4 几乎无肉眼差异的顺滑渐变。
