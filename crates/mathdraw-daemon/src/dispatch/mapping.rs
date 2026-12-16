@@ -8,8 +8,8 @@ use crate::{
 };
 use glam::DVec3;
 use mathdraw_core::{
-    unwrap_items, wrap_asset_onto_host, wrap_region_onto_host, Asset2D, Curve3D, GeomHandle, GeomInput, UVItem, UVRect, UVView, VectorShape2D,
-    WrapSpec, WrapStyle,
+    unwrap_items, wrap_asset_onto_host, wrap_region_onto_host, Asset2D, Curve3D, GeomHandle, GeomInput, UVItem, UVRect,
+    UVView, VectorShape2D, WrapSpec, WrapStyle,
 };
 use std::collections::HashSet;
 
@@ -186,9 +186,11 @@ pub(super) fn unwrap(
     let scene =
         view.zip(inputs).map(|(v, i)| build_scene_from_ref(&v.scene, Some(&v.view), cache, i.meshes)).transpose()?;
     let host = cache.get_mesh(h).and_then(|m| m.host.as_ref()).ok_or_else(host_error)?;
-    let observation = view
-        .zip(scene.as_ref())
-        .map(|(v, scene)| UVView { scene, viewport: v.viewport_pt.into(), options: v.view.render });
+    let observation = view.zip(scene.as_ref()).map(|(v, scene)| UVView {
+        scene,
+        viewport: v.viewport_pt.into(),
+        options: v.view.render,
+    });
     let panel = unwrap_items(host, &resolved, viewport.into(), observation)
         .map_err(|code| EngineError::new(code, "unable to recover target UV on this host"))?;
     let handle = cache.insert_panel(panel, params_hash, pins);

@@ -54,6 +54,8 @@ def shared_tolerance_errors() -> list[str]:
         "arcLengthMin": "ARC_LENGTH_MIN",
         "directionLengthMin": "DIRECTION_LEN_MIN",
         "parallelDotEps": "PARALLEL_DOT_EPS",
+        "safeUpCosMax": "SAFE_UP_COS_MAX",
+        "fitOrthoHalfHeightMin": "ORTHO_HALF_HEIGHT_MIN",
     }
     rs = (ROOT / RUST_TOLERANCE).read_text(encoding="utf-8")
     hs = (ROOT / HS_TOLERANCE).read_text(encoding="utf-8")

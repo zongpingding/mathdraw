@@ -191,13 +191,6 @@ impl ParametricHost {
     }
 
     /// Returns the natural ((u_min, u_max), (v_min, v_max)) parameter bounds of this host.
-    /// Returns true if world-space point `p` lies within all recorded clip half-spaces.
-    pub fn is_point_inside_clip_planes(&self, p: DVec3) -> bool {
-        self.clip_planes
-            .iter()
-            .all(|pl| pl[0] * p.x + pl[1] * p.y + pl[2] * p.z + pl[3] >= -WorldTolerance::PLANE_COPLANAR_EPS)
-    }
-
     pub fn uv_bounds(&self) -> ((f64, f64), (f64, f64)) {
         match &self.kind {
             HostKind::Cylinder { z_range, .. } => ((-PI, PI), *z_range),

@@ -47,13 +47,9 @@ pub(super) fn dispatch_request(
         }
         RegionFromPath { fill_rule, flatten, cmds } => region2::from_path(fill_rule, flatten, &cmds, cache, pins),
         RegionFromAsset { asset, height_world } => region2::from_asset(asset, height_world, cache, pins),
-        RegionFromField { cols, rows, min, max, level, values_le } => region2::from_field(
-            mathdraw_core::Field2Spec { cols, rows, min, max },
-            level,
-            &values_le,
-            cache,
-            pins,
-        ),
+        RegionFromField { cols, rows, min, max, level, values_le } => {
+            region2::from_field(mathdraw_core::Field2Spec { cols, rows, min, max }, level, &values_le, cache, pins)
+        }
         RegionBool { region_op, a, b } => region2::bool_op(region_op, a, b, cache, pins),
         RegionComponents { region } => region2::components(region, cache),
         RegionClassify { region, points } => region2::classify(region, &points, cache),
@@ -71,9 +67,7 @@ pub(super) fn dispatch_request(
         SplitByMesh { target, cutter, solver, crease_angle_deg } => {
             operations::split_by_mesh(&target, &cutter, solver, crease_angle_deg, cache, pins)
         }
-        SplitByImplicit { target, eq, opts } => {
-            operations::split_by_implicit(&target, &eq, opts, cache, pins)
-        }
+        SplitByImplicit { target, eq, opts } => operations::split_by_implicit(&target, &eq, opts, cache, pins),
         ProjectMesh { target, plane, dir } => operations::project_mesh(&target, plane, dir, cache, pins),
         UnwrapItems { host, items, viewport_pt, view } => {
             mapping::unwrap(&host, &items, viewport_pt, view.as_deref(), cache, pins)

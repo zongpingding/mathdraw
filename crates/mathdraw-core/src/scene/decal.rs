@@ -344,12 +344,7 @@ mod tests {
 
     #[test]
     fn clean_ring_drops_zero_width_sliver_polygon() {
-        let sliver = vec![
-            DVec2::new(0.0, 0.0),
-            DVec2::new(10.0, 0.0),
-            DVec2::new(10.0, 1e-6),
-            DVec2::new(0.0, 1e-6),
-        ];
+        let sliver = vec![DVec2::new(0.0, 0.0), DVec2::new(10.0, 0.0), DVec2::new(10.0, 1e-6), DVec2::new(0.0, 1e-6)];
         assert!(clean_ring(sliver).is_none());
     }
 }

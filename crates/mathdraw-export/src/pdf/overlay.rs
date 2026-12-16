@@ -34,6 +34,9 @@ pub(super) fn emit_layer<F>(content: &mut Content, layer: &Overlay2DLayer, ox: f
 where
     F: FnMut(&mut Content, f32, f32),
 {
+    if layer.clip_cmds.as_deref().is_some_and(|c| c.is_empty()) {
+        return;
+    }
     content.save_state();
     if let Some(ref clip_cmds) = layer.clip_cmds {
         if !clip_cmds.is_empty() {

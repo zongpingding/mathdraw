@@ -369,17 +369,17 @@ pub(super) fn intersect_surfaces(
     }
 
     let custom_timeout = params.timeout_ms.map(|ms| Duration::from_millis(ms.max(100)));
-    let (mut singularities, backend, fallback_reason, cacheable) = match cas_client.solve(&expr, custom_timeout, cfg.tol)
-    {
-        Ok(out) => (out.points, Some(out.backend), None, out.cacheable),
-        Err(e) if params.require_symbolic => {
-            return RpcResponse::Err { error: EngineError::new("SSI_SYMBOLIC_UNAVAILABLE", e) };
-        }
-        Err(e) => {
-            eprintln!("[CAS] Giac failed ({e}), using numerical SSI without anchors");
-            (Vec::new(), None, Some(e), false)
-        }
-    };
+    let (mut singularities, backend, fallback_reason, cacheable) =
+        match cas_client.solve(&expr, custom_timeout, cfg.tol) {
+            Ok(out) => (out.points, Some(out.backend), None, out.cacheable),
+            Err(e) if params.require_symbolic => {
+                return RpcResponse::Err { error: EngineError::new("SSI_SYMBOLIC_UNAVAILABLE", e) };
+            }
+            Err(e) => {
+                eprintln!("[CAS] Giac failed ({e}), using numerical SSI without anchors");
+                (Vec::new(), None, Some(e), false)
+            }
+        };
     singularities.retain(|p| (0..3).all(|i| p[i] >= params.bbox_min[i] && p[i] <= params.bbox_max[i]));
     let sing_vecs: Vec<DVec3> = singularities.iter().map(|p| DVec3::from_array(*p)).collect();
     let branches = match intersect_implicit_surfaces(&eq1, &eq2, &sing_vecs, cfg) {
@@ -389,11 +389,8 @@ pub(super) fn intersect_surfaces(
     let wire: Vec<Vec<[f64; 3]>> =
         branches.into_iter().map(|b| b.into_iter().map(|p| p.to_array()).collect()).collect();
     if let (true, Some(ref bk)) = (cacheable, &backend) {
-        let stored = CachedCurveBranches {
-            branches: wire.clone(),
-            singularities: singularities.clone(),
-            backend: bk.clone(),
-        };
+        let stored =
+            CachedCurveBranches { branches: wire.clone(), singularities: singularities.clone(), backend: bk.clone() };
         // A reconnect can report a different solver version.
         let key = cache_key(cas_client);
         let handle = cache.insert_curve_branches(stored, key.params_hash, pins);
@@ -595,7 +592,8 @@ mod tests {
         );
         assert!(matches!(err, RpcResponse::Err { error } if error.code == "SOLVER_INCOMPATIBLE"));
 
-        let opts = ImplicitSplitSpec { edge_length: Some(0.2), level: 0.0, tolerance: Some(1e-4), crease_angle_deg: 32.0 };
+        let opts =
+            ImplicitSplitSpec { edge_length: Some(0.2), level: 0.0, tolerance: Some(1e-4), crease_angle_deg: 32.0 };
         let i1 = split_by_implicit(&GeomInput::Handle(h_sph), "z - 0.2*sin(2*x)", opts, &mut cache, &mut pins);
         let i2 = split_by_implicit(&GeomInput::Handle(h_sph), "z - 0.2*sin(2*x)", opts, &mut cache, &mut pins);
         match (i1, i2) {

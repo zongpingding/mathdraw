@@ -333,13 +333,7 @@ fn split_component(group: &[usize], slots: &mut [Option<ProjectedMesh2D>], index
     layers.into_iter().map(|x| x.2).collect()
 }
 
-fn add_tri_order_edge(
-    faces: &[Face],
-    i: usize,
-    j: usize,
-    poly: &mut Vec<DVec3>,
-    adj: &mut [Vec<usize>],
-) {
+fn add_tri_order_edge(faces: &[Face], i: usize, j: usize, poly: &mut Vec<DVec3>, adj: &mut [Vec<usize>]) {
     let Some(delta) = faces[i].overlap(&faces[j], poly) else { return };
     let eps = WorldTolerance::depth_order_eps(faces[i].z.abs().max_element());
     let behind = poly.iter().any(|w| w.dot(delta) > eps);

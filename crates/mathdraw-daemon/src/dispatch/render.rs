@@ -42,7 +42,8 @@ pub(super) fn render_2d(
         Ok(s) => s,
         Err(error) => return RpcResponse::Err { error },
     };
-    let rendered = scene.render_with((viewport_pt[0], viewport_pt[1]), options);
+    let mut rendered = scene.render_with((viewport_pt[0], viewport_pt[1]), options);
+    append_overlay_rasters(&mut rendered, &scene_ref.overlays_2d, cache);
     let handle = cache.insert_panel(rendered, params_hash, pins);
     cache.insert_op_result(key, vec![handle]);
     RpcResponse::Diagram {
@@ -198,17 +199,13 @@ pub(super) fn measure_scene(
     }
 }
 
-
 fn clip_rings_for_rect(min: DVec2, max: DVec2, clip_region: Option<&Region2Data>) -> Vec<Vec<DVec2>> {
     let rect_ring = vec![min, DVec2::new(max.x, min.y), max, DVec2::new(min.x, max.y)];
     let Some(clip) = clip_region else {
         return vec![rect_ring];
     };
     let rect_reg = Region2Data {
-        components: vec![ProfileRegion {
-            outer: rect_ring.iter().map(|p| p.to_array()).collect(),
-            holes: Vec::new(),
-        }],
+        components: vec![ProfileRegion { outer: rect_ring.iter().map(|p| p.to_array()).collect(), holes: Vec::new() }],
     };
     let clipped = region_bool(RegionOp::Intersect, &rect_reg, clip);
     let mut rings = Vec::new();
@@ -251,22 +248,27 @@ fn raster_stamp_to_projected(
     }
 }
 
-fn extract_overlay_rasters(layer_ref: &Overlay2DLayerRef, cache: &mut DaemonCache) -> (Vec<ProjectedRaster2D>, Vec<Paint>) {
-    let clip_region = layer_ref
-        .clip_cmds
-        .as_deref()
-        .and_then(|cmds| region_from_path(FillRule::EvenOdd, AssetFlattenSpec::default(), cmds).ok());
-    let mut rasters = Vec::new();
-    let mut paint = Vec::new();
-    for st in &layer_ref.stamps {
-        let Some(Asset2D::Raster { image, .. }) = cache.get_asset(st.asset) else {
+fn append_overlay_rasters(rendered: &mut RenderedScene2D, overlays: &[Overlay2DLayerRef], cache: &mut DaemonCache) {
+    let before = rendered.meshes.len() * 2;
+    for layer_ref in overlays {
+        if layer_ref.clip_cmds.as_deref().is_some_and(|c| c.is_empty()) {
             continue;
-        };
-        let idx = rasters.len();
-        rasters.push(raster_stamp_to_projected(image, st.x_pt, st.y_pt, st.width_pt, st.height_pt, clip_region.as_ref()));
-        paint.push(Paint { before: 0, opacity: 1.0, ink: Ink::Raster(idx) });
+        }
+        let clip_region = layer_ref
+            .clip_cmds
+            .as_deref()
+            .and_then(|cmds| region_from_path(FillRule::EvenOdd, AssetFlattenSpec::default(), cmds).ok());
+        for st in &layer_ref.stamps {
+            let Some(Asset2D::Raster { image, .. }) = cache.get_asset(st.asset) else {
+                continue;
+            };
+            let idx = rendered.wrapped_rasters.len();
+            let proj =
+                raster_stamp_to_projected(image, st.x_pt, st.y_pt, st.width_pt, st.height_pt, clip_region.as_ref());
+            rendered.wrapped_rasters.push(proj);
+            rendered.paint.push(Paint { before, opacity: 1.0, ink: Ink::Raster(idx) });
+        }
     }
-    (rasters, paint)
 }
 
 pub(super) fn render_2d_overlay(
@@ -276,19 +278,19 @@ pub(super) fn render_2d_overlay(
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
     let layer = resolve_overlay_layer(layer_ref, cache);
-    let (wrapped_rasters, paint) = extract_overlay_rasters(layer_ref, cache);
-    let rendered = RenderedScene2D {
+    let mut rendered = RenderedScene2D {
         background: None,
         viewport_pt: (viewport_pt[0], viewport_pt[1]),
         meshes: Vec::new(),
         curves: Vec::new(),
-        paint,
+        paint: Vec::new(),
         wrapped_polys: Vec::new(),
-        wrapped_rasters,
+        wrapped_rasters: Vec::new(),
         labels: Vec::new(),
         overlays_2d: vec![layer],
         tuning: TuningSpec::default(),
     };
+    append_overlay_rasters(&mut rendered, std::slice::from_ref(layer_ref), cache);
     let h = hash_serde(&(viewport_pt, layer_ref));
     let panel_id = cache.insert_panel(rendered, h, pins);
     RpcResponse::Diagram {
@@ -456,5 +458,66 @@ mod tests {
         assert!(pdf_bytes.starts_with(b"%PDF-"));
         let svg_text = write_vector_svg(100.0, 100.0, &panels);
         assert!(svg_text.contains("clip-rule=\"evenodd\""));
+    }
+
+    #[test]
+    fn scene_overlay_preserves_raster_stamps_and_respects_empty_clip() {
+        use mathdraw_export::{write_vector_pdf, write_vector_svg, ViewportPanel};
+        let mut cache = DaemonCache::new(Default::default());
+        let mut pins = HashSet::new();
+        let req = PixelAssetRequest { width: 1, height: 1, rgba: false, interpolate: false, pixels: vec![255, 0, 0] };
+        let RpcResponse::AssetInfo { handle, .. } = build_pixel_asset(req, &mut cache, &mut pins) else {
+            panic!("expected pixel asset");
+        };
+        let stamp = StampedAssetRef {
+            x_pt: 0.0,
+            y_pt: 0.0,
+            width_pt: 80.0,
+            height_pt: 80.0,
+            asset: handle,
+            color_override: None,
+        };
+        let view = ViewSpecRef {
+            camera: CameraRef {
+                eye: [4.0, 3.0, 2.0],
+                target: [0.0, 0.0, 0.0],
+                fov_y_deg: 35.0,
+                ortho_half_height: None,
+                near: None,
+                far: None,
+            },
+            lighting: crate::protocol::LightingRef { dir: [1.0, 1.0, 2.0], ambient: 0.35, diffuse: 0.65 },
+            render: mathdraw_core::RenderSpec::default(),
+            tuning: None,
+        };
+        let scene_ref = Scene3DRef {
+            meshes: vec![],
+            curves: vec![],
+            decals: vec![],
+            labels: vec![],
+            markers_3d: vec![],
+            overlays_2d: vec![Overlay2DLayerRef { clip_cmds: None, items: vec![], stamps: vec![stamp.clone()] }],
+        };
+        let RpcResponse::Diagram { diagram: Diagram2DRef::Panel { id, .. } } =
+            render_2d([100.0, 100.0], &scene_ref, &view, &mut cache, &mut pins)
+        else {
+            panic!("expected scene panel");
+        };
+        let panel = cache.get_panel(GeomHandle(id)).expect("scene panel cached");
+        assert_eq!(panel.wrapped_rasters.len(), 1);
+        let panels = [ViewportPanel { scene: panel, offset_x_pt: 0.0, offset_y_pt: 0.0 }];
+        let pdf = write_vector_pdf(100.0, 100.0, &panels);
+        assert!(String::from_utf8_lossy(&pdf).contains("/Subtype /Image"));
+        let svg = write_vector_svg(100.0, 100.0, &panels);
+        assert!(svg.contains("<image "));
+
+        let empty_clip_layer = Overlay2DLayerRef { clip_cmds: Some(vec![]), items: vec![], stamps: vec![stamp] };
+        let RpcResponse::Diagram { diagram: Diagram2DRef::Panel { id: eid, .. } } =
+            render_2d_overlay([100.0, 100.0], &empty_clip_layer, &mut cache, &mut pins)
+        else {
+            panic!("expected empty-clip panel");
+        };
+        let epanel = cache.get_panel(GeomHandle(eid)).expect("empty-clip panel cached");
+        assert!(epanel.wrapped_rasters.is_empty());
     }
 }

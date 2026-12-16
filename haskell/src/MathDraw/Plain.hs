@@ -648,20 +648,30 @@ regionDisk (cx, cy) r n =
 regionHalfPlane :: Pt2 -> Vec2 -> (Pt2, Pt2) -> Draw Region2
 regionHalfPlane (px, py) (nx, ny) ((bx0, by0), (bx1, by1)) =
   let len = sqrt (nx * nx + ny * ny)
-  in if len < Tol.directionLengthMin
+      (lx, hx) = (min bx0 bx1, max bx0 bx1)
+      (ly, hy) = (min by0 by1, max by0 by1)
+  in if len < Tol.directionLengthMin || hx <= lx || hy <= ly
        then regionFromPath FillNonZero defaultFlatten []
        else
          let (ux, uy) = (nx / len, ny / len)
-             (tx, ty) = (-uy, ux)
-             spanD = max 1.0 (sqrt ((bx1 - bx0) ^ (2 :: Int) + (by1 - by0) ^ (2 :: Int))) * 4.0
-             p0 = (px - tx * spanD, py - ty * spanD)
-             p1 = (px + tx * spanD, py + ty * spanD)
-             p2 = (fst p1 + ux * spanD, snd p1 + uy * spanD)
-             p3 = (fst p0 + ux * spanD, snd p0 + uy * spanD)
-         in do
-           boxR <- regionRect (bx0, by0) (bx1, by1)
-           halfR <- regionFromRings FillNonZero [[p0, p1, p2, p3]]
-           regionBool RegionIntersect boxR halfR
+             sd (x, y) = (x - px) * ux + (y - py) * uy
+             rect = [(lx, ly), (hx, ly), (hx, hy), (lx, hy)]
+             edges = zip rect (tail rect ++ [head rect])
+             clipEdge (a@(ax, ay), b@(bx, by)) =
+               let da = sd a
+                   db = sd b
+                   inter =
+                     let t = da / (da - db)
+                     in (ax + t * (bx - ax), ay + t * (by - ay))
+               in case (da >= 0.0, db >= 0.0) of
+                    (True,  True)  -> [b]
+                    (True,  False) -> [inter]
+                    (False, True)  -> [inter, b]
+                    (False, False) -> []
+             clipped = concatMap clipEdge edges
+         in if length clipped < 3
+              then regionFromPath FillNonZero defaultFlatten []
+              else regionFromRings FillNonZero [clipped]
 
 regionFromScalarFn :: Field2Spec -> Double -> (Double -> Double -> Double) -> Draw Region2
 regionFromScalarFn spec@(Field2Spec cols rows (x0, y0) (x1, y1)) level fn =
@@ -725,7 +735,7 @@ runMathDrawDefault action = do
 fitSafeUp :: Vec3 -> Vec3 -> Vec3
 fitSafeUp eye tgt =
   let d = vUnit (vSub eye tgt)
-  in if abs (vDot d (0.0, 0.0, 1.0)) > 0.999 then (0.0, 1.0, 0.0) else (0.0, 0.0, 1.0)
+  in if abs (vDot d (0.0, 0.0, 1.0)) > Tol.safeUpCosMax then (0.0, 1.0, 0.0) else (0.0, 0.0, 1.0)
 
 fitCamBasis :: CameraSpec -> (Vec3, Vec3, Vec3)
 fitCamBasis cam =

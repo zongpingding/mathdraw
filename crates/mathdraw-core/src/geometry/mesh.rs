@@ -389,23 +389,6 @@ impl TriMesh3D {
         self.transform_affine(DMat4::from_quat(q.normalize()))
     }
 
-    pub fn rotate_axis(&self, axis: DVec3, angle_rad: f64) -> Self {
-        let unit = axis.normalize_or_zero();
-        if unit.length_squared() < 0.5 {
-            return self.clone();
-        }
-        self.rotate_quat(DQuat::from_axis_angle(unit, angle_rad))
-    }
-
-    pub fn rotate_from_to(&self, from: DVec3, to: DVec3) -> Self {
-        let a = from.normalize_or_zero();
-        let b = to.normalize_or_zero();
-        if a.length_squared() < 0.5 || b.length_squared() < 0.5 {
-            return self.clone();
-        }
-        self.rotate_quat(DQuat::from_rotation_arc(a, b))
-    }
-
     pub fn scale(&self, factor: DVec3) -> Self {
         self.transform_affine(DMat4::from_scale(factor))
     }

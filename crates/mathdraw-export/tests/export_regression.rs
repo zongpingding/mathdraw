@@ -416,3 +416,40 @@ fn back_facing_wall_is_painted_after_the_floor_behind_it() {
         scene.meshes.reverse();
     }
 }
+
+#[test]
+fn empty_overlay_clip_suppresses_vector_drawing_in_pdf_and_svg() {
+    let tri = Path2DItem {
+        cmds: vec![
+            PathCmd::MoveTo { x: 0.0, y: 0.0 },
+            PathCmd::LineTo { x: 50.0, y: 50.0 },
+            PathCmd::LineTo { x: 0.0, y: 50.0 },
+            PathCmd::Close,
+        ],
+        fill: Some(ColorRgba::rgb(0.0, 0.0, 0.0)),
+        stroke: None,
+    };
+    let mut panel = RenderedScene2D {
+        background: None,
+        viewport_pt: (100.0, 100.0),
+        meshes: vec![],
+        curves: vec![],
+        paint: vec![],
+        wrapped_polys: vec![],
+        wrapped_rasters: vec![],
+        labels: vec![],
+        overlays_2d: vec![Overlay2DLayer { clip_cmds: Some(vec![]), items: vec![tri], stamped_assets: vec![] }],
+        tuning: TuningSpec::default(),
+    };
+    let ps = [ViewportPanel { offset_x_pt: 0.0, offset_y_pt: 0.0, scene: &panel }];
+    let svg_empty = write_vector_svg(100.0, 100.0, &ps);
+    assert!(!svg_empty.contains("#000000"), "empty clip must suppress SVG overlay fill");
+    let pdf_empty = write_vector_pdf(100.0, 100.0, &ps);
+
+    panel.overlays_2d[0].clip_cmds = None;
+    let ps_unclipped = [ViewportPanel { offset_x_pt: 0.0, offset_y_pt: 0.0, scene: &panel }];
+    let svg_open = write_vector_svg(100.0, 100.0, &ps_unclipped);
+    assert!(svg_open.contains("#000000"), "None clip must draw SVG overlay fill");
+    let pdf_open = write_vector_pdf(100.0, 100.0, &ps_unclipped);
+    assert!(pdf_empty.len() < pdf_open.len(), "empty-clipped PDF must omit triangle stream");
+}

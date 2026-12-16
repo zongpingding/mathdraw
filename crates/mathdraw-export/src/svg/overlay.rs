@@ -48,7 +48,10 @@ pub(super) fn emit_layer(
     oy: f32,
     page_h: f32,
 ) {
-    let has_clip = layer.clip_cmds.as_ref().map(|c| !c.is_empty()).unwrap_or(false);
+    if layer.clip_cmds.as_deref().is_some_and(|c| c.is_empty()) {
+        return;
+    }
+    let has_clip = layer.clip_cmds.is_some();
     if let Some(ref clip_cmds) = layer.clip_cmds {
         if !clip_cmds.is_empty() {
             let cid = format!("ovc_{}_{}", panel_idx, layer_idx);

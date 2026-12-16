@@ -107,11 +107,7 @@ fn estimate_asset_bytes(a: &Asset2D) -> usize {
 }
 
 fn estimate_region2_bytes(r: &Region2Data) -> usize {
-    let pts: usize = r
-        .components
-        .iter()
-        .map(|c| c.outer.len() + c.holes.iter().map(Vec::len).sum::<usize>())
-        .sum();
+    let pts: usize = r.components.iter().map(|c| c.outer.len() + c.holes.iter().map(Vec::len).sum::<usize>()).sum();
     (pts * 16 + r.components.len() * 64).max(128)
 }
 

@@ -245,7 +245,7 @@ def main() -> int:
     parser.add_argument("--skip-rust-build", action="store_true", help="Skip cargo release build.")
     parser.add_argument("--skip-rust-demos", action="store_true", help="Skip standalone Rust demos.")
     parser.add_argument("--skip-haskell", action="store_true", help="Skip Haskell EDSL demos.")
-    parser.add_argument("--test", action="store_true", help="Run cargo test, DualSpec, SessionSpec and output checks.")
+    parser.add_argument("--test", action="store_true", help="Run cargo test, DualSpec (including live daemon integration), and output checks.")
     parser.add_argument("--filter", type=str, default="", help="Only run demos containing substring.")
     parser.add_argument(
         "--socket",

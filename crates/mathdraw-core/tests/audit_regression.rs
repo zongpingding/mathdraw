@@ -23,6 +23,7 @@ fn camera_near_far_and_hlr_projection_accuracy() {
     .unwrap();
     let edge = [P::new(4.0, -0.5, 0.0), P::new(4.0, 0.5, 0.0)];
     let res_o = clip_curve_hlr(&edge, &[&wall], &o, vp).polylines;
+    assert!(!res_o.is_empty(), "orthographic curve behind wall must produce hidden segment");
     assert!(res_o.iter().all(|seg| !seg.visible), "orthographic curve behind wall must be hidden, got {:?}", res_o);
 
     // Perspective HLR must split at true projective screen x = 100.0 pt (not 81.25 pt).

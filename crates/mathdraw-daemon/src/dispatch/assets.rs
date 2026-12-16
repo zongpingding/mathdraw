@@ -173,13 +173,6 @@ pub(super) fn formula(
     RpcResponse::AssetInfo { handle: asset_handle, width_pt, height_pt }
 }
 
-fn asset_dims(asset: &Asset2D) -> (f64, f64) {
-    match asset {
-        Asset2D::Vector { width_pt, height_pt, .. } => (*width_pt, *height_pt),
-        Asset2D::Raster { width_pt, height_pt, .. } => (*width_pt, *height_pt),
-    }
-}
-
 fn cache_asset_with_key(
     op_name: &'static str,
     params_hash: u64,
@@ -191,14 +184,14 @@ fn cache_asset_with_key(
     if let Some(handles) = cache.lookup_op(&key, pins) {
         if let Some(&h) = handles.first() {
             if let Some(asset) = cache.get_asset(h) {
-                let (w, ht) = asset_dims(asset);
+                let (w, ht) = asset.size_pt();
                 return RpcResponse::AssetInfo { handle: h, width_pt: w, height_pt: ht };
             }
         }
     }
     match build_fn() {
         Ok(asset) => {
-            let (w, ht) = asset_dims(&asset);
+            let (w, ht) = asset.size_pt();
             let h = cache.insert_asset(asset, params_hash, pins);
             cache.insert_op_result(key, vec![h]);
             RpcResponse::AssetInfo { handle: h, width_pt: w, height_pt: ht }

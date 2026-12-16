@@ -42,12 +42,12 @@ pub use path2d::{
     Overlay2DLayer, Path2DItem, PathCmd, StampedAsset2D,
 };
 pub use primitives::region::{ExtrudeSpec, ProfileRegion};
-pub use region2::{
-    mesh_from_region, region_bool, region_classify, region_from_asset, region_from_field, region_from_path,
-    Field2Spec, FillRule, PointClass, Region2Data, RegionOp,
-};
 pub use project::{project_curve_onto_plane, project_mesh_onto_plane};
 pub use raster_proj::{project_label_3d, Label3D, ProjectedRaster2D};
+pub use region2::{
+    mesh_from_region, region_bool, region_classify, region_from_asset, region_from_field, region_from_path, Field2Spec,
+    FillRule, PointClass, Region2Data, RegionOp,
+};
 pub use scene::{
     Curve3D, Ink, LightingSpec, Paint, ProjectedCurve2D, ProjectedPoly2D, ProjectedTri2D, RenderedScene2D, Scene3D,
     SceneMesh,
@@ -71,6 +71,6 @@ pub use types::{
 pub use visibility::FogSpec;
 pub use visibility::{LineVisibility, Opacity, RenderSpec};
 pub use wrap::{
-    wrap_asset_onto_host, wrap_onto_host, wrap_raster_onto_host, wrap_region_onto_host, Decal, Polygon2D, WrapSpec, WrapStyle, WrappedAsset3D,
-    WrappedPolygon3D, WrappedRaster3D,
+    wrap_asset_onto_host, wrap_onto_host, wrap_raster_onto_host, wrap_region_onto_host, Decal, Polygon2D, WrapSpec,
+    WrapStyle, WrappedAsset3D, WrappedPolygon3D, WrappedRaster3D,
 };

@@ -122,12 +122,12 @@ pub(super) fn glb(
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
-    let scene =
-        match scene_inputs(scene_ref, cache, pins).and_then(|i| build_scene_from_ref(scene_ref, None, cache, i.meshes))
-        {
-            Ok(v) => v,
-            Err(error) => return RpcResponse::Err { error },
-        };
+    let scene = match scene_inputs(scene_ref, cache, pins)
+        .and_then(|i| build_scene_from_ref(scene_ref, None, cache, i.meshes))
+    {
+        Ok(v) => v,
+        Err(error) => return RpcResponse::Err { error },
+    };
     let bytes = write_scene_glb(&scene);
     write_output_bytes(path, &bytes)
 }

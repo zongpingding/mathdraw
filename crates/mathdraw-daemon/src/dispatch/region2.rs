@@ -204,8 +204,7 @@ mod tests {
         else {
             panic!("expected handle");
         };
-        let RpcResponse::Handle { handle: h_nested } =
-            bool_op(RegionOp::Union, h_ring, h_isl, &mut cache, &mut pins)
+        let RpcResponse::Handle { handle: h_nested } = bool_op(RegionOp::Union, h_ring, h_isl, &mut cache, &mut pins)
         else {
             panic!("expected handle");
         };

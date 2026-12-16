@@ -160,7 +160,6 @@ pub(crate) mod asset {
     pub(crate) const EXTENT_MIN: f64 = 1e-6;
 }
 
-
 /// 2D mathematical region regularization, curve flattening, and field extraction tolerances.
 pub(crate) mod region2 {
     pub(crate) const CURVE_CHORD_REL_TOL: f64 = 1e-4;
@@ -168,20 +167,13 @@ pub(crate) mod region2 {
     pub(crate) const POINT_DEDUP_REL_EPS: f64 = 1e-10;
     pub(crate) const RING_DOUBLE_AREA_REL_MIN: f64 = 1e-12;
     pub(crate) const BOUNDARY_REL_EPS: f64 = 1e-7;
-    pub(crate) const FIELD_INTERP_DENOM_MIN: f64 = 1e-15;
     pub(crate) const FIELD_CHAIN_QUANT_REL_EPS: f64 = 1e-9;
     pub(crate) const ARC_MIN_LEN: f64 = 1e-12;
     pub(crate) const ARC_DENOM_MIN: f64 = 1e-18;
 }
 
 /// 2D physical print-space tolerances (PostScript pt).
-#[derive(Debug, Clone, Copy)]
-pub struct ScreenTolerancePt {
-    pub simplify_pt: f64,
-    pub anti_seam_bevel_pt: f64,
-    pub gouraud_bleed_pt: f64,
-    pub contour_snap_pt: f64,
-}
+pub struct ScreenTolerancePt;
 
 impl ScreenTolerancePt {
     pub(crate) const CONTOUR_DEDUP_PT: f64 = 0.03;
@@ -211,15 +203,6 @@ impl ScreenTolerancePt {
     pub(crate) const NORMALIZE_LEN_MIN_PT: f64 = 1e-9;
     pub(crate) const INTERSECTION_DET_MIN_PT2: f64 = 1e-10;
     pub(crate) const NEWELL_SEPARATION_PT: f64 = 1e-4;
-
-    pub fn from_tuning(tuning: &TuningSpec) -> Self {
-        Self {
-            simplify_pt: tuning.sil_simplify_pt,
-            anti_seam_bevel_pt: tuning.anti_seam_bevel_pt as f64,
-            gouraud_bleed_pt: Self::GOURAUD_BLEED_PT,
-            contour_snap_pt: Self::CONTOUR_SNAP_PT,
-        }
-    }
 }
 
 /// Quantize in a local frame so large world translations do not saturate the keys.

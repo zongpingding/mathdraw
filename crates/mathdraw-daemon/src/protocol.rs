@@ -556,8 +556,13 @@ pub enum RpcRequest {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "status")]
 pub enum RpcResponse {
-    Handle { handle: GeomHandle },
-    CutHandles { lower: GeomHandle, upper: GeomHandle },
+    Handle {
+        handle: GeomHandle,
+    },
+    CutHandles {
+        lower: GeomHandle,
+        upper: GeomHandle,
+    },
     CurveBranches {
         branches: Vec<Vec<[f64; 3]>>,
         singularities: Vec<[f64; 3]>,
@@ -566,9 +571,16 @@ pub enum RpcResponse {
         #[serde(default)]
         fallback_reason: Option<String>,
     },
-    Points3D { points: Vec<[f64; 3]> },
-    BBox { min: [f64; 3], max: [f64; 3] },
-    ProjectedPt { point: Option<[f64; 2]> },
+    Points3D {
+        points: Vec<[f64; 3]>,
+    },
+    BBox {
+        min: [f64; 3],
+        max: [f64; 3],
+    },
+    ProjectedPt {
+        point: Option<[f64; 2]>,
+    },
     SceneMeasure {
         empty: bool,
         ink_min: [f64; 2],
@@ -577,13 +589,28 @@ pub enum RpcResponse {
         z_max: f64,
         behind_camera: bool,
     },
-    AssetInfo { handle: GeomHandle, width_pt: f64, height_pt: f64 },
-    PdfDocInfo { handle: GeomHandle, page_count: usize },
-    RegionComponents { components: Vec<ProfileRegion> },
-    PointClasses { classes: Vec<u8> },
-    Diagram { diagram: Diagram2DRef },
+    AssetInfo {
+        handle: GeomHandle,
+        width_pt: f64,
+        height_pt: f64,
+    },
+    PdfDocInfo {
+        handle: GeomHandle,
+        page_count: usize,
+    },
+    RegionComponents {
+        components: Vec<ProfileRegion>,
+    },
+    PointClasses {
+        classes: Vec<u8>,
+    },
+    Diagram {
+        diagram: Diagram2DRef,
+    },
     Ok,
-    Err { error: EngineError },
+    Err {
+        error: EngineError,
+    },
 }
 
 #[cfg(test)]

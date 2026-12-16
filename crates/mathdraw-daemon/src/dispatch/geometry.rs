@@ -281,9 +281,7 @@ pub(super) fn set_vertex_colors(
         vec![hash_in],
         params_hash,
         |c| {
-            c.peek_mesh(h_in)
-                .map(|m| m.with_vertex_colors(colors.to_vec()))
-                .ok_or_else(|| "invalid mesh handle".into())
+            c.peek_mesh(h_in).map(|m| m.with_vertex_colors(colors.to_vec())).ok_or_else(|| "invalid mesh handle".into())
         },
         cache,
         pins,

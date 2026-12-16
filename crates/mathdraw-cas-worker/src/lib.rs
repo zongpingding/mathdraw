@@ -191,12 +191,7 @@ impl CasWorkerClient {
         result
     }
 
-    pub fn solve(
-        &mut self,
-        expr: &[Expr; 2],
-        timeout: Option<Duration>,
-        tol: f64,
-    ) -> Result<CasSolveOutcome, String> {
+    pub fn solve(&mut self, expr: &[Expr; 2], timeout: Option<Duration>, tol: f64) -> Result<CasSolveOutcome, String> {
         let timeout = timeout.unwrap_or(self.timeout);
         if let Some(custom) = self.custom.as_mut() {
             match custom.query(expr, timeout, tol) {

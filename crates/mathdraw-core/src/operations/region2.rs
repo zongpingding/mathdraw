@@ -212,13 +212,7 @@ fn push_point(ring: &mut Vec<[f64; 2]>, p: DVec2, dedup_sq: f64) {
     ring.push(p.to_array());
 }
 
-fn flatten_cubic(
-    pts: [DVec2; 4],
-    chord_tol: f64,
-    dedup_sq: f64,
-    depth: u8,
-    out: &mut Vec<[f64; 2]>,
-) {
+fn flatten_cubic(pts: [DVec2; 4], chord_tol: f64, dedup_sq: f64, depth: u8, out: &mut Vec<[f64; 2]>) {
     let [p0, p1, p2, p3] = pts;
     let chord = p3 - p0;
     let len_sq = chord.length_squared();
@@ -395,24 +389,26 @@ pub fn region_from_asset(height_world: f64, asset: &Asset2D) -> Result<Region2Da
     if !height_world.is_finite() || height_world <= 0.0 || !width.is_finite() || width <= 0.0 {
         return Err("invalid vector asset dimensions".into());
     }
-    let scale_ring = |pts: &Vec<[f64; 2]>| -> Vec<[f64; 2]> {
-        pts.iter().map(|&[x, y]| [x * width, y * height_world]).collect()
-    };
-    let mut rings = Vec::new();
+    let scale_ring =
+        |pts: &Vec<[f64; 2]>| -> Vec<[f64; 2]> { pts.iter().map(|&[x, y]| [x * width, y * height_world]).collect() };
+    let mut acc = Region2Data::empty();
     for shape in shapes.iter().filter(|s| s.fill.is_some()) {
+        let mut shape_rings = Vec::new();
         if shape.exterior.len() >= 3 {
-            rings.push(scale_ring(&shape.exterior));
+            shape_rings.push(scale_ring(&shape.exterior));
         }
         for hole in &shape.holes {
             if hole.len() >= 3 {
-                rings.push(scale_ring(hole));
+                shape_rings.push(scale_ring(hole));
             }
         }
+        if shape_rings.is_empty() {
+            continue;
+        }
+        let single = regularize_rings(&shape_rings, FillRule::EvenOdd);
+        acc = if acc.is_empty() { single } else { region_bool(RegionOp::Union, &acc, &single) };
     }
-    if rings.is_empty() {
-        return Ok(Region2Data::empty());
-    }
-    Ok(regularize_rings(&rings, FillRule::EvenOdd))
+    Ok(acc)
 }
 
 fn collect_region_rings(region: &Region2Data) -> Vec<Vec<[f64; 2]>> {
@@ -451,7 +447,7 @@ pub fn region_bool(op: RegionOp, a: &Region2Data, b: &Region2Data) -> Region2Dat
 
 fn interp_edge(p0: [f64; 2], p1: [f64; 2], v0: f64, v1: f64) -> [f64; 2] {
     let denom = v0 - v1;
-    let t = if denom.abs() < tol::FIELD_INTERP_DENOM_MIN { 0.5 } else { (v0 / denom).clamp(0.0, 1.0) };
+    let t = if denom == 0.0 || !denom.is_finite() { 0.5 } else { (v0 / denom).clamp(0.0, 1.0) };
     [p0[0] + t * (p1[0] - p0[0]), p0[1] + t * (p1[1] - p0[1])]
 }
 
@@ -631,12 +627,7 @@ pub fn region_from_field(spec: Field2Spec, level: f64, values_le: &[u8]) -> Resu
     if values_le.len() != expected {
         return Err(format!("field buffer length mismatch: expected {expected}, got {}", values_le.len()));
     }
-    let vals: Vec<f64> = values_le
-        .as_chunks::<8>()
-        .0
-        .iter()
-        .map(|&chunk| f64::from_le_bytes(chunk) - level)
-        .collect();
+    let vals: Vec<f64> = values_le.as_chunks::<8>().0.iter().map(|&chunk| f64::from_le_bytes(chunk) - level).collect();
     let segs = collect_field_segments(spec, &vals);
     if segs.is_empty() {
         return Ok(Region2Data::empty());
@@ -690,7 +681,11 @@ fn classify_single_point(region: &Region2Data, p: DVec2, lo: DVec2, hi: DVec2, e
             crossings += c;
         }
     }
-    if crossings % 2 == 1 { PointClass::Inside } else { PointClass::Outside }
+    if crossings % 2 == 1 {
+        PointClass::Inside
+    } else {
+        PointClass::Outside
+    }
 }
 
 /// Batch-classifies 2D points as `Inside`, `Boundary`, or `Outside` relative to a `Region2Data`.

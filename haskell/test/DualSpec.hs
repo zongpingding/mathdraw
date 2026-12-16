@@ -109,12 +109,45 @@ runLiveIntegration sockPath outDir = do
     scopedBounds <- withScope $ do
       tmp <- meshSphere (SphereSpec (0, 0, 0) 0.5 12 6)
       meshBounds tmp
-    pure (bmin, bmax, assetSizePt pix, scopedBounds, ssiStrict, splitMeshBounds, splitImpBounds)
+    hpClasses <- mapM
+      (\p -> P.regionHalfPlane p (1.0, 0.0) ((-1.0, -1.0), (1.0, 1.0)) >>= \r -> regionClassify r [(-0.5, 0.0), (0.5, 0.0)])
+      [(0.0, 0.0), (0.0, 100.0), (-100.0, 0.0)]
+    fitSphere <- meshSphere (SphereSpec (1.0, 0.0, 0.0) 0.5 24 12)
+    let fitSc = P.meshNode fitSphere P.defaultMaterial P.defaultSilhouette
+        fitVp = Viewport 100.0 100.0
+        runFit cx = do
+          let cam = CameraSpec (cx, 0.0, 10.0) (0.0, 0.0, 0.0) 35.0 (Just 2.0) Nothing Nothing
+          v <- P.fitView 10.0 fitVp (P.defaultView { viewCamera = cam }) fitSc
+          measureScene (viewCamera v) fitVp fitSc
+    fitMeasures <- mapM runFit [0.0, 0.7, 1.2]
+    pure (bmin, bmax, assetSizePt pix, scopedBounds, ssiStrict, splitMeshBounds, splitImpBounds, hpClasses, fitMeasures)
   case res of
     Left err -> do
       putStrLn ("FAIL [live daemon]: " ++ show err)
       exitFailure
-    Right ((_, _, _), (_, _, _), (pw, ph), _, ssiStrict, ((_, _, _), (_, _, _)), ((_, _, _), (_, _, _))) -> do
+    Right ((cx0, cy0, cz0), (cx1, cy1, cz1), (pw, ph), ((sx0, sy0, sz0), (sx1, sy1, sz1)), ssiStrict, ((_, _, um0), (_, _, um1)), ((_, _, li0), (_, _, li1)), hpClasses, fitMeasures) -> do
+      assertTrue "bool diff x bounds" (cx0 < -0.6 && cx1 > 0.6)
+      assertTrue "bool diff y bounds" (cy0 < -0.6 && cy1 > 0.6)
+      assertTrue "bool diff z bounds" (cz0 < -0.75 && cz1 > 0.75)
+      assertNear "scoped sphere x min" sx0 (-0.5) 0.05
+      assertNear "scoped sphere x max" sx1 0.5 0.05
+      assertNear "scoped sphere y min" sy0 (-0.5) 0.05
+      assertNear "scoped sphere y max" sy1 0.5 0.05
+      assertNear "scoped sphere z min" sz0 (-0.5) 0.05
+      assertNear "scoped sphere z max" sz1 0.5 0.05
+      assertTrue "splitMesh upper z span" (um1 > um0 && um0 >= -0.85 && um1 <= 0.85)
+      assertTrue "splitImplicit lower z span" (li1 > li0 && li0 < -0.7 && li1 < 0.3)
+      assertTrue "regionHalfPlane reference invariance"
+        (hpClasses == [[PtOutside, PtInside], [PtOutside, PtInside], [PtInside, PtInside]])
+      mapM_ (\m -> case m of
+        Just sm -> do
+          let (ix0, iy0) = smInkMin sm
+              (ix1, iy1) = smInkMax sm
+          assertTrue ("fitView ink x in [9,91]: " ++ show (ix0, ix1)) (ix0 >= 9.0 && ix1 <= 91.0)
+          assertTrue ("fitView ink y in [9,91]: " ++ show (iy0, iy1)) (iy0 >= 9.0 && iy1 <= 91.0)
+        Nothing -> do
+          putStrLn "FAIL [fitView]: expected SceneMeasure"
+          exitFailure) fitMeasures
       assertNear "pixel asset width" pw 2.0 Tol.arcLengthMin
       assertTrue "live SSI returned branches" (not (null (ssiBranches ssiStrict)))
       assertTrue "live SSI returned symbolic singularity" (not (null (ssiSingularities ssiStrict)))
@@ -207,6 +240,15 @@ main = do
   assertTrue "sqrt(0) finite" (not (isNaN dSqrt) && not (isInfinite dSqrt) && dSqrt == 0.0)
   assertTrue "asin(1) finite" (not (isNaN dAsin) && not (isInfinite dAsin) && dAsin == 0.0)
   assertTrue "acos(-1) finite" (not (isNaN dAcos) && not (isInfinite dAcos) && dAcos == 0.0)
+  let ((pv1, _, _), (pd1, _, _)) = evalWithDeriv (\x -> (x ** 2, x ^ (2 :: Int), x * x)) (-2.0)
+      ((pv0, _, _), (pd0, _, _)) = evalWithDeriv (\x -> (x ** 2, x ^ (2 :: Int), x * x)) 0.0
+      ((ev3, _, _), (ed3, _, _)) = evalWithDeriv (\x -> (2 ** x, 0, 0)) 3.0
+  assertNear "Dual (-2)**2 val" pv1 4.0 eps
+  assertNear "Dual (-2)**2 deriv" pd1 (-4.0) eps
+  assertNear "Dual 0**2 val" pv0 0.0 eps
+  assertNear "Dual 0**2 deriv" pd0 0.0 eps
+  assertNear "Dual 2**3 val" ev3 8.0 eps
+  assertNear "Dual 2**3 deriv" ed3 (8.0 * log 2.0) eps
 
   -- 2. Analytic curve derivative and surface normal.
   let pitch = 0.35 :: Double
@@ -224,7 +266,7 @@ main = do
   assertNear "sphere x" px 1.0 eps
   assertNear "sphere y" py 0.0 eps
   assertNear "sphere z" pz 0.0 eps
-  assertNear "sphere |nx|" (abs nx) 1.0 eps
+  assertNear "sphere nx (r_u x r_v)" nx (-1.0) eps
   assertNear "sphere ny" ny 0.0 eps
   assertNear "sphere nz" nz 0.0 eps
 
@@ -246,6 +288,8 @@ main = do
   assertTrue "CurveNode curveGeometry" (curvePoints (curveGeometry cNode) == [(0, 0, 0), (1, 0, 0)])
   assertTrue "Scene3D Monoid identity" (s1 <> mempty == s1 && mempty <> s1 == s1)
   assertTrue "Box2D equality" (box == hcat [strutX 10.0, vcat [strutY 5.0]])
+  assertTrue "Box2D distinguishes dropped child" (box /= hcat [strutX 10.0])
+  assertTrue "Box2D distinguishes empty vcat" (box /= hcat [strutX 10.0, vcat []])
   e1 <- unDraw (meshTransform [1, 2, 3] (Mesh3D 1)) (error "should not touch conn")
   e2 <- unDraw (meshInstanced (Mesh3D 1) [([1, 2, 3], Nothing)]) (error "should not touch conn")
   e3 <- unDraw (renderScene dummyView (Viewport 100 100) badScene) (error "should not touch conn")

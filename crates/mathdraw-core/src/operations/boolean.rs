@@ -4,8 +4,8 @@ use glam::{DVec2, DVec3};
 use manifold_rust::linalg::Vec3 as MVec3;
 use manifold_rust::manifold::Manifold;
 use manifold_rust::types::{Box as MBox, Error as MError, MeshGL64};
-use std::sync::atomic::{AtomicBool, Ordering};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::lightcut::CutResult;
 use crate::mesh::{MeshVertex, TriMesh3D};
@@ -384,7 +384,9 @@ fn build_implicit_halfspace(
 ) -> Result<Manifold, String> {
     let diag = (max - min).length().max(crate::tolerance::WorldTolerance::IMPLICIT_SPLIT_DIAG_MIN);
     let edge_length = spec.edge_length.unwrap_or(diag / 32.0);
-    let tolerance = spec.tolerance.unwrap_or((crate::tolerance::WorldTolerance::IMPLICIT_SPLIT_TOL_RATIO * diag).min(0.1 * edge_length));
+    let tolerance = spec
+        .tolerance
+        .unwrap_or((crate::tolerance::WorldTolerance::IMPLICIT_SPLIT_TOL_RATIO * diag).min(0.1 * edge_length));
     let pad = (2.5 * edge_length).max(0.1 * diag);
     let bmin = min - DVec3::splat(pad);
     let bmax = max + DVec3::splat(pad);
@@ -515,9 +517,10 @@ mod tests {
     #[test]
     fn split_by_implicit_wavy_surface_preserves_sign_and_volume() {
         let sph = TriMesh3D::sphere(SphereSpec { center: DVec3::ZERO, radius: 1.4, u_segs: 24, v_segs: 16 });
-        let spec = ImplicitSplitSpec { edge_length: Some(0.18), level: 0.0, tolerance: Some(1.0e-4), crease_angle_deg: 32.0 };
-        let res = split_by_implicit_with(spec, "z - 0.25*sin(2*x)*cos(2*y)", &sph)
-            .expect("split_by_implicit should succeed");
+        let spec =
+            ImplicitSplitSpec { edge_length: Some(0.18), level: 0.0, tolerance: Some(1.0e-4), crease_angle_deg: 32.0 };
+        let res =
+            split_by_implicit_with(spec, "z - 0.25*sin(2*x)*cos(2*y)", &sph).expect("split_by_implicit should succeed");
         assert!(is_watertight_mesh(&res.lower));
         assert!(is_watertight_mesh(&res.upper));
         let v_orig = signed_volume(&sph);

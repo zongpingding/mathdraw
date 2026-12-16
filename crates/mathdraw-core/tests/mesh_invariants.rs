@@ -91,9 +91,14 @@ fn closed_generators() -> Vec<(&'static str, TriMesh3D)> {
             })
             .collect()
     };
-    let loft =
-        build_loft(&[vec![DVec3::new(0.0, 0.0, -0.7)], ring(0.0, 0.65), vec![DVec3::new(0.0, 0.0, 0.7)]], 16, 2, true, false)
-            .expect("loft");
+    let loft = build_loft(
+        &[vec![DVec3::new(0.0, 0.0, -0.7)], ring(0.0, 0.65), vec![DVec3::new(0.0, 0.0, 0.7)]],
+        16,
+        2,
+        true,
+        false,
+    )
+    .expect("loft");
     vec![
         ("cylinder", cyl),
         ("sphere", sph),

@@ -360,9 +360,6 @@ pub struct CompiledFormula {
 
 pub trait FormulaProvider: Send + Sync {
     fn compile(&self, source: &str) -> Result<CompiledFormula, String>;
-    fn layout_tex(&self, source: &str) -> Result<VectorLayout2D, String> {
-        self.compile(source).map(|result| result.layout)
-    }
 }
 
 pub struct DvisvgmProvider;
@@ -491,12 +488,6 @@ fn compile_typst(src: &str, dir: &Path) -> Result<(), String> {
 impl FormulaProvider for DvisvgmProvider {
     fn compile(&self, source: &str) -> Result<CompiledFormula, String> {
         render(source, FormulaBackend::LaTeX)
-    }
-}
-
-impl DvisvgmProvider {
-    pub fn layout_tex_asset(&self, source: &str) -> Result<Asset2D, String> {
-        self.compile(source).map(|result| result.asset)
     }
 }
 

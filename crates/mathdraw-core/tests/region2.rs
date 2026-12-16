@@ -2,12 +2,12 @@ use std::f64::consts::PI;
 
 use glam::{DVec2, DVec3};
 use mathdraw_core::{
-    CameraSpec, MaterialSpec, Scene3D, SceneMesh, ShadingMode, StrokeStyle, TransparencyMode,
     boolean_meshes, cut_by_plane, is_watertight_mesh, layout_plain_text, mesh_from_region, project_mesh_onto_plane,
     region_bool, region_classify, region_from_asset, region_from_field, region_from_path, unwrap_items,
-    wrap_region_onto_host, Asset2D, AssetFlattenSpec, BoolOp, ColorRgba, CutSpec, CylinderSpec, ExtrudeSpec,
-    Field2Spec, FillRule, ParametricHost, PathCmd, PointClass, RasterImage2D, Region2Data, RegionOp, SphereSpec,
-    TriMesh3D, UVItem, UVRect, WrapSpec, WrapStyle, WrappedAsset3D,
+    wrap_region_onto_host, Asset2D, AssetFlattenSpec, BoolOp, CameraSpec, ColorRgba, CutSpec, CylinderSpec,
+    ExtrudeSpec, Field2Spec, FillRule, MaterialSpec, ParametricHost, PathCmd, PointClass, RasterImage2D, Region2Data,
+    RegionOp, Scene3D, SceneMesh, ShadingMode, SphereSpec, StrokeStyle, TransparencyMode, TriMesh3D, UVItem, UVRect,
+    WrapSpec, WrapStyle, WrappedAsset3D,
 };
 
 fn rect_cmds(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<PathCmd> {
@@ -326,7 +326,9 @@ fn scalar_field_boundary_closure_saddle_holes_nan_and_3d_extrusion() {
     assert_eq!(region_classify(&r_nan, &[[0.0, 0.0], [0.8, 0.8]]), vec![PointClass::Outside, PointClass::Inside]);
 
     // 5. Invalid specs return Err.
-    assert!(region_from_field(Field2Spec { cols: 1, rows: 2, min: [0.0, 0.0], max: [1.0, 1.0] }, 0.0, &[0; 16]).is_err());
+    assert!(
+        region_from_field(Field2Spec { cols: 1, rows: 2, min: [0.0, 0.0], max: [1.0, 1.0] }, 0.0, &[0; 16]).is_err()
+    );
     assert!(region_from_field(s2, 0.0, &[0; 16]).is_err());
 }
 
@@ -340,7 +342,8 @@ fn region_from_asset_glyph_boolean_punchout_and_watertight_extrusion() {
     assert_canonical_winding(&r_glyph);
 
     // Subtract glyph region from a backing plate, then extrude to a watertight 3D stencil plate.
-    let plate = region_from_path(FillRule::NonZero, AssetFlattenSpec::default(), &rect_cmds(-1.0, -1.0, 6.0, 3.0)).unwrap();
+    let plate =
+        region_from_path(FillRule::NonZero, AssetFlattenSpec::default(), &rect_cmds(-1.0, -1.0, 6.0, 3.0)).unwrap();
     let stencil = region_bool(RegionOp::Difference, &plate, &r_glyph);
     assert_canonical_winding(&stencil);
     assert!((stencil.signed_area() - (plate.signed_area() - r_glyph.signed_area())).abs() < 1e-5);
@@ -440,15 +443,18 @@ fn island_in_hole_3d_boolean_union_intersect_and_difference() {
     assert!((v_diff - (v_solid - v_inter)).abs() < 1e-3);
 
     // Also test 3D boolean Difference against a cylinder piercing the inner island vertically.
-    let cyl = TriMesh3D::cylinder(CylinderSpec {
-        center: DVec3::new(0.0, 0.0, 0.0),
-        radius: 0.4,
-        z_min: -0.5,
-        z_max: 2.5,
-        u_segs: 24,
-        v_segs: 2,
-        capped: true,
-    }, 1);
+    let cyl = TriMesh3D::cylinder(
+        CylinderSpec {
+            center: DVec3::new(0.0, 0.0, 0.0),
+            radius: 0.4,
+            z_min: -0.5,
+            z_max: 2.5,
+            u_segs: 24,
+            v_segs: 2,
+            capped: true,
+        },
+        1,
+    );
     let drilled = boolean_meshes(BoolOp::Difference, &m_union, &cyl).unwrap();
     assert!(is_watertight_mesh(&drilled));
     assert!(mesh_volume(&drilled) < v_union - 0.5);
@@ -474,7 +480,11 @@ fn clip_poly_edge(poly: &[DVec2], a: DVec2, b: DVec2) -> Vec<DVec2> {
 
 fn tri_overlap_centroid(a: [DVec2; 3], b: [DVec2; 3]) -> Option<DVec2> {
     let orient = |t: [DVec2; 3]| -> [DVec2; 3] {
-        if (t[1] - t[0]).perp_dot(t[2] - t[0]) < 0.0 { [t[0], t[2], t[1]] } else { t }
+        if (t[1] - t[0]).perp_dot(t[2] - t[0]) < 0.0 {
+            [t[0], t[2], t[1]]
+        } else {
+            t
+        }
     };
     let (ta, tb) = (orient(a), orient(b));
     let mut poly = ta.to_vec();
@@ -484,9 +494,7 @@ fn tri_overlap_centroid(a: [DVec2; 3], b: [DVec2; 3]) -> Option<DVec2> {
             return None;
         }
     }
-    let area2: f64 = (1..poly.len() - 1)
-        .map(|k| (poly[k] - poly[0]).perp_dot(poly[k + 1] - poly[0]))
-        .sum();
+    let area2: f64 = (1..poly.len() - 1).map(|k| (poly[k] - poly[0]).perp_dot(poly[k + 1] - poly[0])).sum();
     if area2.abs() < 1e-3 {
         return None;
     }
@@ -523,9 +531,15 @@ fn gouraud_scene_mesh(mesh: TriMesh3D, color: ColorRgba) -> SceneMesh {
     }
 }
 
-fn check_pair_draw_order(i: usize, j: usize, ti: &mathdraw_core::ProjectedTri2D, tj: &mathdraw_core::ProjectedTri2D) -> usize {
+fn check_pair_draw_order(
+    i: usize,
+    j: usize,
+    ti: &mathdraw_core::ProjectedTri2D,
+    tj: &mathdraw_core::ProjectedTri2D,
+) -> usize {
     let Some(q) = tri_overlap_centroid(ti.p, tj.p) else { return 0 };
-    let (Some(zi), Some(zj)) = (eval_tri_depth_at(ti.p, ti.depth_key, q), eval_tri_depth_at(tj.p, tj.depth_key, q)) else {
+    let (Some(zi), Some(zj)) = (eval_tri_depth_at(ti.p, ti.depth_key, q), eval_tri_depth_at(tj.p, tj.depth_key, q))
+    else {
         return 0;
     };
     assert!(
@@ -636,10 +650,42 @@ fn hidden_vertical_crease_behind_top_cap_does_not_leak_visible_stub() {
             let rel = mid - top_2d;
             let along = rel.dot(edge_dir);
             let perp = rel.perp_dot(edge_dir).abs();
-            if d.length() > 0.1 && d.normalize_or_zero().dot(edge_dir).abs() > 0.97 && perp < 0.6 && along > 0.02 && along < edge_len {
+            if d.length() > 0.1
+                && d.normalize_or_zero().dot(edge_dir).abs() > 0.97
+                && perp < 0.6
+                && along > 0.02
+                && along < edge_len
+            {
                 leaked += 1;
             }
         }
     }
     assert_eq!(leaked, 0, "occluded front-bottom vertical crease of M leaked {leaked} visible stub(s)");
+}
+
+#[test]
+fn region_from_asset_unions_overlapping_filled_shapes() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="3" height="2"><rect width="2" height="2" fill="red"/><rect x="1" width="2" height="2" fill="blue"/></svg>"#;
+    let asset = mathdraw_core::load_svg_bytes(svg).unwrap();
+    let reg = region_from_asset(2.0, &asset).unwrap();
+    assert!((reg.signed_area() - 6.0).abs() < 1e-6, "expected union area 6.0, got {}", reg.signed_area());
+    assert_eq!(
+        region_classify(&reg, &[[0.5, 1.0], [1.5, 1.0], [2.5, 1.0]]),
+        vec![PointClass::Inside, PointClass::Inside, PointClass::Inside]
+    );
+}
+
+#[test]
+fn region_from_field_edge_interpolation_is_scale_invariant() {
+    let spec = Field2Spec { cols: 2, rows: 2, min: [0.0, 0.0], max: [1.0, 1.0] };
+    for scale in [1.0_f64, 1e-16, 1e16] {
+        let bytes: Vec<u8> =
+            [-0.25 * scale, 0.75 * scale, -0.25 * scale, 0.75 * scale].into_iter().flat_map(f64::to_le_bytes).collect();
+        let reg = region_from_field(spec, 0.0, &bytes).unwrap();
+        assert!(
+            (reg.signed_area() - 0.25).abs() < 1e-9,
+            "scale {scale}: expected area 0.25, got {}",
+            reg.signed_area()
+        );
+    }
 }

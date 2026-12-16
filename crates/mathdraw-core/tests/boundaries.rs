@@ -170,6 +170,7 @@ fn rotation_poles_are_closed_and_sides_are_smooth() {
             let camera = CameraSpec::orthographic(P::X * 6. + P::Z, P::Z, 4.);
             for angle in [5., 32.] {
                 let (v, h) = extract_crease_edges_hlr_with_tuning(&c, &[], &camera, VP, angle, &TuningSpec::default());
+                assert!(!v.is_empty() || !h.is_empty(), "capped cone must emit rim crease edges");
                 assert!(v.iter().chain(&h).all(|b| (b.p0.y - b.p3.y).abs() < 1e-6));
             }
             assert!(is_watertight_mesh(&build_cone(ConeSpec { apex_eps_ratio: 1e-4, ..spec })));

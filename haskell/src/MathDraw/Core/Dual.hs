@@ -41,6 +41,32 @@ instance Fractional Dual where
 
 instance Floating Dual where
   pi                    = Dual pi 0.0
+  Dual x dx ** Dual y dy
+    | dy == 0.0 && y == 0.0 = Dual 1.0 0.0
+    | dy == 0.0 && y == 1.0 = Dual x dx
+    | dy == 0.0 && x == 0.0 =
+        let val = 0.0 ** y
+            deriv
+              | y > 1.0   = 0.0
+              | dx == 0.0 = 0.0
+              | otherwise = y * (0.0 ** (y - 1.0)) * dx
+        in Dual val deriv
+    | dy == 0.0 && x < 0.0  =
+        let n = round y :: Integer
+        in if fromInteger n == y
+             then
+               let val = x ^^ n
+                   deriv = if dx == 0.0 then 0.0 else fromInteger n * (x ^^ (n - 1)) * dx
+               in Dual val deriv
+             else Dual (x ** y) (0.0 / 0.0)
+    | dy == 0.0             =
+        let val = x ** y
+            deriv = if dx == 0.0 then 0.0 else y * (x ** (y - 1.0)) * dx
+        in Dual val deriv
+    | otherwise             =
+        let val = x ** y
+            deriv = val * (dy * log x + y * dx / x)
+        in Dual val deriv
   exp (Dual x dx)       = let ex = exp x in Dual ex (ex * dx)
   log (Dual x dx)       = Dual (log x) (dx / x)
   sin (Dual x dx)       = Dual (sin x) (cos x * dx)
