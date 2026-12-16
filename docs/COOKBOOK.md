@@ -52,3 +52,15 @@ let dimLine = doubleArrowCurve (strokeSolid ink 0.7) Nothing arrowMk [pA, pB]
 
 - **Arbitrary tilted planes**: pass any point on the plane and its normal vector to `planeFromPointNormal p n` (no manual 4-tuple needed). To build a visible planar rectangle in 3D, use `meshPolyhedron` or `sampleSurfaceNum` spanning two orthonormal basis vectors `u, v` orthogonal to `n`.
 - **CCW outward winding**: `meshPolyhedron vertices faces` uses 0-based indices and expects counter-clockwise (CCW) outward winding. If a face looks missing or wrongly shaded, temporarily set `withBackColor (Just (rgb 0.90 0.25 0.25))` on `MaterialSpec` to spot inverted faces immediately.
+
+## 5. Auto-Framing Scenes & Animations (`fitView` / `fitViewFrames`)
+
+Instead of hand-tuning `camEye`, `camTarget`, or `camOrthoHalfHeight` by trial and error, pick your desired viewing direction and projection mode and let `fitView` frame the scene with an exact physical margin:
+
+```haskell
+let vp = Viewport (mm 90) (mm 65)
+view <- fitView (pt 12) vp (defaultView |> withCamera myCam) scene
+panel <- renderScene view vp scene
+```
+
+- For multi-frame animations or rotating figures where every frame must share a single steady camera, pass the frame list to `fitViewFrames (pt 12) vp baseView frames`.

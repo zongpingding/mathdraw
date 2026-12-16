@@ -108,6 +108,8 @@ module MathDraw.Plain
   , withFog
   , withOrtho
   , withClip
+  , fitView
+  , fitViewFrames
 
     -- * Parametric sampling (Dual analytical and numeric)
   , sampleSurface
@@ -627,3 +629,115 @@ runMathDrawDefault :: Draw a -> IO (Either DrawError a)
 runMathDrawDefault action = do
   sock <- fmap (fromMaybe "/tmp/mathdraw-daemon.sock") (lookupEnv "MATHDRAW_SOCKET")
   runMathDraw sock action
+
+-- ---------------------------------------------------------------------------
+-- Automatic Framing (Policy Layer over Core.measureScene)
+-- ---------------------------------------------------------------------------
+
+fitSafeUp :: Vec3 -> Vec3 -> Vec3
+fitSafeUp eye tgt =
+  let d = vUnit (vSub eye tgt)
+  in if abs (vDot d (0.0, 0.0, 1.0)) > 0.999 then (0.0, 1.0, 0.0) else (0.0, 0.0, 1.0)
+
+fitCamBasis :: CameraSpec -> (Vec3, Vec3, Vec3)
+fitCamBasis cam =
+  let fwd = vUnit (vSub (camTarget cam) (camEye cam))
+      rgt = vUnit (vCross fwd (fitSafeUp (camEye cam) (camTarget cam)))
+      up  = vCross rgt fwd
+  in (rgt, up, fwd)
+
+unionSceneMeasures :: [SceneMeasure] -> Maybe SceneMeasure
+unionSceneMeasures [] = Nothing
+unionSceneMeasures ms =
+  Just (SceneMeasure
+    (minimum (map (fst . smInkMin) ms), minimum (map (snd . smInkMin) ms))
+    (maximum (map (fst . smInkMax) ms), maximum (map (snd . smInkMax) ms))
+    (minimum (map (fst . smDepthRange) ms), maximum (map (snd . smDepthRange) ms))
+    (any smBehindCamera ms))
+
+fitCameraWith :: Double -> Viewport -> CameraSpec -> (CameraSpec -> Draw (Maybe SceneMeasure)) -> Draw CameraSpec
+fitCameraWith marginPt (Viewport vw vh) cam0 measureFn =
+  let availW = max 4.0 (vw - 2.0 * marginPt)
+      availH = max 4.0 (vh - 2.0 * marginPt)
+      applyClip c zA zB =
+        let padZ = max 0.5 (0.2 * (zB - zA))
+        in case camOrthoHalfHeight c of
+             Just _  -> c { camNear = Just (zA - padZ), camFar = Just (zB + padZ) }
+             Nothing -> c { camNear = Just (max 0.02 (zA - 0.1 * (zB - zA))), camFar = Just (zB + padZ) }
+      go iter cam
+        | iter >= (8 :: Int) = pure cam
+        | otherwise = do
+            mRes <- measureFn cam
+            case mRes of
+              Nothing -> pure cam
+              Just sm ->
+                let (x0, y0) = smInkMin sm
+                    (x1, y1) = smInkMax sm
+                    (z0, z1) = smDepthRange sm
+                    (rgt, up, fwd) = fitCamBasis cam
+                    spanZ = max 0.5 (z1 - z0)
+                in if smBehindCamera sm
+                     then
+                       let pull = max 1.0 (-z0 + 0.8 * spanZ)
+                           camNext = cam { camEye = vSub (camEye cam) (vScale pull fwd) }
+                       in go (iter + 1) camNext
+                     else
+                       let inkW = max Tol.fitInkSpanMinPt (x1 - x0)
+                           inkH = max Tol.fitInkSpanMinPt (y1 - y0)
+                           cxPt = 0.5 * (x0 + x1)
+                           cyPt = 0.5 * (y0 + y1)
+                           scaleRatio = max (inkW / availW) (inkH / availH)
+                           done = abs (scaleRatio - 1.0) < 0.004
+                               && abs (cxPt - 0.5 * vw) < 0.5
+                               && abs (cyPt - 0.5 * vh) < 0.5
+                       in case camOrthoHalfHeight cam of
+                            Just hh ->
+                              let aspect = vw / max Tol.fitViewportMinPt vh
+                                  hw = hh * aspect
+                                  dxW = ((cxPt - 0.5 * vw) / (0.5 * vw)) * hw
+                                  dyW = ((cyPt - 0.5 * vh) / (0.5 * vh)) * hh
+                                  shift = vAdd (vScale dxW rgt) (vScale dyW up)
+                                  hhNext = max Tol.fitOrthoHalfHeightMin (hh * scaleRatio)
+                                  camNext = applyClip (cam
+                                    { camEye = vAdd (camEye cam) shift
+                                    , camTarget = vAdd (camTarget cam) shift
+                                    , camOrthoHalfHeight = Just hhNext
+                                    }) z0 z1
+                              in if done
+                                   then pure (applyClip cam z0 z1)
+                                   else go (iter + 1) camNext
+                            Nothing ->
+                              let zMid = max 0.1 (0.5 * (z0 + z1))
+                                  halfTan = tan (camFovDeg cam * pi / 360.0)
+                                  hhMid = zMid * halfTan
+                                  hwMid = hhMid * (vw / max Tol.fitViewportMinPt vh)
+                                  dxW = ((cxPt - 0.5 * vw) / (0.5 * vw)) * hwMid
+                                  dyW = ((cyPt - 0.5 * vh) / (0.5 * vh)) * hhMid
+                                  shift = vAdd (vScale dxW rgt) (vScale dyW up)
+                                  dCur = vNorm (vSub (camEye cam) (camTarget cam))
+                                  dDelta = zMid * (scaleRatio - 1.0)
+                                  dNew = max 0.2 (dCur + dDelta)
+                                  tgtNext = vAdd (camTarget cam) shift
+                                  eyeNext = vSub tgtNext (vScale dNew fwd)
+                                  camNext = applyClip (cam { camEye = eyeNext, camTarget = tgtNext })
+                                    (z0 + dDelta) (z1 + dDelta)
+                              in if done
+                                   then pure (applyClip cam z0 z1)
+                                   else go (iter + 1) camNext
+  in go 0 cam0
+
+-- | Fits a ViewSpec camera to a Scene3D with uniform inner margin (pt),
+-- preserving viewing direction and projection mode while setting auto clip planes.
+fitView :: Double -> Viewport -> ViewSpec -> Scene3D -> Draw ViewSpec
+fitView marginPt vp view scene = do
+  cam <- fitCameraWith marginPt vp (viewCamera view) (\c -> measureScene c vp scene)
+  pure (view { viewCamera = cam })
+
+-- | Fits a single unified ViewSpec camera across a sequence of Scene3D frames
+-- so multi-frame animations maintain constant framing without per-frame zoom jitter.
+fitViewFrames :: Double -> Viewport -> ViewSpec -> [Scene3D] -> Draw ViewSpec
+fitViewFrames marginPt vp view frames = do
+  cam <- fitCameraWith marginPt vp (viewCamera view) $ \c -> do
+    ms <- mapM (measureScene c vp) frames
+    pure (unionSceneMeasures [ m | Just m <- ms ])
+  pure (view { viewCamera = cam })

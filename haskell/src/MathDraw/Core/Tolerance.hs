@@ -28,3 +28,9 @@ ssiTolDefault = 1.0e-10
 
 labelHeightMinPt :: Double
 labelHeightMinPt = 1.0e-6
+
+-- Camera auto-framing numerical floors.
+fitInkSpanMinPt, fitViewportMinPt, fitOrthoHalfHeightMin :: Double
+fitInkSpanMinPt = 1.0e-6
+fitViewportMinPt = 1.0e-9
+fitOrthoHalfHeightMin = 1.0e-4

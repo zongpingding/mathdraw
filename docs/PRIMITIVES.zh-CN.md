@@ -8,7 +8,7 @@
 
 `mathdraw` 库仅暴露四个纯 Haskell2010 模块（零 `LANGUAGE` 扩展）：
 
-- `MathDraw.Core`：完整的不可约原语集合（39 个 `Draw` 原语 + 4 个纯二维盒排版原语，以及核心类型与访问器）。不含任何默认值（`default*`）、预设、语法糖或向上依赖。
+- `MathDraw.Core`：完整的不可约原语集合（40 个 `Draw` 原语 + 4 个纯二维盒排版原语，以及核心类型与访问器）。不含任何默认值（`default*`）、预设、语法糖或向上依赖。
 - `MathDraw.Core.Tuning`：面向专家的数值容差与拟合控制（`TuningSpec`，通过 `ViewSpec.viewTuning` 可选挂载）。
 - `MathDraw.Core.Dual`：独立的一阶前向自动微分对偶数模块（`Dual`、`constD`、`evalWithDeriv`、`evalSurfaceWithNormal`），用于计算精确解析导数与曲面法向。它有意不被 `MathDraw.Core` 重导出；用户可直接导入 `MathDraw.Core.Dual`，或通过 `MathDraw.Plain` 一并引入。
 - `MathDraw.Plain`：直接构建在 `MathDraw.Core` 之上的单文件 `plain.tex` 风格格式库（见 [`PLAIN.zh-CN.md`](PLAIN.zh-CN.md)），独立于未来的 `MathDraw.Std` 格式。
@@ -52,7 +52,7 @@ data Viewport  = Viewport { vpWidthPt :: Double, vpHeightPt :: Double }
 data Color     = Color Double Double Double Double  -- sRGB RGBA in [0, 1]
 ```
 
-- `Mat4` 为 16 元列主序 4×4 仿射矩阵。所有接受 `Mat4` 的原语（`meshTransform`、`meshInstanced`、`renderScene`、`shipoutGlb`、`unwrapUV`）均在本地校验 `length == 16`，不符时返回 `DrawError "INVALID_TRANSFORM" ...`；守护进程还会进一步校验矩阵可逆性及末行仿射约束 `[0, 0, 0, 1]`。
+- `Mat4` 为 16 元列主序 4×4 仿射矩阵。所有接受 `Mat4` 的原语（`meshTransform`、`meshInstanced`、`measureScene`、`renderScene`、`shipoutGlb`、`unwrapUV`）均在本地校验 `length == 16`，不符时返回 `DrawError "INVALID_TRANSFORM" ...`；守护进程还会进一步校验矩阵可逆性及末行仿射约束 `[0, 0, 0, 1]`。
 
 ## 2. 不可约原语清单
 
@@ -120,16 +120,22 @@ meshProject         :: Plane3D -> Maybe Vec3 -> Mesh3D -> Draw Mesh3D
 - 逐顶点颜色（`meshSetVertexColors`）与逐实例颜色（`meshInstanced`）采用不含透明通道的 sRGB `(r, g, b)` 三元组；表面透明度由 `MaterialSpec.matBaseColor` 控制。若颜色列表长度与网格顶点数不一致，`meshSetVertexColors` 返回 `VERTEX_COLOR_LENGTH_MISMATCH`。
 - `meshProject plane Nothing m` 执行正交投影；`meshProject plane (Just dir) m` 执行斜投影。
 
-### 2.4 空间求交与查询（4）
+### 2.4 空间求交与查询（5）
 
 ```haskell
 intersectSurfaces     :: SsiSpec -> ImplicitEq -> ImplicitEq -> Draw ([Curve3D], [Pt3])
 intersectCurveSurface :: Curve3D -> Mesh3D -> Draw [Pt3]
 meshBounds            :: Mesh3D -> Draw (Pt3, Pt3)
 projectPoint          :: CameraSpec -> Viewport -> Pt3 -> Draw (Maybe Pt2)
+measureScene          :: CameraSpec -> Viewport -> Scene3D -> Draw (Maybe SceneMeasure)
 ```
 
 - `intersectSurfaces` 返回 `(branches, singularities)`，仅在需要锚定奇点时调用 CAS 后端。若 CAS 求解失败或超时，守护进程会自动降级至纯数值 SSI（奇点附近分支拓扑可能与符号解不同；可通过收紧 `SsiSpec.ssiTimeoutMs` / `ssiTol` 或查看守护进程 `[CAS]` 日志确认是否命中符号解）。
+- `measureScene cam viewport scene` 是零策略的几何测量原语（类比 TeX 的 `\wd`/`\ht`/`\dp`）。守护进程在不克隆网格、不执行消隐或着色的前提下，将场景中所有网格顶点（含 `nodeTransform`）、曲线采样点、`Label3D` 固定 `pt` 盒、`Marker3D` 盒及二维叠层点按 `cam` 投影至 `viewport`（不做视口裁剪），空场景返回 `Nothing`，非空返回 `Just (SceneMeasure smInkMin smInkMax smDepthRange smBehindCamera)`：
+  - `smInkMin` / `smInkMax`：PostScript `pt` 坐标系下未裁剪的紧凑屏幕墨迹包围盒。
+  - `smDepthRange`：沿视线方向的相机空间深度范围 `(zMin, zMax)`（`camEye` 前方为正，`<= 0` 表示位于相机平面及后方）。
+  - `smBehindCamera`：透视投影下若存在任意采样点落于 `camEye` 平面及后方则为 `True`。
+- **`MathDraw.Plain` 中 `fitView` 的开发背景与取景策略**：自动取景有意拆分为 `Core` 层的零策略测量原语 `measureScene` 与 `Plain` 层的纯排版取景策略（`fitView` / `fitViewFrames`）。与纯 Haskell 基于 `meshBounds` AABB 的方案实测对比表明：AABB 在 `meshTransform` 烘焙后的斜向实体上会浪费多达 `30.5 pt` 留白，并在透视场景下引入 `18.8–23.4 pt` 的偏心偏移（完整实测数据与对比图见 [`ARCHITECTURE.md`](ARCHITECTURE.md)）；而 `measureScene` 以单帧 `< 1.3 ms` 的开销实现 `< 0.6 pt` 精度贴边，同时保证 `Core` 不硬化任何留白或缩放策略。`MathDraw.Plain.fitView` 基于 `measureScene` 采用如下策略：保持调用方指定的视线方向（`camTarget - camEye`）与投影模式（正交或透视 `camFovDeg`）；若 `smBehindCamera` 为 `True`，先沿视线反方向按 `zMin` 退回 `camEye`；随后在视平面内迭代平移 `camTarget` 居中并缩放 `camOrthoHalfHeight`（正交）或沿视线拉推 `camEye`（透视），使墨迹贴合 `viewport` 四周 `marginPt` 留白（最多 8 次迭代，缩放误差 `< 0.4%`、中心误差 `< 0.5 pt`，准确收敛固定 `pt` 尺寸的 `Label3D` 标注盒），最后自动设置安全的 `camNear`/`camFar` 裁剪面。`fitViewFrames` 在每轮迭代中对多帧 `SceneMeasure` 取并集，使动画全程共享单一固定相机且零缩放抖动。
 
 ### 2.5 二维资源构造、导入与访问器（8 + 2）
 
@@ -196,11 +202,11 @@ shipoutGlb    :: FilePath -> Scene3D -> Draw ()
 - `Label3D` 将 `Asset2D` 公告牌锚定在三维空间中（直接渲染进 PDF/SVG 几何）：资源的**左下角 `(0, 0)`** 对齐至 `project(labelAnchor) + labelOffsetPt`，偏移采用 PostScript `pt` 坐标系（`+X` 向右、`+Y` 向上）。相比之下，`shipoutPdf` 中的 `TexLabel` 会输出配套的 `.pdf_tex` 叠层文件供外部 LaTeX 编译。
 - `shipoutGlb` 仅导出 `sceneMeshes`，并将每个节点的 `nodeTransform` 烘焙进 glTF 网格节点（二维叠层、曲线与标注不导出至 `.glb`）。
 
-## 3. 守护进程 Protocol v3（`RpcRequest`，38 个变体）
+## 3. 守护进程 Protocol v3（`RpcRequest`，39 个变体）
 
 - **会话与作用域（4）**：`RequireProtocol`（`version: 3`）、`BeginScope`、`EndScope`、`EndSession`
 - **三维网格构造（10）**：`RegisterPrimitive`（`Cylinder` / `Sphere` / `Cone`）、`RegisterParamSurface`、`RegisterPolyhedron`、`RegisterRevolve`、`RegisterLoft`、`RegisterRegion`、`Sweep`、`ExtrudeAsset`、`ImportMesh3D`、`BuildInstancedMesh`
-- **三维网格算子与查询（9）**：`TransformMesh`、`SetVertexColors`、`CutByPlane`、`BoolOp`、`ProjectMesh`、`IntersectSurfaces`、`IntersectCurveSurface`、`BoundingBox`、`ProjectPoint`
+- **三维网格算子与查询（10）**：`TransformMesh`、`SetVertexColors`、`CutByPlane`、`BoolOp`、`ProjectMesh`、`IntersectSurfaces`、`IntersectCurveSurface`、`BoundingBox`、`ProjectPoint`、`MeasureScene`
 - **二维资源（8）**：`ImportAsset`、`ImportPdfDoc`、`ExtractPdfPage`、`FormulaAsset`、`TextLayout`、`BuildPath2D`、`ParseSvgPath`、`BuildPixelAsset`
 - **UV 映射与渲染（4）**：`WrapWith`、`UnwrapItems`、`Render2DOverlay`、`RenderWith`
 - **导出（3）**：`ExportPdf`、`ExportSvg`、`ExportGlb`
@@ -246,6 +252,9 @@ newtype ImplicitEq  = ImplicitEq String
 data SsiSpec        = SsiSpec
   { ssiBbox :: (Pt3, Pt3), ssiGridRes :: Int, ssiTimeoutMs :: Maybe Int
   , ssiMaxNewtonIters :: Int, ssiTol :: Double, ssiMaxTraceSteps :: Int }
+data SceneMeasure   = SceneMeasure
+  { smInkMin :: Pt2, smInkMax :: Pt2
+  , smDepthRange :: (Double, Double), smBehindCamera :: Bool }
 ```
 
 ### 4.2 外观、相机、渲染与调优记录

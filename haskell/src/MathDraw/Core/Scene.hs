@@ -1,5 +1,6 @@
 module MathDraw.Core.Scene
   ( unwrapUV
+  , measureScene
   , renderScene
   , renderOverlay
   , shipoutPdf
@@ -11,6 +12,7 @@ import System.Directory (makeAbsolute)
 import MathDraw.Core.Encode
 import MathDraw.Core.Layout (Box2D (..), Viewport (..))
 import MathDraw.Core.Session (rpcDraw)
+import MathDraw.Core.Wire (decodePoint2)
 import MathDraw.Core.Types
 import MathDraw.Wire.MsgPack (MpVal (..), expectDouble, expectMap, expectUInt, lookupKey)
 
@@ -40,6 +42,32 @@ unwrapUV host vp mView items
       , ("items", MpArr (map encUVItem items))
       , ("view", encMaybe encUVView mView)
       ]
+
+measureScene :: CameraSpec -> Viewport -> Scene3D -> Draw (Maybe SceneMeasure)
+measureScene cam vp scene
+  | invalidSceneTransform scene = invalidTransform
+  | otherwise =
+      let req = MpMap
+            [ ("op", MpStr "MeasureScene")
+            , ("camera", encCamSpec cam)
+            , ("viewport_pt", encViewport vp)
+            , ("scene", encScene3D scene)
+            ]
+          expectBoolVal v = case v of
+            MpBool b -> Right b
+            _        -> Left "expected bool"
+          parse kvs = do
+            isEmpty <- lookupKey "empty" kvs >>= expectBoolVal
+            if isEmpty
+              then Right Nothing
+              else do
+                mn <- lookupKey "ink_min" kvs >>= decodePoint2
+                mx <- lookupKey "ink_max" kvs >>= decodePoint2
+                z0 <- lookupKey "z_min" kvs >>= expectDouble
+                z1 <- lookupKey "z_max" kvs >>= expectDouble
+                bh <- lookupKey "behind_camera" kvs >>= expectBoolVal
+                Right (Just (SceneMeasure mn mx (z0, z1) bh))
+      in rpcDraw req parse
 
 renderScene :: ViewSpec -> Viewport -> Scene3D -> Draw Box2D
 renderScene view vp scene

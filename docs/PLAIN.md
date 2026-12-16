@@ -10,7 +10,7 @@
 
 > **Which manual should I read?** Use `MathDraw.Plain` (`PLAIN.md`) for everyday figures. Consult [`PRIMITIVES.md`](PRIMITIVES.md) only when you need raw microkernel primitives or full record field tables, and see [`COOKBOOK.md`](COOKBOOK.md) for schematic/textbook diagramming recipes (orthographic layout cameras, centered labels, oblique planes, and winding checks).
 
-- **Single-import entry**: `import MathDraw.Plain` re-exports `MathDraw.Core`, `MathDraw.Core.Tuning`, and `MathDraw.Core.Dual` in full alongside all 98 `Plain` helpers.
+- **Single-import entry**: `import MathDraw.Plain` re-exports `MathDraw.Core`, `MathDraw.Core.Tuning`, and `MathDraw.Core.Dual` in full alongside all 100 `Plain` helpers.
 - **Native Core carriers**: Every `Plain` helper constructs or transforms standard `MathDraw.Core` values (`Mesh3D`, `Curve3D`, `Scene3D`, `ViewSpec`, `Box2D`, `Draw a`). Core primitives and record constructors can be mixed freely without conversion.
 - **Zero naming collisions**: Core retains uppercase data constructors and primitive names; `Plain` uses lowercase prefixes (`default*`, `v*`, `plane*`, `mat*`, `stroke*`, `sil*`, `with*`, `*Node`, `sample*`).
 
@@ -271,7 +271,18 @@ sampleCurveNum   :: (Double -> Pt3) -> (Double, Double) -> Int -> Curve3D
 - `sampleSurfaceNum` omits `paramNormals` (`[]`), letting `mathdraw-daemon` estimate smooth vertex normals from the mesh geometry; use it for piecewise or non-differentiable surfaces.
 - `sampleCurve` evaluates `f` with `evalWithDeriv` to populate both `curvePoints` and analytical `curveTangents`; `sampleCurveNum` leaves `curveTangents = []`.
 
-### 2.8 2D Box Layout & Default Session Entry (5)
+### 2.8 Camera Auto-Framing (2)
+
+```haskell
+fitView       :: Double -> Viewport -> ViewSpec -> Scene3D -> Draw ViewSpec
+fitViewFrames :: Double -> Viewport -> ViewSpec -> [Scene3D] -> Draw ViewSpec
+```
+
+- `fitView marginPt viewport view scene` queries `Core.measureScene` iteratively (up to 8 iterations) and returns an updated `ViewSpec` whose projected ink fits `viewport` with uniform `marginPt` padding on all four sides (converging within `0.4%` scale and `0.5 pt` centering error).
+- **Framing policy**: preserves the user's viewing direction (`camTarget - camEye`) and projection mode (`camOrthoHalfHeight` for orthographic vs. `camFovDeg` for perspective); automatically pulls `camEye` backward if perspective geometry starts behind the eye (`smBehindCamera == True`), accounts for fixed-`pt` `Label3D` boxes, and sets safe `camNear`/`camFar` clip planes. Empty scenes return `view` unchanged.
+- `fitViewFrames marginPt viewport view frames` unions `SceneMeasure` across all frames on each iteration so multi-frame animations share one fixed camera with zero zoom jitter.
+
+### 2.9 2D Box Layout & Default Session Entry (5)
 
 ```haskell
 hcatSep :: Double -> [Box2D] -> Box2D

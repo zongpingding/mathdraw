@@ -53,6 +53,149 @@ pub(super) fn project_point(camera: CameraRef, viewport_pt: [f64; 2], point: [f6
     RpcResponse::ProjectedPt { point: pt }
 }
 
+struct MeasureAcc {
+    vm: glam::DMat4,
+    proj: glam::DMat4,
+    w: f64,
+    h: f64,
+    is_ortho: bool,
+    has_any: bool,
+    behind_camera: bool,
+    z_min: f64,
+    z_max: f64,
+    ink_min: [f64; 2],
+    ink_max: [f64; 2],
+}
+
+impl MeasureAcc {
+    fn new(cam: &mathdraw_core::CameraSpec, viewport_pt: [f64; 2]) -> Self {
+        let (w, h) = (viewport_pt[0], viewport_pt[1]);
+        Self {
+            vm: cam.view_matrix(),
+            proj: cam.proj_matrix(w / h),
+            w,
+            h,
+            is_ortho: cam.is_orthographic(),
+            has_any: false,
+            behind_camera: false,
+            z_min: f64::INFINITY,
+            z_max: f64::NEG_INFINITY,
+            ink_min: [f64::INFINITY; 2],
+            ink_max: [f64::NEG_INFINITY; 2],
+        }
+    }
+
+    fn project_cam(&mut self, cam_p: DVec3) -> Option<(f64, f64)> {
+        if !cam_p.is_finite() {
+            return None;
+        }
+        self.has_any = true;
+        let z = -cam_p.z;
+        self.z_min = self.z_min.min(z);
+        self.z_max = self.z_max.max(z);
+        if !self.is_ortho && z <= mathdraw_core::WorldTolerance::NEAR_PLANE_MIN {
+            self.behind_camera = true;
+            return None;
+        }
+        let clip = self.proj * glam::DVec4::new(cam_p.x, cam_p.y, cam_p.z, 1.0);
+        if !clip.is_finite() || clip.w.abs() < mathdraw_core::WorldTolerance::PROJECTION_W_MIN {
+            return None;
+        }
+        Some(((clip.x / clip.w * 0.5 + 0.5) * self.w, (clip.y / clip.w * 0.5 + 0.5) * self.h))
+    }
+
+    fn expand(&mut self, x0: f64, y0: f64, x1: f64, y1: f64) {
+        self.ink_min[0] = self.ink_min[0].min(x0.min(x1));
+        self.ink_min[1] = self.ink_min[1].min(y0.min(y1));
+        self.ink_max[0] = self.ink_max[0].max(x0.max(x1));
+        self.ink_max[1] = self.ink_max[1].max(y0.max(y1));
+    }
+
+    fn visit_point(&mut self, cam_p: DVec3, pad: f64) {
+        if let Some((sx, sy)) = self.project_cam(cam_p) {
+            self.expand(sx - pad, sy - pad, sx + pad, sy + pad);
+        }
+    }
+
+    fn visit_meshes(&mut self, scene_ref: &Scene3DRef, handles: &[GeomHandle], cache: &mut DaemonCache) {
+        for (sm, &handle) in scene_ref.meshes.iter().zip(handles) {
+            let Some(base_mesh) = cache.get_mesh(handle) else { continue };
+            let mv = self.vm * glam::DMat4::from_cols_array(&sm.transform);
+            let pad = sm.silhouette_stroke.as_ref().map(|s| s.width_pt as f64 * 0.5).unwrap_or(0.0);
+            for v in &base_mesh.vertices {
+                self.visit_point(mv.transform_point3(v.pos), pad);
+            }
+        }
+    }
+
+    fn visit_curves_and_annotations(&mut self, scene_ref: &Scene3DRef) {
+        for c in &scene_ref.curves {
+            let mut pad = c.visible_stroke.width_pt as f64 * 0.5;
+            for m in &c.markers {
+                if let crate::protocol::MarkerKindRef::ScreenAsset { width_pt, height_pt, .. } = m.kind {
+                    pad = pad.max(0.5 * width_pt.hypot(height_pt));
+                }
+            }
+            for &p in &c.points {
+                self.visit_point(self.vm.transform_point3(DVec3::from_array(p)), pad);
+            }
+        }
+        for l in &scene_ref.labels {
+            if let Some((sx, sy)) = self.project_cam(self.vm.transform_point3(DVec3::from_array(l.anchor))) {
+                let (x0, y0) = (sx + l.offset_pt[0], sy + l.offset_pt[1]);
+                self.expand(x0, y0, x0 + l.width_pt, y0 + l.height_pt);
+            }
+        }
+        for m in &scene_ref.markers_3d {
+            if let Some((sx, sy)) = self.project_cam(self.vm.transform_point3(DVec3::from_array(m.position))) {
+                let (hw, hh) = (0.5 * m.width_pt, 0.5 * m.height_pt);
+                self.expand(sx - hw, sy - hh, sx + hw, sy + hh);
+            }
+        }
+    }
+}
+
+pub(super) fn measure_scene(
+    camera: CameraRef,
+    viewport_pt: [f64; 2],
+    scene_ref: &Scene3DRef,
+    cache: &mut DaemonCache,
+    pins: &mut HashSet<GeomHandle>,
+) -> RpcResponse {
+    if !viewport_pt[0].is_finite() || !viewport_pt[1].is_finite() || viewport_pt[0] <= 0.0 || viewport_pt[1] <= 0.0 {
+        return RpcResponse::Err {
+            error: crate::protocol::EngineError::new("INVALID_VIEWPORT", "expected positive finite viewport"),
+        };
+    }
+    let inputs = match scene_inputs(scene_ref, cache, pins) {
+        Ok(v) => v,
+        Err(error) => return RpcResponse::Err { error },
+    };
+    let cam = resolve_camera(&camera);
+    let mut acc = MeasureAcc::new(&cam, viewport_pt);
+    acc.visit_meshes(scene_ref, &inputs.meshes, cache);
+    acc.visit_curves_and_annotations(scene_ref);
+    if !acc.has_any || !acc.ink_min[0].is_finite() {
+        return RpcResponse::SceneMeasure {
+            empty: !acc.has_any,
+            ink_min: [0.0, 0.0],
+            ink_max: [0.0, 0.0],
+            z_min: if acc.has_any { acc.z_min } else { 0.0 },
+            z_max: if acc.has_any { acc.z_max } else { 0.0 },
+            behind_camera: acc.behind_camera,
+        };
+    }
+    RpcResponse::SceneMeasure {
+        empty: false,
+        ink_min: acc.ink_min,
+        ink_max: acc.ink_max,
+        z_min: acc.z_min,
+        z_max: acc.z_max,
+        behind_camera: acc.behind_camera,
+    }
+}
+
+
 fn raster_stamp_to_projected(image: &RasterImage2D, x_pt: f64, y_pt: f64, w_pt: f64, h_pt: f64) -> ProjectedRaster2D {
     let count = image.width as usize * image.height as usize;
     let mut rgb = Vec::with_capacity(count * 3);
@@ -161,5 +304,57 @@ mod tests {
         assert!(!panel.wrapped_rasters[0].interpolate);
         assert_eq!(&*panel.wrapped_rasters[0].alpha, &[0, 220]);
         assert_eq!(&*panel.wrapped_rasters[0].rgb, &[70, 20, 5, 11, 12, 13]);
+    }
+
+    #[test]
+    fn measure_scene_handles_empty_and_behind_camera() {
+        let mut cache = DaemonCache::new(crate::cache::DaemonCacheConfig { max_bytes: 1 << 20 });
+        let mut pins = HashSet::new();
+        let cam = CameraRef {
+            eye: [0.0, -5.0, 0.0],
+            target: [0.0, 0.0, 0.0],
+            fov_y_deg: 35.0,
+            ortho_half_height: None,
+            near: None,
+            far: None,
+        };
+        let empty_scene = Scene3DRef {
+            meshes: Vec::new(),
+            curves: Vec::new(),
+            decals: Vec::new(),
+            labels: Vec::new(),
+            markers_3d: Vec::new(),
+            overlays_2d: Vec::new(),
+        };
+        let RpcResponse::SceneMeasure { empty, .. } =
+            measure_scene(cam.clone(), [200.0, 200.0], &empty_scene, &mut cache, &mut pins)
+        else {
+            panic!("expected SceneMeasure");
+        };
+        assert!(empty);
+
+        let behind_scene = Scene3DRef {
+            curves: vec![crate::protocol::Curve3DRef {
+                points: vec![[0.0, -8.0, 0.0], [0.0, 1.0, 0.0]],
+                visible_stroke: mathdraw_core::StrokeStyle {
+                    color: mathdraw_core::ColorRgba::new(0.0, 0.0, 0.0, 1.0),
+                    width_pt: 1.0,
+                    dash_pt: Vec::new(),
+                },
+                hidden_stroke: None,
+                engineering_lines: false,
+                vertex_colors: None,
+                markers: Vec::new(),
+            }],
+            ..empty_scene
+        };
+        let RpcResponse::SceneMeasure { empty, z_min, z_max, behind_camera, .. } =
+            measure_scene(cam, [200.0, 200.0], &behind_scene, &mut cache, &mut pins)
+        else {
+            panic!("expected SceneMeasure");
+        };
+        assert!(!empty);
+        assert!(behind_camera);
+        assert!(z_min < 0.0 && z_max > 0.0);
     }
 }

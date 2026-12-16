@@ -100,7 +100,7 @@ fn stage(req: &RpcRequest) -> &'static str {
         | BuildPath2D { .. }
         | ParseSvgPath { .. }
         | BuildPixelAsset(_) => "asset",
-        Render2DOverlay { .. } | RenderWith { .. } | UnwrapItems { .. } => "render",
+        MeasureScene { .. } | Render2DOverlay { .. } | RenderWith { .. } | UnwrapItems { .. } => "render",
         ExportPdf { .. } | ExportSvg { .. } | ExportGlb { .. } => "export",
         _ => "geometry",
     }

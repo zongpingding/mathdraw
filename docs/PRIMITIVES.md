@@ -8,7 +8,7 @@
 
 Four Haskell2010 modules (zero `LANGUAGE` pragmas) are exposed by the `mathdraw` library:
 
-- `MathDraw.Core`: The complete irreducible primitive set (39 `Draw` primitives + 4 pure 2D box layout primitives + core types and accessors). Zero defaults (`default*`), zero presets, zero syntax sugar, and zero upward dependencies.
+- `MathDraw.Core`: The complete irreducible primitive set (40 `Draw` primitives + 4 pure 2D box layout primitives + core types and accessors). Zero defaults (`default*`), zero presets, zero syntax sugar, and zero upward dependencies.
 - `MathDraw.Core.Tuning`: Expert numerical tolerances and fitting controls (`TuningSpec`, attached optionally via `ViewSpec.viewTuning`).
 - `MathDraw.Core.Dual`: Standalone pure first-order forward-mode dual numbers (`Dual`, `constD`, `evalWithDeriv`, `evalSurfaceWithNormal`) for analytic derivatives and surface normals. It is intentionally not re-exported by `MathDraw.Core`; users import `MathDraw.Core.Dual` directly or via `MathDraw.Plain`.
 - `MathDraw.Plain`: Single-file `plain.tex`-style format layer built directly on `MathDraw.Core` (see `docs/PLAIN.md`), independent of any future `MathDraw.Std` format.
@@ -52,7 +52,7 @@ data Viewport  = Viewport { vpWidthPt :: Double, vpHeightPt :: Double }
 data Color     = Color Double Double Double Double  -- sRGB RGBA in [0, 1]
 ```
 
-- `Mat4` is a 16-element column-major 4x4 affine matrix. All `Mat4`-accepting primitives (`meshTransform`, `meshInstanced`, `renderScene`, `shipoutGlb`, `unwrapUV`) validate `length == 16` locally and return `DrawError "INVALID_TRANSFORM" ...` on length mismatch; the daemon additionally validates invertibility and affine bottom row `[0, 0, 0, 1]`.
+- `Mat4` is a 16-element column-major 4x4 affine matrix. All `Mat4`-accepting primitives (`meshTransform`, `meshInstanced`, `measureScene`, `renderScene`, `shipoutGlb`, `unwrapUV`) validate `length == 16` locally and return `DrawError "INVALID_TRANSFORM" ...` on length mismatch; the daemon additionally validates invertibility and affine bottom row `[0, 0, 0, 1]`.
 
 ## 2. Irreducible Primitives
 
@@ -120,16 +120,22 @@ meshProject         :: Plane3D -> Maybe Vec3 -> Mesh3D -> Draw Mesh3D
 - Per-vertex colors (`meshSetVertexColors`) and per-instance colors (`meshInstanced`) use sRGB `(r, g, b)` triples without per-vertex alpha; surface opacity is controlled by `MaterialSpec.matBaseColor`. `meshSetVertexColors` returns `VERTEX_COLOR_LENGTH_MISMATCH` if the list length does not equal the mesh vertex count.
 - `meshProject plane Nothing m` performs orthographic projection; `meshProject plane (Just dir) m` performs oblique projection.
 
-### 2.4 Spatial Intersections & Queries (4)
+### 2.4 Spatial Intersections & Queries (5)
 
 ```haskell
 intersectSurfaces     :: SsiSpec -> ImplicitEq -> ImplicitEq -> Draw ([Curve3D], [Pt3])
 intersectCurveSurface :: Curve3D -> Mesh3D -> Draw [Pt3]
 meshBounds            :: Mesh3D -> Draw (Pt3, Pt3)
 projectPoint          :: CameraSpec -> Viewport -> Pt3 -> Draw (Maybe Pt2)
+measureScene          :: CameraSpec -> Viewport -> Scene3D -> Draw (Maybe SceneMeasure)
 ```
 
 - `intersectSurfaces` returns `(branches, singularities)`, invoking the CAS backend when needed to anchor singularities. If CAS solving fails or times out, the daemon falls back to pure numerical SSI (whose branch topology near singularities may differ; tighten `SsiSpec.ssiTimeoutMs` / `ssiTol` or inspect daemon `[CAS]` logs to verify symbolic anchoring).
+- `measureScene cam viewport scene` is a zero-policy geometric measurement primitive (analogous to TeX's `\wd`/`\ht`/`\dp`). Without cloning meshes or running HLR/shading, the daemon projects every mesh vertex (with `nodeTransform`), curve point, `Label3D` fixed-`pt` box, `Marker3D` box, and 2D overlay point through `cam` onto `viewport` (without viewport clipping) and returns `Nothing` for an empty scene or `Just (SceneMeasure smInkMin smInkMax smDepthRange smBehindCamera)`:
+  - `smInkMin` / `smInkMax`: tight unclipped screen-space ink bounding box in PostScript `pt`.
+  - `smDepthRange`: `(zMin, zMax)` camera-space depth extent along the view axis (`+` in front of `camEye`, `<= 0` behind `camEye`).
+  - `smBehindCamera`: `True` when any projected perspective sample lies at or behind `camEye`.
+- **Why `fitView` lives in `MathDraw.Plain` (Background & Framing Strategy)**: Auto-framing was deliberately split into this irreducible measurement primitive in `Core` plus pure framing policy in `MathDraw.Plain` (`fitView` and `fitViewFrames`). Benchmarks against a pure-Haskell `meshBounds` AABB approximation showed AABB loses up to `30.5 pt` of margin on `meshTransform`-baked oblique solids and introduces `18.8–23.4 pt` centering skew under perspective (see `docs/ARCHITECTURE.md`), whereas `measureScene` achieves sub-`0.6 pt` framing accuracy in `< 1.3 ms` per frame while keeping `Core` completely free of margin, zoom, or camera-dolly policies. On top of `measureScene`, `MathDraw.Plain.fitView` preserves the caller's viewing direction (`camTarget - camEye`) and projection mode (orthographic vs. perspective `camFovDeg`), backs `camEye` out along the view axis if `smBehindCamera` is `True`, iteratively recenters `camTarget` in the view plane and scales `camOrthoHalfHeight` (ortho) or dollies `camEye` (perspective) until the projected ink fits `viewport` with uniform `marginPt` (converging within `0.4%` scale and `0.5 pt` center error in up to 8 iterations, accurately accounting for fixed-`pt` `Label3D` boxes), and sets safe automatic `camNear`/`camFar` clip planes. `fitViewFrames` unions `SceneMeasure` across all frames on each iteration so multi-frame animations share one jitter-free camera.
 
 ### 2.5 2D Asset Constructors, Import & Accessors (8 + 2)
 
@@ -196,11 +202,11 @@ shipoutGlb    :: FilePath -> Scene3D -> Draw ()
 - `Label3D` places an `Asset2D` billboard anchored in 3D space (rendered into PDF/SVG geometry): the asset's **bottom-left corner `(0, 0)`** is placed at `project(labelAnchor) + labelOffsetPt` in PostScript `pt` coordinates (`+X` right, `+Y` up). By contrast, `TexLabel` in `shipoutPdf` emits a `.pdf_tex` sidecar overlay for external LaTeX compilation.
 - `shipoutGlb` exports `sceneMeshes` only, baking each node's `nodeTransform` into the glTF mesh nodes (2D overlays, curves, and labels are not exported to `.glb`).
 
-## 3. Daemon Protocol v3 (`RpcRequest`, 38 Variants)
+## 3. Daemon Protocol v3 (`RpcRequest`, 39 Variants)
 
 - **Session & Scope (4)**: `RequireProtocol` (`version: 3`), `BeginScope`, `EndScope`, `EndSession`
 - **3D Mesh Construction (10)**: `RegisterPrimitive` (`Cylinder` / `Sphere` / `Cone`), `RegisterParamSurface`, `RegisterPolyhedron`, `RegisterRevolve`, `RegisterLoft`, `RegisterRegion`, `Sweep`, `ExtrudeAsset`, `ImportMesh3D`, `BuildInstancedMesh`
-- **3D Mesh Ops & Queries (9)**: `TransformMesh`, `SetVertexColors`, `CutByPlane`, `BoolOp`, `ProjectMesh`, `IntersectSurfaces`, `IntersectCurveSurface`, `BoundingBox`, `ProjectPoint`
+- **3D Mesh Ops & Queries (10)**: `TransformMesh`, `SetVertexColors`, `CutByPlane`, `BoolOp`, `ProjectMesh`, `IntersectSurfaces`, `IntersectCurveSurface`, `BoundingBox`, `ProjectPoint`, `MeasureScene`
 - **2D Assets (8)**: `ImportAsset`, `ImportPdfDoc`, `ExtractPdfPage`, `FormulaAsset`, `TextLayout`, `BuildPath2D`, `ParseSvgPath`, `BuildPixelAsset`
 - **UV Mapping & Rendering (4)**: `WrapWith`, `UnwrapItems`, `Render2DOverlay`, `RenderWith`
 - **Export (3)**: `ExportPdf`, `ExportSvg`, `ExportGlb`
@@ -246,6 +252,9 @@ newtype ImplicitEq  = ImplicitEq String
 data SsiSpec        = SsiSpec
   { ssiBbox :: (Pt3, Pt3), ssiGridRes :: Int, ssiTimeoutMs :: Maybe Int
   , ssiMaxNewtonIters :: Int, ssiTol :: Double, ssiMaxTraceSteps :: Int }
+data SceneMeasure   = SceneMeasure
+  { smInkMin :: Pt2, smInkMax :: Pt2
+  , smDepthRange :: (Double, Double), smBehindCamera :: Bool }
 ```
 
 ### 4.2 Appearance, Camera, Render & Tuning Records

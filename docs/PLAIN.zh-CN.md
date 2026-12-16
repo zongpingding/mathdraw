@@ -10,7 +10,7 @@
 
 > **两份手册怎么配合使用？** 日常绘图优先直接使用 `MathDraw.Plain`（本手册）；仅在需要底层不可约原语或查阅完整记录字段列表时再查 [`PRIMITIVES.zh-CN.md`](PRIMITIVES.zh-CN.md)。绘制教科书/论文示意图的常见范式与避坑技巧（正交布局相机、居中标注、任意斜平面与绕序排查）见 [`COOKBOOK.zh-CN.md`](COOKBOOK.zh-CN.md)。
 
-- **单行导入入口**：`import MathDraw.Plain` 完整重导出 `MathDraw.Core`、`MathDraw.Core.Tuning` 与 `MathDraw.Core.Dual`，并同时提供全部 98 个 `Plain` 辅助符号。
+- **单行导入入口**：`import MathDraw.Plain` 完整重导出 `MathDraw.Core`、`MathDraw.Core.Tuning` 与 `MathDraw.Core.Dual`，并同时提供全部 100 个 `Plain` 辅助符号。
 - **原生 Core 载体**：所有 `Plain` 辅助函数构造或变换的都是标准 `MathDraw.Core` 值（`Mesh3D`、`Curve3D`、`Scene3D`、`ViewSpec`、`Box2D`、`Draw a`）。可随时与底层 `Core` 原语及记录构造子自由混用，无需任何转换。
 - **零命名冲突**：`Core` 保留大写数据构造子与底层原语名；`Plain` 统一采用小写前缀（`default*`、`v*`、`plane*`、`mat*`、`stroke*`、`sil*`、`with*`、`*Node`、`sample*`）。
 
@@ -271,7 +271,18 @@ sampleCurveNum   :: (Double -> Pt3) -> (Double, Double) -> Int -> Curve3D
 - `sampleSurfaceNum` 将 `paramNormals` 留空（`[]`），交由 `mathdraw-daemon` 根据几何自动估计平滑顶点法向；适用于分段或非可微曲面。
 - `sampleCurve` 通过 `evalWithDeriv` 同时填充 `curvePoints` 与解析 `curveTangents`；`sampleCurveNum` 保留 `curveTangents = []`。
 
-### 2.8 二维盒排版与默认运行入口（5）
+### 2.8 相机自动取景（2）
+
+```haskell
+fitView       :: Double -> Viewport -> ViewSpec -> Scene3D -> Draw ViewSpec
+fitViewFrames :: Double -> Viewport -> ViewSpec -> [Scene3D] -> Draw ViewSpec
+```
+
+- `fitView marginPt viewport view scene` 迭代调用 `Core.measureScene`（最多 8 轮），返回更新后的 `ViewSpec`，使场景投影墨迹在 `viewport` 四周均匀保留 `marginPt` 留白（缩放误差 `< 0.4%`、居中误差 `< 0.5 pt`）。
+- **取景策略**：严格保留调用方的视线方向（`camTarget - camEye`）与投影模式（正交调整 `camOrthoHalfHeight`，透视保持 `camFovDeg` 并沿视线拉推 `camEye`）；若透视几何体初始位于相机后方（`smBehindCamera == True`）则先自动退回相机，同时精确计入固定 `pt` 尺寸的 `Label3D` 标注盒，并设置安全的 `camNear`/`camFar` 裁剪面。空场景原样返回 `view`。
+- `fitViewFrames marginPt viewport view frames` 在每轮迭代中对多帧 `SceneMeasure` 取并集，保证多帧动画共享同一固定相机、无缩放抖动。
+
+### 2.9 二维盒排版与默认运行入口（5）
 
 ```haskell
 hcatSep :: Double -> [Box2D] -> Box2D

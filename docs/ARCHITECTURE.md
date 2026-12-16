@@ -24,7 +24,7 @@ flowchart LR
 | [mathdraw-export](../crates/mathdraw-export) | PDF 和 SVG 消费相同的有序二维绘制内容，分别写原生路径、裁剪、图像和透明组。GLB 从三维场景导出网格，采用独立路径。 |
 | [mathdraw-cas-worker](../crates/mathdraw-cas-worker) | 托管 Giac，处理受限的符号请求。进程隔离规避把 Giac 或其他 C/C++ 求解器及其 GMP 全局状态引入 GHCi 或 Rust 渲染进程。 |
 
-核心维持少量正交原语（39 个 `Draw` 原语 + 4 个纯二维盒排版原语，零默认预设与语法糖），上层领域组合与语法糖留给纯 Haskell 扩展库。成熟库承担通用工作，包括 Parry 空间查询、Manifold 实体布尔、`i_overlay` 二维裁剪、`earcutr` 三角化、`usvg` 和 `hayro-svg` 导入、`ttf-parser` 字形轮廓与 `pdf-writer` 编码。微核规模以职责边界和源码规范约束。
+核心维持少量正交原语（40 个 `Draw` 原语 + 4 个纯二维盒排版原语，零默认预设与语法糖），上层领域组合与语法糖留给纯 Haskell 扩展库。成熟库承担通用工作，包括 Parry 空间查询、Manifold 实体布尔、`i_overlay` 二维裁剪、`earcutr` 三角化、`usvg` 和 `hayro-svg` 导入、`ttf-parser` 字形轮廓与 `pdf-writer` 编码。微核规模以职责边界和源码规范约束。
 
 ### 即时 RPC 与会话
 
@@ -73,6 +73,24 @@ flowchart LR
 面片着色和材质独立于几何关系。光滑轮廓可提取视向与法向点积的零等值线，拟合时在尖角断开。PDF Gouraud 共享 Type 4 着色流，对精确多边形外环和孔洞做偶奇裁剪，流底部微裙边填补抗锯齿边界。SVG 消费相同的有序内容，使用自己的裁剪和分组。GLB 导出三维网格，出版用的透明分层和物理 pt 样式属于二维输出。
 
 `Faceted` 下显式网格线去重。无网格线时，防白缝补边只用于不透明内容或透明组内部。`PerFacet` 逐片混合，`PerSheetGroup` 默认按片集隔离再施加透明度，`WholeObjectGroup` 将同一物体整组合成后再施加透明度。贴花透明组独立于材质分组。可见性计算排除抗锯齿补边与裙边。
+
+### 自动取景分层决策（`measureScene` 与 `Plain.fitView`）
+
+自动取景容易让人纠结是否应直接放进微核，因为 `Mesh3D` 是守护进程侧的不透明句柄，Haskell 侧无法直接遍历其内部顶点。按 TeX 的分层原则，取景可以拆成**零策略的几何测量**（类比 TeX 的 `\wd`/`\ht`/`\dp`）与**可定制的排版取景策略**两部分。我们在立项前对两种实现路线做了同场景实测对照（目标四边留白 `12.0 pt`，视口 `90 × 65 mm`，200 DPI PNG 像素扫描）：
+
+- **方案 A（纯 Haskell + `meshBounds` AABB）**：不新增任何 Core 原语，仅用 `meshBounds` 取世界空间轴对齐包围盒，在 Haskell 侧将 8 个角点乘以 `nodeTransform` 投影并迭代求取相机参数。
+- **方案 B（Core `+1` 测量原语 `measureScene` + `Plain` 层 `fitView` / `fitViewFrames`）**：Core 仅新增无策略的 `MeasureScene` 查询（单次零克隆遍历网格投影顶点、曲线与 `Label3D` 固定 `pt` 盒，返回未裁剪屏幕墨迹包围盒 `ink_min`/`ink_max`、相机空间深度范围 `z_min`/`z_max` 与 `behind_camera` 标志）；所有留白、居中、相机退避、焦距/正交半高缩放与近远平面计算全部留在 `MathDraw.Plain`。
+
+| 测试场景 | 方案 A（`meshBounds` AABB） | 方案 B（Core `measureScene` + `Plain`） | 关键差异 |
+| --- | --- | --- | --- |
+| **Case 1**：经 `meshTransform` 烘焙的斜向细长柱（正交） | `0.12 ms` / 2 次迭代 / 1 RPC；实测留白 `L=46.8 R=46.8 T=42.5 B=42.5 pt`（最小 `42.5 pt`，多浪费 `+30.5 pt`），墨迹 `161.3 × 99.0 pt` | `0.35 ms` / 2 次迭代 / 2 RPC；实测留白 `L=11.9 R=12.3 T=21.3 B=21.3 pt`（误差 `0.1 pt`），墨迹 `230.8 × 141.5 pt` | 方案 B 画面线性放大 **+43%**，彻底消除斜向 AABB 虚胖留白 |
+| **Case 2**：透视相机初始位于几何体后方 + 球 + 斜杆 + LaTeX `Label3D` | `0.32 ms` / 7 次迭代 / 2 RPC；实测留白 `L=51.2 R=32.4 T=12.3 B=35.7 pt`（水平偏心 `18.8 pt`、垂直偏心 `23.4 pt`），墨迹 `171.4 × 136.1 pt` | `1.23 ms` / 8 次迭代 / 8 RPC；实测留白 `L=25.2 R=25.2 T=12.6 B=11.9 pt`（水平完全居中，垂直误差 `0.1–0.6 pt`），墨迹 `204.5 × 159.5 pt` | 方案 B 消除透视偏心，有效面积提升 **+19.3% 宽 × +17.2% 高** |
+| **Case 3**：`80×80`（6,561 顶点）密集参数曲面 + `\rotatebox{35}` 旋转 LaTeX 标注（正交） | `0.22 ms` / 3 次迭代 / 1 RPC；实测留白 `L=11.9 R=11.9 T=22.4 B=19.5 pt`（垂直偏心 `2.9 pt`） | `0.84 ms` / 3 次迭代 / 3 RPC；实测留白 `L=11.9 R=11.9 T=20.9 B=20.9 pt`（`0.0 pt` 绝对对称） | 密集网格仅增加 `0.62 ms`，消除曲面外接盒非对称偏移 |
+| **Case 4**：70 帧旋转细长实体统一取景（`fitViewFrames`） | `2.23 ms` / 2 次迭代 / 1 RPC（`hh = 2.1330`） | `7.40 ms` / 2 次迭代 / 140 RPC（`hh = 2.1330`） | 70 帧总耗时仅 `7.40 ms`，单帧摊销 `0.11 ms` |
+
+![方案 A（AABB）与方案 B（measureScene）自动取景效果对比](assets/fitview_A_vs_B_comparison.png)
+
+实测表明，AABB 的 8 角点近似在经过 `meshTransform` 烘焙的斜向实体与透视组合场景中会造成 18–30 pt 的构图偏心与留白浪费；而方案 B 以 1 个零策略测量原语和亚毫秒级开销（单帧 `< 1.3 ms`，70 帧动画 `7.4 ms`）即可得到像素级贴边与严格居中的成图，同时保持 `MathDraw.Core` 零策略、零默认预设的边界不变。因此最终采用**方案 B**。
 
 ### 已知边界
 

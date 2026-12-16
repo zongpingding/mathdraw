@@ -398,3 +398,10 @@ data UVView = UVView
   } deriving (Show, Eq)
 
 data TexLabel = TexLabel Int Pt2 String deriving (Show, Eq)
+
+data SceneMeasure = SceneMeasure
+  { smInkMin       :: Pt2
+  , smInkMax       :: Pt2
+  , smDepthRange   :: (Double, Double)
+  , smBehindCamera :: Bool
+  } deriving (Eq, Show)

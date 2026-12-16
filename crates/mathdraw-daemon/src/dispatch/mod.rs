@@ -86,6 +86,7 @@ pub(super) fn dispatch_request(
         ImportMesh3D { path, opts } => assets::import_mesh3d(&path, opts, cache, pins),
 
         ProjectPoint { camera, viewport_pt, point } => render::project_point(camera, viewport_pt, point),
+        MeasureScene { camera, viewport_pt, scene } => render::measure_scene(camera, viewport_pt, &scene, cache, pins),
         Render2DOverlay { viewport_pt, layer } => render::render_2d_overlay(viewport_pt, &layer, cache, pins),
         RenderWith { view, viewport_pt, scene } => render::render_2d(viewport_pt, &scene, &view, cache, pins),
 

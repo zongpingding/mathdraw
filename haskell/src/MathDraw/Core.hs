@@ -54,6 +54,7 @@ module MathDraw.Core
   , BoolSpec (..)
   , CutSpec (..)
   , CutResult (..)
+  , SceneMeasure (..)
   , meshTransform
   , meshInstanced
   , meshSetVertexColors
@@ -131,6 +132,7 @@ module MathDraw.Core
 
     -- * Rendering and shipout (5)
   , TexLabel (..)
+  , measureScene
   , renderScene
   , renderOverlay
   , shipoutPdf

@@ -481,6 +481,11 @@ pub enum RpcRequest {
         viewport_pt: [f64; 2],
         point: [f64; 3],
     },
+    MeasureScene {
+        camera: CameraRef,
+        viewport_pt: [f64; 2],
+        scene: Scene3DRef,
+    },
     Render2DOverlay {
         viewport_pt: [f64; 2],
         layer: Overlay2DLayerRef,
@@ -516,6 +521,14 @@ pub enum RpcResponse {
     Points3D { points: Vec<[f64; 3]> },
     BBox { min: [f64; 3], max: [f64; 3] },
     ProjectedPt { point: Option<[f64; 2]> },
+    SceneMeasure {
+        empty: bool,
+        ink_min: [f64; 2],
+        ink_max: [f64; 2],
+        z_min: f64,
+        z_max: f64,
+        behind_camera: bool,
+    },
     AssetInfo { handle: GeomHandle, width_pt: f64, height_pt: f64 },
     PdfDocInfo { handle: GeomHandle, page_count: usize },
     Diagram { diagram: Diagram2DRef },

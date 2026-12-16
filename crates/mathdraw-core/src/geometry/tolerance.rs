@@ -46,11 +46,11 @@ impl WorldTolerance {
     pub(crate) const TRIM_REMAINDER_MIN: f64 = 1e-6;
 
     // Camera clipping and depth ordering.
-    pub(crate) const NEAR_PLANE_MIN: f64 = 1e-6;
+    pub const NEAR_PLANE_MIN: f64 = 1e-6;
     pub(crate) const CLIP_SPAN_MIN: f64 = 1e-3;
     pub(crate) const ORTHO_HALF_HEIGHT_MIN: f64 = 1e-3;
     pub(crate) const CLIP_DEPTH_DELTA_MIN: f64 = 1e-12;
-    pub(crate) const PROJECTION_W_MIN: f64 = 1e-12;
+    pub const PROJECTION_W_MIN: f64 = 1e-12;
     pub(crate) const PERSPECTIVE_DEPTH_MIN: f64 = 1e-12;
     pub(crate) const NEWELL_PLANE_EPS: f64 = 1e-5;
     pub(crate) const RASTER_DEPTH_EPS: f64 = 1e-8;

@@ -52,3 +52,15 @@ let dimLine = doubleArrowCurve (strokeSolid ink 0.7) Nothing arrowMk [pA, pB]
 
 - **任意斜平面**：给定平面上一点 `p` 与法向量 `n`，直接调用 `planeFromPointNormal p n` 即可得到 `Plane3D`（无需手动拼四元组）。若要在场景中画出该平面的有限矩形区域，取与 `n` 正交的两个单位基向量 `u, v`，用 `meshPolyhedron` 或 `sampleSurfaceNum` 构造即可。
 - **CCW 朝外绕序**：`meshPolyhedron vertices faces` 使用 0 起始索引并要求右手定则下逆时针（CCW）朝外。调试时若怀疑某个面法向反了，可临时给材质加上 `withBackColor (Just (rgb 0.90 0.25 0.25))`——背面会立刻高亮成红色，一眼即可定位。
+
+## 5. 自动取景与多帧统一相机（`fitView` / `fitViewFrames`）
+
+无需反复试凑 `camEye`、`camTarget` 或 `camOrthoHalfHeight`，只需先选定观察方向与投影模式（正交或透视），再调用 `fitView` 按物理留白自动贴边居中：
+
+```haskell
+let vp = Viewport (mm 90) (mm 65)
+view <- fitView (pt 12) vp (defaultView |> withCamera myCam) scene
+panel <- renderScene view vp scene
+```
+
+- 绘制旋转序列或多帧动画时，将所有帧列表传给 `fitViewFrames (pt 12) vp baseView frames`，即可计算全局统一的固定相机，避免帧间缩放抖动。
