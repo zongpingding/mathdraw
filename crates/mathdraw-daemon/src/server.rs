@@ -199,14 +199,8 @@ pub fn serve_unix_socket(
 ) -> io::Result<()> {
     let worker = std::env::current_exe()?.with_file_name("mathdraw-cas-worker");
     let mut cas_client = CasWorkerClient::with_timeout(worker, cas_timeout);
-    let giac = cas_client.check(false).map(str::to_owned);
-    let mut custom = adapter.map(|p| CasWorkerClient::with_timeout(p, cas_timeout));
-    let selected = custom.as_mut().map(|client| client.check(false).map(str::to_owned)).transpose();
-    if giac.is_err() || selected.is_err() {
-        return Err(io::Error::other(format!("CAS startup: Giac {giac:?}, adapter {selected:?}")));
-    }
-    if let Some(client) = custom {
-        cas_client.attach(client)
+    if let Some(path) = adapter {
+        cas_client.attach(CasWorkerClient::with_timeout(path, cas_timeout));
     }
     // Binding must never replace a live listener or an unrelated file.
     let shutdown = shutdown_handler(socket_path)?;

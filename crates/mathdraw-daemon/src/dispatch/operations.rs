@@ -3,7 +3,7 @@ use crate::protocol::{EngineError, RpcCutter, RpcResponse, RpcSplitSpec, Surface
 use glam::DVec3;
 use mathdraw_cas_worker::{protocol::expression, CasWorkerClient};
 use mathdraw_core::{
-    boolean_meshes_with, intersect_implicit_surfaces, project_mesh_onto_plane, split_mesh, sweep_profile_with_tangents,
+    boolean_meshes_with, intersect_implicit_exprs, project_mesh_onto_plane, split_mesh, sweep_profile_with_tangents,
     BoolOp, BoolSpec, Cutter, GeomHandle, GeomInput, GeometrySolver, Profile2D, SplitSpec, SsiSpec, SweepSpec,
 };
 use std::collections::HashSet;
@@ -253,6 +253,7 @@ pub(super) fn intersect_surfaces(
         cfg.max_newton_iters,
         cfg.tol,
         cfg.max_trace_steps,
+        params.require_symbolic,
     ));
     let cache_key = |client: &CasWorkerClient| OpCacheKey {
         op_name: "intersect_surfaces",
@@ -286,7 +287,7 @@ pub(super) fn intersect_surfaces(
         };
     singularities.retain(|p| (0..3).all(|i| p[i] >= params.bbox_min[i] && p[i] <= params.bbox_max[i]));
     let sing_vecs: Vec<DVec3> = singularities.iter().map(|p| DVec3::from_array(*p)).collect();
-    let branches = match intersect_implicit_surfaces(&eq1, &eq2, &sing_vecs, cfg) {
+    let branches = match intersect_implicit_exprs(&expr[0], &expr[1], &sing_vecs, cfg) {
         Ok(b) => b,
         Err(msg) => return RpcResponse::Err { error: EngineError::new("SSI_ERROR", msg) },
     };

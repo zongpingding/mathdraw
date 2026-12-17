@@ -29,6 +29,8 @@ pub struct TriMesh3D {
     pub surfaces: Vec<Arc<SurfaceInstance>>,
     /// Optional per-face provenance aligned with `indices`, indexing `surfaces`.
     pub face_sources: Option<Vec<FaceSource>>,
+    /// Optional shared topological vertex ID per attribute vertex (`vertices.len()`).
+    pub topo_ids: Option<Vec<u32>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -239,6 +241,7 @@ impl TriMesh3D {
             vertex_colors: None,
             surfaces: Vec::new(),
             face_sources: None,
+            topo_ids: None,
         }
     }
 
@@ -256,19 +259,38 @@ impl TriMesh3D {
         self.face_surface(tri_idx).map_or(SurfaceKind::Discrete, |s| s.kind())
     }
 
-    /// Returns the unique chart-capable surface instance on this mesh.
+    /// Returns the unique chart-capable surface instance referenced by active faces on this mesh.
     pub fn primary_chart(&self) -> Result<&Arc<SurfaceInstance>, &'static str> {
-        let mut chosen: Option<&Arc<SurfaceInstance>> = None;
-        for surf in &self.surfaces {
-            if !surf.has_chart() {
-                continue;
+        let mut chosen: Option<(usize, &Arc<SurfaceInstance>)> = None;
+        if let Some(provs) = self.face_sources.as_ref().filter(|p| p.len() == self.indices.len()) {
+            let mut seen = vec![false; self.surfaces.len()];
+            for fs in provs {
+                let idx = fs.surface as usize;
+                if idx >= self.surfaces.len() || seen[idx] {
+                    continue;
+                }
+                seen[idx] = true;
+                let surf = &self.surfaces[idx];
+                if !surf.has_chart() {
+                    continue;
+                }
+                if chosen.is_some() {
+                    return Err("AMBIGUOUS_SURFACE_CHART");
+                }
+                chosen = Some((idx, surf));
             }
-            if chosen.is_some() {
-                return Err("AMBIGUOUS_SURFACE_CHART");
+        } else {
+            for (idx, surf) in self.surfaces.iter().enumerate() {
+                if !surf.has_chart() {
+                    continue;
+                }
+                if chosen.is_some() {
+                    return Err("AMBIGUOUS_SURFACE_CHART");
+                }
+                chosen = Some((idx, surf));
             }
-            chosen = Some(surf);
         }
-        chosen.ok_or("NO_SURFACE_CHART")
+        chosen.map(|(_, s)| s).ok_or("NO_SURFACE_CHART")
     }
 
     pub fn surface_ids(&self) -> Vec<SurfaceId> {
@@ -282,9 +304,22 @@ impl TriMesh3D {
     }
 
     pub fn estimated_surface_bytes(&self) -> usize {
-        let surf_bytes: usize = self.surfaces.iter().map(|s| s.estimated_bytes()).sum();
+        let mut seen_surf = std::collections::HashSet::new();
+        let mut seen_geom = std::collections::HashSet::new();
+        let mut surf_bytes = 0usize;
+        for s in &self.surfaces {
+            if !seen_surf.insert(Arc::as_ptr(s) as usize) {
+                continue;
+            }
+            let clip_bytes = s.chart.as_ref().map_or(0, |c| c.clip_planes.len() * std::mem::size_of::<[f64; 4]>());
+            surf_bytes += std::mem::size_of::<SurfaceInstance>() + clip_bytes;
+            if seen_geom.insert(Arc::as_ptr(&s.geometry) as usize) {
+                surf_bytes += s.geometry.estimated_bytes();
+            }
+        }
         let fs_bytes = self.face_sources.as_ref().map_or(0, |v| v.len() * std::mem::size_of::<FaceSource>());
-        surf_bytes + fs_bytes
+        let topo_bytes = self.topo_ids.as_ref().map_or(0, |v| v.len() * std::mem::size_of::<u32>());
+        surf_bytes + fs_bytes + topo_bytes
     }
 
     /// Generates a parametric cylinder with analytic lateral Frustum and planar cap sources.
@@ -308,6 +343,7 @@ impl TriMesh3D {
             vertex_colors: None,
             surfaces: vec![surf],
             face_sources: Some(face_sources),
+            topo_ids: None,
         }
     }
 
@@ -385,6 +421,7 @@ impl TriMesh3D {
             u_periodic: grid.u_periodic.then_some(PeriodicRange { min: grid.u_range.0, max: grid.u_range.1 }),
             v_periodic: grid.v_periodic.then_some(PeriodicRange { min: grid.v_range.0, max: grid.v_range.1 }),
             clip_planes: Vec::new(),
+            has_nonplanar_cut: false,
         };
         let surf = SurfaceInstance::sampled_grid(grid_surf, chart);
         let face_sources = vec![FaceSource { surface: 0, flipped: false }; indices.len()];
@@ -396,46 +433,58 @@ impl TriMesh3D {
             vertex_colors: None,
             surfaces: vec![surf],
             face_sources: Some(face_sources),
+            topo_ids: None,
         }
     }
 
     /// Applies an arbitrary 4x4 affine transform, transforming normals by inverse-transpose
     /// and flipping triangle winding when determinant is negative.
     pub fn transform_affine(&self, mat: DMat4) -> Self {
-        let lin = DMat3::from_mat4(mat);
-        let det = lin.determinant();
-        let norm_mat = if lin.inverse().is_finite() { lin.inverse().transpose() } else { DMat3::IDENTITY };
+        let placement = crate::surface::AffinePlacement::from_mat4(mat);
+        let mirrored = placement.map_or_else(|| DMat3::from_mat4(mat).determinant() < 0.0, |p| p.is_mirrored());
 
         let vertices = self
             .vertices
             .iter()
             .map(|v| MeshVertex {
                 pos: mat.transform_point3(v.pos),
-                normal: (norm_mat * v.normal).normalize_or_zero(),
+                normal: placement.map_or(v.normal, |p| p.to_world_normal(v.normal)),
                 uv: v.uv,
             })
             .collect();
 
         let indices =
-            if det < 0.0 { self.indices.iter().map(|&[a, b, c]| [a, c, b]).collect() } else { self.indices.clone() };
+            if mirrored { self.indices.iter().map(|&[a, b, c]| [a, c, b]).collect() } else { self.indices.clone() };
+
+        let mut support_map = std::collections::HashMap::new();
+        let transformed_surfaces: Option<Vec<Arc<SurfaceInstance>>> = placement.and_then(|_| {
+            self.surfaces
+                .iter()
+                .map(|s| {
+                    let sup = *support_map.entry(s.support_id).or_insert_with(crate::surface::fresh_surface_id);
+                    s.with_transform_with_support(mat, sup)
+                })
+                .collect()
+        });
+        let (surfaces, face_sources) = match transformed_surfaces {
+            Some(surfs) => (surfs, self.face_sources.clone()),
+            None => (Vec::new(), None),
+        };
 
         Self {
             vertices,
             indices,
             grid_edges: self.grid_edges.as_ref().map(|masks| {
-                if det < 0. {
+                if mirrored {
                     masks.iter().copied().map(reverse_mask).collect()
                 } else {
                     masks.clone()
                 }
             }),
             vertex_colors: self.vertex_colors.clone(),
-            surfaces: if mat.inverse().is_finite() {
-                self.surfaces.iter().map(|s| s.with_transform(mat)).collect()
-            } else {
-                Vec::new()
-            },
-            face_sources: if mat.inverse().is_finite() { self.face_sources.clone() } else { None },
+            surfaces,
+            face_sources,
+            topo_ids: self.topo_ids.clone(),
         }
     }
 

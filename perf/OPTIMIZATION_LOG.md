@@ -154,3 +154,43 @@
   1. **上方红圈多出的深蓝实线短段（`3.01 pt`）**：内孔圆柱壁属于**凹面**光滑轮廓（`(p1 - p0) · (n1 - n0) < 0`），原 `SampleKind::Smooth` 的法向侧偏 `sil_smooth_norm` 将光线起点向内孔空腔横向推移，绕过了球面前唇遮挡导致隐藏立线漏出。新增 `SampleKind::ConcaveSmooth`，对凹面光滑轮廓仅沿视向做紧致偏置 `dir * sil_smooth_view`，不再施加横向法向偏移。
   2. **下方红圈 `0.39 pt` 微小断口**：上一轮 `smooth_normal` 仅对 `SmoothCurved` + `Planar` 棱边生效，未覆盖 `SmoothCurved` + `SmoothCurved`（球-柱交线），导致交线跨过球面光滑轮廓零点时整条边被中点判为隐藏。改为对所有 `smooth_pair` 棱边同时记录两侧 `SmoothCurved` 法向并在 `push_smooth_sil_crossing` 中双侧补插零点，断口收敛至 `0.0000 pt`。
 - **回归测试**：新增 `sphere_cylinder_borehole_has_no_concave_leak_and_closes_smooth_seam`；`cargo test --release --workspace --locked -j 2` 161/161 全部通过。
+
+---
+
+## 第三轮：几何内核审计收尾（K01–K11）与统一数学计算 / CAS 接口重构（R33–R42）
+
+本轮按 `perf/MATHDRAW_KERNEL_AUDIT_AND_CAS_REFACTOR.md` 执行零向后兼容、根因修复的架构收尾与 CAS 重构，先建立 7 项最小失败复现测试（`crates/mathdraw-core/tests/kernel_audit_repro.rs`，基线 0/7 通过），随后逐项根治并完成全量回归。
+
+### 1. Part A — 几何内核审计收尾（K01–K11）
+
+- **K01（拓扑表示与严格有向水密性）**：`TriMesh3D` 新增 `topo_ids: Option<Vec<u32>>`，在 `finalize_raw_manifold` 中持久化共享拓扑顶点索引，`weld_vertices` 优先直接复用；`is_watertight_mesh` 升级为严格有向孪生半边校验（每条有向边 `(u,v)` 恰出现一次且存在相反边 `(v,u)`）与顶点邻域单连通校验。
+- **K02（边界重投事务收敛与确定性）**：重写 `operations/boundary.rs`，改用 `BTreeMap` 保证确定性提取顺序，引入局部 1-ring 最大边长位移上限（`0.5 * local_max_edge_len`）与不动点回滚循环（消除多顶点同时移动的级联翻转），`combined_bounds` 移除 `.max(1.0)` 尺度污染，成对切分匹配键升级为 `(quantized_pos, ordered_support_id_pair)`。
+- **K03（仿射放置与实例变换统一）**：`AffinePlacement::from_mat4` 严格校验底行 `[0,0,0,1]`（容差 `AFFINE_ROW_EPS = 1e-12`）拒绝透视矩阵，并以列范数归一化后的线性行列式做尺度无关可逆性检验（接受 `1e-6` 等均匀微缩变换）。`SurfaceInstance::with_transform` / `with_transform_with_support` 改为可失败返回 `Option<Arc<Self>>`，`TriMesh3D::transform_affine` 保持跨片共享 `support_id`，`build_instanced_mesh` 统一走 `proto.transform_affine(mat)`。
+- **K04（连通片真实定向 `FaceSource.flipped`）**：在 `boolean.rs` 中新增 `compute_patch_flips` / `walk_patch_component`，按同 `SurfaceId` 的共享边连通分量分别执行面积加权投票填充 `FaceSource.flipped`，`SmoothCluster` 按 `(surf_id, flipped)` 隔离平滑组，解析顶点法向直接由 `flipped` 定向。
+- **K05（参数域非平面切分语义与活跃面扫描）**：`ChartDomain` 新增 `has_nonplanar_cut: bool`，非平面布尔/切分曲面显式标记，`TriMesh3D::primary_chart` 仅扫描 `face_sources` 实际引用的活跃曲面。
+- **K06（隐式方程缩放不变归一化）**：将 `eval_implicit_world` 梯度下界调整为 `WorldTolerance::IMPLICIT_GRAD_MIN_ABS = 1e-300`，使 `1e-15 * f` 等极端缩放隐式方程仍可准确归一化。
+- **K09（代码卫生拆分）**：拆分 `visibility/silhouette.rs` 中的 `collect_crease_segments_3d` 与长测试函数，`scripts/check_hygiene.py` 全部通过（97 个 Rust 文件，函数 `<= 100` 行，嵌套深度 `<= 3`）。
+- **K11（缓存内存去重统计）**：`TriMesh3D::estimated_surface_bytes` 按 `Arc::as_ptr` 去重统计共享曲面与几何体并计入 `topo_ids`；隐式曲面内存改用 `imp.source.len() + imp.expr.estimated_bytes()`；`cache.rs` 补计 `vertex_colors` 内存。
+- **范围说明（K10）**：3D 交线边自适应细分（K10）属于后续拓扑细化议题，本轮未引入未请求的网格重划分策略，保留现有零裂隙回投 + 2D 误差有界贝塞尔拟合流水线。
+
+### 2. Part B — 统一数学计算系统与 CAS 接口重构（R33–R42 / C01–C10）
+
+- **通用规范表达式与编译态数值求值（`primitives/expr.rs`，R33/R34/R39，C01–C03）**：
+  - 重构 `Expr` AST 支持任意 ASCII 标识符变量、`Number::{Integer, Approx}` 与 `MathConstant::{Pi, E}`、科学记数法词法分析、统一预算约束（`16 KiB` / `2048` tokens / `1024` AST 节点 / 深度 `64`）、`Expr::canonical()` 与 `Expr::estimated_bytes()`。
+  - 新增 `ScalarFunction` 与编译态槽索引 `NumericFunction` 求值器及结构化 `EvalError`。
+  - 修复 `Pow` 一阶自动微分域安全漏洞：基于 AST `b.is_constant()` 区分常数幂与变量幂，对负底数非常数幂（如 `(-2)^x`）显式返回非可微域错误而非错误的 `ln(|a|)`。
+- **CAS Protocol v2 与通用后端接口（`mathdraw-cas-worker`，R35/R36，C05/C06/C09/C10）**：
+  - 升级为 JSON Lines Protocol v2（`VERSION = 2`、`EXPRESSION_SCHEMA = 1`、`Completeness::{Exact, CandidatesOnly, Incomplete}`、`SymbolicError` / `SymbolicErrorCode`、`BackendInfo`、`SymbolicRequest`、`SymbolicResult`），移除旧 `CasRequest`/`CasResponse` 与 `protocol::validate`。
+  - `GiacCliBackend` 实现后端无关 `SymbolicBackend`（支持 `ssi.singularities` 与 `expr.differentiate`），通过前置 `purge(...):;` 与独立 `cat(...)` 终态语句保证长连接 Giac 进程复用无状态污染，并在后端边界通过 `parse_giac_expr` 将 Giac 2.x 的 `**` 幂方言归一化为规范 `^`。
+  - `CasWorkerClient` 实现基于握手 `ops` 的能力路由、自定义适配器与 Giac 回退共享单一总截止时间（`Instant`）、`UNSUPPORTED`/`INPUT` 非致命错误保留健康子进程，以及基于 `mathdraw_core::validate_ssi_singularity_candidates` 的核心层奇点复核。
+  - 同步升级 `examples/cas/cas_adapter.py`、`crates/mathdraw-cas-worker/tests/adapter.rs`、`crates/mathdraw-daemon/tests/fixtures/delayed-worker.sh` 与 `examples/rust/src/bin/phase1_demo.rs`。
+- **Daemon 集成、去重解析与懒启动（`mathdraw-daemon`，R37，C04/C05/C07/C08）**：
+  - `mathdraw-core::operations::ssi` 暴露 `validate_ssi_singularity_candidates` 与 `intersect_implicit_exprs`；`dispatch/operations.rs` 单次解析隐式方程并在 SSI `OpCacheKey` 中纳入 `params.require_symbolic`。
+  - `server.rs` 改为按需惰性连接 CAS Worker/适配器，纯数值与几何守护进程启动不再阻塞在 Giac 预检。
+
+### 3. 全量验证结果
+
+- `cargo test --release --workspace --locked -j 2`：**179/179 全部通过**（`mathdraw-cas-worker` 13、`mathdraw-core` 118 含 `kernel_audit_repro` 7/7、`mathdraw-daemon` 26、`mathdraw-examples` 6、`mathdraw-export` 16）。
+- `RUSTFLAGS="-D warnings" cargo check --release --workspace --all-targets --locked -j 2`：**0 错误、0 警告**。
+- `python3 scripts/check_hygiene.py`：**PASSED（97 Rust files, <=100 lines, depth <=3）**。
+- `mathdraw --check --cas-adapter .../examples/cas/cas_adapter.py`：Runtime、Symbolic/Giac (`giac 1.9.0`)、Symbolic/Adapter (`example-giac 1.9.0`)、Geometry、Rendering、LaTeX、Socket/Sessions **7 项全部 PASS**（当前 VM 未安装 `cabal`、`typst`、`cargo-fmt`、`cargo-clippy`，需在本地补充 `cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings` 与 Haskell/Export 联调）。

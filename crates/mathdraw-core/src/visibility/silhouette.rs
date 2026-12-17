@@ -591,18 +591,17 @@ fn is_diff_surface_seam(a: Option<(SurfaceId, SurfaceKind, bool)>, b: Option<(Su
     matches!((a, b), (Some((i0, k0, _)), Some((i1, k1, _))) if i0 != i1 && k0 != SurfaceKind::Discrete && k1 != SurfaceKind::Discrete)
 }
 
-fn collect_crease_segments_3d(
+type CreaseEdgeKey = ((i64, i64, i64), (i64, i64, i64));
+type CreaseEdgeFace =
+    (DVec3, DVec3, DVec3, crate::geometry::rotation::EdgeKind, Option<(SurfaceId, SurfaceKind, bool)>);
+
+fn build_crease_edge_map(
     mesh: &TriMesh3D,
-    crease_angle_deg: f64,
-    faceted: Option<&CameraSpec>,
-    horizon_only: bool,
-) -> Vec<CreaseSeg3D> {
-    use crate::geometry::rotation::*;
-    use std::collections::BTreeMap;
-    type Key = ((i64, i64, i64), (i64, i64, i64));
-    type EdgeFace = (DVec3, DVec3, DVec3, EdgeKind, Option<(SurfaceId, SurfaceKind, bool)>);
+) -> std::collections::BTreeMap<CreaseEdgeKey, (DVec3, DVec3, Vec<CreaseEdgeFace>)> {
+    use crate::geometry::rotation::edge_kind;
     let grid = crate::tolerance::PositionGrid::new(mesh.vertices.iter().map(|v| v.pos));
-    let mut edge_faces: BTreeMap<Key, (DVec3, DVec3, Vec<EdgeFace>)> = BTreeMap::new();
+    let mut edge_faces: std::collections::BTreeMap<CreaseEdgeKey, (DVec3, DVec3, Vec<CreaseEdgeFace>)> =
+        std::collections::BTreeMap::new();
     let has_sources = mesh.face_sources.as_ref().is_some_and(|p| p.len() == mesh.indices.len());
 
     for (tri_idx, &[i0, i1, i2]) in mesh.indices.iter().enumerate() {
@@ -612,11 +611,8 @@ fn collect_crease_segments_3d(
         if fnrm.length_squared() < 0.25 {
             continue;
         }
-        let prov = if has_sources {
-            mesh.face_surface(tri_idx).map(|s| (s.id, s.kind(), s.has_implicit_eval()))
-        } else {
-            None
-        };
+        let prov =
+            has_sources.then(|| mesh.face_surface(tri_idx).map(|s| (s.id, s.kind(), s.has_implicit_eval()))).flatten();
         for (a, b) in [(0, 1), (1, 2), (2, 0)] {
             let (qa, qb) = (grid.key(p[a]), grid.key(p[b]));
             let (key, pa, pb, na, nb) = if qa <= qb {
@@ -633,7 +629,17 @@ fn collect_crease_segments_3d(
             ));
         }
     }
+    edge_faces
+}
 
+fn collect_crease_segments_3d(
+    mesh: &TriMesh3D,
+    crease_angle_deg: f64,
+    faceted: Option<&CameraSpec>,
+    horizon_only: bool,
+) -> Vec<CreaseSeg3D> {
+    use crate::geometry::rotation::*;
+    let edge_faces = build_crease_edge_map(mesh);
     let mut segs = Vec::new();
     let crease_cos = crease_angle_deg.clamp(0.0, 180.0).to_radians().cos();
     for (pa, pb, faces) in edge_faces.into_values() {
@@ -1217,7 +1223,10 @@ mod tests {
             v_sv.len(),
             v_sh.len()
         );
+    }
 
+    #[test]
+    fn sphere_cylinder_union_and_intersect_avoid_sliver_crease_and_hidden_stub() {
         // Bug 4: BoolUnion(sphere, cylinder) must not emit spurious vertical sliver crease on cylinder wall
         let sph =
             TriMesh3D::sphere(crate::mesh::SphereSpec { center: DVec3::ZERO, radius: 1.55, u_segs: 64, v_segs: 40 });

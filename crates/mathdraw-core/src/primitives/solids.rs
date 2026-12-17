@@ -330,6 +330,7 @@ pub fn build_polyhedron(vertices: &[DVec3], faces: &[Vec<usize>]) -> Result<TriM
         vertex_colors: None,
         surfaces,
         face_sources: Some(face_sources),
+        topo_ids: None,
     })
 }
 
@@ -452,39 +453,42 @@ pub fn build_instanced_mesh(proto: &TriMesh3D, instances: &[([f64; 16], Option<[
     let mut grid_edges = proto.grid_edges.as_ref().map(|_| Vec::new());
     let mut surfaces = Vec::with_capacity(proto.surfaces.len() * instances.len());
     let mut face_sources = proto.face_sources.as_ref().map(|_| Vec::new());
+    let mut topo_ids = proto.topo_ids.as_ref().map(|_| Vec::new());
+    let mut next_topo: u32 = 0;
     let mut tris = Vec::with_capacity(proto.indices.len() * instances.len());
     let has_colors = proto.vertex_colors.is_some() || instances.iter().any(|(_, c)| c.is_some());
     let mut vcolors = if has_colors { Vec::with_capacity(proto.vertices.len() * instances.len()) } else { Vec::new() };
 
     for (mat_arr, inst_color) in instances {
-        let mat = DMat4::from_cols_array(mat_arr);
-        let normal = glam::DMat3::from_mat4(mat).inverse().transpose();
-        let mirrored = mat.determinant() < 0.;
-        if let (Some(bits), Some(src)) = (&mut grid_edges, &proto.grid_edges) {
-            bits.extend(src.iter().map(|&b| if mirrored { crate::mesh::reverse_mask(b) } else { b }));
+        let inst = proto.transform_affine(DMat4::from_cols_array(mat_arr));
+        if let (Some(bits), Some(src)) = (&mut grid_edges, &inst.grid_edges) {
+            bits.extend_from_slice(src);
         }
-        if let (Some(dst), Some(src)) = (&mut face_sources, &proto.face_sources) {
-            let surf_offset = surfaces.len() as u32;
-            surfaces.extend(proto.surfaces.iter().map(|s| s.with_transform(mat)));
-            dst.extend(src.iter().map(|fs| FaceSource { surface: fs.surface + surf_offset, flipped: fs.flipped }));
+        if let Some(dst) = &mut face_sources {
+            if let Some(src) = &inst.face_sources {
+                let surf_offset = surfaces.len() as u32;
+                surfaces.extend(inst.surfaces.iter().cloned());
+                dst.extend(src.iter().map(|fs| FaceSource { surface: fs.surface + surf_offset, flipped: fs.flipped }));
+            } else {
+                face_sources = None;
+                surfaces.clear();
+            }
+        }
+        if let (Some(dst_topo), Some(src_topo)) = (&mut topo_ids, &inst.topo_ids) {
+            let max_id = src_topo.iter().copied().max().map_or(0, |m| m + 1);
+            dst_topo.extend(src_topo.iter().map(|&id| id + next_topo));
+            next_topo = next_topo.saturating_add(max_id);
         }
         let offset = verts.len();
-        verts.extend(proto.vertices.iter().map(|v| MeshVertex {
-            pos: mat.transform_point3(v.pos),
-            normal: (normal * v.normal).normalize_or_zero(),
-            uv: v.uv,
-        }));
-        for &[a, b, c] in &proto.indices {
-            let (b, c) = if mirrored { (c, b) } else { (b, c) };
-            tris.push([a + offset, b + offset, c + offset]);
-        }
+        verts.extend_from_slice(&inst.vertices);
+        tris.extend(inst.indices.iter().map(|&[a, b, c]| [a + offset, b + offset, c + offset]));
         if has_colors {
             if let Some(rgb) = inst_color {
-                vcolors.extend(std::iter::repeat_n(*rgb, proto.vertices.len()));
-            } else if let Some(ref pvc) = proto.vertex_colors {
+                vcolors.extend(std::iter::repeat_n(*rgb, inst.vertices.len()));
+            } else if let Some(ref pvc) = inst.vertex_colors {
                 vcolors.extend_from_slice(pvc);
             } else {
-                vcolors.extend(std::iter::repeat_n([0.75, 0.78, 0.84], proto.vertices.len()));
+                vcolors.extend(std::iter::repeat_n([0.75, 0.78, 0.84], inst.vertices.len()));
             }
         }
     }
@@ -496,6 +500,7 @@ pub fn build_instanced_mesh(proto: &TriMesh3D, instances: &[([f64; 16], Option<[
         vertex_colors: if has_colors { Some(vcolors) } else { None },
         surfaces,
         face_sources,
+        topo_ids,
     }
 }
 

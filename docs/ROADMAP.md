@@ -1,6 +1,6 @@
 # MathDraw 后续规划（Roadmap）
 
-本文档记录 `MathDraw` 在 Core v3、`Region2`、自动取景（`fitView`）与 `MathDraw.Plain` 稳定之后、留待后续阶段实现的能力与工程项。
+本文档记录 `MathDraw` 在 Core v3、`Region2`、自动取景（`fitView`）、`MathDraw.Plain`、Kernel 审计收尾（K01–K05/K11）与 CAS Protocol v2 稳定之后、留待后续阶段实现的能力与工程项。
 
 ## 1. 出版色彩与跨阅读器验证
 
@@ -51,7 +51,7 @@
 ### 3.4 维度提升算子泛化（`sweep` / `extrude` / `loft` / `revolve`）与 `Solid` 实体概念
 
 - **现状评估**：
-  - 当前 `MathDraw.Core` 仅用单一 `Mesh3D` 同时表示开放曲面与封闭壳，缺乏一等的、经拓扑验证的“实体（`Solid`）”契约（`meshBool` 依赖运行时 `is_watertight_mesh` 检查，而“所有边出现两次”不足以保证定向一致、无自交与嵌套空腔语义正确）。
+  - 当前 `MathDraw.Core` 仅用单一 `Mesh3D` 同时表示开放曲面与封闭壳，缺乏一等的、经拓扑验证的“实体（`Solid`）”契约（`meshBool` 已升级为严格有向孪生半边与顶点单连通检查，但仍未覆盖非相邻面自交与嵌套空腔包含层次的完整实体认证）。
   - 现有四类构造算子各自绑定了受限输入：`meshRegion` 仅支持 XY 平面 `Region2` 沿 `+Z` 拉伸；`meshSweep` 仅支持单环/开折线 `Profile2D`；`meshLoft` 缺少通用端盖、孔对应与缝点控制；`meshRevolve` 仅支持 `(r, z)` 轮廓绕 Z 轴旋转且部分旋转缺切口端面。
 - **规划方向**：
   - **显式 `Solid3` 实体契约**：保留网格边界表示，引入不透明 `Solid3` 类型与验证入口（如 `inspectSurface` / `asSolid` / `boundary`），校验流形性、定向、非相邻面自交、壳包含层次与有向体积；布尔、体积、体包含与实体剖切统一面向 `Solid3`，允许合法空体与多连通体；
@@ -71,3 +71,22 @@
 - **值域校验构造器（Smart Constructors）**：对 `Color`（分量钳位到 `[0, 1]`）与 `Mat4`（保证 16 元有限值与仿射约束）提供安全构造入口，同时保持 `Core` 层数据构造子完全透明。
 - **具名语义封装**：为参数易混淆的组合助手（如 `MathDraw.Plain.extrudeAsset` 中区分 2D 资源缩放高度 `assetWorldHeight` 与 Z 向拉伸深度 `extrudeHeight`）提供高可读性具名接口。
 - **高阶绘图组件**：三维坐标系与刻度、自动标注避让、出版级配色主题与多子图编号排版。
+
+## 5. 几何内核深度演进（`KERNEL_AUDIT_AND_CAS_REFACTOR` 遗留项）
+
+本轮已完成 Kernel 审计的全部 P0 阻塞项与核心结构收尾（K01–K05、K06 缩放归一化、K11 缓存去重计费），以下偏深层的几何内核演进项纳入后续路线图：
+
+- **LightCut 无盖截口与统一网格构建（K07）**：保留 LightCut 专用平面切分与 `earcutr` 封盖算法，但将无盖切口（`cap = false`）的曲面+切面边约束纳入统一边界管道；无来源网格的封盖面显式记录 `Discrete` / `Planar` 来源，并让封盖三角化与双半边界同步校验。
+- **公共配置收口与隐式人工闭合面显式分类（K08）**：进一步收口 `SplitSpec` / `PlaneCutSpec` / `Boolean` 的参数验证与错误类型，避免非法 solver/cap 组合在构造期之外才暴露；将隐式切刀在 Manifold 内部生成的 AABB 人工闭合面从“padding + ID 回退”升级为显式来源分类，杜绝人工闭合面被误认作真实零等值面。
+- **显式几何边语义表（K09）**：在几何层引入显式边角色与重建状态（物理开边、硬折痕、经验证的连续数学交线、未重建离散边、相机视锥临时裁剪边），取代渲染层 `visibility/silhouette.rs` 对 `primary_chart` 与硬编码角度的二次猜测，渲染层只消费边表并独立计算视向轮廓。
+- **求交数值契约细化（K06 残余项）**：在 `SsiSpec` 中分离世界距离容差与标量残差容差单位；将球-平面解析快路径纳入与通用归一化 Gauss–Newton 相同的终态残差/域校验；为 `SampledGrid` 明确分片双线性插值偏导契约，不冒充光滑解析曲面。
+- **3D 自适应共享边界精化与只读 Rendering Proxy（K10）**：在现有“低成本 3D 零裂隙回投 + 2D 误差有界贝塞尔拟合”之上，按输出屏幕误差预算在 3D 共享交线上做保守局部边细分（两侧与成对切分双半同步重三角化），并在相机裁剪/BVH/HLR/填充前派生只读 Rendering Proxy，同时保持 GLB 与几何查询的计算语义纯净。
+
+## 6. 统一数学计算与 CAS 后续演进（R38 / R40–R42）
+
+本轮已落地后端无关 `Expr` / `ScalarFunction` / 编译态 `NumericFunction`、域安全一阶 AD、CAS Protocol v2（`ssi.singularities` + `expr.differentiate` 纵向切片）、能力路由、共享总超时预算与守护进程懒启动（R33–R37、R39 核心语义、C01–C10）。以下按需扩展项留待后续真实用例驱动落地：
+
+- **Haskell Core 符号原语与表达式型参数面（R38）**：遵守“不提前扩张 Core Primitives”原则，待出现明确出版绘图用例时，再以单一最小正交原语族（如类型化 `computeSymbolic` 或少量语义明确的 `differentiate` / `solve`）暴露至 `MathDraw.Core`，不引入后端名称进入几何语言。
+- **精确有理数扩展（R39 扩展）**：当前 `Expr::Number` 已区分精确 `Integer` 与 `Approx(f64)`；后续按需补充规范化 `Rational`（任意精度仍由外部库或 CAS 承担）。
+- **高阶自动微分与奇点分析（R40）**：待曲率计算或高阶退化奇点需求明确时，再扩展二阶 AD / Hessian。
+- **更多外部 CAS 适配器与符号算子（R41 / R42）**：基于已验证的 Protocol v2 契约按需补充 SymPy、SageMath、Wolfram 等真实适配器，并按具体场景逐个引入 `expr.simplify`、方程组求解、符号积分等运算，不预建空壳。

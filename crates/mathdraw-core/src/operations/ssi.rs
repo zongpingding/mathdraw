@@ -264,8 +264,45 @@ fn mark_visited_along_branch(seeds: &[DVec3], visited: &mut [bool], branch: &[DV
     }
 }
 
-/// Computes multi-branch algebraic surface-surface intersection curves via:
-/// grid sign-change seeding + Gauss-Newton projection + Giac singularity anchoring.
+/// Validates and deduplicates symbolic SSI singularity candidates against parsed implicit equations.
+/// Checks both surface residuals and gradient colinearity `||grad f1 x grad f2|| <= tol * scale`.
+pub fn validate_ssi_singularity_candidates(
+    points: Vec<[f64; 3]>,
+    f1: &Expr,
+    f2: &Expr,
+    tol: f64,
+) -> Result<Vec<[f64; 3]>, String> {
+    if points.len() > 4096 {
+        return Err("too many candidates".into());
+    }
+    let mut accepted = Vec::new();
+    for point in points {
+        let p = DVec3::from_array(point);
+        let a = f1.eval_jet(p);
+        let b = f2.eval_jet(p);
+        let ga = a.grad.length();
+        let gb = b.grad.length();
+        let scale = ga * gb;
+        let ra = if ga > WorldTolerance::IMPLICIT_GRAD_MIN_ABS { a.val.abs() / ga.max(1.0) } else { a.val.abs() };
+        let rb = if gb > WorldTolerance::IMPLICIT_GRAD_MIN_ABS { b.val.abs() / gb.max(1.0) } else { b.val.abs() };
+        if !point.iter().all(|v| v.is_finite())
+            || !a.val.is_finite()
+            || !b.val.is_finite()
+            || ra > tol
+            || rb > tol
+            || !scale.is_finite()
+            || a.grad.cross(b.grad).length() > tol * scale.max(1.0)
+        {
+            return Err("invalid singularity candidate".into());
+        }
+        if !accepted.iter().any(|q: &[f64; 3]| (0..3).all(|i| (q[i] - point[i]).abs() <= tol)) {
+            accepted.push(point);
+        }
+    }
+    Ok(accepted)
+}
+
+/// Computes multi-branch algebraic surface-surface intersection curves from already-parsed expressions.
 pub fn intersect_implicit_surfaces(
     eq1: &str,
     eq2: &str,
@@ -274,6 +311,16 @@ pub fn intersect_implicit_surfaces(
 ) -> Result<Vec<Vec<DVec3>>, String> {
     let f1 = Expr::parse_implicit(eq1)?;
     let f2 = Expr::parse_implicit(eq2)?;
+    intersect_implicit_exprs(&f1, &f2, singularities, cfg)
+}
+
+/// Computes multi-branch algebraic surface-surface intersection curves from parsed `Expr` ASTs.
+pub fn intersect_implicit_exprs(
+    f1: &Expr,
+    f2: &Expr,
+    singularities: &[DVec3],
+    cfg: SsiSpec,
+) -> Result<Vec<Vec<DVec3>>, String> {
     if !(1..=128).contains(&cfg.grid_res)
         || !cfg.bbox_min.is_finite()
         || !cfg.bbox_max.is_finite()
@@ -293,7 +340,7 @@ pub fn intersect_implicit_surfaces(
         })
         .collect();
     let singularities = &anchors[..];
-    let seeds = collect_ssi_seeds(&f1, &f2, cfg);
+    let seeds = collect_ssi_seeds(f1, f2, cfg);
     if seeds.is_empty() {
         return Ok(Vec::new());
     }
@@ -313,11 +360,11 @@ pub fn intersect_implicit_surfaces(
             continue;
         }
 
-        let fwd = trace_branch_dir(&f1, &f2, start, t0, step_len, singularities, &cfg);
+        let fwd = trace_branch_dir(f1, f2, start, t0, step_len, singularities, &cfg);
         let is_closed = fwd.last().is_some_and(|&end| end.distance(start) < step_len * 0.5);
         let mut branch = Vec::new();
         if !is_closed {
-            let mut bwd = trace_branch_dir(&f1, &f2, start, -t0, step_len, singularities, &cfg);
+            let mut bwd = trace_branch_dir(f1, f2, start, -t0, step_len, singularities, &cfg);
             bwd.reverse();
             branch.extend(bwd);
         }

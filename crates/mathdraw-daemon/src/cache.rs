@@ -76,8 +76,9 @@ pub(crate) fn hash_serde<T: serde::Serialize>(val: &T) -> u64 {
 fn estimate_mesh_bytes(mesh: &TriMesh3D) -> usize {
     let v_bytes = mesh.vertices.len() * std::mem::size_of::<mathdraw_core::MeshVertex>();
     let i_bytes = mesh.indices.len() * std::mem::size_of::<[usize; 3]>();
+    let c_bytes = mesh.vertex_colors.as_ref().map_or(0, |c| c.len() * std::mem::size_of::<[f32; 3]>());
     // Include approximate BVH overhead factor.
-    (v_bytes + i_bytes + mesh.grid_edges.as_ref().map_or(0, Vec::len))
+    (v_bytes + i_bytes + c_bytes + mesh.grid_edges.as_ref().map_or(0, Vec::len))
         .saturating_mul(2)
         .saturating_add(mesh.estimated_surface_bytes())
         .max(256)

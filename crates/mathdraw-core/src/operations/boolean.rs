@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use glam::{DVec2, DVec3};
 use manifold_rust::linalg::Vec3 as MVec3;
@@ -27,21 +27,34 @@ fn quantize_pos(p: DVec3, s: f64) -> (i64, i64, i64) {
 
 fn weld_vertices(mesh: &TriMesh3D) -> (Vec<DVec3>, Vec<[usize; 3]>, Vec<usize>, Vec<usize>) {
     let mut sources = Vec::new();
-    let scale = crate::WorldTolerance::for_mesh(mesh).weld_eps.recip();
-    let origin = mesh.vertices.first().map_or(DVec3::ZERO, |v| v.pos);
-    let mut map: HashMap<(i64, i64, i64), usize> = HashMap::new();
     let mut positions: Vec<DVec3> = Vec::new();
     let mut remap = Vec::with_capacity(mesh.vertices.len());
 
-    for (i, v) in mesh.vertices.iter().enumerate() {
-        let key = quantize_pos(v.pos - origin, scale);
-        let idx = *map.entry(key).or_insert_with(|| {
-            let id = positions.len();
-            positions.push(v.pos);
-            sources.push(i);
-            id
-        });
-        remap.push(idx);
+    if let Some(topo) = mesh.topo_ids.as_ref().filter(|t| t.len() == mesh.vertices.len()) {
+        let mut map: HashMap<u32, usize> = HashMap::new();
+        for (i, (&tid, v)) in topo.iter().zip(mesh.vertices.iter()).enumerate() {
+            let idx = *map.entry(tid).or_insert_with(|| {
+                let id = positions.len();
+                positions.push(v.pos);
+                sources.push(i);
+                id
+            });
+            remap.push(idx);
+        }
+    } else {
+        let scale = crate::WorldTolerance::for_mesh(mesh).weld_eps.recip();
+        let origin = mesh.vertices.first().map_or(DVec3::ZERO, |v| v.pos);
+        let mut map: HashMap<(i64, i64, i64), usize> = HashMap::new();
+        for (i, v) in mesh.vertices.iter().enumerate() {
+            let key = quantize_pos(v.pos - origin, scale);
+            let idx = *map.entry(key).or_insert_with(|| {
+                let id = positions.len();
+                positions.push(v.pos);
+                sources.push(i);
+                id
+            });
+            remap.push(idx);
+        }
     }
 
     let mut tris = Vec::with_capacity(mesh.indices.len());
@@ -94,24 +107,27 @@ fn connected_link(pairs: &[(usize, usize)]) -> bool {
     false
 }
 
-/// Require two faces per welded edge and one incident fan per vertex.
+/// Require consistently oriented twin half-edges and one incident fan per welded vertex.
 pub fn is_watertight_mesh(mesh: &TriMesh3D) -> bool {
     let (positions, tris, _, _) = weld_vertices(mesh);
     let mut links = vec![Vec::new(); positions.len()];
     if tris.len() < 4 {
         return false;
     }
-    let mut edge_counts: HashMap<(usize, usize), u32> = HashMap::new();
+    let mut directed: HashSet<(usize, usize)> = HashSet::with_capacity(tris.len() * 3);
     for &[a, b, c] in &tris {
         links[a].push((b, c));
         links[b].push((c, a));
         links[c].push((a, b));
         for (u, v) in [(a, b), (b, c), (c, a)] {
-            let key = if u < v { (u, v) } else { (v, u) };
-            *edge_counts.entry(key).or_insert(0) += 1;
+            if !directed.insert((u, v)) {
+                return false;
+            }
         }
     }
-    !edge_counts.is_empty() && edge_counts.values().all(|&cnt| cnt == 2) && links.iter().all(|v| connected_link(v))
+    !directed.is_empty()
+        && directed.iter().all(|&(u, v)| directed.contains(&(v, u)))
+        && links.iter().all(|v| connected_link(v))
 }
 
 fn build_manifold_from_welded(
@@ -199,26 +215,91 @@ fn triangle_original_ids(gl: &MeshGL64) -> Vec<u32> {
     out
 }
 
-type SmoothCluster = (u64, DVec3, DVec3, Option<Arc<SurfaceInstance>>);
+type SmoothCluster = (u64, bool, DVec3, DVec3, Option<Arc<SurfaceInstance>>);
 
 fn assign_smooth_cluster(
     clusters: &mut Vec<SmoothCluster>,
     surf: &Arc<SurfaceInstance>,
+    flipped: bool,
     fnrm: DVec3,
     area_n: DVec3,
     cos_thresh: f64,
 ) -> usize {
     let surf_id = surf.id.0;
     let is_analytic_smooth = surf.has_implicit_eval() && surf.kind() == crate::surface::SurfaceKind::SmoothCurved;
-    for (idx, (c_sid, ref_n, sum_n, _)) in clusters.iter_mut().enumerate() {
-        if *c_sid == surf_id && (is_analytic_smooth || ref_n.dot(fnrm) >= cos_thresh) {
+    for (idx, (c_sid, c_flip, ref_n, sum_n, _)) in clusters.iter_mut().enumerate() {
+        if *c_sid == surf_id && *c_flip == flipped && (is_analytic_smooth || ref_n.dot(fnrm) >= cos_thresh) {
             *sum_n += area_n;
             return idx;
         }
     }
     let idx = clusters.len();
-    clusters.push((surf_id, fnrm, area_n, is_analytic_smooth.then(|| Arc::clone(surf))));
+    clusters.push((surf_id, flipped, fnrm, area_n, is_analytic_smooth.then(|| Arc::clone(surf))));
     idx
+}
+
+fn walk_patch_component(
+    start: usize,
+    raw: &crate::operations::boundary::RawManifoldMesh,
+    valid: &[(usize, [usize; 3], DVec3)],
+    adj: &[Vec<usize>],
+    visited: &mut [bool],
+) -> (Vec<usize>, f64) {
+    visited[start] = true;
+    let mut stack = vec![start];
+    let mut comp = Vec::new();
+    let mut vote = 0.0_f64;
+    while let Some(cur) = stack.pop() {
+        comp.push(cur);
+        let (t, [a, b, c], area_n) = valid[cur];
+        let centroid = (raw.positions[a] + raw.positions[b] + raw.positions[c]) * (1.0 / 3.0);
+        vote += raw.tri_surfaces[t].eval_implicit_world(centroid).map_or(0.0, |ev| area_n.dot(ev.grad_world));
+        for &nb in &adj[cur] {
+            if !visited[nb] {
+                visited[nb] = true;
+                stack.push(nb);
+            }
+        }
+    }
+    (comp, vote)
+}
+
+/// Computes per-connected-patch orientation (`flipped`) relative to each surface's implicit gradient.
+fn compute_patch_flips(
+    raw: &crate::operations::boundary::RawManifoldMesh,
+    valid: &[(usize, [usize; 3], DVec3)],
+) -> Vec<bool> {
+    let n = valid.len();
+    let mut edge_to_tris: HashMap<(u64, usize, usize), Vec<usize>> = HashMap::new();
+    for (idx, &(t, [a, b, c], _)) in valid.iter().enumerate() {
+        let sid = raw.tri_surfaces[t].id.0;
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            let key = if u < v { (sid, u, v) } else { (sid, v, u) };
+            edge_to_tris.entry(key).or_default().push(idx);
+        }
+    }
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for group in edge_to_tris.values() {
+        for i in 0..group.len() {
+            for j in (i + 1)..group.len() {
+                adj[group[i]].push(group[j]);
+                adj[group[j]].push(group[i]);
+            }
+        }
+    }
+    let mut visited = vec![false; n];
+    let mut flipped = vec![false; n];
+    for start in 0..n {
+        if visited[start] {
+            continue;
+        }
+        let (comp, vote) = walk_patch_component(start, raw, valid, &adj, &mut visited);
+        let is_flipped = vote < 0.0;
+        for cur in comp {
+            flipped[cur] = is_flipped;
+        }
+    }
+    flipped
 }
 
 type SurfaceOrigEntry = (u32, HashMap<u64, Arc<SurfaceInstance>>, Arc<SurfaceInstance>);
@@ -230,7 +311,7 @@ struct SurfaceSourceMap {
 
 impl SurfaceSourceMap {
     fn from_mesh(orig_id: u32, mesh: &TriMesh3D, fallback: Arc<SurfaceInstance>) -> SurfaceOrigEntry {
-        let map = mesh.surfaces.iter().map(|s| (s.id.0, Arc::clone(s))).collect();
+        let map = mesh.surfaces.iter().map(|s| (s.id.0, s.with_nonplanar_cut())).collect();
         (orig_id, map, fallback)
     }
 
@@ -271,72 +352,64 @@ fn finalize_raw_manifold(raw: crate::operations::boundary::RawManifoldMesh, crea
     let n_verts = raw.positions.len();
     let n_tris = raw.tri_surfaces.len();
     let crease_cos = crease_angle_deg.clamp(0.0, 180.0).to_radians().cos();
-    let mut raw_tris = Vec::with_capacity(n_tris);
-    let mut clusters: Vec<Vec<SmoothCluster>> = vec![Vec::new(); n_verts];
-    let mut tri_clusters = Vec::with_capacity(n_tris);
-    let mut out_surfaces: Vec<Arc<SurfaceInstance>> = Vec::new();
-    let mut surf_index: HashMap<u64, u32> = HashMap::new();
-    let mut surf_sign: HashMap<u64, f64> = HashMap::new();
-    let mut out_face_sources = Vec::with_capacity(n_tris);
-
-    for (t, surf) in raw.tri_surfaces.iter().enumerate() {
-        let a = raw.tri_verts[t * 3] as usize;
-        let b = raw.tri_verts[t * 3 + 1] as usize;
-        let c = raw.tri_verts[t * 3 + 2] as usize;
+    let mut valid_tris: Vec<(usize, [usize; 3], DVec3)> = Vec::with_capacity(n_tris);
+    for t in 0..n_tris {
+        let [a, b, c] =
+            [raw.tri_verts[t * 3] as usize, raw.tri_verts[t * 3 + 1] as usize, raw.tri_verts[t * 3 + 2] as usize];
         if a >= n_verts || b >= n_verts || c >= n_verts {
             continue;
         }
         let area_n = (raw.positions[b] - raw.positions[a]).cross(raw.positions[c] - raw.positions[a]);
-        let fnrm = area_n.normalize_or_zero();
-        if fnrm.length_squared() < 0.25 {
+        if area_n.normalize_or_zero().length_squared() < 0.25 {
             continue;
         }
-        let sid = surf.id.0;
-        if surf.has_implicit_eval() && surf.kind() == crate::surface::SurfaceKind::SmoothCurved {
-            let centroid = (raw.positions[a] + raw.positions[b] + raw.positions[c]) * (1.0 / 3.0);
-            if let Some(ev) = surf.eval_implicit_world(centroid) {
-                *surf_sign.entry(sid).or_insert(0.0) += area_n.dot(ev.grad_world);
-            }
-        }
-        let ca = assign_smooth_cluster(&mut clusters[a], surf, fnrm, area_n, crease_cos);
-        let cb = assign_smooth_cluster(&mut clusters[b], surf, fnrm, area_n, crease_cos);
-        let cc = assign_smooth_cluster(&mut clusters[c], surf, fnrm, area_n, crease_cos);
-        let s_idx = *surf_index.entry(sid).or_insert_with(|| {
+        valid_tris.push((t, [a, b, c], area_n));
+    }
+    let patch_flips = compute_patch_flips(&raw, &valid_tris);
+
+    let mut raw_tris = Vec::with_capacity(valid_tris.len());
+    let mut clusters: Vec<Vec<SmoothCluster>> = vec![Vec::new(); n_verts];
+    let mut tri_clusters = Vec::with_capacity(valid_tris.len());
+    let mut out_surfaces: Vec<Arc<SurfaceInstance>> = Vec::new();
+    let mut surf_index: HashMap<u64, u32> = HashMap::new();
+    let mut out_face_sources = Vec::with_capacity(valid_tris.len());
+
+    for (&(t, [a, b, c], area_n), &flipped) in valid_tris.iter().zip(patch_flips.iter()) {
+        let surf = &raw.tri_surfaces[t];
+        let fnrm = area_n.normalize_or_zero();
+        let ca = assign_smooth_cluster(&mut clusters[a], surf, flipped, fnrm, area_n, crease_cos);
+        let cb = assign_smooth_cluster(&mut clusters[b], surf, flipped, fnrm, area_n, crease_cos);
+        let cc = assign_smooth_cluster(&mut clusters[c], surf, flipped, fnrm, area_n, crease_cos);
+        let s_idx = *surf_index.entry(surf.id.0).or_insert_with(|| {
             let idx = out_surfaces.len() as u32;
             out_surfaces.push(Arc::clone(surf));
             idx
         });
         raw_tris.push([a, b, c]);
         tri_clusters.push([ca, cb, cc]);
-        out_face_sources.push(FaceSource { surface: s_idx, flipped: false });
+        out_face_sources.push(FaceSource { surface: s_idx, flipped });
     }
 
     let mut vertices = Vec::new();
+    let mut topo_ids = Vec::new();
     let mut colors = (raw.stride >= 6).then(Vec::new);
     let mut base_offsets = vec![0usize; n_verts];
     for i in 0..n_verts {
         base_offsets[i] = vertices.len();
-        for (sid, _, sum_n, analytic) in &clusters[i] {
+        for (_, flipped, _, sum_n, analytic) in &clusters[i] {
             if let Some(c) = &mut colors {
                 c.push([3, 4, 5].map(|j| raw.vert_properties[i * raw.stride + j] as f32));
             }
             let pos = raw.positions[i];
             let avg = sum_n.normalize_or_zero();
-            let sign_vote = surf_sign.get(sid).copied().unwrap_or(0.0);
             let normal = analytic
                 .as_ref()
                 .and_then(|s| s.eval_implicit_world(pos))
-                .map(|ev| {
-                    let flip = if sign_vote.abs() > 0.0 { sign_vote < 0.0 } else { ev.grad_world.dot(avg) < 0.0 };
-                    if flip {
-                        -ev.grad_world
-                    } else {
-                        ev.grad_world
-                    }
-                })
+                .map(|ev| if *flipped { -ev.grad_world } else { ev.grad_world })
                 .filter(|n| n.length_squared() >= 0.25)
                 .unwrap_or(avg);
             vertices.push(MeshVertex { pos, normal, uv: DVec2::ZERO });
+            topo_ids.push(i as u32);
         }
     }
 
@@ -352,6 +425,7 @@ fn finalize_raw_manifold(raw: crate::operations::boundary::RawManifoldMesh, crea
         surfaces: out_surfaces,
         face_sources: Some(out_face_sources),
         grid_edges: None,
+        topo_ids: Some(topo_ids),
     }
 }
 

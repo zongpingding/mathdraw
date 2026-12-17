@@ -44,13 +44,24 @@ impl AffinePlacement {
         if !mat.is_finite() {
             return None;
         }
-        let lin = DMat3::from_mat4(mat);
-        let det = lin.determinant();
-        if !det.is_finite() || det.abs() <= WorldTolerance::SCALE_FLOOR {
+        let r3 = mat.row(3);
+        let row_err = r3.x.abs().max(r3.y.abs()).max(r3.z.abs()).max((r3.w - 1.0).abs());
+        if !row_err.is_finite() || row_err > WorldTolerance::AFFINE_ROW_EPS {
             return None;
         }
+        let lin = DMat3::from_mat4(mat);
+        let max_s = lin.x_axis.length().max(lin.y_axis.length()).max(lin.z_axis.length());
+        if !max_s.is_finite() || max_s <= f64::MIN_POSITIVE {
+            return None;
+        }
+        let nlin = DMat3::from_cols(lin.x_axis / max_s, lin.y_axis / max_s, lin.z_axis / max_s);
+        let ndet = nlin.determinant();
+        if !ndet.is_finite() || ndet.abs() <= WorldTolerance::SCALE_FLOOR {
+            return None;
+        }
+        let det = lin.determinant();
         let inv = mat.inverse();
-        if !inv.is_finite() {
+        if !inv.is_finite() || !det.is_finite() {
             return None;
         }
         Some(Self { mat, inv, inv_t: inv.transpose(), det })
@@ -213,7 +224,7 @@ impl SurfaceGeometry {
     pub fn estimated_bytes(&self) -> usize {
         match self {
             Self::SampledGrid(g) => g.estimated_bytes(),
-            Self::Implicit(imp) => imp.source.len() + 256,
+            Self::Implicit(imp) => imp.source.len() + imp.expr.estimated_bytes(),
             _ => std::mem::size_of::<Self>(),
         }
     }
@@ -227,6 +238,8 @@ pub struct ChartDomain {
     pub v_periodic: Option<PeriodicRange>,
     /// World-space clipping half-spaces `a*x + b*y + c*z + d >= 0` restricting the retained patch.
     pub clip_planes: Vec<[f64; 4]>,
+    /// True if this patch was trimmed by a non-planar boolean/mesh/implicit cut.
+    pub has_nonplanar_cut: bool,
 }
 
 /// Normalized first-order implicit evaluation in world space.
@@ -337,6 +350,7 @@ impl SurfaceInstance {
                 u_periodic: Some(PeriodicRange { min: -PI, max: PI }),
                 v_periodic: None,
                 clip_planes: Vec::new(),
+                has_nonplanar_cut: false,
             }),
         })
     }
@@ -357,6 +371,7 @@ impl SurfaceInstance {
                 u_periodic: Some(PeriodicRange { min: -PI, max: PI }),
                 v_periodic: None,
                 clip_planes: Vec::new(),
+                has_nonplanar_cut: false,
             }),
         })
     }
@@ -520,7 +535,7 @@ impl SurfaceInstance {
         let (f_local, g_local) = eval_local_implicit(&self.geometry, q)?;
         let g_world = self.placement.inv_t.transform_vector3(g_local);
         let grad_norm = g_world.length();
-        if !grad_norm.is_finite() || grad_norm <= angular::DIRECTION_LEN_MIN {
+        if !grad_norm.is_finite() || grad_norm <= WorldTolerance::IMPLICIT_GRAD_MIN_ABS {
             return None;
         }
         let f_world = f_local / grad_norm;
@@ -567,23 +582,33 @@ impl SurfaceInstance {
     }
 
     /// Produces a new spatially distinct instance with composed affine transform.
-    pub fn with_transform(&self, world_mat: DMat4) -> Arc<Self> {
-        let placement = self.placement.compose(world_mat).unwrap_or(self.placement);
+    pub fn with_transform(&self, world_mat: DMat4) -> Option<Arc<Self>> {
+        self.with_transform_with_support(world_mat, fresh_surface_id())
+    }
+
+    /// Produces a transformed surface instance while assigning an explicit shared `support_id`.
+    pub fn with_transform_with_support(&self, world_mat: DMat4, support_id: SurfaceId) -> Option<Arc<Self>> {
+        let step = AffinePlacement::from_mat4(world_mat)?;
+        let placement = self.placement.compose(world_mat)?;
         let chart = self.chart.as_ref().map(|c| {
-            let inv_t = world_mat.inverse().transpose();
             let clip_planes = c
                 .clip_planes
                 .iter()
                 .map(|&plane| {
-                    let v = inv_t * DVec4::from_array(plane);
+                    let v = step.inv_t * DVec4::from_array(plane);
                     let n_len = DVec3::new(v.x, v.y, v.z).length().max(angular::DIRECTION_LEN_MIN);
                     [v.x / n_len, v.y / n_len, v.z / n_len, v.w / n_len]
                 })
                 .collect();
             ChartDomain { clip_planes, ..*c }
         });
-        let id = fresh_surface_id();
-        Arc::new(Self { id, support_id: id, geometry: Arc::clone(&self.geometry), placement, chart })
+        Some(Arc::new(Self {
+            id: fresh_surface_id(),
+            support_id,
+            geometry: Arc::clone(&self.geometry),
+            placement,
+            chart,
+        }))
     }
 
     /// Produces a new patch instance with an additional world-space clipping half-space.
@@ -591,6 +616,22 @@ impl SurfaceInstance {
         let chart = self.chart.as_ref().map(|c| {
             let mut next = c.clone();
             next.clip_planes.push(plane);
+            next
+        });
+        Arc::new(Self {
+            id: fresh_surface_id(),
+            support_id: self.support_id,
+            geometry: Arc::clone(&self.geometry),
+            placement: self.placement,
+            chart,
+        })
+    }
+
+    /// Produces a retained patch instance marked as trimmed by a non-planar cut.
+    pub fn with_nonplanar_cut(&self) -> Arc<Self> {
+        let chart = self.chart.as_ref().map(|c| {
+            let mut next = c.clone();
+            next.has_nonplanar_cut = true;
             next
         });
         Arc::new(Self {

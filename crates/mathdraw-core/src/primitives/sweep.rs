@@ -315,6 +315,7 @@ fn build_sweep_surface(
             u_periodic: grid.u_periodic,
             v_periodic: grid.v_periodic,
             clip_planes: Vec::new(),
+            has_nonplanar_cut: false,
         },
     );
     let mut surfaces = vec![wall_surf];

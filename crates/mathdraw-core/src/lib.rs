@@ -20,7 +20,7 @@ pub use asset::{
 pub use boolean::{boolean_meshes, boolean_meshes_with, is_watertight_mesh, BoolOp, BoolSpec};
 pub use camera::{CameraSpec, Projection};
 pub use context::VisibilityContext;
-pub use expr::{Expr, Jet3};
+pub use expr::{BinaryOp, EvalError, Expr, Jet3, MathConstant, Number, NumericFunction, ScalarFunction, UnaryOp};
 pub use formula::{CompiledFormula, DvisvgmProvider, FormulaBackend, FormulaProvider, TypstProvider, VectorLayout2D};
 pub use hlr::{
     clip_curve_hlr, clip_curve_hlr_colored, clip_curve_hlr_colored_with_tuning, clip_curve_hlr_with_ctx,
@@ -57,7 +57,10 @@ pub use solids::{
     Colormap, ConeSpec,
 };
 pub use split::{split_mesh, Cutter, ImplicitCutSpec, PlaneCutSpec, SplitError, SplitResult, SplitSpec};
-pub use ssi::{gauss_newton_project, intersect_implicit_surfaces, SsiSpec};
+pub use ssi::{
+    gauss_newton_project, intersect_implicit_exprs, intersect_implicit_surfaces, validate_ssi_singularity_candidates,
+    SsiSpec,
+};
 pub use surface::{
     AffinePlacement, ChartDomain, FaceSource, GridSurface, ImplicitEval, ImplicitSurface, SurfaceGeometry, SurfaceId,
     SurfaceInstance, SurfaceKind,

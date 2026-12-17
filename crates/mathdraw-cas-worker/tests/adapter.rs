@@ -69,10 +69,10 @@ fn broken_adapters_fail_closed() {
     let file = dir.path().join("adapter");
     use std::os::unix::fs::PermissionsExt;
     for response in [
-        r#"{"v":2,"id":"1","ok":true,"result":{}}"#,
-        r#"{"v":1,"id":"wrong","ok":true,"result":{}}"#,
-        r#"{"v":1,"id":"1","ok":true,"result":{"backend":"bad","version":"0","ops":[]}}"#,
-        r#"{"v":1,"id":"1","ok":true"#,
+        r#"{"v":1,"id":"1","ok":true,"result":{}}"#,
+        r#"{"v":2,"id":"wrong","ok":true,"result":{}}"#,
+        r#"{"v":2,"id":"1","ok":true,"result":{"backend":"bad","version":"0","ops":[],"expression_schema":1}}"#,
+        r#"{"v":2,"id":"1","ok":true"#,
     ] {
         std::fs::write(&file, format!("#!/bin/sh\nread -r line\necho '{response}'\n")).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -129,9 +129,23 @@ fn proxy_passes_the_official_contract() {
 
 #[test]
 fn rejects_spurious_solutions() {
-    use mathdraw_cas_worker::protocol::validate;
+    use mathdraw_core::validate_ssi_singularity_candidates;
     let expr = [expression("x*y").unwrap(), expression("z").unwrap()];
     for point in [[f64::NAN, 0., 0.], [0., 0., 1.], [0., 1., 0.]] {
-        assert!(validate(vec![point], &expr, 1e-8).is_err())
+        assert!(validate_ssi_singularity_candidates(vec![point], &expr[0], &expr[1], 1e-8).is_err())
     }
+}
+
+#[test]
+fn protocol_v2_reports_completeness_and_supports_differentiate() {
+    let mut client = official();
+    let expr = [expression("x*y").unwrap(), expression("z").unwrap()];
+    let out = client.solve(&expr, None, 1e-9).unwrap();
+    assert_eq!(out.completeness, mathdraw_cas_worker::Completeness::CandidatesOnly);
+
+    let e = mathdraw_core::Expr::parse("x^3 + 2*x", Some(&["x"])).unwrap();
+    let (de, backend) = client.differentiate(&e, "x", None).unwrap();
+    assert!(backend.starts_with("giac "));
+    let nf = mathdraw_core::ScalarFunction::new(vec!["x".into()], de).compile().unwrap();
+    assert!((nf.eval(&[3.0]).unwrap() - 29.0).abs() < 1e-12);
 }

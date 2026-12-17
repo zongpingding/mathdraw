@@ -75,7 +75,15 @@ fn compute_crease_normals(positions: &[DVec3], uvs: &[DVec2], tris: &[[usize; 3]
         indices.push([base, base + 1, base + 2]);
     }
 
-    TriMesh3D { grid_edges: None, vertices, indices, vertex_colors: None, surfaces: Vec::new(), face_sources: None }
+    TriMesh3D {
+        grid_edges: None,
+        vertices,
+        indices,
+        vertex_colors: None,
+        surfaces: Vec::new(),
+        face_sources: None,
+        topo_ids: None,
+    }
 }
 
 fn normalize_mesh_unit(mesh: &mut TriMesh3D) {
@@ -217,6 +225,7 @@ pub fn parse_obj_bytes(bytes: &[u8], opts: MeshImportSpec) -> Result<TriMesh3D, 
             vertex_colors: None,
             surfaces: Vec::new(),
             face_sources: None,
+            topo_ids: None,
         }
     };
 

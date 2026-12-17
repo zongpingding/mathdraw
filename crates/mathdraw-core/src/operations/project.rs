@@ -129,7 +129,15 @@ pub fn project_mesh_onto_plane(mesh: &TriMesh3D, plane: [f64; 4], dir: Option<DV
         triangulate_shape_on_plane(shape, origin, n_hat, u_axis, v_axis, &mut vertices, &mut indices);
     }
 
-    Ok(TriMesh3D { grid_edges: None, vertices, indices, vertex_colors: None, surfaces: Vec::new(), face_sources: None })
+    Ok(TriMesh3D {
+        grid_edges: None,
+        vertices,
+        indices,
+        vertex_colors: None,
+        surfaces: Vec::new(),
+        face_sources: None,
+        topo_ids: None,
+    })
 }
 
 #[cfg(test)]

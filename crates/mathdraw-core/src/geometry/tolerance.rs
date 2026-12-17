@@ -16,6 +16,8 @@ pub struct WorldTolerance {
 impl WorldTolerance {
     // Mesh scale, planarity and surface evaluation.
     pub(crate) const SCALE_FLOOR: f64 = 1e-14;
+    pub(crate) const AFFINE_ROW_EPS: f64 = 1e-12;
+    pub(crate) const IMPLICIT_GRAD_MIN_ABS: f64 = 1e-300;
     pub(crate) const REL_POSITION_EPS: f64 = 1e-9;
     pub(crate) const REL_WELD_EPS: f64 = 1e-8;
     pub(crate) const PLANE_COPLANAR_EPS: f64 = 1e-6;
@@ -148,7 +150,6 @@ pub mod scalar {
     pub const CAS_CHECK_RESIDUAL: f64 = 1e-8;
     pub(crate) const COLORMAP_RANGE_MIN: f64 = 1e-12;
     pub(crate) const SSI_GRAM_DET_MIN: f64 = 1e-14;
-    pub(crate) const LOG_ARGUMENT_MIN: f64 = 1e-12;
 }
 
 /// Asset coordinates before normalization and placement in physical points.

@@ -10,7 +10,7 @@ MathDraw 面向数学与工程出版。Haskell2010 EDSL 负责采样、组合与
 flowchart LR
     H["Haskell EDSL · 严格采样与排版"] <-->|"Unix Socket · MessagePack (Protocol v3)"| D["mathdraw-daemon · 会话与缓存"]
     D <-->|"受管子进程"| G["mathdraw-cas-worker · Giac"]
-    D <-->|"JSON Lines v1"| C["可选外部 CAS"]
+    D <-->|"JSON Lines v2"| C["可选外部 CAS"]
     D --> F["按需调用的 LaTeX 或 Typst"]
     D --> R["mathdraw-core · 几何与可见性"]
     R --> E["mathdraw-export · PDF / SVG / GLB"]
@@ -32,11 +32,13 @@ flowchart LR
 
 `runMathDraw` 管理套接字的异常释放，连接开始时以 `RequireProtocol` 校验 Core RPC v3。会话引用的几何会被钉住，支持 `withScope`（`BeginScope`/`EndScope`）词法作用域即时回收局部句柄，同时将作用域内产出的面板提升至根作用域以便外层排版引用。守护进程默认以 512 MB 字节预算管理 LRU，未改动的绘图可在热重载后命中原有缓存。协议和数据结构以 [Rust 请求定义](../crates/mathdraw-daemon/src/protocol.rs) 与 [Haskell 编解码](../haskell/src/MathDraw/Core/Encode.hs) 为准。发布时 Haskell 库、daemon 和 Worker 使用配套版本，内部 Rust API 可随重构调整。
 
-每个 Core RPC 请求帧最多 256 MiB，读取端先检查长度再分配。协议、发行清单、CLI 和 Haskell 库配套更新。外部 CAS 独立使用 JSON Lines v1。
+每个 Core RPC 请求帧最多 256 MiB，读取端先检查长度再分配。协议、发行清单、CLI 和 Haskell 库配套更新。外部 CAS 独立使用 JSON Lines v2（详见 [CAS_ADAPTER.md](CAS_ADAPTER.md)）。
 
 ### CAS 和公式
 
-所有模式都要求 Giac 通过实际求解。指定适配器时也要独立验证该适配器，必需后端未就绪时拒绝监听。运行中按选定适配器、Giac、数值 SSI 顺序处理故障，只有首选后端的有效结果可写成功缓存。默认后端时限为 1500 ms，可全局或逐次覆盖。协议失步或超时回收进程组，再次使用时重新握手。Giac 子进程在无显示环境运行，stderr 由托管方排空并保留有限诊断。协议、错误码和合法表达式只在 [CAS_ADAPTER.md](CAS_ADAPTER.md) 定义。
+统一数学计算层在 `mathdraw-core::primitives::expr` 中建立通用有限规范 `Expr` AST（区分精确整数/浮点近似与数学常数 `pi`/`e`，支持科学记数法与统一字节/词法/节点/深度预算）、`ScalarFunction` 与编译态槽索引 `NumericFunction` 求值器，以及域安全的一阶自动微分（禁止对负底数非常数幂做 `ln(|a|)` 越界求导）。`mathdraw-cas-worker` 抽象后端无关的 `SymbolicBackend`（当前支持 `ssi.singularities` 与 `expr.differentiate`），通过 JSON Lines Protocol v2（`v: 2`、`expression_schema: 1`、`Completeness` 完备性契约与结构化 `SymbolicError`）托管 Giac 或外部受信任适配器；`GiacCliBackend` 在后端边界统一将 Giac 2.x 的 `**` 幂方言归一化为规范 `^`，保持核心 `Expr` 与线协议严格单一语法。
+
+守护进程采用按需懒启动策略：启动监听套接字时不因 Giac 或外部 CAS 自检阻塞纯数值/几何会话，首次符号请求时再惰性拉起并握手；显式健康验收由 `mathdraw --check [--cas-adapter /PATH]` 完成。运行中 `CasWorkerClient` 按握手声明的 `ops` 做能力路由，并在自定义适配器与 Giac 回退之间共享单一总超时预算（默认 `1500 ms`）；`UNSUPPORTED`/`INPUT` 业务错误保留健康子进程，`TIMEOUT`/`TRANSPORT` 或协议失步才回收进程组。所有符号奇点候选一律回到 `mathdraw-core::validate_ssi_singularity_candidates` 复核残差与梯度条件，SSI 缓存键同时区分 `require_symbolic` 与求解器版本标识。协议、错误码和合法表达式详见 [CAS_ADAPTER.md](CAS_ADAPTER.md)。
 
 `FormulaProvider` 在收到公式时生成布局和矢量资产。LaTeX 调用 `latex` 与 `dvisvgm --no-fonts`，Typst 编译单页透明 SVG。两套工具独立可选，解析错误报告所选后端的诊断。缓存区分后端、模板、工具和字体环境、源文本等输入。同一编译结果供布局和资产复用。普通文本走字体轮廓。公式输入按受信任本地内容处理，选装工具及其字体、包和环境仍会影响结果。
 
@@ -64,22 +66,22 @@ SurfaceGeometry (不可变数学定义: Plane / Sphere / Frustum / Implicit / Sa
 
 - **正交数据职责**：
   - `SurfaceGeometry` 承载唯一的不可变数学定义（`Plane`、`Sphere`、`Frustum`、`Implicit(ImplicitSurface)`、`SampledGrid(Arc<GridSurface>)`、`Discrete`）；`SurfaceKind`（`Discrete` / `Planar` / `SmoothCurved`）严格由 `SurfaceGeometry::kind()` 派生，不再手动并行维护。
-  - `SurfaceInstance` 记录单次空间放置的唯一运行标识 `id: SurfaceId`、跨切分片共享的底层支撑曲面标识 `support_id: SurfaceId`、可逆仿射变换 `placement: AffinePlacement` 以及可选参数映射域 `chart: Option<ChartDomain>`（含周期范围、旋转轴与世界空间裁切半空间 `clip_planes`）。贴花自遮挡豁免按具体保留域与 `support_id` 判定，不再把同球面的移位副本或切分半体误认为同一遮挡豁免对象。
-  - `TriMesh3D::surfaces`（`Vec<Arc<SurfaceInstance>>`）与每面紧凑索引 `face_sources` 绑定每个三角面的真实数学来源，保证连续多次布尔/切分、镜像与非均匀缩放后仍可准确溯源。
+  - `SurfaceInstance` 记录单次空间放置的唯一运行标识 `id: SurfaceId`、跨切分片共享的底层支撑曲面标识 `support_id: SurfaceId`、可逆仿射变换 `placement: AffinePlacement`（校验底行 `[0,0,0,1]` 拒绝透视矩阵，并以尺度无关线性行列式判别奇异性）以及可选参数映射域 `chart: Option<ChartDomain>`（含周期范围、旋转轴、世界空间裁切半空间 `clip_planes` 与非平面切分标记 `has_nonplanar_cut`）。贴花自遮挡豁免按具体保留域与 `support_id` 判定，`primary_chart` 仅扫描 `face_sources` 实际引用的活跃曲面。
+  - `TriMesh3D::surfaces`（`Vec<Arc<SurfaceInstance>>`）、每面紧凑来源与定向 `face_sources: Vec<FaceSource>`（含真实连通片 `flipped` 定向）以及可选共享拓扑索引 `topo_ids: Option<Vec<u32>>`（避免布尔重建后反复按坐标重新焊接）绑定每个三角面的真实数学来源。水密性校验 `is_watertight_mesh` 严格要求有向孪生半边 `(u,v)`/`(v,u)` 唯一成对且顶点邻域单连通。缓存字节估算按 `Arc::as_ptr` 去重统计共享曲面与隐式表达式内存。
 - **世界空间一阶归一化隐式求值（`ImplicitEval`）**：
   对于局部到世界的可逆仿射变换 $\mathbf{p} = A\mathbf{q} + \mathbf{b}$（$\det A \ne 0$），局部逆坐标为 $\mathbf{q} = A^{-1}(\mathbf{p} - \mathbf{b})$，世界空间梯度按协变律变换：
   $$\nabla_{\text{world}} F(\mathbf{p}) = A^{-\top} \nabla_{\text{local}} F(\mathbf{q})$$
   为消除隐式方程整体乘以常数因子带来的数值尺度依赖，统一输出世界空间一阶有符号距离估计与单位法向：
   $$f_{\text{world}}(\mathbf{p}) = \frac{F(\mathbf{p}) - \ell}{\|\nabla_{\text{world}} F(\mathbf{p})\|}, \qquad \hat{\mathbf{n}}(\mathbf{p}) = \frac{\nabla_{\text{world}} F(\mathbf{p})}{\|\nabla_{\text{world}} F(\mathbf{p})\|}$$
-  球面、柱/锥台侧面与隐式曲面统一实现 `eval_implicit_world`，并按 `has_implicit_eval()` 严格区分真解析光滑曲面与仅具双线性离散插值的 `SampledGrid`。
+  球面、柱/锥台侧面与隐式曲面统一实现 `eval_implicit_world`（梯度退化下界采用 `IMPLICIT_GRAD_MIN_ABS = 1e-300`，保证极小尺度缩放方程仍可正确归一化），并按 `has_implicit_eval()` 严格区分真解析光滑曲面与仅具双线性离散插值的 `SampledGrid`。
 
 #### 2. 统一布尔/切分调度与解析法向定向（`operations/{split,boolean,lightcut}.rs`）
 
 - **三层契约统一**：Rust `split_mesh`、RPC `Split` 与 Haskell `meshSplit` 统一支持 `PlaneCutter`、`MeshCutter`、`ImplicitCutter`，返回 `SplitResult { negative, positive }`；`boolean_meshes` / `meshBool` 保留二元实体集合运算。`LightCut` 专注平面切分与开放网格耳切封盖，`Manifold` 专注封闭实体布尔、非平面切分与 `level_set_with_tolerance` 隐式切分（其 AABB 人工闭合面不标记为真实隐式等值面）；协议层显式拒绝不可用的后端组合。
 - **解析光滑曲面全局面积加权定向（`boolean.rs::finalize_raw_manifold`）**：
-  Manifold 布尔在交线附近偶发生成面积极小（如 $10^{-5}$ 量级）的狭长或折叠三角形（sliver）。若逐顶点按局部相邻面法向平均决定法向符号，单个折叠窄条即可将解析法向翻转 $180^\circ$ 或注入错误分量。内核对满足 `has_implicit_eval() && SurfaceKind::SmoothCurved` 的解析曲面，先按**整个 `SurfaceId` 的面积加权投票**确定该曲面片的统一朝向：
-  $$s_S = \operatorname{sgn}\!\left(\sum_{T \in S} \mathbf{A}_T \cdot \hat{\mathbf{n}}_{\text{impl}}(\mathbf{c}_T)\right) \in \{-1, +1\}$$
-  其中 $\mathbf{A}_T = \tfrac{1}{2}(\mathbf{p}_1 - \mathbf{p}_0) \times (\mathbf{p}_2 - \mathbf{p}_0)$ 为三角面有向面积向量，$\mathbf{c}_T$ 为重心。随后每个顶点直接赋予精确解析法向 $s_S \hat{\mathbf{n}}_{\text{impl}}(\mathbf{p})$，并在 `assign_smooth_cluster` 中合并同源解析曲面平滑组，彻底消除窄条法向污染与轮廓假零交叉。
+  Manifold 布尔在交线附近偶发生成面积极小（如 $10^{-5}$ 量级）的狭长或折叠三角形（sliver），且空腔差集可能使同一支撑曲面的不同连通片具有相反朝向。内核在 `compute_patch_flips` 中按共享边将同 `SurfaceId` 的面划分为拓扑连通片，对每个满足 `has_implicit_eval() && SurfaceKind::SmoothCurved` 的连通片独立执行面积加权投票确定其朝向 `flipped`：
+  $$s_P = \operatorname{sgn}\!\left(\sum_{T \in P} \mathbf{A}_T \cdot \hat{\mathbf{n}}_{\text{impl}}(\mathbf{c}_T)\right) \in \{-1, +1\}$$
+  其中 $\mathbf{A}_T = \tfrac{1}{2}(\mathbf{p}_1 - \mathbf{p}_0) \times (\mathbf{p}_2 - \mathbf{p}_0)$ 为三角面有向面积向量，$\mathbf{c}_T$ 为重心。投票结果写入每面的 `FaceSource { surface, flipped }`，顶点解析法向直接由 `flipped` 定向为 $s_P \hat{\mathbf{n}}_{\text{impl}}(\mathbf{p})$，并在 `SmoothCluster` 中按 `(SurfaceId, flipped)` 隔离平滑组，彻底消除窄条法向污染、内腔反向平滑与轮廓假零交叉。
 
 #### 3. 3D 精确交线求解与成对零裂隙边界事务（`operations/{intersection,boundary,ssi}.rs`）
 
@@ -95,11 +97,11 @@ SurfaceGeometry (不可变数学定义: Plane / Sphere / Frustum / Implicit / Sa
   $$\Delta\mathbf{p} = \alpha\,\hat{\mathbf{n}}_1 + \beta\,\hat{\mathbf{n}}_2, \qquad \alpha = \frac{-f_1 + c f_2}{1 - c^2}, \qquad \beta = \frac{-f_2 + c f_1}{1 - c^2}$$
   每步执行位移预算截断与最多 5 次折半回溯线搜索，要求残差 $R(\mathbf{p}) = \max(|f_1(\mathbf{p})|, |f_2(\mathbf{p})|)$ 严格下降；迭代结束强制重算终态残差、总位移 $\|\mathbf{p} - \mathbf{p}_0\| \le 0.08\,s_{\min}$ 与终态 $\Delta \ge 0.25\sin^2\theta_{\min}$，任一不满足即回退原离散顶点。
 - **语义边界提取、1-ring 翻转检验与成对零裂隙事务（`boundary.rs`）**：
-  1. 在法向拆点之前，直接从焊接拓扑 `RawManifoldMesh` 提取恰邻接两个不同可求值曲面且至少一侧为 `SmoothCurved` 的交线顶点；邻接 $\ge 3$ 张曲面的多面交汇角点自动锁定不动。
-  2. 候选位移写入暂存表后，对每个非窄条 1-ring 邻接三角形（排除面积平方小于最大邻面 `ONE_RING_SLIVER_AREA_SQ_RATIO` 的退化细条）校验面积保持与绕序无翻转：
+  1. 在法向拆点之前，直接从焊接拓扑 `RawManifoldMesh` 以确定性 `BTreeMap` 顺序提取恰邻接两个不同可求值曲面且至少一侧为 `SmoothCurved` 的交线顶点；邻接 $\ge 3$ 张曲面的多面交汇角点自动锁定不动。位移上限同时受局部 1-ring 最大边长约束（$\le 0.5 \cdot L_{\max,\text{local}}$）。
+  2. 候选位移写入暂存表后，采用**不动点回滚循环**检验所有非窄条 1-ring 邻接三角形（排除面积平方小于 1-ring 最大邻面 `ONE_RING_SLIVER_AREA_SQ_RATIO` 的退化细条）的面积保持与绕序无翻转：
      $$\|\mathbf{n}'_T\|^2 \ge \gamma_{\text{area}}\|\mathbf{n}_T\|^2, \qquad \frac{\mathbf{n}_T \cdot \mathbf{n}'_T}{\|\mathbf{n}_T\|\|\mathbf{n}'_T\|} > 0$$
-     校验失败立即单点回滚。
-  3. 对 `split_mesh` 产出的 `(negative, positive)` 成对半体，按局部量化坐标执行**成对原子事务（`reproject_split_pair`）**：两侧共享同一回投坐标，且仅当两半体的 1-ring 检验全部通过时才共同提交，否则双侧同步回滚，保证切口交线按位重合、零裂隙。
+     任意回滚会触发重检直至不动点收敛，杜绝多顶点同时移动引发的级联翻转。
+  3. 对 `split_mesh` 产出的 `(negative, positive)` 成对半体，按局部原点去中心化的 `(quantized_pos, ordered_support_id_pair)` 执行**成对原子事务（`reproject_split_pair`）**：两侧共享同一回投坐标，且仅当两半体的不动点 1-ring 检验全部通过时才共同提交，否则双侧同步回滚，保证切口交线按位重合、零裂隙。
 
 #### 4. 3D 轮廓径向曲率判别与语义折痕链化（`visibility/silhouette.rs`）
 
@@ -123,6 +125,15 @@ SurfaceGeometry (不可变数学定义: Plane / Sphere / Frustum / Implicit / Sa
    段内以最小二乘 + 两步牛顿参数重映射拟合三次贝塞尔 $\mathbf{B}(t)$，同时检验全部原始顶点 $\mathbf{p}_i \to \mathbf{B}(t_i)$ 误差以及曲线 7 个内点 $\mathbf{B}(k/8) \to \text{polyline}$ 的反向距离均满足 $d \le \epsilon_{\text{fit}} = 0.10\,\text{pt}$（移除对直弦中点的错误惩罚，同时严格约束反向距离不超过描边半宽，从几何上杜绝描边脱离下方三角填充露出白缝）。当递归至 2 点短段且两端切向与弦向一致（$\hat{\mathbf{t}}_0\cdot\mathbf{d} > 0.5 \land \hat{\mathbf{t}}_1\cdot\mathbf{d} > 0.5$）时，依据三次贝塞尔凸包偏离上界 $\tfrac{3}{4}h\sin\theta \le \epsilon_{\text{fit}}$ 限幅控制柄长度：
    $$h = \min\!\left(\frac{\|\mathbf{p}_1 - \mathbf{p}_0\|}{3},\; \frac{\epsilon_{\text{fit}}}{0.75\,\max(|\hat{\mathbf{t}}_0 \times \mathbf{d}|,\; |\hat{\mathbf{t}}_1 \times \mathbf{d}|)}\right)$$
    保证端点严格 $G^1$ 切线连续且永不外鼓露白。
+
+#### 6. Kernel 审计收尾与统一计算架构设计决策
+
+本轮重构围绕“**单一真相源、失败显式传播、算法与协议正交解耦**”完成了几何内核审计（K01–K11）与计算/CAS 层重构（R33–R42）：
+
+- **拓扑与定向的单一真相源（K01 / K04）**：布尔重建输出在 `TriMesh3D::topo_ids` 中持久化共享拓扑顶点索引，减少后续按坐标二次焊接的误差；水密性校验升级为严格有向孪生半边 + 顶点邻域单连通；同源曲面的不同连通片各自独立计算 `FaceSource.flipped`，平滑组按 `(SurfaceId, flipped)` 隔离，杜绝空腔差集的法向反转与窄条污染。
+- **仿射不变量与可失败变换契约（K03 / K05 / K06）**：`AffinePlacement::from_mat4` 显式拒绝透视矩阵并以归一化列向量行列式做尺度无关可逆性检验，`SurfaceInstance::with_transform` 改为可失败传播；`ChartDomain::has_nonplanar_cut` 显式标记非平面切分域，`primary_chart` 仅扫描活跃面；隐式求值梯度下界降至 `1e-300` 以保持极端缩放方程的归一化稳定性。
+- **确定性不动点边界事务（K02）**：`operations/boundary.rs` 采用 `BTreeMap` 确定性遍历、局部 1-ring 边长位移上限与不动点回滚循环（避免多点同时移动引发的级联翻转），成对切分以局部原点去中心化的 `(quantized_pos, ordered_support_id_pair)` 原子提交。
+- **一个数学计算模型、两种执行路径（R33–R37 / R39）**：`mathdraw-core::primitives::expr` 独立于几何与 CAS，提供通用有限规范 `Expr` AST（区分精确整数、浮点近似与命名常数 `pi`/`e`）、编译态槽索引 `NumericFunction` 热循环与域安全一阶 AD（拒绝负底数非常数幂的非法求导）；外部符号计算经 `mathdraw-cas-worker` Protocol v2（`expression_schema: 1`、`Completeness`、`SymbolicError`）与 `CasWorkerClient`（能力路由、共享总超时预算、业务错误保活、核心层奇点残差复核、守护进程按需懒启动）彻底与几何求交逻辑解耦。未完成的深层演进项（K06 残余、K07–K10、R38、R40–R42）统一沉淀至 [ROADMAP.md](ROADMAP.md)。
 
 ### 构造、求交与容差补充
 

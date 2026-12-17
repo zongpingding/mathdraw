@@ -337,7 +337,7 @@ fn chart_rejects_wrong_transform_and_untraceable_decal() {
     let base = sheet(0., 1., 7);
     let host = base.mesh.primary_chart().unwrap();
     let mut d = decal(host, &vector(), RECT);
-    let shifted = host.with_transform(glam::DMat4::from_translation(P::X));
+    let shifted = host.with_transform(glam::DMat4::from_translation(P::X)).unwrap();
     let result = unwrap_items(&shifted, &[UVItem::Decal(d.clone())], VP, None);
     assert_eq!(result.unwrap_err(), "HOST_MISMATCH");
     let WrappedAsset3D::Polys(shapes) = &mut Arc::make_mut(&mut d).asset else { panic!() };

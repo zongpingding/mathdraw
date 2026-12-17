@@ -39,6 +39,7 @@ pub(crate) fn frustum(spec: CylinderSpec, top: f64) -> TriMesh3D {
         vertex_colors: None,
         surfaces: Vec::new(),
         face_sources: None,
+        topo_ids: None,
     };
     if spec.capped {
         for (r, z, is_top) in [(spec.radius, spec.z_min, false), (top, spec.z_max, true)] {

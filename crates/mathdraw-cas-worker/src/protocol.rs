@@ -2,9 +2,106 @@ use mathdraw_core::Expr;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-pub const VERSION: u8 = 1;
-pub const OP: &str = "ssi.singularities";
+pub const VERSION: u8 = 2;
+pub const EXPRESSION_SCHEMA: u8 = 1;
+pub const OP_SSI_SINGULARITIES: &str = "ssi.singularities";
+pub const OP_DIFFERENTIATE: &str = "expr.differentiate";
 pub const LIMIT: usize = 1 << 20;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Completeness {
+    Exact,
+    CandidatesOnly,
+    Incomplete,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SymbolicErrorCode {
+    Version,
+    Unsupported,
+    Input,
+    StartFailed,
+    SolveFailed,
+    Timeout,
+    Transport,
+}
+
+impl SymbolicErrorCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Version => "VERSION",
+            Self::Unsupported => "UNSUPPORTED",
+            Self::Input => "INPUT",
+            Self::StartFailed => "START_FAILED",
+            Self::SolveFailed => "SOLVE_FAILED",
+            Self::Timeout => "TIMEOUT",
+            Self::Transport => "TRANSPORT",
+        }
+    }
+
+    pub fn is_fatal_transport(self) -> bool {
+        matches!(self, Self::Version | Self::StartFailed | Self::Timeout | Self::Transport)
+    }
+
+    pub fn from_wire(code: &str) -> Self {
+        match code {
+            "VERSION" => Self::Version,
+            "UNSUPPORTED" => Self::Unsupported,
+            "INPUT" => Self::Input,
+            "START_FAILED" => Self::StartFailed,
+            "TIMEOUT" => Self::Timeout,
+            "SOLVE_FAILED" => Self::SolveFailed,
+            _ => Self::Transport,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SymbolicError {
+    pub code: SymbolicErrorCode,
+    pub message: String,
+}
+
+impl SymbolicError {
+    pub fn new(code: SymbolicErrorCode, message: impl Into<String>) -> Self {
+        Self { code, message: message.into() }
+    }
+}
+
+impl std::fmt::Display for SymbolicError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code.as_str(), self.message)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackendInfo {
+    pub backend: String,
+    pub version: String,
+    pub ops: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SymbolicRequest {
+    SsiSingularities { variables: [String; 3], equations: [String; 2] },
+    Differentiate { expr: String, var: String },
+}
+
+impl SymbolicRequest {
+    pub fn op_name(&self) -> &'static str {
+        match self {
+            Self::SsiSingularities { .. } => OP_SSI_SINGULARITIES,
+            Self::Differentiate { .. } => OP_DIFFERENTIATE,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SymbolicResult {
+    SsiSingularities { points: Vec<[f64; 3]>, completeness: Completeness },
+    Expression { expr: String, completeness: Completeness },
+}
 
 #[derive(Serialize, Deserialize)]
 pub struct Request {
@@ -15,13 +112,19 @@ pub struct Request {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub args: Option<Arguments>,
+    pub args: Option<Value>,
 }
 
 #[derive(Serialize, Deserialize)]
-pub struct Arguments {
+pub struct SsiArguments {
     pub variables: [String; 3],
     pub equations: [String; 2],
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct DiffArguments {
+    pub expr: String,
+    pub var: String,
 }
 
 #[derive(Deserialize)]
@@ -45,107 +148,67 @@ pub struct Hello {
     pub backend: String,
     pub version: String,
     pub ops: Vec<String>,
+    pub expression_schema: u8,
 }
 
 pub fn serve(req: &Request, backend: &dyn crate::SymbolicBackend) -> Result<Value, (&'static str, String)> {
     if req.v != VERSION {
-        return Err(("VERSION", "expected protocol 1".into()));
+        return Err(("VERSION", format!("expected protocol {VERSION}")));
     }
     if req.op == "hello" {
-        return Ok(json!({"backend":"giac","version":backend.version().map_err(|e|("START_FAILED",e))?,"ops":[OP]}));
-    }
-    if req.op != OP {
-        return Err(("UNSUPPORTED", req.op.clone()));
+        let info = backend.info().map_err(|e| (e.code.as_str(), e.message))?;
+        return Ok(json!({
+            "backend": info.backend,
+            "version": info.version,
+            "ops": info.ops,
+            "expression_schema": EXPRESSION_SCHEMA,
+        }));
     }
     let args = req.args.as_ref().ok_or(("INPUT", "missing args".into()))?;
-    if args.variables != ["x", "y", "z"] {
-        return Err(("INPUT", "expected x,y,z".into()));
+    let sym_req = decode_request(&req.op, args)?;
+    let sym_res = backend.execute(&sym_req).map_err(|e| (e.code.as_str(), e.message))?;
+    Ok(encode_result(sym_res))
+}
+
+fn decode_request(op: &str, args: &Value) -> Result<SymbolicRequest, (&'static str, String)> {
+    match op {
+        OP_SSI_SINGULARITIES => {
+            let parsed: SsiArguments =
+                serde_json::from_value(args.clone()).map_err(|e| ("INPUT", format!("invalid ssi args: {e}")))?;
+            if parsed.variables != ["x", "y", "z"] {
+                return Err(("INPUT", "expected x,y,z".into()));
+            }
+            Ok(SymbolicRequest::SsiSingularities { variables: parsed.variables, equations: parsed.equations })
+        }
+        OP_DIFFERENTIATE => {
+            let parsed: DiffArguments =
+                serde_json::from_value(args.clone()).map_err(|e| ("INPUT", format!("invalid diff args: {e}")))?;
+            if parsed.var.is_empty() || !parsed.var.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return Err(("INPUT", "invalid differentiation variable".into()));
+            }
+            Ok(SymbolicRequest::Differentiate { expr: parsed.expr, var: parsed.var })
+        }
+        _ => Err(("UNSUPPORTED", op.to_owned())),
     }
-    let [a, b] = &args.equations;
-    let points = backend.find_ssi_singularities(a, b).map_err(|e| ("SOLVE_FAILED", e))?;
-    Ok(json!({"points":points}))
+}
+
+fn encode_result(res: SymbolicResult) -> Value {
+    match res {
+        SymbolicResult::SsiSingularities { points, completeness } => {
+            json!({ "points": points, "completeness": completeness })
+        }
+        SymbolicResult::Expression { expr, completeness } => {
+            json!({ "expr": expr, "completeness": completeness })
+        }
+    }
 }
 
 pub fn expression(source: &str) -> Result<Expr, String> {
-    if source.len() > 16384 {
-        return Err("expression too long".into());
-    }
     let expr = Expr::parse_implicit(source)?;
-    let mut s = String::new();
-    render(&expr, 0, &mut s)?;
-    if s.len() > 16384 {
-        return Err("expanded expression too long".into());
-    }
+    let _ = expr.canonical()?;
     Ok(expr)
 }
 
 pub fn canonical(expr: &Expr) -> Result<String, String> {
-    let mut text = String::new();
-    render(expr, 0, &mut text)?;
-    Ok(text)
-}
-
-fn render(e: &Expr, depth: usize, out: &mut String) -> Result<(), String> {
-    use Expr::*;
-    if depth > 64 {
-        return Err("expression nesting exceeds 64".into());
-    }
-    match e {
-        Const(v) if !v.is_finite() => return Err("non-finite literal".into()),
-        Const(v) if *v == std::f64::consts::PI => out.push_str("pi"),
-        Const(v) => out.push_str(&v.to_string()),
-        VarX => out.push('x'),
-        VarY => out.push('y'),
-        VarZ => out.push('z'),
-        Add(a, b) | Sub(a, b) | Mul(a, b) | Div(a, b) | Pow(a, b) => {
-            out.push('(');
-            render(a, depth + 1, out)?;
-            out.push(match e {
-                Add(..) => '+',
-                Sub(..) => '-',
-                Mul(..) => '*',
-                Div(..) => '/',
-                _ => '^',
-            });
-            render(b, depth + 1, out)?;
-            out.push(')');
-        }
-        Neg(a) | Sin(a) | Cos(a) | Exp(a) | Sqrt(a) => {
-            out.push_str(match e {
-                Neg(..) => "(-",
-                Sin(..) => "sin(",
-                Cos(..) => "cos(",
-                Exp(..) => "exp(",
-                _ => "sqrt(",
-            });
-            render(a, depth + 1, out)?;
-            out.push(')');
-        }
-    }
-    Ok(())
-}
-
-pub fn validate(points: Vec<[f64; 3]>, expressions: &[Expr; 2], tol: f64) -> Result<Vec<[f64; 3]>, String> {
-    let mut accepted = Vec::new();
-    if points.len() > 4096 {
-        return Err("too many candidates".into());
-    }
-    for point in points {
-        let [a, b] = expressions.each_ref().map(|e| e.eval_jet(point.into()));
-        let scale = a.grad.length() * b.grad.length();
-        if !point.iter().all(|v| v.is_finite())
-            || !a.val.is_finite()
-            || !b.val.is_finite()
-            || a.val.abs() > tol
-            || b.val.abs() > tol
-            || !scale.is_finite()
-            || a.grad.cross(b.grad).length() > tol * scale.max(1.0)
-        {
-            return Err("invalid singularity candidate".into());
-        }
-        if !accepted.iter().any(|p: &[f64; 3]| (0..3).all(|i| (p[i] - point[i]).abs() <= tol)) {
-            accepted.push(point);
-        }
-    }
-    Ok(accepted)
+    expr.canonical()
 }
