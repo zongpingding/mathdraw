@@ -540,10 +540,7 @@ mod scene_ordering_tests {
             transparency: TransparencyMode::PerSheetGroup,
             shading: ShadingMode::Faceted,
         };
-        let inner_mat = MaterialSpec {
-            base_color: ColorRgba::new(0.9, 0.2, 0.2, 1.0),
-            ..outer_mat.clone()
-        };
+        let inner_mat = MaterialSpec { base_color: ColorRgba::new(0.9, 0.2, 0.2, 1.0), ..outer_mat.clone() };
         let scene = Scene3D {
             meshes: vec![
                 SceneMesh { mesh: outer, material: outer_mat, silhouette_stroke: None, hidden_silhouette_stroke: None },
@@ -559,12 +556,69 @@ mod scene_ordering_tests {
             tuning: TuningSpec::default(),
         };
         let rendered = scene.render_2d((240.0, 240.0));
-        assert_eq!(rendered.meshes.len(), 4, "nested boxes should split into outer_back, inner_back, inner_front, outer_front");
+        assert_eq!(
+            rendered.meshes.len(),
+            4,
+            "nested boxes should split into outer_back, inner_back, inner_front, outer_front"
+        );
         assert!(rendered.meshes[0].material.base_color.a < 0.999 && rendered.meshes[0].front_tris.is_empty());
         assert!(rendered.meshes[1].material.base_color.a >= 0.999 && rendered.meshes[1].front_tris.is_empty());
         assert!(rendered.meshes[2].material.base_color.a >= 0.999 && rendered.meshes[2].back_tris.is_empty());
         assert!(rendered.meshes[3].material.base_color.a < 0.999 && rendered.meshes[3].back_tris.is_empty());
         let total_tris: usize = rendered.meshes.iter().map(|m| m.front_tris.len() + m.back_tris.len()).sum();
         assert!(total_tris <= 24, "front/back sheet split must avoid 2D retriangulation, got {total_tris}");
+    }
+
+    #[test]
+    fn face_order_preserves_whole_object_group_and_falls_back_on_crossing() {
+        let cam = CameraSpec::orthographic(DVec3::new(0.0, 0.0, 10.0), DVec3::ZERO, 6.0);
+        let quad = |pts: [DVec3; 4]| {
+            let mut m = TriMesh3D::new();
+            m.vertices =
+                pts.into_iter().map(|pos| crate::mesh::MeshVertex { pos, normal: DVec3::Z, uv: DVec2::ZERO }).collect();
+            m.indices = vec![[0, 1, 2], [0, 2, 3]];
+            m
+        };
+        // Two genuinely crossing translucent quads must fall back to 2D splitting.
+        let q1 = quad([
+            DVec3::new(-1.5, -1.0, -1.0),
+            DVec3::new(1.5, -1.0, 1.0),
+            DVec3::new(1.5, 1.0, 1.0),
+            DVec3::new(-1.5, 1.0, -1.0),
+        ]);
+        let q2 = quad([
+            DVec3::new(-1.5, -1.0, 1.0),
+            DVec3::new(1.5, -1.0, -1.0),
+            DVec3::new(1.5, 1.0, -1.0),
+            DVec3::new(-1.5, 1.0, 1.0),
+        ]);
+        let mat = MaterialSpec {
+            base_color: ColorRgba::new(0.2, 0.6, 0.9, 0.6),
+            back_color: None,
+            specular: 0.1,
+            shininess: 16.0,
+            crease_angle_deg: 30.0,
+            cel_bands: None,
+            mesh_edge: None,
+            transparency: TransparencyMode::PerSheetGroup,
+            shading: ShadingMode::Faceted,
+        };
+        let scene = Scene3D {
+            meshes: vec![
+                SceneMesh { mesh: q1, material: mat.clone(), silhouette_stroke: None, hidden_silhouette_stroke: None },
+                SceneMesh { mesh: q2, material: mat, silhouette_stroke: None, hidden_silhouette_stroke: None },
+            ],
+            curves: Vec::new(),
+            decals: Vec::new(),
+            labels: Vec::new(),
+            markers_3d: Vec::new(),
+            overlays_2d: Vec::new(),
+            lighting: LightingSpec::default(),
+            camera: cam,
+            tuning: TuningSpec::default(),
+        };
+        let rendered = scene.render_2d((240.0, 240.0));
+        let total_tris: usize = rendered.meshes.iter().map(|m| m.front_tris.len() + m.back_tris.len()).sum();
+        assert!(total_tris > 4, "crossing quads must fall back to 2D splitting, got {total_tris}");
     }
 }

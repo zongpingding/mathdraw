@@ -4,6 +4,9 @@ use super::*;
 use crate::tolerance::{parametric, ScreenTolerancePt, WorldTolerance};
 use std::collections::BTreeMap;
 
+#[path = "face_order.rs"]
+mod face_order;
+
 #[derive(Clone, Copy)]
 struct Face {
     p: [DVec2; 3],
@@ -439,7 +442,7 @@ pub(super) fn order(projected: Vec<ProjectedMesh2D>, raw: &[&SceneMesh], cam: &C
         if group.len() == 1 {
             result.push(slots[group[0]].take().unwrap());
         } else {
-            result.extend(resolve_scc(&group, &mut slots, &indexes));
+            result.extend(resolve_scc(&group, &mut slots, &indexes, raw));
         }
     }
     result
@@ -570,10 +573,7 @@ fn split_occluded_sheet(mesh: ProjectedMesh2D, index: &Index, others: &[&Index])
     if behind_tris.is_empty() || rest_tris.is_empty() {
         return vec![mesh];
     }
-    vec![
-        build_partitioned_mesh(&mesh, behind_tris, true),
-        build_partitioned_mesh(&mesh, rest_tris, false),
-    ]
+    vec![build_partitioned_mesh(&mesh, behind_tris, true), build_partitioned_mesh(&mesh, rest_tris, false)]
 }
 
 fn resolve_scc_depth_layers(
@@ -612,7 +612,11 @@ fn resolve_scc(
     group: &[usize],
     slots: &mut [Option<ProjectedMesh2D>],
     indexes: &[Index],
+    raw: &[&SceneMesh],
 ) -> Vec<ProjectedMesh2D> {
+    if let Some(ordered) = face_order::try_face_order_scc(group, slots, indexes, raw) {
+        return ordered;
+    }
     let mut split_meshes = Vec::with_capacity(group.len() * 2);
     for &i in group {
         split_meshes.extend(split_front_back_mesh(slots[i].take().unwrap()));

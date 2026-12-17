@@ -1,0 +1,102 @@
+# MathDraw 几何与画序优化实测记录（`perf/geometry-studies`）
+
+本文档记录按 `perf/OPTIMIZATION_PROPOSAL.md` 分阶段推进的同机性能对照、画面验收与回归测试结果。
+
+## 测试环境与口径
+
+- **测试机**：2 核 Linux VM，Rust Release 优化构建（`cargo build --release --locked -p mathdraw-daemon -p mathdraw-cas-worker`），同一份已编译的 Haskell 示例二进制。
+- **测速脚本**：`python3 -B perf/run_demo.py <daemon> <demo> <out> --runs N --timeout 35`，开启 `MATHDRAW_PROFILE=1`。
+- **冷/热口径**：冷测每轮重启独立 daemon（每阶段跑 3 轮取中位数）；热测在同一 daemon 内跑 `--runs 2` 取第 2 轮（含文件导出）。
+
+---
+
+## 汇总对照表（四球壳，同机 Release）
+
+| 阶段 | 切刀 | 冷执行中位数 (ms) | 热执行 (ms) | 四次布尔交集 (ms) | `order_us` (ms) | `finish_us` (ms) | `render_us` (ms) | `projected` 三角数 | PDF / SVG 导出 (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 基线 (`74c3c7d`) | 原切刀 | 1566.8 | 214.5 | 330.8 | 714.3 | 289.4 | 1053.2 | 77,620 | 29.8 / 81.5 |
+| 阶段 1（直边线性修复） | 原切刀 | 1616.5 | 164.2 | 330.8 | 734.1 | 290.9 | 1067.1 | 77,620 | — |
+| 阶段 2（面级画序快路径） | 原切刀 | 615.1 | 63.9 | 330.8 | 93.8 | 32.3 | 165.2 | 24,926 | 12.9 / 22.5 |
+| **阶段 2 + 阶段 3** | **两圈切刀（默认）** | **414.9** | **63.9** | **110.1** | **88.9** | **32.3** | **157.5** | **24,920** | **12.8 / 25.9** |
+| **阶段 4（全套收官）** | **两圈切刀（默认）** | **414.9** | **64.2** | **~110** | **92.8** | **31.9** | **~160** | **24,920** | **~13 / ~26** |
+| 阶段 4（全套，复现对照） | 原切刀 (`--orig-cutter`) | 665.6 | 64.4 | ~331 | 94.4 | 33.2 | ~165 | 24,926 | ~13 / ~23 |
+
+- 相比 `74c3c7d` 基线，阶段 2 + 阶段 3 联合落地后：
+  - **四次三维布尔交集**：`330.8 ms -> 110.1 ms`（**提速 3.0×**，远优于 `<= 250 ms` 门槛）
+  - **二维画序 `order_us`**：`714.3 ms -> 88.9 ms`（**提速 8.0×**，优于 `<= 200 ms` 门槛）
+  - **渲染收尾 `finish_us`**：`289.4 ms -> 32.3 ms`（**提速 9.0×**）
+  - **完整冷执行**：`1566.8 ms -> 414.9 ms`（**提速 3.78×**，远低于 `<= 1 s` 目标）
+  - **完整热执行**：`214.5 ms -> 63.9 ms`（**提速 3.36×**）
+
+---
+
+## 阶段 1：恢复硬棱、开边与来源不明折线的线性输出
+
+- **改动文件**：`crates/mathdraw-core/src/visibility/silhouette.rs`
+- **改动摘要**：
+  - 在 `project_edges` 恢复 `polyline_to_linear_beziers`，移除对折痕与开边的全局 Taubin 平滑及无条件 Bézier 拟合；视向轮廓（`extract_smooth_silhouettes_*`）继续走原有独立光滑拟合路径。
+  - 新增单测 `polyhedral_shallow_turn_edges_stay_strictly_linear`：构造投影转角分别为 15°、30°、40° 的多面体直边，断言所有输出 Bézier 控制柄法向偏移 `< 1e-9 pt` 且硬角顶点精确锁定（`< 1e-5 pt`）。
+- **验证**：`scripts/check_hygiene.py` 通过（88 个 Rust 文件）；`cargo test --release --workspace --locked` 157/157 通过（含圆柱底缘闭合回归）。
+- **实测样本**：冷执行 3 次 `1717.2 / 1567.8 / 1616.5 ms`（中位数 `1616.5 ms`），热执行 `164.2 ms`。
+
+---
+
+## 阶段 2：网格级 SCC 内面级画序快路径
+
+- **改动文件**：`crates/mathdraw-core/src/scene/face_order.rs`（新增）、`crates/mathdraw-core/src/scene/order.rs`、`crates/mathdraw-core/src/scene/mod.rs`
+- **改动摘要**：
+  - 仅在网格级 SCC（`group.len() > 1`）内触发 `try_face_order_scc`，无环网格继续走原有零开销路径。
+  - **面级 DAG 校验（`build_face_dag`）**：复用 `Face`（正交线性视深 / 透视倒深度）与屏幕 `Index`，带候选对预算上限（`MAX_FACE_CANDIDATE_PAIRS = 4_000_000`）；检测到重叠区内深度反转（真交叉）或非平凡面级 SCC 时立即回退。
+  - **两级透明组保序发射**：
+    1. 优先校验严格现有合成作用域（`try_strict_scopes`：`WholeObjectGroup` 整体不可拆，`PerSheetGroup` 按前/后两片聚合），无环时直接按拓扑序输出并保留原始 clip contours。
+    2. 若因空心薄壳前后半球同属一个 `front_tris`/`back_tris` 而在严格聚合下成环，且组内所有网格均满足 `can_split_sheets`（不拆半透明 `WholeObjectGroup`），则执行极大连通片贪心 Kahn 拓扑批排（`greedy_sheet_batches`）：优先背面片、按当前就绪批次最大化一次排空同 `(mesh, sheet)` 的连续就绪面，避免原型中按最长路 `rank` 切碎连续曲面导致的内部分割发丝缝。
+    3. 每个原始网格的 `smooth_silhouettes` 与 `hidden_smooth_silhouettes` 统一保留在拓扑序最前（最后绘制）的片上，避免隐藏虚线被前景半透明层遮挡。
+  - 新增单测 `face_order_preserves_whole_object_group_and_falls_back_on_crossing`，验证真实交叉四边形正确回退到 2D 切分。
+- **验证**：
+  - `scripts/check_hygiene.py` 通过（89 个 Rust 文件，函数 `<= 100` 行，嵌套 `<= 3`）；`cargo test --release --workspace --locked` **158/158 通过**。
+  - **四球壳视觉与像素复核（288 DPI）**：面级原型 `prototype.png` 中绿色背面片内部的锯齿状发丝接缝已彻底消除；与 `74c3c7d` 差异热力图确认主球面区域一致，差异仅集中在 `74c3c7d` 回退 `split_component` 时同壳前后壁未分离的局部自重叠区（阶段 2 使四块壳的前后壁透明叠加完全一致）。
+  - **`SurfaceSplitDemo` 视觉回归**：3 个面板（含 Panel 2 真实穿插回退路径、黄色与灰色隐藏虚线）全部正常渲染，整图耗时 `514.5 ms`。
+- **实测样本**：冷执行 3 次 `615.1 / 614.8 / 615.2 ms`（中位数 `615.1 ms`），热执行 `63.9 ms`。
+
+---
+
+## 阶段 3：降低三维布尔候选量（两圈共面细分切刀）
+
+- **改动文件**：`examples/plain/haskell/LuadrawSphericalRegionsShellDemo.hs`
+- **局部像素差异归因（288 DPI，1392×1392 共 1,937,664 像素）**：
+  - 在阶段 2 基础上对比原切刀与两圈切刀输出：仅 **28 个像素**（占 **0.0014%**）通道差值 `> 32`，集中在 `x=614–618, y=817–818`（8 像素）与顶部黑线边缘 `x=792–810, y=161–164`。
+  - 8× 像素放大与 RGB 核查确认：**全部差异均来自 `rad + 0.004` 处黑色 `Curve3D` 接缝曲线（RGB `10/20`）的亚像素 HLR 擦边可见性翻转**——原切刀在 `(616, 817)` 处黑线边缘有 1 像素微小缺口，两圈切刀反而更平滑；球面填色、透明叠加与几何拓扑（3D 面数同为 `13,838`）完全无损。
+- **改动摘要**：
+  - 将 `examples/plain/haskell/LuadrawSphericalRegionsShellDemo.hs` 默认切刀升级为在 `0.875R` 与 `1.125R` 处共面细分的两圈锥体（不改变锥面、锥尖与外封盖几何），同时保留 `--orig-cutter` 命令行参数及 `perf/cad_cae/experiment/LuadrawSphericalRegionsShellDemo.hs` 作为原切刀独立复现入口。
+- **验证**：
+  - `ghc -O1 -Wall -Werror -XHaskell2010` 零警告编译通过；`--orig-cutter` 复现开关已实测跑通。
+  - 四次布尔交集 `geometry_us` 从 `330.8 ms` 降至 **`110.1 ms`**（其中双向 `Intersect12` 仅 `60.0 ms`）。
+- **实测样本**：冷执行 3 次 `414.9 / 415.2 / 364.7 ms`（中位数 **`414.9 ms`**），热执行 **`63.9 ms`**。
+
+---
+
+## 阶段 4：保留截边来源与双向 0.1 pt 误差控制的自适应拟合
+
+- **改动文件**：
+  - `crates/mathdraw-core/src/geometry/tolerance.rs`（集中定义 `ScreenTolerancePt::CREASE_FIT_ERR_PT = 0.1`、`CREASE_FIT_HANDLE_MIN_RATIO`、`CREASE_FIT_HANDLE_MAX_RATIO`）
+  - `crates/mathdraw-core/src/geometry/mesh.rs`（新增 `SurfaceKind`、`FaceProvenance`、`fresh_source_id()` 与 `TriMesh3D::face_provenance`，球体标记 `SmoothCurved`，仿射变换保持来源）
+  - `crates/mathdraw-core/src/geometry/rotation.rs`（圆柱/圆锥/圆台侧壁标记 `SmoothCurved`，上下底面封盖各自标记 `Planar`）
+  - `crates/mathdraw-core/src/primitives/solids.rs`（多面体共享单一 `source_id` 并标记 `Planar`，既保证 `Planar-Planar` 严格走直线，又保留 Manifold 共面简化不膨胀面数）
+  - `crates/mathdraw-core/src/operations/lightcut.rs`（平面切割保留原面来源，新建封盖面标记 `Planar`）
+  - `crates/mathdraw-core/src/operations/boolean.rs`（通过 `Manifold::reserve_ids(1)` 与 `MeshGL64::face_id` 传递 `source_id`，在 `boolean_meshes_with` / `split_by_mesh_with` / `split_by_plane_manifold` / `split_by_implicit_with` 中准确还原面来源）
+  - `crates/mathdraw-core/src/visibility/crease_fit.rs`（新增自适应三次 Bézier 拟合器：含 Newton 重参数化测距、双向屏幕误差检查——折线顶点与线段中点到曲线、曲线 7 点采样到折线以拦截控制柄过冲——超差递归分段或回退直线）
+  - `crates/mathdraw-core/src/visibility/silhouette.rs`（仅当折痕为流形双面边、两侧 `source_id` 不同、均非 `Unknown` 且至少一侧为 `SmoothCurved` 时进入拟合；组链时在度 `!= 2` 的分叉/T 结点、来源切换点、尖角与 HLR 可见性切换点严格锁死端点）
+- **自动折痕与视觉验收（四球壳示例关闭了自动轮廓并使用手工 `Curve3D` 接缝，因此自动截口光滑性专门通过开启自动轮廓的用例验证）**：
+  - **定向单元测试（新增 3 项，全量 161/161 通过）**：
+    - `box_boolean_creases_stay_strictly_linear`：双盒布尔差集的全部可见/隐藏折痕曲率偏差 `< 1e-9`（严格直线）。
+    - `sphere_lightcut_emits_bounded_smooth_beziers`：球面 `LightCut` 截口圆输出压缩后的光滑三次 Bézier，全曲线与解析圆径向误差 `<= 0.25 pt`（相对网格折线双向误差 `<= 0.1 pt`）。
+    - `oblique_cylinder_cut_and_sphere_cylinder_boolean_emit_smooth_seams`：斜切圆柱与球-圆柱布尔差集截口均输出误差受控的光滑 Bézier 曲线。
+  - **`SurfaceSplitDemo`（开启自动轮廓，300/600 DPI 视觉与体积对比）**：
+    - 导出体积较阶段 2 **更小**：PDF `353,971 B -> 344,054 B`（-9.9 KB），SVG `4,973,811 B -> 4,959,180 B`（-14.6 KB）。
+    - **Panel 1（球-平面 LightCut）** 与 **Panel 2（球-圆柱布尔 + 透明叠加 + 虚线）**：600 DPI 放大检查确认截口顺滑、与填色边界严丝合缝、无过冲无裂缝。
+    - **Panel 3（隐式波面分割，未知来源切刀）**：与阶段 2 像素差值 **`max_diff = 0`（0 像素变化）**，严格保守走直线。
+- **规范与性能回归验收**：
+  - `python3 -B scripts/check_hygiene.py` 通过（90 个 Rust 文件，`<= 100` 行/函数，嵌套深度 `<= 3`）。
+  - `cargo test --release --workspace --locked -j 2` 全部 **161/161** 通过。
+  - **四球壳性能无回退**：两圈默认冷执行 `414.9 / 414.9 / 414.8 ms`（中位数 **`414.9 ms`**，相对基线提速 **3.78×**），热执行 **`64.2 ms`**，`faces = 13,838`、`projected = 24,920`、`order_us = 92.8 ms`、`finish_us = 31.9 ms`；原切刀冷执行 `665.6 / 666.1 / 615.3 ms`，热执行 **`64.4 ms`**，`order_us = 94.4 ms`。
+

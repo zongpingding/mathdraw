@@ -1,3 +1,4 @@
+use crate::mesh::{fresh_source_id, FaceProvenance, SurfaceKind};
 use crate::tolerance::{angular, WorldTolerance};
 use crate::types::RingAxis;
 use crate::{CylinderSpec, MeshVertex, ParamSurfaceGrid, ParametricHost, TriMesh3D};
@@ -34,6 +35,7 @@ pub(crate) fn frustum(spec: CylinderSpec, top: f64, cylinder_id: Option<u64>) ->
             indices,
             host: Some(host),
             vertex_colors: None,
+            face_provenance: None,
         }
     } else {
         let grid = ParamSurfaceGrid {
@@ -50,9 +52,12 @@ pub(crate) fn frustum(spec: CylinderSpec, top: f64, cylinder_id: Option<u64>) ->
         mesh.host.as_mut().unwrap().ring_axis = Some(RingAxis::U);
         mesh
     };
+    let mut prov =
+        vec![FaceProvenance { source_id: fresh_source_id(), kind: SurfaceKind::SmoothCurved }; mesh.indices.len()];
     if spec.capped {
         for (r, z, is_top) in [(spec.radius, spec.z_min, false), (top, spec.z_max, true)] {
             if r > 0. {
+                let before = mesh.indices.len();
                 super::mesh::append_cap(
                     &mut mesh.vertices,
                     &mut mesh.indices,
@@ -61,9 +66,13 @@ pub(crate) fn frustum(spec: CylinderSpec, top: f64, cylinder_id: Option<u64>) ->
                     z,
                     is_top,
                 );
+                let cap_prov = FaceProvenance { source_id: fresh_source_id(), kind: SurfaceKind::Planar };
+                prov.resize(mesh.indices.len(), cap_prov);
+                let _ = before;
             }
         }
     }
+    mesh.face_provenance = Some(prov);
     if let Some(bits) = &mut mesh.grid_edges {
         bits.resize(mesh.indices.len(), 0);
     }

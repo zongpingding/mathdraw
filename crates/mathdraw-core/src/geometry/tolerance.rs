@@ -203,6 +203,9 @@ impl ScreenTolerancePt {
     pub(crate) const NORMALIZE_LEN_MIN_PT: f64 = 1e-9;
     pub(crate) const INTERSECTION_DET_MIN_PT2: f64 = 1e-10;
     pub(crate) const NEWELL_SEPARATION_PT: f64 = 1e-4;
+    pub(crate) const CREASE_FIT_ERR_PT: f64 = 0.1;
+    pub(crate) const CREASE_FIT_HANDLE_MIN_RATIO: f64 = 1e-4;
+    pub(crate) const CREASE_FIT_HANDLE_MAX_RATIO: f64 = 0.75;
 }
 
 /// Quantize in a local frame so large world translations do not saturate the keys.

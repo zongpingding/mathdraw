@@ -1,5 +1,6 @@
 use crate::tolerance::{angular, parametric, scalar, WorldTolerance};
 use std::f64::consts::PI;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use glam::{DMat3, DMat4, DQuat, DVec2, DVec3};
 use parry3d_f64::bounding_volume::Aabb;
@@ -16,6 +17,26 @@ pub struct MeshVertex {
     pub uv: DVec2,
 }
 
+/// Geometric surface category used for provenance-gated crease fitting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SurfaceKind {
+    Unknown,
+    Planar,
+    SmoothCurved,
+}
+
+/// Per-face provenance tag pairing a source surface identifier with its kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FaceProvenance {
+    pub source_id: u32,
+    pub kind: SurfaceKind,
+}
+
+pub fn fresh_source_id() -> u32 {
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 #[derive(Clone, Debug)]
 pub struct TriMesh3D {
     /// Per-face source edges (bits AB, BC, CA); absent for unstructured geometry.
@@ -24,6 +45,8 @@ pub struct TriMesh3D {
     pub indices: Vec<[usize; 3]>,
     pub vertex_colors: Option<Vec<[f32; 3]>>,
     pub host: Option<ParametricHost>,
+    /// Optional per-face provenance aligned with `indices`.
+    pub face_provenance: Option<Vec<FaceProvenance>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -227,7 +250,14 @@ pub(crate) fn reverse_mask(mask: u8) -> u8 {
 
 impl TriMesh3D {
     pub fn new() -> Self {
-        Self { grid_edges: None, vertices: Vec::new(), indices: Vec::new(), vertex_colors: None, host: None }
+        Self {
+            grid_edges: None,
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            vertex_colors: None,
+            host: None,
+            face_provenance: None,
+        }
     }
 
     /// Generates a parametric cylinder with analytic normals, UV coordinates,
@@ -249,12 +279,15 @@ impl TriMesh3D {
         let mut indices = Vec::new();
         append_sphere_grid(&mut vertices, &mut indices, spec, u_segs, v_segs);
         let host = ParametricHost::sphere(host_id, [spec.center.x, spec.center.y, spec.center.z], spec.radius);
+        let prov =
+            vec![FaceProvenance { source_id: fresh_source_id(), kind: SurfaceKind::SmoothCurved }; indices.len()];
         Self {
             grid_edges: Some(grid_masks(&indices, u_segs + 1)),
             vertices,
             indices,
             vertex_colors: None,
             host: Some(host),
+            face_provenance: Some(prov),
         }
     }
 
@@ -343,6 +376,7 @@ impl TriMesh3D {
             indices,
             vertex_colors: None,
             host: Some(host),
+            face_provenance: None,
         }
     }
 
@@ -378,6 +412,7 @@ impl TriMesh3D {
             }),
             vertex_colors: self.vertex_colors.clone(),
             host: self.host.as_ref().filter(|_| mat.inverse().is_finite()).map(|h| h.with_transform(mat)),
+            face_provenance: self.face_provenance.clone(),
         }
     }
 

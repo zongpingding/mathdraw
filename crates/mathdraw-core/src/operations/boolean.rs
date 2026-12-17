@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::lightcut::CutResult;
-use crate::mesh::{MeshVertex, TriMesh3D};
+use crate::mesh::{fresh_source_id, FaceProvenance, MeshVertex, SurfaceKind, TriMesh3D};
 use crate::types::{GeometrySolver, ParametricHost};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -22,7 +22,7 @@ fn quantize_pos(p: DVec3, s: f64) -> (i64, i64, i64) {
     ((p.x * s).round() as i64, (p.y * s).round() as i64, (p.z * s).round() as i64)
 }
 
-fn weld_vertices(mesh: &TriMesh3D) -> (Vec<DVec3>, Vec<[usize; 3]>, Vec<usize>) {
+fn weld_vertices(mesh: &TriMesh3D) -> (Vec<DVec3>, Vec<[usize; 3]>, Vec<usize>, Vec<usize>) {
     let mut sources = Vec::new();
     let scale = crate::WorldTolerance::for_mesh(mesh).weld_eps.recip();
     let origin = mesh.vertices.first().map_or(DVec3::ZERO, |v| v.pos);
@@ -42,13 +42,15 @@ fn weld_vertices(mesh: &TriMesh3D) -> (Vec<DVec3>, Vec<[usize; 3]>, Vec<usize>) 
     }
 
     let mut tris = Vec::with_capacity(mesh.indices.len());
-    for &[i0, i1, i2] in &mesh.indices {
+    let mut tri_sources = Vec::with_capacity(mesh.indices.len());
+    for (t_idx, &[i0, i1, i2]) in mesh.indices.iter().enumerate() {
         let (a, b, c) = (remap[i0], remap[i1], remap[i2]);
         if a != b && b != c && c != a {
             tris.push([a, b, c]);
+            tri_sources.push(t_idx);
         }
     }
-    (positions, tris, sources)
+    (positions, tris, sources, tri_sources)
 }
 
 // Every welded vertex needs one connected link, even when all edge counts are two.
@@ -91,7 +93,7 @@ fn connected_link(pairs: &[(usize, usize)]) -> bool {
 
 /// Require two faces per welded edge and one incident fan per vertex.
 pub fn is_watertight_mesh(mesh: &TriMesh3D) -> bool {
-    let (positions, tris, _) = weld_vertices(mesh);
+    let (positions, tris, _, _) = weld_vertices(mesh);
     let mut links = vec![Vec::new(); positions.len()];
     if tris.len() < 4 {
         return false;
@@ -109,8 +111,8 @@ pub fn is_watertight_mesh(mesh: &TriMesh3D) -> bool {
     !edge_counts.is_empty() && edge_counts.values().all(|&cnt| cnt == 2) && links.iter().all(|v| connected_link(v))
 }
 
-fn to_manifold(mesh: &TriMesh3D) -> Result<Manifold, String> {
-    let (positions, tris, sources) = weld_vertices(mesh);
+fn to_manifold(mesh: &TriMesh3D) -> Result<(Manifold, u32), String> {
+    let (positions, tris, sources, tri_sources) = weld_vertices(mesh);
     let colors = mesh.vertex_colors.as_ref().filter(|c| c.len() == mesh.vertices.len());
     let stride = if colors.is_some() { 6 } else { 3 };
     let mut vert_properties = Vec::with_capacity(positions.len() * stride);
@@ -126,13 +128,28 @@ fn to_manifold(mesh: &TriMesh3D) -> Result<Manifold, String> {
         tri_verts.push(b as u64);
         tri_verts.push(c as u64);
     }
+    let orig_id = Manifold::reserve_ids(1);
+    let run_index = vec![0, tri_verts.len() as u64];
+    let run_original_id = vec![orig_id];
+    let face_id = match mesh.face_provenance.as_ref().filter(|p| p.len() == mesh.indices.len()) {
+        Some(provs) => tri_sources.into_iter().map(|i| provs[i].source_id as u64).collect(),
+        None => Vec::new(),
+    };
 
-    let gl = MeshGL64 { num_prop: stride as _, vert_properties, tri_verts, ..MeshGL64::default() };
+    let gl = MeshGL64 {
+        num_prop: stride as _,
+        vert_properties,
+        tri_verts,
+        run_index,
+        run_original_id,
+        face_id,
+        ..MeshGL64::default()
+    };
     let m = Manifold::from_mesh_gl64_robust(&gl);
     if m.status() != MError::NoError {
         return Err(format!("Manifold rejected input mesh: {:?}", m.status()));
     }
-    Ok(m)
+    Ok((m, orig_id))
 }
 
 fn triangle_original_ids(gl: &MeshGL64) -> Vec<u32> {
@@ -167,7 +184,46 @@ fn assign_smooth_cluster(
     idx
 }
 
-fn from_manifold(m: &Manifold, host: Option<ParametricHost>, crease_angle_deg: f64) -> TriMesh3D {
+struct ProvSource {
+    orig_id: u32,
+    kinds: Option<Vec<(u32, SurfaceKind)>>,
+    fallback: FaceProvenance,
+}
+
+fn collect_source_kinds(mesh: &TriMesh3D) -> Option<Vec<(u32, SurfaceKind)>> {
+    let provs = mesh.face_provenance.as_ref().filter(|p| p.len() == mesh.indices.len())?;
+    let mut kinds: Vec<(u32, SurfaceKind)> = Vec::new();
+    for fp in provs {
+        if !kinds.iter().any(|&(id, _)| id == fp.source_id) {
+            kinds.push((fp.source_id, fp.kind));
+        }
+    }
+    Some(kinds)
+}
+
+fn resolve_tri_prov(
+    orig_id: u32,
+    face_id: Option<u64>,
+    sources: &[ProvSource],
+    cap_prov: FaceProvenance,
+) -> FaceProvenance {
+    let Some(src) = sources.iter().find(|s| s.orig_id == orig_id) else {
+        return cap_prov;
+    };
+    let lookup = src.kinds.as_ref().zip(face_id).and_then(|(ks, fid)| {
+        let sid = fid as u32;
+        ks.iter().find(|&&(id, _)| id == sid).map(|&(_, kind)| FaceProvenance { source_id: sid, kind })
+    });
+    lookup.unwrap_or(src.fallback)
+}
+
+fn from_manifold(
+    m: &Manifold,
+    host: Option<ParametricHost>,
+    crease_angle_deg: f64,
+    sources: &[ProvSource],
+    unmatched_prov: FaceProvenance,
+) -> TriMesh3D {
     let gl = m.get_mesh_gl64(-1);
     let n_verts = gl.num_vert();
     let stride = gl.num_prop.max(3) as usize;
@@ -185,9 +241,11 @@ fn from_manifold(m: &Manifold, host: Option<ParametricHost>, crease_angle_deg: f
     // so Gouraud shading and silhouettes never bleed normals across boolean or plane-cut seams.
     let crease_cos = crease_angle_deg.clamp(0.0, 180.0).to_radians().cos();
     let orig_ids = triangle_original_ids(&gl);
+    let track_prov = sources.iter().any(|s| s.kinds.is_some());
     let mut raw_tris = Vec::with_capacity(gl.num_tri());
     let mut clusters: Vec<Vec<(u32, DVec3, DVec3)>> = vec![Vec::new(); n_verts];
     let mut tri_clusters = Vec::with_capacity(gl.num_tri());
+    let mut out_provs = track_prov.then(|| Vec::with_capacity(gl.num_tri()));
 
     for (t, &orig_id) in orig_ids.iter().enumerate() {
         let a = gl.tri_verts[t * 3] as usize;
@@ -206,6 +264,9 @@ fn from_manifold(m: &Manifold, host: Option<ParametricHost>, crease_angle_deg: f
         let cc = assign_smooth_cluster(&mut clusters[c], orig_id, fnrm, area_n, crease_cos);
         raw_tris.push([a, b, c]);
         tri_clusters.push([ca, cb, cc]);
+        if let Some(provs) = &mut out_provs {
+            provs.push(resolve_tri_prov(orig_id, gl.face_id.get(t).copied(), sources, unmatched_prov));
+        }
     }
 
     let mut vertices = Vec::new();
@@ -227,7 +288,7 @@ fn from_manifold(m: &Manifold, host: Option<ParametricHost>, crease_angle_deg: f
         .map(|([a, b, c], [ca, cb, cc])| [base_offsets[a] + ca, base_offsets[b] + cb, base_offsets[c] + cc])
         .collect();
 
-    TriMesh3D { grid_edges: None, vertices, indices, vertex_colors: colors, host }
+    TriMesh3D { grid_edges: None, vertices, indices, vertex_colors: colors, host, face_provenance: out_provs }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -258,8 +319,8 @@ pub fn boolean_meshes_with(spec: BoolSpec, op: BoolOp, a: &TriMesh3D, b: &TriMes
         return Err("SOLVER_INCOMPATIBLE: Manifold boolean requires closed watertight meshes".to_string());
     }
 
-    let ma = to_manifold(a)?;
-    let mb = to_manifold(b)?;
+    let (ma, orig_a) = to_manifold(a)?;
+    let (mb, orig_b) = to_manifold(b)?;
     let result = match op {
         BoolOp::Union => ma.union(&mb),
         BoolOp::Intersect => ma.intersection(&mb),
@@ -272,7 +333,20 @@ pub fn boolean_meshes_with(spec: BoolSpec, op: BoolOp, a: &TriMesh3D, b: &TriMes
         (Some(x), Some(y)) if x.host_id == y.host_id && x.clip_planes == y.clip_planes => Some(x.clone()),
         _ => None,
     };
-    Ok(from_manifold(&result, host, crease_angle_deg))
+    let sources = [
+        ProvSource {
+            orig_id: orig_a,
+            kinds: collect_source_kinds(a),
+            fallback: FaceProvenance { source_id: fresh_source_id(), kind: SurfaceKind::Unknown },
+        },
+        ProvSource {
+            orig_id: orig_b,
+            kinds: collect_source_kinds(b),
+            fallback: FaceProvenance { source_id: fresh_source_id(), kind: SurfaceKind::Unknown },
+        },
+    ];
+    let unknown = FaceProvenance { source_id: fresh_source_id(), kind: SurfaceKind::Unknown };
+    Ok(from_manifold(&result, host, crease_angle_deg, &sources, unknown))
 }
 
 /// Splits a watertight mesh by plane n.x + d = 0 using Manifold::split_by_plane.
@@ -281,13 +355,20 @@ pub fn split_by_plane_manifold(mesh: &TriMesh3D, plane: [f64; 4]) -> Result<CutR
         return Err("SOLVER_INCOMPATIBLE: Manifold split_by_plane requires a closed watertight mesh".to_string());
     }
     let p = crate::geometry::clip::normalized_plane(plane).ok_or("INVALID_PLANE")?;
-    let m = to_manifold(mesh)?;
+    let (m, orig_m) = to_manifold(mesh)?;
     let (upper_m, lower_m) = m.split_by_plane(MVec3::new(p[0], p[1], p[2]), -p[3]);
     if upper_m.status() != MError::NoError || lower_m.status() != MError::NoError {
         return Err("Manifold split failed".into());
     }
-    let mut lower = from_manifold(&lower_m, None, 32.);
-    let mut upper = from_manifold(&upper_m, None, 32.);
+    let src = [ProvSource {
+        orig_id: orig_m,
+        kinds: collect_source_kinds(mesh),
+        fallback: FaceProvenance { source_id: fresh_source_id(), kind: SurfaceKind::Unknown },
+    }];
+    let cap_lower = FaceProvenance { source_id: fresh_source_id(), kind: SurfaceKind::Planar };
+    let cap_upper = FaceProvenance { source_id: fresh_source_id(), kind: SurfaceKind::Planar };
+    let mut lower = from_manifold(&lower_m, None, 32., &src, cap_lower);
+    let mut upper = from_manifold(&upper_m, None, 32., &src, cap_upper);
     crate::lightcut::set_cut_hosts(mesh, p, &mut lower, &mut upper);
     Ok(CutResult { lower, upper })
 }
@@ -328,8 +409,8 @@ pub fn split_by_mesh_with(spec: BoolSpec, target: &TriMesh3D, cutter: &TriMesh3D
     if !is_watertight_mesh(target) || !is_watertight_mesh(cutter) {
         return Err("SOLVER_INCOMPATIBLE: Manifold split_by_mesh requires closed watertight meshes".into());
     }
-    let mt = to_manifold(target)?;
-    let mc = to_manifold(cutter)?;
+    let (mt, orig_t) = to_manifold(target)?;
+    let (mc, orig_c) = to_manifold(cutter)?;
     let (inside_m, outside_m) = mt.split(&mc);
     if inside_m.status() != MError::NoError || outside_m.status() != MError::NoError {
         return Err(format!(
@@ -338,8 +419,21 @@ pub fn split_by_mesh_with(spec: BoolSpec, target: &TriMesh3D, cutter: &TriMesh3D
             outside_m.status()
         ));
     }
-    let lower = from_manifold(&outside_m, None, spec.crease_angle_deg);
-    let upper = from_manifold(&inside_m, None, spec.crease_angle_deg);
+    let sources = [
+        ProvSource {
+            orig_id: orig_t,
+            kinds: collect_source_kinds(target),
+            fallback: FaceProvenance { source_id: fresh_source_id(), kind: SurfaceKind::Unknown },
+        },
+        ProvSource {
+            orig_id: orig_c,
+            kinds: collect_source_kinds(cutter),
+            fallback: FaceProvenance { source_id: fresh_source_id(), kind: SurfaceKind::Unknown },
+        },
+    ];
+    let unknown = FaceProvenance { source_id: fresh_source_id(), kind: SurfaceKind::Unknown };
+    let lower = from_manifold(&outside_m, None, spec.crease_angle_deg, &sources, unknown);
+    let upper = from_manifold(&inside_m, None, spec.crease_angle_deg, &sources, unknown);
     Ok(CutResult { lower, upper })
 }
 
@@ -440,7 +534,7 @@ pub fn split_by_implicit_with(
     let expr = crate::primitives::expr::Expr::parse_implicit(expr_str)?;
     let (min, max) = mesh_aabb(target)?;
     let cutter = build_implicit_halfspace(&expr, min, max, spec)?;
-    let mt = to_manifold(target)?;
+    let (mt, orig_t) = to_manifold(target)?;
     let (upper_m, lower_m) = mt.split(&cutter);
     if upper_m.status() != MError::NoError || lower_m.status() != MError::NoError {
         return Err(format!(
@@ -449,8 +543,21 @@ pub fn split_by_implicit_with(
             lower_m.status()
         ));
     }
-    let lower = from_manifold(&lower_m, None, spec.crease_angle_deg);
-    let upper = from_manifold(&upper_m, None, spec.crease_angle_deg);
+    let sources = [
+        ProvSource {
+            orig_id: orig_t,
+            kinds: collect_source_kinds(target),
+            fallback: FaceProvenance { source_id: fresh_source_id(), kind: SurfaceKind::Unknown },
+        },
+        ProvSource {
+            orig_id: cutter.original_id().max(0) as u32,
+            kinds: None,
+            fallback: FaceProvenance { source_id: fresh_source_id(), kind: SurfaceKind::Unknown },
+        },
+    ];
+    let unknown = FaceProvenance { source_id: fresh_source_id(), kind: SurfaceKind::Unknown };
+    let lower = from_manifold(&lower_m, None, spec.crease_angle_deg, &sources, unknown);
+    let upper = from_manifold(&upper_m, None, spec.crease_angle_deg, &sources, unknown);
     Ok(CutResult { lower, upper })
 }
 

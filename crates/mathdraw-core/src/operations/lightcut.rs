@@ -1,7 +1,7 @@
 use crate::tolerance::WorldTolerance;
 use glam::{DVec2, DVec3};
 
-use crate::mesh::{MeshVertex, TriMesh3D};
+use crate::mesh::{fresh_source_id, FaceProvenance, MeshVertex, SurfaceKind, TriMesh3D};
 
 type CutSegment = (DVec3, DVec3, Option<[f32; 3]>, Option<[f32; 3]>);
 type CapVertex = (DVec3, Option<[f32; 3]>);
@@ -58,7 +58,7 @@ fn lerp_colored(a: ColoredVert, b: ColoredVert, t: f64) -> ColoredVert {
     ColoredVert { v, c }
 }
 
-fn push_tri(mesh: &mut TriMesh3D, v0: ColoredVert, v1: ColoredVert, v2: ColoredVert) {
+fn push_tri(mesh: &mut TriMesh3D, v0: ColoredVert, v1: ColoredVert, v2: ColoredVert, prov: Option<FaceProvenance>) {
     let base = mesh.vertices.len();
     mesh.vertices.push(v0.v);
     mesh.vertices.push(v1.v);
@@ -68,6 +68,9 @@ fn push_tri(mesh: &mut TriMesh3D, v0: ColoredVert, v1: ColoredVert, v2: ColoredV
         cols.push(c0);
         cols.push(c1);
         cols.push(c2);
+    }
+    if let (Some(provs), Some(fp)) = (&mut mesh.face_provenance, prov) {
+        provs.push(fp);
     }
 }
 
@@ -135,6 +138,7 @@ fn point_in_ring_2d(pt: DVec2, ring: &[DVec2]) -> bool {
     inside
 }
 
+#[allow(clippy::too_many_arguments)]
 fn append_cap_polygon(
     mesh: &mut TriMesh3D,
     outer: &[CapVertex],
@@ -143,6 +147,7 @@ fn append_cap_polygon(
     t1: DVec3,
     t2: DVec3,
     origin: DVec3,
+    cap_prov: FaceProvenance,
 ) {
     let mut flat_2d = Vec::new();
     let mut hole_indices = Vec::new();
@@ -185,6 +190,9 @@ fn append_cap_polygon(
         } else {
             mesh.indices.push([i0, i2, i1]);
         }
+        if let Some(provs) = &mut mesh.face_provenance {
+            provs.push(cap_prov);
+        }
     }
 }
 
@@ -192,6 +200,7 @@ fn split_triangle_by_plane(
     v: [ColoredVert; 3],
     plane: [f64; 4],
     eps: f64,
+    prov: Option<FaceProvenance>,
     lower: &mut TriMesh3D,
     upper: &mut TriMesh3D,
 ) {
@@ -205,15 +214,15 @@ fn split_triangle_by_plane(
     if neg_cnt == 0 && pos_cnt == 0 {
         let n = (v[1].v.pos - v[0].v.pos).cross(v[2].v.pos - v[0].v.pos);
         let target = if n.dot(DVec3::new(plane[0], plane[1], plane[2])) < 0. { upper } else { lower };
-        push_tri(target, v[0], v[1], v[2]);
+        push_tri(target, v[0], v[1], v[2], prov);
         return;
     }
     if pos_cnt == 0 {
-        push_tri(lower, v[0], v[1], v[2]);
+        push_tri(lower, v[0], v[1], v[2], prov);
         return;
     }
     if neg_cnt == 0 {
-        push_tri(upper, v[0], v[1], v[2]);
+        push_tri(upper, v[0], v[1], v[2], prov);
         return;
     }
 
@@ -225,11 +234,11 @@ fn split_triangle_by_plane(
         let p_mid = lerp_colored(v[p_idx], v[n_idx], t);
 
         if (p_idx + 1) % 3 == n_idx {
-            push_tri(upper, v[p_idx], p_mid, v[z_idx]);
-            push_tri(lower, p_mid, v[n_idx], v[z_idx]);
+            push_tri(upper, v[p_idx], p_mid, v[z_idx], prov);
+            push_tri(lower, p_mid, v[n_idx], v[z_idx], prov);
         } else {
-            push_tri(upper, v[p_idx], v[z_idx], p_mid);
-            push_tri(lower, p_mid, v[z_idx], v[n_idx]);
+            push_tri(upper, v[p_idx], v[z_idx], p_mid, prov);
+            push_tri(lower, p_mid, v[z_idx], v[n_idx], prov);
         }
         return;
     }
@@ -246,13 +255,13 @@ fn split_triangle_by_plane(
     let p_ac = lerp_colored(v[a], v[c], (d[a] / (d[a] - d[c])).clamp(0.0, 1.0));
 
     if lone_is_upper {
-        push_tri(upper, v[a], p_ab, p_ac);
-        push_tri(lower, p_ab, v[b], v[c]);
-        push_tri(lower, p_ab, v[c], p_ac);
+        push_tri(upper, v[a], p_ab, p_ac, prov);
+        push_tri(lower, p_ab, v[b], v[c], prov);
+        push_tri(lower, p_ab, v[c], p_ac, prov);
     } else {
-        push_tri(lower, v[a], p_ab, p_ac);
-        push_tri(upper, p_ab, v[b], v[c]);
-        push_tri(upper, p_ab, v[c], p_ac);
+        push_tri(lower, v[a], p_ab, p_ac, prov);
+        push_tri(upper, p_ab, v[b], v[c], prov);
+        push_tri(upper, p_ab, v[c], p_ac, prov);
     }
 }
 
@@ -319,8 +328,10 @@ fn cap_cut_meshes(
             .filter(|&j| parent[j] == Some(i) && depth[j] == depth[i] + 1)
             .map(|j| loops[j].as_slice())
             .collect();
-        append_cap_polygon(lower, &loops[i], &holes, n_plane, t1, t2, origin);
-        append_cap_polygon(upper, &loops[i], &holes, -n_plane, t1, t2, origin);
+        let lower_cap = FaceProvenance { source_id: fresh_source_id(), kind: SurfaceKind::Planar };
+        let upper_cap = FaceProvenance { source_id: fresh_source_id(), kind: SurfaceKind::Planar };
+        append_cap_polygon(lower, &loops[i], &holes, n_plane, t1, t2, origin, lower_cap);
+        append_cap_polygon(upper, &loops[i], &holes, -n_plane, t1, t2, origin, upper_cap);
     }
 }
 type Key = [i64; 3];
@@ -385,15 +396,21 @@ pub fn cut_by_plane(mesh: &TriMesh3D, plane: [f64; 4], opts: CutSpec) -> CutResu
         lower.vertex_colors = Some(Vec::new());
         upper.vertex_colors = Some(Vec::new());
     }
+    let src_provs = mesh.face_provenance.as_ref().filter(|p| p.len() == mesh.indices.len());
+    if src_provs.is_some() {
+        lower.face_provenance = Some(Vec::new());
+        upper.face_provenance = Some(Vec::new());
+    }
 
-    for &[i0, i1, i2] in &mesh.indices {
+    for (tri_idx, &[i0, i1, i2]) in mesh.indices.iter().enumerate() {
         let c = |idx: usize| mesh.vertex_colors.as_ref().and_then(|v| v.get(idx).copied());
         let tri = [
             ColoredVert { v: mesh.vertices[i0], c: c(i0) },
             ColoredVert { v: mesh.vertices[i1], c: c(i1) },
             ColoredVert { v: mesh.vertices[i2], c: c(i2) },
         ];
-        split_triangle_by_plane(tri, plane, eps, &mut lower, &mut upper);
+        let prov = src_provs.map(|p| p[tri_idx]);
+        split_triangle_by_plane(tri, plane, eps, prov, &mut lower, &mut upper);
     }
 
     if opts.cut_cap {

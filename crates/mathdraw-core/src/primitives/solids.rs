@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 use glam::{DMat4, DVec2, DVec3};
 
 use crate::geometry::rotation;
-use crate::mesh::{MeshVertex, ParamSurfaceGrid, TriMesh3D};
+use crate::mesh::{fresh_source_id, FaceProvenance, MeshVertex, ParamSurfaceGrid, SurfaceKind, TriMesh3D};
 
 /// Built-in perceptual colormaps for scalar-field per-vertex shading.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -314,8 +314,16 @@ pub fn build_polyhedron(vertices: &[DVec3], faces: &[Vec<usize>]) -> Result<TriM
         }
         out_tris.extend(triangulate_face(&fpts, base)?);
     }
+    let out_prov = vec![FaceProvenance { source_id: fresh_source_id(), kind: SurfaceKind::Planar }; out_tris.len()];
 
-    Ok(TriMesh3D { grid_edges: None, vertices: out_verts, indices: out_tris, vertex_colors: None, host: None })
+    Ok(TriMesh3D {
+        grid_edges: None,
+        vertices: out_verts,
+        indices: out_tris,
+        vertex_colors: None,
+        host: None,
+        face_provenance: Some(out_prov),
+    })
 }
 
 /// Revolves a 2D (r, z) profile curve around the Z axis with default boundary closure options.
@@ -434,6 +442,7 @@ fn reverse_grid(mesh: &mut TriMesh3D) {
 pub fn build_instanced_mesh(proto: &TriMesh3D, instances: &[([f64; 16], Option<[f32; 3]>)]) -> TriMesh3D {
     let mut verts = Vec::with_capacity(proto.vertices.len() * instances.len());
     let mut grid_edges = proto.grid_edges.as_ref().map(|_| Vec::new());
+    let mut face_provenance = proto.face_provenance.as_ref().map(|_| Vec::new());
     let mut tris = Vec::with_capacity(proto.indices.len() * instances.len());
     let has_colors = proto.vertex_colors.is_some() || instances.iter().any(|(_, c)| c.is_some());
     let mut vcolors = if has_colors { Vec::with_capacity(proto.vertices.len() * instances.len()) } else { Vec::new() };
@@ -444,6 +453,9 @@ pub fn build_instanced_mesh(proto: &TriMesh3D, instances: &[([f64; 16], Option<[
         let mirrored = mat.determinant() < 0.;
         if let (Some(bits), Some(src)) = (&mut grid_edges, &proto.grid_edges) {
             bits.extend(src.iter().map(|&b| if mirrored { crate::mesh::reverse_mask(b) } else { b }));
+        }
+        if let (Some(dst), Some(src)) = (&mut face_provenance, &proto.face_provenance) {
+            dst.extend_from_slice(src);
         }
         let offset = verts.len();
         verts.extend(proto.vertices.iter().map(|v| MeshVertex {
@@ -472,6 +484,7 @@ pub fn build_instanced_mesh(proto: &TriMesh3D, instances: &[([f64; 16], Option<[
         indices: tris,
         vertex_colors: if has_colors { Some(vcolors) } else { None },
         host: None,
+        face_provenance,
     }
 }
 
