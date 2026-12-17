@@ -500,4 +500,71 @@ mod scene_ordering_tests {
             "opaque cube behind translucent wall must retain visible silhouettes"
         );
     }
+
+    #[test]
+    fn interlocking_shells_decompose_into_front_back_sheets_without_triangle_explosion() {
+        let cam = CameraSpec::orthographic(DVec3::new(0.0, 0.0, 12.0), DVec3::ZERO, 4.0);
+        let make_box = |r: f64| {
+            build_polyhedron(
+                &[
+                    DVec3::new(-r, -r, -r),
+                    DVec3::new(r, -r, -r),
+                    DVec3::new(r, r, -r),
+                    DVec3::new(-r, r, -r),
+                    DVec3::new(-r, -r, r),
+                    DVec3::new(r, -r, r),
+                    DVec3::new(r, r, r),
+                    DVec3::new(-r, r, r),
+                ],
+                &[
+                    vec![0, 3, 2, 1],
+                    vec![4, 5, 6, 7],
+                    vec![0, 1, 5, 4],
+                    vec![1, 2, 6, 5],
+                    vec![2, 3, 7, 6],
+                    vec![3, 0, 4, 7],
+                ],
+            )
+            .unwrap()
+        };
+        let outer = make_box(2.0);
+        let inner = make_box(0.8);
+        let outer_mat = MaterialSpec {
+            base_color: ColorRgba::new(0.2, 0.5, 0.9, 0.5),
+            back_color: None,
+            specular: 0.1,
+            shininess: 16.0,
+            crease_angle_deg: 30.0,
+            cel_bands: None,
+            mesh_edge: None,
+            transparency: TransparencyMode::PerSheetGroup,
+            shading: ShadingMode::Faceted,
+        };
+        let inner_mat = MaterialSpec {
+            base_color: ColorRgba::new(0.9, 0.2, 0.2, 1.0),
+            ..outer_mat.clone()
+        };
+        let scene = Scene3D {
+            meshes: vec![
+                SceneMesh { mesh: outer, material: outer_mat, silhouette_stroke: None, hidden_silhouette_stroke: None },
+                SceneMesh { mesh: inner, material: inner_mat, silhouette_stroke: None, hidden_silhouette_stroke: None },
+            ],
+            curves: Vec::new(),
+            decals: Vec::new(),
+            labels: Vec::new(),
+            markers_3d: Vec::new(),
+            overlays_2d: Vec::new(),
+            lighting: LightingSpec::default(),
+            camera: cam,
+            tuning: TuningSpec::default(),
+        };
+        let rendered = scene.render_2d((240.0, 240.0));
+        assert_eq!(rendered.meshes.len(), 4, "nested boxes should split into outer_back, inner_back, inner_front, outer_front");
+        assert!(rendered.meshes[0].material.base_color.a < 0.999 && rendered.meshes[0].front_tris.is_empty());
+        assert!(rendered.meshes[1].material.base_color.a >= 0.999 && rendered.meshes[1].front_tris.is_empty());
+        assert!(rendered.meshes[2].material.base_color.a >= 0.999 && rendered.meshes[2].back_tris.is_empty());
+        assert!(rendered.meshes[3].material.base_color.a < 0.999 && rendered.meshes[3].back_tris.is_empty());
+        let total_tris: usize = rendered.meshes.iter().map(|m| m.front_tris.len() + m.back_tris.len()).sum();
+        assert!(total_tris <= 24, "front/back sheet split must avoid 2D retriangulation, got {total_tris}");
+    }
 }

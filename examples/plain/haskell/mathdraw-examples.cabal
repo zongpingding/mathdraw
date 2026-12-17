@@ -204,3 +204,17 @@ executable unwrap-visibility-demo
   default-language: Haskell2010
   ghc-options: -Wall -Werror
   build-depends: base >= 4.14 && < 5, directory, filepath, mathdraw
+
+executable luadraw-spherical-regions-shell-demo
+  hs-source-dirs: .
+  main-is: LuadrawSphericalRegionsShellDemo.hs
+  default-language: Haskell2010
+  ghc-options: -Wall -Werror
+  build-depends: base >= 4.14 && < 5, directory, filepath, mathdraw
+
+executable luadraw-spherical-regions-zero-thick-demo
+  hs-source-dirs: .
+  main-is: LuadrawSphericalRegionsZeroThickDemo.hs
+  default-language: Haskell2010
+  ghc-options: -Wall -Werror
+  build-depends: base >= 4.14 && < 5, containers, directory, filepath, mathdraw

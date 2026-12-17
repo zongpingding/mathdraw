@@ -439,10 +439,200 @@ pub(super) fn order(projected: Vec<ProjectedMesh2D>, raw: &[&SceneMesh], cam: &C
         if group.len() == 1 {
             result.push(slots[group[0]].take().unwrap());
         } else {
-            result.extend(split_component(&group, &mut slots, &indexes));
+            result.extend(resolve_scc(&group, &mut slots, &indexes));
         }
     }
     result
+}
+
+fn can_split_sheets(m: &ProjectedMesh2D) -> bool {
+    m.material.transparency != crate::TransparencyMode::WholeObjectGroup || m.material.base_color.a >= 1.0
+}
+
+fn avg_tri_depth(tris: &[ProjectedTri2D], fallback: f64) -> f64 {
+    if tris.is_empty() {
+        fallback
+    } else {
+        tris.iter().map(|t| t.depth).sum::<f64>() / tris.len() as f64
+    }
+}
+
+fn split_front_back_mesh(mut m: ProjectedMesh2D) -> Vec<ProjectedMesh2D> {
+    if !can_split_sheets(&m) || m.back_tris.is_empty() || m.front_tris.is_empty() {
+        return vec![m];
+    }
+    let mut back = m.clone();
+    back.front_tris.clear();
+    back.front_clip_contours.clear();
+    back.front_mesh_edges.clear();
+    back.smooth_silhouettes.clear();
+    back.hidden_smooth_silhouettes.clear();
+    back.avg_depth = avg_tri_depth(&back.back_tris, m.avg_depth);
+
+    m.back_tris.clear();
+    m.back_clip_contours.clear();
+    m.back_mesh_edges.clear();
+    m.avg_depth = avg_tri_depth(&m.front_tris, m.avg_depth);
+    vec![back, m]
+}
+
+fn build_mesh_graph(meshes: Vec<ProjectedMesh2D>) -> (Vec<Option<ProjectedMesh2D>>, Vec<Index>, Vec<Vec<usize>>) {
+    let n = meshes.len();
+    let mut indexes = Vec::with_capacity(n);
+    let mut slots = Vec::with_capacity(n);
+    for m in meshes {
+        let faces = m.front_tris.iter().chain(&m.back_tris).map(|t| Face::new(t.p, t.depth_key)).collect();
+        indexes.push(Index::new(faces));
+        slots.push(Some(m));
+    }
+    let mut adj = vec![Vec::new(); n];
+    for i in 0..n {
+        for j in i + 1..n {
+            if indexes[i].faces.is_empty() || indexes[j].faces.is_empty() {
+                continue;
+            }
+            let (a, b) = (&indexes[i], &indexes[j]);
+            if a.lo.cmpge(b.hi).any() || b.lo.cmpge(a.hi).any() {
+                continue;
+            }
+            let (behind, ahead) = a.relation(b);
+            if behind {
+                adj[i].push(j);
+            }
+            if ahead {
+                adj[j].push(i);
+            }
+        }
+    }
+    (slots, indexes, adj)
+}
+
+fn classify_tri_vs_others(f: &Face, others: &[&Index], ids: &mut Vec<usize>, poly: &mut Vec<DVec3>) -> (bool, bool) {
+    let (mut any_in_front, mut any_behind) = (false, false);
+    let eps = WorldTolerance::depth_order_eps(f.z.abs().max_element());
+    for other in others {
+        other.candidates(f, ids);
+        for &id in ids.iter() {
+            let Some(delta) = f.overlap(&other.faces[id], poly) else { continue };
+            any_in_front |= poly.iter().any(|w| w.dot(delta) > eps);
+            any_behind |= poly.iter().any(|w| w.dot(delta) < -eps);
+            if any_in_front && any_behind {
+                return (true, true);
+            }
+        }
+    }
+    (any_in_front, any_behind)
+}
+
+fn build_partitioned_mesh(
+    template: &ProjectedMesh2D,
+    tris: Vec<ProjectedTri2D>,
+    is_behind_layer: bool,
+) -> ProjectedMesh2D {
+    let mut m = template.clone();
+    m.back_clip_contours.clear();
+    m.front_clip_contours.clear();
+    if is_behind_layer {
+        // Match split_component(rank != 0): keep both visible and hidden
+        // silhouette streams on the frontmost sheet so dashed hidden lines
+        // are not buried under nearer translucent layers.
+        m.smooth_silhouettes.clear();
+        m.hidden_smooth_silhouettes.clear();
+    }
+    (m.front_tris, m.back_tris) = tris.into_iter().partition(|t| t.front_facing);
+    m.front_mesh_edges = fragment_edges(&template.front_mesh_edges, &m.front_tris);
+    m.back_mesh_edges = fragment_edges(&template.back_mesh_edges, &m.back_tris);
+    let fallback = template.avg_depth;
+    let total = m.front_tris.len() + m.back_tris.len();
+    m.avg_depth = if total == 0 {
+        fallback
+    } else {
+        m.front_tris.iter().chain(&m.back_tris).map(|t| t.depth).sum::<f64>() / total as f64
+    };
+    m
+}
+
+fn split_occluded_sheet(mesh: ProjectedMesh2D, index: &Index, others: &[&Index]) -> Vec<ProjectedMesh2D> {
+    if !can_split_sheets(&mesh) {
+        return vec![mesh];
+    }
+    let (mut behind_tris, mut rest_tris) = (Vec::new(), Vec::new());
+    let (mut ids, mut poly) = (Vec::new(), Vec::new());
+    let all_tris = mesh.front_tris.iter().chain(&mesh.back_tris);
+    for (tri, face) in all_tris.zip(&index.faces) {
+        let (in_front, behind) = classify_tri_vs_others(face, others, &mut ids, &mut poly);
+        if in_front && !behind {
+            behind_tris.push(tri.clone());
+        } else {
+            rest_tris.push(tri.clone());
+        }
+    }
+    if behind_tris.is_empty() || rest_tris.is_empty() {
+        return vec![mesh];
+    }
+    vec![
+        build_partitioned_mesh(&mesh, behind_tris, true),
+        build_partitioned_mesh(&mesh, rest_tris, false),
+    ]
+}
+
+fn resolve_scc_depth_layers(
+    group: &[usize],
+    slots: &mut [Option<ProjectedMesh2D>],
+    indexes: &[Index],
+) -> Vec<ProjectedMesh2D> {
+    let mut split_meshes = Vec::with_capacity(group.len() * 2);
+    for &i in group {
+        let others: Vec<_> = group.iter().filter(|&&j| j != i).map(|&j| &indexes[j]).collect();
+        let mesh = slots[i].take().unwrap();
+        split_meshes.extend(split_occluded_sheet(mesh, &indexes[i], &others));
+    }
+    if split_meshes.len() == group.len() {
+        for (&i, mesh) in group.iter().zip(split_meshes) {
+            slots[i] = Some(mesh);
+        }
+        return split_component(group, slots, indexes);
+    }
+    let (mut sub_slots, sub_indexes, sub_adj) = build_mesh_graph(split_meshes);
+    let mut out = Vec::new();
+    for sub in tarjan_scc(sub_slots.len(), &sub_adj).into_iter().rev() {
+        if sub.len() == 1 {
+            out.push(sub_slots[sub[0]].take().unwrap());
+        } else {
+            out.extend(split_component(&sub, &mut sub_slots, &sub_indexes));
+        }
+    }
+    out
+}
+
+// Before invoking per-triangle 2D boolean splitting on a cyclic component,
+// decompose double-sided shells into separate back/front sheets and then
+// peel strictly-behind triangles from remaining cyclic shells.
+fn resolve_scc(
+    group: &[usize],
+    slots: &mut [Option<ProjectedMesh2D>],
+    indexes: &[Index],
+) -> Vec<ProjectedMesh2D> {
+    let mut split_meshes = Vec::with_capacity(group.len() * 2);
+    for &i in group {
+        split_meshes.extend(split_front_back_mesh(slots[i].take().unwrap()));
+    }
+    if split_meshes.len() == group.len() {
+        for (&i, mesh) in group.iter().zip(split_meshes) {
+            slots[i] = Some(mesh);
+        }
+        return resolve_scc_depth_layers(group, slots, indexes);
+    }
+    let (mut sub_slots, sub_indexes, sub_adj) = build_mesh_graph(split_meshes);
+    let mut out = Vec::new();
+    for sub in tarjan_scc(sub_slots.len(), &sub_adj).into_iter().rev() {
+        if sub.len() == 1 {
+            out.push(sub_slots[sub[0]].take().unwrap());
+        } else {
+            out.extend(resolve_scc_depth_layers(&sub, &mut sub_slots, &sub_indexes));
+        }
+    }
+    out
 }
 
 fn source_cell(mesh: &TriMesh3D, id: u32) -> [glam::Vec2; 2] {
