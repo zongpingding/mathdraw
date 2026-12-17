@@ -33,7 +33,7 @@
 | `Mesh3D` | 指向远端有向三角网格（`TriMesh3D`）的不透明句柄 |
 | `Curve3D` | 纯三维折线点列及可选的解析切向量列表 |
 | `Asset2D` / `PdfDoc` | 单个二维矢量/位图资源句柄（含缓存的 `pt` 尺寸）/ 缓存的多页 PDF 句柄 |
-| `Wrapped3D` | 附着在 `ParametricHost` 曲面上的三维贴图句柄 |
+| `Wrapped3D` | 附着在带 `ChartDomain` 的 `SurfaceInstance` 曲面上的三维贴图句柄 |
 | `Scene3D` | 纯结合性节点列表（`Monoid` 即列表拼接），与相机和光照完全解耦 |
 | `ViewSpec` | 相机、光照、渲染可见性/雾效与可选的 `TuningSpec` |
 | `Box2D` | 由已渲染面板与固定间距支柱组成的可组合 `pt` 物理排版树 |
@@ -85,12 +85,12 @@ meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 ```
 
 - `meshPolyhedron vertices faces`：面顶点索引采用 **0 起始**（`0 .. length vertices - 1`），面绕序采用右手定则下的**逆时针（CCW）朝外**约定。
-- `meshRegion Nothing region` 构建单层平面薄片（非水密，无 `ParametricHost`）；`meshRegion (Just spec) region` 沿 `+Z` 方向拉伸 `extrudeHeight` 形成实体。
+- `meshRegion Nothing region` 构建单层平面薄片（非水密，无 UV `ChartDomain`）；`meshRegion (Just spec) region` 沿 `+Z` 方向拉伸 `extrudeHeight` 形成实体。
 - `meshParamSurface` 在首次注册时会上传完整点阵与法向网格（此后按内容哈希缓存）；极高密度的网格在缓存未命中时会产生相应的 MessagePack IPC 序列化开销。
 
 #### 能力矩阵
 
-| 构造器 | `ParametricHost` | `ParameterGrid` 网格线 | 可用于 `meshBool` 的水密性 |
+| 构造器 | `SurfaceInstance` / `ChartDomain` | `ParameterGrid` 网格线 | 可用于 `meshBool` 的水密性 |
 | --- | --- | --- | --- |
 | `meshCylinder` / `meshCone` | 是（侧面） | 是 | 当 `capped = True` 时 |
 | `meshSphere` | 是 | 是 | 是 |
@@ -108,17 +108,15 @@ meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 meshTransform       :: Mat4 -> Mesh3D -> Draw Mesh3D
 meshInstanced       :: Mesh3D -> [(Mat4, Maybe (Double, Double, Double))] -> Draw Mesh3D
 meshSetVertexColors :: [(Double, Double, Double)] -> Mesh3D -> Draw Mesh3D
-meshCutByPlane      :: CutSpec -> Plane3D -> Mesh3D -> Draw CutResult
-meshSplitByMesh     :: BoolSpec -> Mesh3D -> Mesh3D -> Draw CutResult
-meshSplitByImplicit :: ImplicitSplitSpec -> ImplicitEq -> Mesh3D -> Draw CutResult
+meshSplit           :: SplitSpec -> Cutter -> Mesh3D -> Draw SplitResult
 meshBool            :: BoolSpec -> BoolOp -> Mesh3D -> Mesh3D -> Draw Mesh3D
 meshProject         :: Plane3D -> Maybe Vec3 -> Mesh3D -> Draw Mesh3D
 ```
 
 - `meshTransform` 将 4×4 仿射矩阵烘焙到世界空间顶点中，供后续布尔运算、平面剖切或包围盒查询使用。若仅需渲染期摆放而不想烘焙顶点或重建 BVH，请设置 `MeshNode` 上的 `nodeTransform`（仅影响渲染缓存键）。
 - 逐顶点颜色（`meshSetVertexColors`）与逐实例颜色（`meshInstanced`）采用不含透明通道的 sRGB `(r, g, b)` 三元组；表面透明度由 `MaterialSpec.matBaseColor` 控制。若颜色列表长度与网格顶点数不一致，`meshSetVertexColors` 返回 `VERTEX_COLOR_LENGTH_MISMATCH`。
-- `meshSplitByMesh spec cutter target` 基于 `Manifold::split` 用闭流形实体 `cutter` 切分闭流形 `target`，返回 `CutResult`（`cutUpper = target ∩ cutter` 刀体内部，`cutLower = target \ cutter` 刀体外部）。
-- `meshSplitByImplicit opts eq target` 基于 `Manifold::level_set_with_tolerance`（BCC 四面体 + ITP 精确求根）自动外扩构造闭流形曲面半空间 `{ f(x, y, z) >= level }` 并切分闭流形 `target`，返回 `cutUpper`（`f >= level`）与 `cutLower`（`f <= level`），二者可作为独立 `MeshNode` 赋予不同材质。
+- `meshSplit spec (MeshCutter cutter) target` 基于 `Manifold::split` 用闭流形实体 `cutter` 切分闭流形 `target`，返回 `SplitResult`（`splitPositive = target ∩ cutter` 刀体内部，`splitNegative = target \ cutter` 刀体外部），并经成对共享边界事务保证零裂隙。
+- `meshSplit spec (ImplicitCutter eq opts) target` 基于 `Manifold::level_set_with_tolerance` 自动外扩构造闭流形曲面半空间 `{ f(x, y, z) >= level }` 并切分闭流形 `target`，返回 `splitPositive`（`f >= level`）与 `splitNegative`（`f <= level`），支持归一化残差截口精确投影与成对零裂隙边界提交。
 - `meshProject plane Nothing m` 执行正交投影；`meshProject plane (Just dir) m` 执行斜投影。
 
 ### 2.4 空间求交与查询（5）
@@ -208,7 +206,7 @@ shipoutGlb    :: FilePath -> Scene3D -> Draw ()
 - **会话与作用域（4）**：`RequireProtocol`（`version: 3`）、`BeginScope`、`EndScope`、`EndSession`
 - **三维网格构造（9）**：`RegisterPrimitive`（`Cylinder` / `Sphere` / `Cone`）、`RegisterParamSurface`、`RegisterPolyhedron`、`RegisterRevolve`、`RegisterLoft`、`RegisterRegion`、`Sweep`、`ImportMesh3D`、`BuildInstancedMesh`
 - **二维正则化区域（6）**：`RegionFromPath`、`RegionFromAsset`、`RegionFromField`、`RegionBool`、`RegionComponents`、`RegionClassify`
-- **三维网格算子与查询（12）**：`TransformMesh`、`SetVertexColors`、`CutByPlane`、`SplitByMesh`、`SplitByImplicit`、`BoolOp`、`ProjectMesh`、`IntersectSurfaces`、`IntersectCurveSurface`、`BoundingBox`、`ProjectPoint`、`MeasureScene`
+- **三维网格算子与查询（10）**：`TransformMesh`、`SetVertexColors`、`Split`、`BoolOp`、`ProjectMesh`、`IntersectSurfaces`、`IntersectCurveSurface`、`BoundingBox`、`ProjectPoint`、`MeasureScene`
 - **二维资源（8）**：`ImportAsset`、`ImportPdfDoc`、`ExtractPdfPage`、`FormulaAsset`、`TextLayout`、`BuildPath2D`、`ParseSvgPath`、`BuildPixelAsset`
 - **UV 映射与渲染（4）**：`WrapWith`、`UnwrapItems`、`Render2DOverlay`、`RenderWith`
 - **导出（3）**：`ExportPdf`、`ExportSvg`、`ExportGlb`
@@ -247,9 +245,11 @@ data RevolveSpec    = RevolveSpec { revolveClampFull :: Bool, revolveClosedV :: 
 data GeometrySolver = SolverAuto | SolverLightCut | SolverManifold
 data BoolOp         = BoolUnion | BoolIntersect | BoolDifference
 data BoolSpec       = BoolSpec { boolSolver :: GeometrySolver, boolCreaseAngleDeg :: Double }
-data CutSpec        = CutSpec { cutSolver :: GeometrySolver, cutCap :: Bool, cutPlaneEps :: Double, cutCapWeldEps :: Double }
-data ImplicitSplitSpec = ImplicitSplitSpec { isEdgeLength :: Maybe Double, isLevel :: Double, isTolerance :: Maybe Double, isCreaseAngleDeg :: Double }
-data CutResult      = CutResult { cutLower :: Mesh3D, cutUpper :: Mesh3D }
+data PlaneCutSpec    = PlaneCutSpec { planeCutCap :: Bool, planeCutEps :: Double, planeCutCapWeldEps :: Double }
+data ImplicitCutSpec = ImplicitCutSpec { implicitCutEdgeLength :: Maybe Double, implicitCutLevel :: Double, implicitCutTolerance :: Maybe Double }
+data Cutter             = PlaneCutter Plane3D PlaneCutSpec | MeshCutter Mesh3D | ImplicitCutter ImplicitEq ImplicitCutSpec
+data SplitSpec          = SplitSpec { splitSolver :: GeometrySolver, splitCreaseAngleDeg :: Double }
+data SplitResult        = SplitResult { splitNegative :: Mesh3D, splitPositive :: Mesh3D }
 data MeshImportSpec = MeshImportSpec { importCreaseAngleDeg :: Double, importRecomputeNormals :: Bool, importNormalizeUnit :: Bool }
 newtype ImplicitEq  = ImplicitEq String
 data SsiSpec        = SsiSpec

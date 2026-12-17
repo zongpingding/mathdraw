@@ -16,6 +16,8 @@ pub(crate) fn clipped<'a>(sm: &'a SceneMesh, cam: &CameraSpec) -> Cow<'a, SceneM
     let mut mesh = TriMesh3D::new();
     mesh.vertex_colors = sm.mesh.vertex_colors.as_ref().map(|_| Vec::new());
     mesh.grid_edges = sm.mesh.grid_edges.as_ref().map(|_| Vec::new());
+    mesh.surfaces = sm.mesh.surfaces.clone();
+    mesh.face_sources = sm.mesh.face_sources.as_ref().map(|_| Vec::new());
     for (index, ids) in sm.mesh.indices.iter().enumerate() {
         let pts = ids.map(|i| sm.mesh.vertices[i].pos);
         cam.clip_triangle(pts, |weights| {
@@ -23,9 +25,11 @@ pub(crate) fn clipped<'a>(sm: &'a SceneMesh, cam: &CameraSpec) -> Cow<'a, SceneM
             if let (Some(dst), Some(src)) = (&mut mesh.grid_edges, &sm.mesh.grid_edges) {
                 dst.push(clipped_mask(weights, src[index]));
             }
+            if let (Some(dst), Some(src)) = (&mut mesh.face_sources, &sm.mesh.face_sources) {
+                dst.push(src[index]);
+            }
         });
     }
-    mesh.host = sm.mesh.host.clone();
     Cow::Owned(SceneMesh {
         mesh,
         material: sm.material.clone(),

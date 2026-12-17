@@ -182,18 +182,21 @@ data TextLayoutSpec = TextLayoutSpec
   , textFontPath :: Maybe FilePath
   } deriving (Show, Eq)
 
-data CutSpec = CutSpec
-  { cutSolver     :: GeometrySolver
-  , cutCap        :: Bool
-  , cutPlaneEps   :: Double
-  , cutCapWeldEps :: Double
+data PlaneCutSpec = PlaneCutSpec
+  { planeCutCap        :: Bool
+  , planeCutEps        :: Double
+  , planeCutCapWeldEps :: Double
   } deriving (Show, Eq)
 
-data ImplicitSplitSpec = ImplicitSplitSpec
-  { isEdgeLength     :: Maybe Double
-  , isLevel          :: Double
-  , isTolerance      :: Maybe Double
-  , isCreaseAngleDeg :: Double
+data ImplicitCutSpec = ImplicitCutSpec
+  { implicitCutEdgeLength :: Maybe Double
+  , implicitCutLevel      :: Double
+  , implicitCutTolerance  :: Maybe Double
+  } deriving (Show, Eq)
+
+data SplitSpec = SplitSpec
+  { splitSolver         :: GeometrySolver
+  , splitCreaseAngleDeg :: Double
   } deriving (Show, Eq)
 
 data UVRect = UVRect Double Double Double Double deriving (Show, Eq)
@@ -292,9 +295,15 @@ data PdfDoc = PdfDoc
 pdfDocPageCount :: PdfDoc -> Int
 pdfDocPageCount = pdfPageCount
 
-data CutResult = CutResult
-  { cutLower :: Mesh3D
-  , cutUpper :: Mesh3D
+data Cutter
+  = PlaneCutter Plane3D PlaneCutSpec
+  | MeshCutter Mesh3D
+  | ImplicitCutter ImplicitEq ImplicitCutSpec
+  deriving (Show, Eq)
+
+data SplitResult = SplitResult
+  { splitNegative :: Mesh3D
+  , splitPositive :: Mesh3D
   } deriving (Show, Eq)
 
 -- Pure 3D polyline data with optional analytical tangents.

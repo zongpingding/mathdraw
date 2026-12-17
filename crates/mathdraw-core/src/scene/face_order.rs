@@ -78,7 +78,12 @@ fn build_face_dag(group: &[usize], slots: &[Option<ProjectedMesh2D>], indexes: &
     Some(FaceDag { adj, offsets, front_counts })
 }
 
-fn contract_and_sort(dag: &FaceDag, face_group: &[usize], num_groups: usize, extra_edges: &[(usize, usize)]) -> Option<Vec<usize>> {
+fn contract_and_sort(
+    dag: &FaceDag,
+    face_group: &[usize],
+    num_groups: usize,
+    extra_edges: &[(usize, usize)],
+) -> Option<Vec<usize>> {
     let mut g_adj = vec![Vec::new(); num_groups];
     for (u, nbrs) in dag.adj.iter().enumerate() {
         let gu = face_group[u];
@@ -131,7 +136,12 @@ fn try_strict_scopes(
             for k in 0..nb {
                 face_group[off + nf + k] = gid;
             }
-            plans.push(GroupPlan { mesh_local: local_i, is_whole: false, is_front: false, tri_indices: (0..nb).collect() });
+            plans.push(GroupPlan {
+                mesh_local: local_i,
+                is_whole: false,
+                is_front: false,
+                tri_indices: (0..nb).collect(),
+            });
             Some(gid)
         } else {
             None
@@ -141,7 +151,12 @@ fn try_strict_scopes(
             for k in 0..nf {
                 face_group[off + k] = gid;
             }
-            plans.push(GroupPlan { mesh_local: local_i, is_whole: false, is_front: true, tri_indices: (0..nf).collect() });
+            plans.push(GroupPlan {
+                mesh_local: local_i,
+                is_whole: false,
+                is_front: true,
+                tri_indices: (0..nf).collect(),
+            });
             if let Some(bg) = back_gid {
                 extra.push((bg, gid));
             }

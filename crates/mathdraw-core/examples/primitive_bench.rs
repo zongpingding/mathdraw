@@ -97,21 +97,19 @@ fn timings() {
     println!("standalone context build {a:.3} ms");
     for n in [32, 64, 128] {
         let points = (0..n * n).map(|i| [(i % n) as f64, (i / n) as f64, 0.]).collect();
-        let host = TriMesh3D::from_param_grid(
-            ParamSurfaceGrid {
-                u_count: n,
-                v_count: n,
-                u_range: (0., 1.),
-                v_range: (0., 1.),
-                points,
-                normals: vec![[0., 0., 1.]; n * n],
-                u_periodic: false,
-                v_periodic: false,
-            },
-            5,
-        )
-        .host
-        .unwrap();
+        let host = TriMesh3D::from_param_grid(ParamSurfaceGrid {
+            u_count: n,
+            v_count: n,
+            u_range: (0., 1.),
+            v_range: (0., 1.),
+            points,
+            normals: vec![[0., 0., 1.]; n * n],
+            u_periodic: false,
+            v_periodic: false,
+        })
+        .primary_chart()
+        .unwrap()
+        .clone();
         let t = timing(|| {
             for i in 0..1000 {
                 let x = (i as f64 + 0.5) * (n - 1) as f64 / 1000.;
@@ -132,7 +130,7 @@ fn main() {
 fn mapping() {
     use std::hint::black_box;
     let mut s = sphere_scene();
-    let host = s.meshes[0].mesh.host.clone().unwrap();
+    let host = s.meshes[0].mesh.primary_chart().unwrap().clone();
     let svg = asset::load_svg_bytes(include_bytes!("../../../assets/p35_samples/badge_multicolor.svg")).unwrap();
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/p35_samples/badge_multicolor.png");
     let png = asset::load_raster_image(&path).unwrap();

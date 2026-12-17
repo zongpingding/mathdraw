@@ -129,7 +129,7 @@ pub fn project_mesh_onto_plane(mesh: &TriMesh3D, plane: [f64; 4], dir: Option<DV
         triangulate_shape_on_plane(shape, origin, n_hat, u_axis, v_axis, &mut vertices, &mut indices);
     }
 
-    Ok(TriMesh3D { grid_edges: None, vertices, indices, vertex_colors: None, host: None, face_provenance: None })
+    Ok(TriMesh3D { grid_edges: None, vertices, indices, vertex_colors: None, surfaces: Vec::new(), face_sources: None })
 }
 
 #[cfg(test)]
@@ -160,8 +160,8 @@ mod tests {
     #[test]
     fn departure_exactly_on_clip_plane_does_not_bridge_gap() {
         use crate::*;
-        let mut host = ParametricHost::cylinder(1, [0.; 3], 1., (-2., 2.));
-        host.clip_planes.push([0., 0., -1., 0.]);
+        let host = crate::surface::SurfaceInstance::cylinder(DVec3::ZERO, 1., (-2., 2.));
+        let host = host.with_clip_plane([0., 0., -1., 0.]);
         let points = vec![DVec3::X - DVec3::Z, DVec3::X, DVec3::X + DVec3::Z, DVec3::Y, DVec3::Y - DVec3::Z];
         let line = Curve3D {
             points,

@@ -5,8 +5,9 @@ use mathdraw_core::{
 use mathdraw_core::{GeomHandle, GeomInput};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub enum RpcSolver {
+    #[default]
     Auto,
     LightCut,
     Manifold,
@@ -45,21 +46,42 @@ impl EngineError {
     }
 }
 
-fn default_cut_plane_eps() -> f64 {
-    mathdraw_core::CutSpec::default().plane_eps
-}
-fn default_cut_cap_weld_eps() -> f64 {
-    mathdraw_core::CutSpec::default().cap_weld_eps
+fn default_split_crease_angle() -> f64 {
+    mathdraw_core::SplitSpec::default().crease_angle_deg
 }
 
-/// Wire options for plane cutting.
+/// Wire cutter specification for unified mesh splitting.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum RpcCutter {
+    Plane {
+        plane: [f64; 4],
+        #[serde(default)]
+        spec: mathdraw_core::PlaneCutSpec,
+    },
+    Mesh {
+        cutter: GeomInput,
+    },
+    Implicit {
+        eq: String,
+        #[serde(default)]
+        spec: mathdraw_core::ImplicitCutSpec,
+    },
+}
+
+/// Wire policy for unified mesh splitting.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-pub struct RpcCutSpec {
-    pub cut_cap: bool,
-    #[serde(default = "default_cut_plane_eps")]
-    pub plane_eps: f64,
-    #[serde(default = "default_cut_cap_weld_eps")]
-    pub cap_weld_eps: f64,
+pub struct RpcSplitSpec {
+    #[serde(default)]
+    pub solver: RpcSolver,
+    #[serde(default = "default_split_crease_angle")]
+    pub crease_angle_deg: f64,
+}
+
+impl Default for RpcSplitSpec {
+    fn default() -> Self {
+        Self { solver: RpcSolver::Auto, crease_angle_deg: default_split_crease_angle() }
+    }
 }
 
 /// Wire options for 2D-to-3D surface wrapping.
@@ -353,11 +375,11 @@ pub enum RpcRequest {
         target: GeomInput,
         matrix: [f64; 16],
     },
-    CutByPlane {
+    Split {
         target: GeomInput,
-        plane: [f64; 4],
-        solver: RpcSolver,
-        opts: RpcCutSpec,
+        cutter: RpcCutter,
+        #[serde(default)]
+        spec: RpcSplitSpec,
     },
     BoolOp {
         bool_op: BoolOp,
@@ -366,19 +388,6 @@ pub enum RpcRequest {
         solver: RpcSolver,
         #[serde(default)]
         crease_angle_deg: Option<f64>,
-    },
-    SplitByMesh {
-        target: GeomInput,
-        cutter: GeomInput,
-        solver: RpcSolver,
-        #[serde(default)]
-        crease_angle_deg: Option<f64>,
-    },
-    SplitByImplicit {
-        target: GeomInput,
-        eq: String,
-        #[serde(default)]
-        opts: mathdraw_core::ImplicitSplitSpec,
     },
     ProjectMesh {
         target: GeomInput,
@@ -559,9 +568,9 @@ pub enum RpcResponse {
     Handle {
         handle: GeomHandle,
     },
-    CutHandles {
-        lower: GeomHandle,
-        upper: GeomHandle,
+    SplitHandles {
+        negative: GeomHandle,
+        positive: GeomHandle,
     },
     CurveBranches {
         branches: Vec<Vec<[f64; 3]>>,

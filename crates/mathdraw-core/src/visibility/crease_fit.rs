@@ -123,9 +123,8 @@ fn min_dist_sq_to_polyline(q: DVec2, pts: &[DVec2]) -> f64 {
     best
 }
 
-/// Checks bidirectional screen error between candidate Bezier and original polyline:
-/// (1) polyline vertices & segment midpoints -> Bezier, and
-/// (2) interior Bezier samples -> polyline (catching handle overshoot).
+/// Checks vertex fit error and sagitta-aware overshoot between candidate Bezier
+/// and original polyline without penalizing natural arc curvature across chords.
 fn bidirectional_error_sq(b: CubicBezier2D, pts: &[DVec2], u: &[f64]) -> (f64, usize) {
     let n = pts.len();
     let mut max_err = 0.0_f64;
@@ -137,15 +136,6 @@ fn bidirectional_error_sq(b: CubicBezier2D, pts: &[DVec2], u: &[f64]) -> (f64, u
         if d > max_err {
             max_err = d;
             split_idx = i;
-        }
-    }
-    for i in 0..(n - 1) {
-        let mid_pt = pts[i].midpoint(pts[i + 1]);
-        let t = refine_param(b, mid_pt, 0.5 * (u[i] + u[i + 1]));
-        let d = mid_pt.distance_squared(eval_cubic(b, t));
-        if d > max_err {
-            max_err = d;
-            split_idx = (i + 1).min(n - 2).max(1);
         }
     }
     for step in 1..8 {
@@ -185,11 +175,16 @@ fn fit_recursive(
     }
     if pts.len() == 2 {
         let seg_len = pts[0].distance(pts[1]);
-        let h = seg_len / 3.0;
-        let cand = CubicBezier2D { p0: pts[0], p1: pts[0] + t_start * h, p2: pts[1] - t_end * h, p3: pts[1] };
-        let (err_sq, _) = bidirectional_error_sq(cand, pts, &[0.0, 1.0]);
-        if err_sq <= err_sq_limit {
-            out.push(cand);
+        let d = unit_dir(pts[0], pts[1]);
+        if t_start.dot(d) > 0.5 && t_end.dot(d) > 0.5 {
+            let max_sin = t_start.perp_dot(d).abs().max(t_end.perp_dot(d).abs());
+            let max_err = err_sq_limit.sqrt();
+            let h = if max_sin > ScreenTolerancePt::CREASE_FIT_HANDLE_MIN_RATIO {
+                (seg_len / 3.0).min(max_err / (0.75 * max_sin))
+            } else {
+                seg_len / 3.0
+            };
+            out.push(CubicBezier2D { p0: pts[0], p1: pts[0] + t_start * h, p2: pts[1] - t_end * h, p3: pts[1] });
         } else {
             push_linear(pts[0], pts[1], out);
         }
@@ -230,12 +225,34 @@ fn find_corner_splits(pts: &[DVec2], corner_cos: f64) -> Vec<usize> {
 /// Adaptively fits cubic Bezier curves to a verified smooth curved cut polyline,
 /// strictly locking endpoints and sharp corners while bounding bidirectional
 /// screen deviation to `max_err_pt`.
-pub(crate) fn fit_error_bounded_beziers(
-    pts: &[DVec2],
-    corner_cos: f64,
-    max_err_pt: f64,
-    out: &mut Vec<CubicBezier2D>,
-) {
+/// Drops redundant collinear interior samples (e.g. flat quad-diagonal cuts)
+/// so smooth curve fitting isn't pinned flat onto coarse chord midpoints.
+fn strip_collinear_interior(pts: &[DVec2]) -> Vec<DVec2> {
+    if pts.len() < 3 {
+        return pts.to_vec();
+    }
+    let mut out = Vec::with_capacity(pts.len());
+    out.push(pts[0]);
+    for i in 1..(pts.len() - 1) {
+        let prev = *out.last().unwrap();
+        let curr = pts[i];
+        let next = pts[i + 1];
+        let d_in = unit_dir(prev, curr);
+        let d_out = unit_dir(curr, next);
+        if d_in.dot(d_out) > 0.9995
+            && point_to_seg_dist_sq(curr, prev, next) <= ScreenTolerancePt::CREASE_COLLINEAR_DIST_SQ_PT2
+        {
+            continue;
+        }
+        out.push(curr);
+    }
+    out.push(*pts.last().unwrap());
+    out
+}
+
+pub(crate) fn fit_error_bounded_beziers(pts: &[DVec2], corner_cos: f64, max_err_pt: f64, out: &mut Vec<CubicBezier2D>) {
+    let cleaned = strip_collinear_interior(pts);
+    let pts = cleaned.as_slice();
     let n = pts.len();
     if n < 2 {
         return;
@@ -253,11 +270,7 @@ pub(crate) fn fit_error_bounded_beziers(
             continue;
         }
         let t_start = if s == 0 && smooth_seam { seam_tan } else { unit_dir(sub[0], sub[1]) };
-        let t_end = if e == n - 1 && smooth_seam {
-            seam_tan
-        } else {
-            unit_dir(sub[sub.len() - 2], sub[sub.len() - 1])
-        };
+        let t_end = if e == n - 1 && smooth_seam { seam_tan } else { unit_dir(sub[sub.len() - 2], sub[sub.len() - 1]) };
         fit_recursive(sub, t_start, t_end, err_sq_limit, 0, out);
     }
 }

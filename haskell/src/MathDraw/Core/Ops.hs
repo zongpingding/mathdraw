@@ -18,9 +18,7 @@ module MathDraw.Core.Ops
   , meshTransform
   , meshInstanced
   , meshSetVertexColors
-  , meshCutByPlane
-  , meshSplitByMesh
-  , meshSplitByImplicit
+  , meshSplit
   , meshBool
   , meshProject
   , intersectSurfaces
@@ -325,52 +323,48 @@ meshSetVertexColors cols target =
         ]
   in rpcDraw req parseMeshHandle
 
-meshCutByPlane :: CutSpec -> Plane3D -> Mesh3D -> Draw CutResult
-meshCutByPlane opts (a, b, c, d) target =
+encCutter :: Cutter -> MpVal
+encCutter (PlaneCutter (a, b, c, d) opts) = MpMap
+  [ ("kind", MpStr "Plane")
+  , ("plane", MpArr [MpFloat a, MpFloat b, MpFloat c, MpFloat d])
+  , ("spec", MpMap
+      [ ("cut_cap", MpBool (planeCutCap opts))
+      , ("plane_eps", MpFloat (planeCutEps opts))
+      , ("cap_weld_eps", MpFloat (planeCutCapWeldEps opts))
+      ])
+  ]
+encCutter (MeshCutter cutterMesh) = MpMap
+  [ ("kind", MpStr "Mesh")
+  , ("cutter", encMeshHandle cutterMesh)
+  ]
+encCutter (ImplicitCutter (ImplicitEq eqStr) opts) = MpMap
+  [ ("kind", MpStr "Implicit")
+  , ("eq", MpStr eqStr)
+  , ("spec", MpMap
+      [ ("edge_length", encMaybe MpFloat (implicitCutEdgeLength opts))
+      , ("level", MpFloat (implicitCutLevel opts))
+      , ("tolerance", encMaybe MpFloat (implicitCutTolerance opts))
+      ])
+  ]
+
+meshSplit :: SplitSpec -> Cutter -> Mesh3D -> Draw SplitResult
+meshSplit spec cutter target =
   let req = MpMap
-        [ ("op", MpStr "CutByPlane")
+        [ ("op", MpStr "Split")
         , ("target", encMeshHandle target)
-        , ("plane", MpArr [MpFloat a, MpFloat b, MpFloat c, MpFloat d])
-        , ("solver", encSolver (cutSolver opts))
-        , ("opts", MpMap
-            [ ("cut_cap", MpBool (cutCap opts))
-            , ("plane_eps", MpFloat (cutPlaneEps opts))
-            , ("cap_weld_eps", MpFloat (cutCapWeldEps opts))
+        , ("cutter", encCutter cutter)
+        , ("spec", MpMap
+            [ ("solver", encSolver (splitSolver spec))
+            , ("crease_angle_deg", MpFloat (splitCreaseAngleDeg spec))
             ])
         ]
-  in rpcDraw req parseCutResult
+  in rpcDraw req parseSplitResult
 
-parseCutResult :: [(String, MpVal)] -> Either String CutResult
-parseCutResult kvs = do
-  lo <- lookupKey "lower" kvs >>= expectUInt
-  hi <- lookupKey "upper" kvs >>= expectUInt
-  Right (CutResult (Mesh3D lo) (Mesh3D hi))
-
-meshSplitByMesh :: BoolSpec -> Mesh3D -> Mesh3D -> Draw CutResult
-meshSplitByMesh spec cutter target =
-  let req = MpMap
-        [ ("op", MpStr "SplitByMesh")
-        , ("target", encMeshHandle target)
-        , ("cutter", encMeshHandle cutter)
-        , ("solver", encSolver (boolSolver spec))
-        , ("crease_angle_deg", MpFloat (boolCreaseAngleDeg spec))
-        ]
-  in rpcDraw req parseCutResult
-
-meshSplitByImplicit :: ImplicitSplitSpec -> ImplicitEq -> Mesh3D -> Draw CutResult
-meshSplitByImplicit opts (ImplicitEq eqStr) target =
-  let req = MpMap
-        [ ("op", MpStr "SplitByImplicit")
-        , ("target", encMeshHandle target)
-        , ("eq", MpStr eqStr)
-        , ("opts", MpMap
-            [ ("edge_length", encMaybe MpFloat (isEdgeLength opts))
-            , ("level", MpFloat (isLevel opts))
-            , ("tolerance", encMaybe MpFloat (isTolerance opts))
-            , ("crease_angle_deg", MpFloat (isCreaseAngleDeg opts))
-            ])
-        ]
-  in rpcDraw req parseCutResult
+parseSplitResult :: [(String, MpVal)] -> Either String SplitResult
+parseSplitResult kvs = do
+  neg <- lookupKey "negative" kvs >>= expectUInt
+  pos <- lookupKey "positive" kvs >>= expectUInt
+  Right (SplitResult (Mesh3D neg) (Mesh3D pos))
 
 meshBool :: BoolSpec -> BoolOp -> Mesh3D -> Mesh3D -> Draw Mesh3D
 meshBool spec op a b =

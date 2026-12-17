@@ -65,16 +65,16 @@ module MathDraw.Core
   , GeometrySolver (..)
   , BoolOp (..)
   , BoolSpec (..)
-  , CutSpec (..)
-  , ImplicitSplitSpec (..)
-  , CutResult (..)
+  , PlaneCutSpec (..)
+  , ImplicitCutSpec (..)
+  , Cutter (..)
+  , SplitSpec (..)
+  , SplitResult (..)
   , SceneMeasure (..)
   , meshTransform
   , meshInstanced
   , meshSetVertexColors
-  , meshCutByPlane
-  , meshSplitByMesh
-  , meshSplitByImplicit
+  , meshSplit
   , meshBool
   , meshProject
 

@@ -2,10 +2,15 @@ use glam::{DVec2 as V, DVec3 as P};
 use mathdraw_core::*;
 const VP: (f64, f64) = (200., 200.);
 fn cylinder() -> TriMesh3D {
-    TriMesh3D::cylinder(
-        CylinderSpec { center: P::ZERO, radius: 1., z_min: -1., z_max: 1., u_segs: 64, v_segs: 8, capped: true },
-        1,
-    )
+    TriMesh3D::cylinder(CylinderSpec {
+        center: P::ZERO,
+        radius: 1.,
+        z_min: -1.,
+        z_max: 1.,
+        u_segs: 64,
+        v_segs: 8,
+        capped: true,
+    })
 }
 fn curve(a: f64, b: f64) -> Curve3D {
     Curve3D {
@@ -23,9 +28,11 @@ fn closed_cut_is_invariant_to_scale_and_plane_representation() {
     for s in [1e-6, 1e-3, 1., 1e3, 1e6] {
         let m = mesh.transform_affine(glam::DMat4::from_scale(P::splat(s)));
         for k in [1., 1e-10, 1e10] {
-            let split = cut_by_plane(&m, [0., 0., k, 0.], Default::default());
-            assert!(is_watertight_mesh(&split.lower) && is_watertight_mesh(&split.upper), "{s} {k}");
-            assert!(split.lower.vertices.iter().all(|v| v.pos.z <= 1e-10 * s));
+            let split =
+                split_mesh(&m, Cutter::Plane { plane: [0., 0., k, 0.], spec: Default::default() }, Default::default())
+                    .unwrap();
+            assert!(is_watertight_mesh(&split.negative) && is_watertight_mesh(&split.positive), "{s} {k}");
+            assert!(split.negative.vertices.iter().all(|v| v.pos.z <= 1e-10 * s));
         }
     }
 }
@@ -33,13 +40,16 @@ fn closed_cut_is_invariant_to_scale_and_plane_representation() {
 fn tangent_caps_and_nearly_coincident_oblique_edges() {
     let m = cylinder();
     for z in [-1., 1.] {
-        let cut = cut_by_plane(&m, [0., 0., 1., -z], Default::default());
-        let (full, empty) = if z > 0. { (cut.lower, cut.upper) } else { (cut.upper, cut.lower) };
+        let cut =
+            split_mesh(&m, Cutter::Plane { plane: [0., 0., 1., -z], spec: Default::default() }, Default::default())
+                .unwrap();
+        let (full, empty) = if z > 0. { (cut.negative, cut.positive) } else { (cut.positive, cut.negative) };
         assert_eq!(full.indices, m.indices);
         assert!(empty.indices.is_empty());
     }
-    let cut = cut_by_plane(&m, [0.45, 0., 1., 0.], Default::default());
-    assert!(is_watertight_mesh(&cut.lower) && is_watertight_mesh(&cut.upper));
+    let cut = split_mesh(&m, Cutter::Plane { plane: [0.45, 0., 1., 0.], spec: Default::default() }, Default::default())
+        .unwrap();
+    assert!(is_watertight_mesh(&cut.negative) && is_watertight_mesh(&cut.positive));
     let mut doubled = m.clone();
     doubled.indices.extend_from_slice(&m.indices);
     assert!(!is_watertight_mesh(&doubled));
@@ -50,15 +60,28 @@ fn both_solvers_keep_colors_and_clip_uv_geometry() {
     let m = mesh.with_vertex_colors(vec![[1., 0., 0.]; mesh.vertices.len()]);
     let p = [0., 0., 1., 0.];
     let sticker = wrap_onto_host(
-        m.host.as_ref().unwrap(),
+        m.primary_chart().unwrap(),
         UVRect { u_min: 0., u_max: 0.5, v_min: 0.3, v_max: 0.8 },
         Default::default(),
         &Polygon2D::simple(vec![V::ZERO, V::X, V::ONE, V::Y]),
         ColorRgba::rgb(1., 0., 0.),
     );
-    for pair in [cut_by_plane(&m, p, Default::default()), split_by_plane_manifold(&m, p).unwrap()] {
-        let lower = pair.lower;
-        let host = lower.host.unwrap();
+    for pair in [
+        split_mesh(
+            &m,
+            Cutter::Plane { plane: p, spec: Default::default() },
+            SplitSpec { solver: GeometrySolver::LightCut, ..Default::default() },
+        )
+        .unwrap(),
+        split_mesh(
+            &m,
+            Cutter::Plane { plane: p, spec: Default::default() },
+            SplitSpec { solver: GeometrySolver::Manifold, ..Default::default() },
+        )
+        .unwrap(),
+    ] {
+        let lower = pair.negative;
+        let host = lower.primary_chart().unwrap().clone();
         let colors = lower.vertex_colors.unwrap();
         assert_eq!(colors.len(), lower.vertices.len());
         assert!(colors.iter().any(|c| c[0] > 0.99));
@@ -80,24 +103,21 @@ fn both_solvers_keep_colors_and_clip_uv_geometry() {
 }
 #[test]
 fn skew_bilinear_inverse_and_singular_transform() {
-    let mesh = TriMesh3D::from_param_grid(
-        ParamSurfaceGrid {
-            u_count: 2,
-            v_count: 2,
-            u_range: (1., 0.),
-            v_range: (0., 1.),
-            points: vec![[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [2., 1., 0.4]],
-            normals: vec![],
-            u_periodic: false,
-            v_periodic: false,
-        },
-        5,
-    );
-    let host = mesh.host.as_ref().unwrap();
+    let mesh = TriMesh3D::from_param_grid(ParamSurfaceGrid {
+        u_count: 2,
+        v_count: 2,
+        u_range: (1., 0.),
+        v_range: (0., 1.),
+        points: vec![[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [2., 1., 0.4]],
+        normals: vec![],
+        u_periodic: false,
+        v_periodic: false,
+    });
+    let host = mesh.primary_chart().unwrap();
     for uv in [V::new(0.25, 0.25), V::new(0.6, 0.2), V::X, V::Y] {
-        assert!(host.inverse_uv(host.eval_uv(uv.x, uv.y).0).distance(uv) < 1e-9);
+        assert!(host.inverse_uv(host.eval_uv(uv.x, uv.y).unwrap().0).unwrap().distance(uv) < 1e-9);
     }
-    assert!(mesh.transform_affine(glam::DMat4::from_scale(P::new(1., 1., 0.))).host.is_none());
+    assert!(mesh.transform_affine(glam::DMat4::from_scale(P::new(1., 1., 0.))).primary_chart().is_err());
 }
 #[test]
 fn bounded_ssi_preserves_residual_and_excludes_external_anchor() {
@@ -217,8 +237,13 @@ fn exact_cone_survives_solid_operations_but_touching_poles_are_not_manifold() {
         capped: true,
         apex_eps_ratio: 0.,
     });
-    let cut = split_by_plane_manifold(&c, [0., 0., 1., -0.7]).unwrap();
-    assert!(is_watertight_mesh(&cut.lower) && is_watertight_mesh(&cut.upper));
+    let cut = split_mesh(
+        &c,
+        Cutter::Plane { plane: [0., 0., 1., -0.7], spec: Default::default() },
+        SplitSpec { solver: GeometrySolver::Manifold, ..Default::default() },
+    )
+    .unwrap();
+    assert!(is_watertight_mesh(&cut.negative) && is_watertight_mesh(&cut.positive));
     let shared = boolean_meshes(BoolOp::Intersect, &c, &c.translate(P::X * 0.25)).unwrap();
     assert!(is_watertight_mesh(&shared));
     let up = glam::DMat4::IDENTITY;
@@ -292,9 +317,9 @@ fn loft_pole_forms_and_sharp_profiles() {
     let m = build_loft(&[circle.clone(), top.clone()], 24, 4, true, true).unwrap();
     assert_eq!(radial_count(&m, 5.), 0);
     assert_eq!(m.indices.len(), 24 * 7);
-    let h = m.host.as_ref().unwrap();
+    let h = m.primary_chart().unwrap();
     for u in [0., 0.25, 0.5, 0.75] {
-        let (p, n) = h.eval_uv(u, 1.);
+        let (p, n) = h.eval_uv(u, 1.).unwrap();
         assert!(p.distance(P::Z * 2.) < 1e-10);
         assert!((n.z - 1. / 5f64.sqrt()).abs() < 1e-7);
     }

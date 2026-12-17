@@ -154,7 +154,7 @@ buildRadialCone useTwoRings rad oppVert rawLoop =
        else meshPolyhedron ((0.0, 0.0, 0.0) : outerPts) (sideFaces ++ capFaces)
 
 buildScene :: Bool -> Pt3 -> Draw Scene3D
-buildScene useTwoRings eye = do
+buildScene useTwoRings _eye = do
   let rad = 3.0
       shellThick = 0.025
       nEdge = 32
@@ -185,10 +185,9 @@ buildScene useTwoRings eye = do
         |> withBaseColor (withAlpha 0.62 col)
         |> withShading Gouraud
         |> withSpecular 0.35) { matShininess = 28.0, matCreaseAngleDeg = 40.0 }
-      noSil = SilhouetteSpec Nothing Nothing
-
       seamVis = strokeSolid (rgb 0.08 0.08 0.08) 1.35
       seamHid = Just (strokeSolid (rgb 0.04 0.04 0.04) 0.95)
+      shellSil = SilhouetteSpec (Just seamVis) Nothing
       edgePairs = [(a, b), (a, c), (a, d), (b, c), (b, d), (c, d)]
       seamCurves =
         [ curveNode (Curve3D (sphericalEdgeClosed (rad + 0.004) nEdge p q) []) seamVis Nothing
@@ -198,31 +197,16 @@ buildScene useTwoRings eye = do
         | (p, q) <- edgePairs
         ]
 
-      -- Outer horizon circle shifted slightly toward the orthographic camera
-      -- at exact radius rad so it is never HLR-clipped and leaves zero outer gap.
-      vz = vUnit eye
-      vx = vUnit (vCross (0.0, 0.0, 1.0) vz)
-      vy = vCross vz vx
-      nHoriz = 160 :: Int
-      horizPts =
-        [ let ang = 2.0 * pi * fromIntegral i / fromIntegral nHoriz
-              rim = vScale rad (vAdd (vScale (cos ang) vx) (vScale (sin ang) vy))
-          in vAdd (vScale 0.008 vz) rim
-        | i <- [0 .. nHoriz]
-        ]
-      horizCurve = curveNode (Curve3D horizPts []) seamVis Nothing
-
       redCol    = rgb 0.80 0.28 0.32
       greenCol  = rgb 0.24 0.62 0.30
       blueCol   = rgb 0.36 0.44 0.86
       yellowCol = rgb 0.72 0.72 0.26
 
   pure $ mconcat
-    ( [ meshNode patchABD (patchMat redCol) noSil
-      , meshNode patchABC (patchMat greenCol) noSil
-      , meshNode patchADC (patchMat blueCol) noSil
-      , meshNode patchBCD (patchMat yellowCol) noSil
-      , horizCurve
+    ( [ meshNode patchABD (patchMat redCol) shellSil
+      , meshNode patchABC (patchMat greenCol) shellSil
+      , meshNode patchADC (patchMat blueCol) shellSil
+      , meshNode patchBCD (patchMat yellowCol) shellSil
       ] ++ seamCurves
     )
 
@@ -234,7 +218,7 @@ renderPreviewWith useTwoRings = do
       view = defaultView
         |> withCamera cam
         |> withLighting (LightingSpec (vAdd eye (msPt 6.0 (-25.0) 35.0)) 0.35 0.65)
-        |> withRender (defaultRender |> withBgColor (Just white))
+        |> withRender ((defaultRender |> withBgColor (Just white)) { outlineVisibility = HiddenLine })
       vp = Viewport 320.0 320.0
   panel <- renderScene view vp scene
   shipoutPdf "review/luadraw_spherical_regions_shell_demo.pdf" Nothing panel

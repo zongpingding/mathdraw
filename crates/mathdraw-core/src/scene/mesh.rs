@@ -278,7 +278,7 @@ pub(super) fn project_mesh_2d(
 
     ProjectedMesh2D {
         source_mesh,
-        host_id: sm.mesh.host.as_ref().map(|h| h.host_id),
+        surface_ids: sm.mesh.surface_ids(),
 
         material: sm.material.clone(),
         back_tris: acc.back_tris,

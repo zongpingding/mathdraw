@@ -1,35 +1,12 @@
 use crate::tolerance::WorldTolerance;
 use glam::{DVec2, DVec3};
 
-use crate::mesh::{fresh_source_id, FaceProvenance, MeshVertex, SurfaceKind, TriMesh3D};
+use crate::mesh::{MeshVertex, TriMesh3D};
+use crate::split::{PlaneCutSpec, SplitResult};
+use crate::surface::{FaceSource, SurfaceInstance};
 
 type CutSegment = (DVec3, DVec3, Option<[f32; 3]>, Option<[f32; 3]>);
 type CapVertex = (DVec3, Option<[f32; 3]>);
-
-#[derive(Clone, Copy, Debug)]
-pub struct CutSpec {
-    pub cut_cap: bool,
-    pub plane_eps: f64,
-    pub cap_weld_eps: f64,
-}
-
-impl Default for CutSpec {
-    fn default() -> Self {
-        Self {
-            cut_cap: true,
-            plane_eps: WorldTolerance::LIGHTCUT_PLANE_EPS,
-            cap_weld_eps: WorldTolerance::LIGHTCUT_WELD_EPS,
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct CutResult {
-    /// Negative half-space: ax + by + cz + d <= 0.
-    pub lower: TriMesh3D,
-    /// Positive half-space: ax + by + cz + d >= 0.
-    pub upper: TriMesh3D,
-}
 
 #[derive(Clone, Copy)]
 struct ColoredVert {
@@ -58,13 +35,7 @@ fn lerp_colored(a: ColoredVert, b: ColoredVert, t: f64) -> ColoredVert {
     ColoredVert { v, c }
 }
 
-fn push_tri(
-    mesh: &mut TriMesh3D,
-    v0: ColoredVert,
-    v1: ColoredVert,
-    v2: ColoredVert,
-    prov: Option<FaceProvenance>,
-) {
+fn push_tri(mesh: &mut TriMesh3D, v0: ColoredVert, v1: ColoredVert, v2: ColoredVert, prov: Option<FaceSource>) {
     let base = mesh.vertices.len();
     mesh.vertices.push(v0.v);
     mesh.vertices.push(v1.v);
@@ -75,7 +46,7 @@ fn push_tri(
         cols.push(c1);
         cols.push(c2);
     }
-    if let (Some(provs), Some(fp)) = (&mut mesh.face_provenance, prov) {
+    if let (Some(provs), Some(fp)) = (&mut mesh.face_sources, prov) {
         provs.push(fp);
     }
 }
@@ -153,7 +124,7 @@ fn append_cap_polygon(
     t1: DVec3,
     t2: DVec3,
     origin: DVec3,
-    cap_prov: FaceProvenance,
+    cap_prov: FaceSource,
 ) {
     let mut flat_2d = Vec::new();
     let mut hole_indices = Vec::new();
@@ -202,7 +173,7 @@ fn append_cap_polygon(
         } else {
             mesh.indices.push([i0, i2, i1]);
         }
-        if let Some(provs) = &mut mesh.face_provenance {
+        if let Some(provs) = &mut mesh.face_sources {
             provs.push(cap_prov);
         }
     }
@@ -212,7 +183,7 @@ fn split_triangle_by_plane(
     v: [ColoredVert; 3],
     plane: [f64; 4],
     eps: f64,
-    prov: Option<FaceProvenance>,
+    prov: Option<FaceSource>,
     lower: &mut TriMesh3D,
     upper: &mut TriMesh3D,
 ) {
@@ -340,8 +311,10 @@ fn cap_cut_meshes(
             .filter(|&j| parent[j] == Some(i) && depth[j] == depth[i] + 1)
             .map(|j| loops[j].as_slice())
             .collect();
-        let lower_cap = FaceProvenance { source_id: fresh_source_id(), kind: SurfaceKind::Planar };
-        let upper_cap = FaceProvenance { source_id: fresh_source_id(), kind: SurfaceKind::Planar };
+        let l_idx = lower.add_surface(SurfaceInstance::plane(n_plane, plane[3]));
+        let u_idx = upper.add_surface(SurfaceInstance::plane(-n_plane, -plane[3]));
+        let lower_cap = FaceSource { surface: l_idx, flipped: false };
+        let upper_cap = FaceSource { surface: u_idx, flipped: false };
         append_cap_polygon(lower, &loops[i], &holes, n_plane, t1, t2, origin, lower_cap);
         append_cap_polygon(upper, &loops[i], &holes, -n_plane, t1, t2, origin, upper_cap);
     }
@@ -369,20 +342,10 @@ fn open_edges(m: &TriMesh3D, p: [f64; 4], eps: f64, weld: f64) -> std::collectio
     edges
 }
 
-pub(super) fn set_cut_hosts(m: &TriMesh3D, p: [f64; 4], lower: &mut TriMesh3D, upper: &mut TriMesh3D) {
-    if let Some(h) = &m.host {
-        for (out, plane) in [(lower, p.map(|x| -x)), (upper, p)] {
-            let mut host = h.clone();
-            host.clip_planes.push(plane);
-            out.host = Some(host);
-        }
-    }
-}
-
 /// LightCut: lightweight plane splitter with earcutr capping, hole support, and attribute preservation.
-pub fn cut_by_plane(mesh: &TriMesh3D, plane: [f64; 4], opts: CutSpec) -> CutResult {
+pub(crate) fn cut_by_plane(mesh: &TriMesh3D, plane: [f64; 4], opts: PlaneCutSpec) -> SplitResult {
     let Some(plane) = crate::geometry::clip::normalized_plane(plane) else {
-        return CutResult { lower: mesh.clone(), upper: TriMesh3D::new() };
+        return SplitResult { negative: mesh.clone(), positive: TriMesh3D::new() };
     };
     let tol = crate::WorldTolerance::for_mesh(mesh);
     let eps = opts
@@ -397,21 +360,23 @@ pub fn cut_by_plane(mesh: &TriMesh3D, plane: [f64; 4], opts: CutSpec) -> CutResu
         .map(|v| eval_plane(plane, v.pos))
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), d| (a.min(d), b.max(d)));
     if hi <= eps {
-        return CutResult { lower: mesh.clone(), upper: TriMesh3D::new() };
+        return SplitResult { negative: mesh.clone(), positive: TriMesh3D::new() };
     }
     if lo >= -eps {
-        return CutResult { lower: TriMesh3D::new(), upper: mesh.clone() };
+        return SplitResult { negative: TriMesh3D::new(), positive: mesh.clone() };
     }
     let mut lower = TriMesh3D::new();
     let mut upper = TriMesh3D::new();
+    lower.surfaces = mesh.surfaces.iter().map(|s| s.with_clip_plane(plane.map(|x| -x))).collect();
+    upper.surfaces = mesh.surfaces.iter().map(|s| s.with_clip_plane(plane)).collect();
     if mesh.vertex_colors.is_some() {
         lower.vertex_colors = Some(Vec::new());
         upper.vertex_colors = Some(Vec::new());
     }
-    let src_provs = mesh.face_provenance.as_ref().filter(|p| p.len() == mesh.indices.len());
+    let src_provs = mesh.face_sources.as_ref().filter(|p| p.len() == mesh.indices.len());
     if src_provs.is_some() {
-        lower.face_provenance = Some(Vec::new());
-        upper.face_provenance = Some(Vec::new());
+        lower.face_sources = Some(Vec::new());
+        upper.face_sources = Some(Vec::new());
     }
 
     for (tri_idx, &[i0, i1, i2]) in mesh.indices.iter().enumerate() {
@@ -433,6 +398,5 @@ pub fn cut_by_plane(mesh: &TriMesh3D, plane: [f64; 4], opts: CutSpec) -> CutResu
         cap_cut_meshes(&mut lower, &mut upper, plane, &cut_segments, weld);
     }
 
-    set_cut_hosts(mesh, plane, &mut lower, &mut upper);
-    CutResult { lower, upper }
+    SplitResult { negative: lower, positive: upper }
 }

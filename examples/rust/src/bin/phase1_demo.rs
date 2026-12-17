@@ -40,18 +40,15 @@ fn solve_viviani_ssi() -> (Vec<Vec<DVec3>>, Vec<DVec3>) {
 
 fn build_ssi_viviani_scene(branches: &[Vec<DVec3>]) -> Scene3D {
     let sphere = TriMesh3D::sphere(SphereSpec { center: DVec3::ZERO, radius: 2.0, u_segs: 48, v_segs: 28 });
-    let cyl = TriMesh3D::cylinder(
-        CylinderSpec {
-            center: DVec3::new(1.0, 0.0, 0.0),
-            radius: 1.0,
-            z_min: -2.4,
-            z_max: 2.4,
-            u_segs: 48,
-            v_segs: 12,
-            capped: false,
-        },
-        1,
-    );
+    let cyl = TriMesh3D::cylinder(CylinderSpec {
+        center: DVec3::new(1.0, 0.0, 0.0),
+        radius: 1.0,
+        z_min: -2.4,
+        z_max: 2.4,
+        u_segs: 48,
+        v_segs: 12,
+        capped: false,
+    });
 
     let sphere_mat = MaterialSpec {
         base_color: ColorRgba::new(0.28, 0.54, 0.88, 0.42),

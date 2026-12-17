@@ -573,10 +573,7 @@ fn split_occluded_sheet(mesh: ProjectedMesh2D, index: &Index, others: &[&Index])
     if behind_tris.is_empty() || rest_tris.is_empty() {
         return vec![mesh];
     }
-    vec![
-        build_partitioned_mesh(&mesh, behind_tris, true),
-        build_partitioned_mesh(&mesh, rest_tris, false),
-    ]
+    vec![build_partitioned_mesh(&mesh, behind_tris, true), build_partitioned_mesh(&mesh, rest_tris, false)]
 }
 
 fn resolve_scc_depth_layers(
@@ -669,7 +666,7 @@ fn local_cell(cell: [glam::Vec2; 2], uv: [DVec2; 3], d: &crate::Decal) -> bool {
 struct Blocker {
     marker: bool,
     cells: Vec<[glam::Vec2; 2]>,
-    host: Option<u64>,
+    face_surfaces: Vec<Option<crate::surface::SurfaceId>>,
     index: Index,
     before: usize,
     alpha: f32,
@@ -746,12 +743,16 @@ impl Cover {
                 }
                 let tris = if front { &mesh.front_tris } else { &mesh.back_tris };
                 let mut cells = Vec::new();
+                let mut face_surfaces = Vec::new();
+                let src_mesh = &raw[mesh.source_mesh].mesh;
+                let has_surfaces = !mesh.surface_ids.is_empty();
                 let faces: Vec<_> = tris
                     .iter()
                     .chain(mesh.back_tris.iter().filter(|_| whole))
                     .inspect(|t| {
-                        if mesh.host_id.is_some() {
-                            cells.push(source_cell(&raw[mesh.source_mesh].mesh, t.source_face));
+                        if has_surfaces {
+                            cells.push(source_cell(src_mesh, t.source_face));
+                            face_surfaces.push(src_mesh.face_surface_id(t.source_face as usize));
                         }
                     })
                     .map(|t| Face::new(t.p, t.depth_key))
@@ -760,14 +761,7 @@ impl Cover {
                     continue;
                 }
                 let before = 2 * i + usize::from(front);
-                cover.blockers.push(Blocker {
-                    marker,
-                    cells,
-                    host: mesh.host_id,
-                    index: Index::new(faces),
-                    before,
-                    alpha,
-                });
+                cover.blockers.push(Blocker { marker, cells, face_surfaces, index: Index::new(faces), before, alpha });
             }
         }
         cover
@@ -781,7 +775,7 @@ impl Cover {
     ) -> Vec<Piece> {
         let mut visible_parts: Region = Vec::new();
         let mut layers = BTreeMap::<usize, (f32, Region)>::new();
-        let host = decal.host_id();
+        let target_sid = decal.surface_id();
         for tri in tris {
             let (p, z) = (tri.p, tri.depth);
             let uv = decal.host_uv(tri.uv);
@@ -790,7 +784,10 @@ impl Cover {
             let mut tri_opaque = Vec::new();
             for b in &self.blockers {
                 let bias = |id| {
-                    if host.is_some() && b.host == host && local_cell(b.cells[id], uv, decal) {
+                    if target_sid.is_some()
+                        && b.face_surfaces.get(id).copied().flatten() == target_sid
+                        && local_cell(b.cells[id], uv, decal)
+                    {
                         WorldTolerance::DECAL_DEPTH_REL_EPS
                     } else {
                         WorldTolerance::DEPTH_TIE_REL_EPS

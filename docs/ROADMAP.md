@@ -30,7 +30,7 @@
 
 ### 3.2 任意曲面与多面体的展开（评估现有 `unwrap` 接口）
 
-- **现状评估**：当前 `unwrapUVItems` / `unwrapVisibleUV` 仅覆盖自带解析参数域的 `ParametricHost`（回映其已有 UV 曲线与贴花），**不足以**表达多面体铰链展开或一般非参数曲面的展平：
+- **现状评估**：当前 `unwrapUVItems` / `unwrapVisibleUV` 仅覆盖自带 `ChartDomain` 的 `SurfaceInstance`（回映其已有 UV 曲线与贴花），**不足以**表达多面体铰链展开或一般非参数曲面的展平：
   - `meshPolyhedron` 在三角化后会丢失原始多边形面环与共享铰链拓扑，直接沿渲染三角折叠会把内部剖分线当折痕；
   - 球面等非零高斯曲率曲面无法做全局等距展开，需要显式接缝与低畸变参数化。
 - **规划方向**：
@@ -59,7 +59,7 @@
 
 ### 3.5 非平面切分与通用 `cutBySurface` 曲面裁切原语（闭流形部分已完成）
 
-- **已完成（闭流形实体切分）**：基于 `Manifold::split` 与 `Manifold::level_set_with_tolerance` 落地 `meshSplitByMesh`（闭实体切分）与 `meshSplitByImplicit`（隐式曲面半空间切分），均返回 `CutResult { cutLower, cutUpper }`，支持对切分两侧独立赋予材质与变换（见 `examples/core/haskell/SurfaceSplitDemo.hs`）。
+- **已完成（统一几何内核与闭流形实体切分）**：统一 `SurfaceGeometry`/`SurfaceInstance`/`FaceSource` 内核与 `meshSplit :: SplitSpec -> Cutter -> Mesh3D -> Draw SplitResult`（支持 `PlaneCutter`、`MeshCutter`、`ImplicitCutter`，返回 `SplitResult { splitNegative, splitPositive }`），配合归一化双曲面交线求解器与成对零裂隙边界事务（见 `examples/core/haskell/SurfaceSplitDemo.hs` 与复杂截口/交线三联示例 `examples/core/haskell/SectionIntersectionDemo.hs`，含径向曲率轮廓判别、解析曲面面积加权全局定向与填充零白缝 $G^1$ 贝塞尔拟合）。
 - **后续延伸（开放曲面裁切）**：
   - 若需用开放参数曲面裁切非闭网格，可复用现有 SSI 与网格交线链路，在裁切面上切分目标三角网并输出交线 `Curve3D`（供高亮描边或进一步沿线扫掠）。
 

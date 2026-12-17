@@ -4,9 +4,9 @@ use std::path::PathBuf;
 
 use glam::{DVec2, DVec3};
 use mathdraw_core::{
-    cut_by_plane, wrap_onto_host, CameraSpec, ColorRgba, Curve3D, CutSpec, CylinderSpec, Decal, LightingSpec,
-    MaterialSpec, Polygon2D, Scene3D, SceneMesh, ShadingMode, StrokeStyle, TransparencyMode, TriMesh3D, UVRect,
-    WrapSpec,
+    split_mesh, wrap_onto_host, CameraSpec, ColorRgba, Curve3D, Cutter, CylinderSpec, Decal, LightingSpec,
+    MaterialSpec, PlaneCutSpec, Polygon2D, Scene3D, SceneMesh, ShadingMode, StrokeStyle, TransparencyMode, TriMesh3D,
+    UVRect, WrapSpec,
 };
 use mathdraw_export::{write_vector_pdf, ViewportPanel};
 
@@ -39,27 +39,29 @@ fn sample_badge_polygon_2d() -> Polygon2D {
 
 fn build_benchmark_scene(material: MaterialSpec) -> Scene3D {
     // 1. Parametric cylinder (x - 1)^2 + y^2 = 1, z in [-2.0, 2.0].
-    let cyl = TriMesh3D::cylinder(
-        CylinderSpec {
-            center: DVec3::new(1.0, 0.0, 0.0),
-            radius: 1.0,
-            z_min: -2.0,
-            z_max: 2.0,
-            u_segs: 48,
-            v_segs: 12,
-            capped: true,
-        },
-        1,
-    );
+    let cyl = TriMesh3D::cylinder(CylinderSpec {
+        center: DVec3::new(1.0, 0.0, 0.0),
+        radius: 1.0,
+        z_min: -2.0,
+        z_max: 2.0,
+        u_segs: 48,
+        v_segs: 12,
+        capped: true,
+    });
 
     // 2. LightCut plane split at z = 0.65 with capping; translate upper part by +0.65 Z.
-    let cut = cut_by_plane(&cyl, [0.0, 0.0, 1.0, -0.65], CutSpec { cut_cap: true, ..CutSpec::default() });
-    let cyl_lower = cut.lower;
-    let cyl_upper = cut.upper.translate(DVec3::new(0.0, 0.0, 0.65));
+    let cut = split_mesh(
+        &cyl,
+        Cutter::Plane { plane: [0.0, 0.0, 1.0, -0.65], spec: PlaneCutSpec { cut_cap: true, ..Default::default() } },
+        Default::default(),
+    )
+    .unwrap();
+    let cyl_lower = cut.negative;
+    let cyl_upper = cut.positive.translate(DVec3::new(0.0, 0.0, 0.65));
 
     // 3. wrapWith: map 2D vector polygon onto the front UV patch of cyl_lower.
     let wrapped = wrap_onto_host(
-        cyl_lower.host.as_ref().expect("cylinder has ParametricHost"),
+        cyl_lower.primary_chart().expect("cylinder has chart"),
         UVRect { u_min: 0.15, u_max: 1.25, v_min: -1.15, v_max: -0.15 },
         WrapSpec { wrap_lift: 0.015, max_subdiv_step: 0.04 },
         &sample_badge_polygon_2d(),

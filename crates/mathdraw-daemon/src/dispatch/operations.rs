@@ -1,78 +1,81 @@
 use crate::cache::{hash_serde, CachedCurveBranches, DaemonCache, OpCacheKey};
-use crate::protocol::{EngineError, RpcCutSpec, RpcResponse, SurfaceIntersection};
+use crate::protocol::{EngineError, RpcCutter, RpcResponse, RpcSplitSpec, SurfaceIntersection};
 use glam::DVec3;
 use mathdraw_cas_worker::{protocol::expression, CasWorkerClient};
 use mathdraw_core::{
-    boolean_meshes_with, intersect_implicit_surfaces, project_mesh_onto_plane, split_by_implicit_with,
-    split_by_mesh_with, split_by_plane_manifold, sweep_profile_with_tangents, BoolOp, BoolSpec, CutSpec, GeomHandle,
-    GeomInput, GeometrySolver, ImplicitSplitSpec, Profile2D, SsiSpec, SweepSpec,
+    boolean_meshes_with, intersect_implicit_surfaces, project_mesh_onto_plane, split_mesh, sweep_profile_with_tangents,
+    BoolOp, BoolSpec, Cutter, GeomHandle, GeomInput, GeometrySolver, Profile2D, SplitSpec, SsiSpec, SweepSpec,
 };
 use std::collections::HashSet;
 use std::time::Duration;
 
 use super::geometry::resolve_geom_input;
 
-pub(super) fn cut_by_plane(
+pub(super) fn split(
     target: &GeomInput,
-    plane: [f64; 4],
-    solver: crate::protocol::RpcSolver,
-    opts: RpcCutSpec,
+    cutter: &RpcCutter,
+    rpc_spec: RpcSplitSpec,
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
-    let solver = match solver.resolve() {
+    let solver = match rpc_spec.solver.resolve() {
         Ok(s) => s,
         Err(error) => return RpcResponse::Err { error },
     };
-
-    let defaults = CutSpec::default();
-    if solver == GeometrySolver::Manifold
-        && (!opts.cut_cap || opts.plane_eps != defaults.plane_eps || opts.cap_weld_eps != defaults.cap_weld_eps)
-    {
-        return RpcResponse::Err {
-            error: EngineError::new("SOLVER_INCOMPATIBLE", "Manifold cannot apply LightCut cap or tolerance overrides"),
-        };
-    }
-    let (target_h, target_hash) = match resolve_geom_input(target, cache, pins) {
+    let spec = SplitSpec { solver, crease_angle_deg: rpc_spec.crease_angle_deg };
+    let (ht, hash_t) = match resolve_geom_input(target, cache, pins) {
         Ok(v) => v,
         Err(error) => return RpcResponse::Err { error },
     };
 
-    let Some(plane) = mathdraw_core::geometry::clip::normalized_plane(plane) else {
-        return RpcResponse::Err { error: EngineError::new("INVALID_PLANE", "expected finite nonzero plane normal") };
+    let (cutter_handle, input_hashes, params_hash) = match cutter {
+        RpcCutter::Plane { plane, spec: options } => {
+            let Some(norm_plane) = mathdraw_core::geometry::clip::normalized_plane(*plane) else {
+                return RpcResponse::Err {
+                    error: EngineError::new("INVALID_PLANE", "expected finite nonzero plane normal"),
+                };
+            };
+            (None, vec![hash_t], hash_serde(&("plane", norm_plane, options, spec)))
+        }
+        RpcCutter::Mesh { cutter: cutter_in } => {
+            let (hc, hash_c) = match resolve_geom_input(cutter_in, cache, pins) {
+                Ok(v) => v,
+                Err(error) => return RpcResponse::Err { error },
+            };
+            (Some(hc), vec![hash_t, hash_c], hash_serde(&("mesh", spec)))
+        }
+        RpcCutter::Implicit { eq, spec: options } => (None, vec![hash_t], hash_serde(&("implicit", eq, options, spec))),
     };
-    let params_hash = hash_serde(&(plane, solver, opts));
-    let key = OpCacheKey { op_name: "cut_by_plane", input_hashes: vec![target_hash], params_hash };
+
+    let key = OpCacheKey { op_name: "split", input_hashes: input_hashes.clone(), params_hash };
     if let Some(cached) = cache.lookup_op(&key, pins) {
-        return RpcResponse::CutHandles { lower: cached[0], upper: cached[1] };
+        return RpcResponse::SplitHandles { negative: cached[0], positive: cached[1] };
     }
 
-    let Some(mesh) = cache.get_mesh(target_h) else {
+    let Some(mesh_t) = cache.peek_mesh(ht) else {
         return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "target handle is not a mesh") };
     };
-
-    let (lower_mesh, upper_mesh) = if solver == GeometrySolver::Manifold {
-        match split_by_plane_manifold(mesh, plane) {
-            Ok(cut) => (cut.lower, cut.upper),
-            Err(msg) => {
-                return RpcResponse::Err { error: EngineError::new("MANIFOLD_CUT_ERROR", msg) };
-            }
+    let core_cutter = match cutter {
+        RpcCutter::Plane { plane, spec } => Cutter::Plane { plane: *plane, spec: *spec },
+        RpcCutter::Mesh { .. } => {
+            let Some(mesh_c) = cutter_handle.and_then(|h| cache.peek_mesh(h)) else {
+                return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "cutter handle is not a mesh") };
+            };
+            Cutter::Mesh(mesh_c)
         }
-    } else {
-        let cut = mathdraw_core::cut_by_plane(
-            mesh,
-            plane,
-            CutSpec { cut_cap: opts.cut_cap, plane_eps: opts.plane_eps, cap_weld_eps: opts.cap_weld_eps },
-        );
-        (cut.lower, cut.upper)
+        RpcCutter::Implicit { eq, spec } => Cutter::Implicit { eq, spec: *spec },
     };
 
-    let lower_hash = hash_serde(&(target_hash, params_hash, "lower"));
-    let upper_hash = hash_serde(&(target_hash, params_hash, "upper"));
-    let lower = cache.insert_mesh(lower_mesh, lower_hash, pins);
-    let upper = cache.insert_mesh(upper_mesh, upper_hash, pins);
-    cache.insert_op_result(key, vec![lower, upper]);
-    RpcResponse::CutHandles { lower, upper }
+    let res = match split_mesh(mesh_t, core_cutter, spec) {
+        Ok(r) => r,
+        Err(err) => return RpcResponse::Err { error: EngineError::new(err.code, err.message) },
+    };
+    let neg_hash = hash_serde(&(&input_hashes, params_hash, "negative"));
+    let pos_hash = hash_serde(&(&input_hashes, params_hash, "positive"));
+    let negative = cache.insert_mesh(res.negative, neg_hash, pins);
+    let positive = cache.insert_mesh(res.positive, pos_hash, pins);
+    cache.insert_op_result(key, vec![negative, positive]);
+    RpcResponse::SplitHandles { negative, positive }
 }
 
 pub(super) fn bool_op(
@@ -127,105 +130,6 @@ pub(super) fn bool_op(
         }
         Err(msg) => RpcResponse::Err { error: EngineError::new("BOOLEAN_ERROR", msg) },
     }
-}
-
-fn split_error_code(msg: &str) -> &'static str {
-    if msg.starts_with("SOLVER_INCOMPATIBLE") {
-        "SOLVER_INCOMPATIBLE"
-    } else if msg.starts_with("INVALID_ANGLE") {
-        "INVALID_ANGLE"
-    } else if msg.starts_with("INVALID_IMPLICIT_SPLIT") {
-        "INVALID_IMPLICIT_SPLIT"
-    } else if msg.starts_with("IMPLICIT_SPLIT_GRID_TOO_FINE") {
-        "IMPLICIT_SPLIT_GRID_TOO_FINE"
-    } else if msg.starts_with("NON_FINITE_IMPLICIT") {
-        "NON_FINITE_IMPLICIT"
-    } else {
-        "MANIFOLD_SPLIT_ERROR"
-    }
-}
-
-pub(super) fn split_by_mesh(
-    target: &GeomInput,
-    cutter: &GeomInput,
-    solver: crate::protocol::RpcSolver,
-    crease_angle_deg: Option<f64>,
-    cache: &mut DaemonCache,
-    pins: &mut HashSet<GeomHandle>,
-) -> RpcResponse {
-    let solver = match solver.resolve() {
-        Ok(s) => s,
-        Err(error) => return RpcResponse::Err { error },
-    };
-    if solver == GeometrySolver::LightCut {
-        return RpcResponse::Err {
-            error: EngineError::new("SOLVER_INCOMPATIBLE", "LightCut only supports plane cuts"),
-        };
-    }
-    if crease_angle_deg.is_some_and(|a| !(0.0..=180.0).contains(&a)) {
-        return RpcResponse::Err {
-            error: EngineError::new("INVALID_ANGLE", "expected a crease angle in [0,180] degrees"),
-        };
-    }
-    let (ht, hash_t) = match resolve_geom_input(target, cache, pins) {
-        Ok(v) => v,
-        Err(error) => return RpcResponse::Err { error },
-    };
-    let (hc, hash_c) = match resolve_geom_input(cutter, cache, pins) {
-        Ok(v) => v,
-        Err(error) => return RpcResponse::Err { error },
-    };
-    let crease_deg = crease_angle_deg.unwrap_or(32.0);
-    let params_hash = hash_serde(&(solver, crease_deg));
-    let key = OpCacheKey { op_name: "split_by_mesh", input_hashes: vec![hash_t, hash_c], params_hash };
-    if let Some(cached) = cache.lookup_op(&key, pins) {
-        return RpcResponse::CutHandles { lower: cached[0], upper: cached[1] };
-    }
-    let (Some(mesh_t), Some(mesh_c)) = (cache.peek_mesh(ht), cache.peek_mesh(hc)) else {
-        return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "split operand is not a mesh") };
-    };
-    let spec = BoolSpec { solver, crease_angle_deg: crease_deg };
-    let cut = match split_by_mesh_with(spec, mesh_t, mesh_c) {
-        Ok(c) => c,
-        Err(msg) => return RpcResponse::Err { error: EngineError::new(split_error_code(&msg), msg) },
-    };
-    let lower_hash = hash_serde(&(hash_t, hash_c, params_hash, "lower"));
-    let upper_hash = hash_serde(&(hash_t, hash_c, params_hash, "upper"));
-    let lower = cache.insert_mesh(cut.lower, lower_hash, pins);
-    let upper = cache.insert_mesh(cut.upper, upper_hash, pins);
-    cache.insert_op_result(key, vec![lower, upper]);
-    RpcResponse::CutHandles { lower, upper }
-}
-
-pub(super) fn split_by_implicit(
-    target: &GeomInput,
-    eq: &str,
-    opts: ImplicitSplitSpec,
-    cache: &mut DaemonCache,
-    pins: &mut HashSet<GeomHandle>,
-) -> RpcResponse {
-    let (ht, hash_t) = match resolve_geom_input(target, cache, pins) {
-        Ok(v) => v,
-        Err(error) => return RpcResponse::Err { error },
-    };
-    let params_hash = hash_serde(&(eq, opts));
-    let key = OpCacheKey { op_name: "split_by_implicit", input_hashes: vec![hash_t], params_hash };
-    if let Some(cached) = cache.lookup_op(&key, pins) {
-        return RpcResponse::CutHandles { lower: cached[0], upper: cached[1] };
-    }
-    let Some(mesh_t) = cache.get_mesh(ht) else {
-        return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "target handle is not a mesh") };
-    };
-    let cut = match split_by_implicit_with(opts, eq, mesh_t) {
-        Ok(c) => c,
-        Err(msg) => return RpcResponse::Err { error: EngineError::new(split_error_code(&msg), msg) },
-    };
-    let lower_hash = hash_serde(&(hash_t, params_hash, "lower"));
-    let upper_hash = hash_serde(&(hash_t, params_hash, "upper"));
-    let lower = cache.insert_mesh(cut.lower, lower_hash, pins);
-    let upper = cache.insert_mesh(cut.upper, upper_hash, pins);
-    cache.insert_op_result(key, vec![lower, upper]);
-    RpcResponse::CutHandles { lower, upper }
 }
 
 pub(super) fn project_mesh(
@@ -544,63 +448,45 @@ mod tests {
             u_segs: 20,
             v_segs: 12,
         });
-        let cyl = mathdraw_core::TriMesh3D::cylinder(
-            mathdraw_core::CylinderSpec {
-                center: DVec3::new(0.4, 0.0, 0.0),
-                radius: 0.7,
-                z_min: -2.0,
-                z_max: 2.0,
-                u_segs: 20,
-                v_segs: 4,
-                capped: true,
-            },
-            1,
-        );
+        let cyl = mathdraw_core::TriMesh3D::cylinder(mathdraw_core::CylinderSpec {
+            center: DVec3::new(0.4, 0.0, 0.0),
+            radius: 0.7,
+            z_min: -2.0,
+            z_max: 2.0,
+            u_segs: 20,
+            v_segs: 4,
+            capped: true,
+        });
         let h_sph = cache.insert_mesh(sph, 1001, &mut pins);
         let h_cyl = cache.insert_mesh(cyl, 1002, &mut pins);
 
-        let r1 = split_by_mesh(
-            &GeomInput::Handle(h_sph),
-            &GeomInput::Handle(h_cyl),
-            crate::protocol::RpcSolver::Auto,
-            Some(32.0),
-            &mut cache,
-            &mut pins,
-        );
-        let r2 = split_by_mesh(
-            &GeomInput::Handle(h_sph),
-            &GeomInput::Handle(h_cyl),
-            crate::protocol::RpcSolver::Auto,
-            Some(32.0),
-            &mut cache,
-            &mut pins,
-        );
+        let mesh_cutter = RpcCutter::Mesh { cutter: GeomInput::Handle(h_cyl) };
+        let r1 = split(&GeomInput::Handle(h_sph), &mesh_cutter, RpcSplitSpec::default(), &mut cache, &mut pins);
+        let r2 = split(&GeomInput::Handle(h_sph), &mesh_cutter, RpcSplitSpec::default(), &mut cache, &mut pins);
         match (r1, r2) {
-            (RpcResponse::CutHandles { lower: l1, upper: u1 }, RpcResponse::CutHandles { lower: l2, upper: u2 }) => {
-                assert_eq!((l1, u1), (l2, u2));
-            }
-            other => panic!("expected cached CutHandles, got {other:?}"),
+            (
+                RpcResponse::SplitHandles { negative: n1, positive: p1 },
+                RpcResponse::SplitHandles { negative: n2, positive: p2 },
+            ) => assert_eq!((n1, p1), (n2, p2)),
+            other => panic!("expected cached SplitHandles, got {other:?}"),
         }
 
-        let err = split_by_mesh(
-            &GeomInput::Handle(h_sph),
-            &GeomInput::Handle(h_cyl),
-            crate::protocol::RpcSolver::LightCut,
-            None,
-            &mut cache,
-            &mut pins,
-        );
+        let bad_spec = RpcSplitSpec { solver: crate::protocol::RpcSolver::LightCut, crease_angle_deg: 32.0 };
+        let err = split(&GeomInput::Handle(h_sph), &mesh_cutter, bad_spec, &mut cache, &mut pins);
         assert!(matches!(err, RpcResponse::Err { error } if error.code == "SOLVER_INCOMPATIBLE"));
 
-        let opts =
-            ImplicitSplitSpec { edge_length: Some(0.2), level: 0.0, tolerance: Some(1e-4), crease_angle_deg: 32.0 };
-        let i1 = split_by_implicit(&GeomInput::Handle(h_sph), "z - 0.2*sin(2*x)", opts, &mut cache, &mut pins);
-        let i2 = split_by_implicit(&GeomInput::Handle(h_sph), "z - 0.2*sin(2*x)", opts, &mut cache, &mut pins);
+        let imp_cutter = RpcCutter::Implicit {
+            eq: "z - 0.2*sin(2*x)".into(),
+            spec: mathdraw_core::ImplicitCutSpec { edge_length: Some(0.2), level: 0.0, tolerance: Some(1e-4) },
+        };
+        let i1 = split(&GeomInput::Handle(h_sph), &imp_cutter, RpcSplitSpec::default(), &mut cache, &mut pins);
+        let i2 = split(&GeomInput::Handle(h_sph), &imp_cutter, RpcSplitSpec::default(), &mut cache, &mut pins);
         match (i1, i2) {
-            (RpcResponse::CutHandles { lower: l1, upper: u1 }, RpcResponse::CutHandles { lower: l2, upper: u2 }) => {
-                assert_eq!((l1, u1), (l2, u2));
-            }
-            other => panic!("expected cached implicit CutHandles, got {other:?}"),
+            (
+                RpcResponse::SplitHandles { negative: n1, positive: p1 },
+                RpcResponse::SplitHandles { negative: n2, positive: p2 },
+            ) => assert_eq!((n1, p1), (n2, p2)),
+            other => panic!("expected cached implicit SplitHandles, got {other:?}"),
         }
     }
 }

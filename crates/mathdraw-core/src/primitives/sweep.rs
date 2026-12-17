@@ -1,11 +1,13 @@
 use crate::tolerance::{angular, WorldTolerance};
 use std::f64::consts::PI;
 
-use glam::{DMat4, DVec2, DVec3};
+use glam::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 
 use crate::mesh::{detect_planar_grid, MeshVertex, TriMesh3D};
-use crate::types::{HostKind, ParametricHost, PeriodicRange};
+use crate::surface::{ChartDomain, FaceSource, GridSurface, SurfaceInstance};
+use crate::types::{PeriodicRange, RingAxis};
+use std::sync::Arc;
 
 /// 2D cross-section profile for RMF sweeping.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -188,13 +190,23 @@ fn distribute_closure_twist(frames: &mut [RmfFrame]) {
     }
 }
 
-fn build_sweep_host(
+struct SweepGridData {
+    u_count: usize,
+    v_count: usize,
+    points: Vec<[f64; 3]>,
+    normals: Vec<[f64; 3]>,
+    ring_axis: Option<RingAxis>,
+    u_periodic: Option<PeriodicRange>,
+    v_periodic: Option<PeriodicRange>,
+}
+
+fn build_sweep_grid(
     frames: &[RmfFrame],
     prof_pts: &[DVec2],
     prof_norms: &[DVec2],
     closed_profile: bool,
     closed_spine: bool,
-) -> ParametricHost {
+) -> SweepGridData {
     let u_count = if closed_profile { prof_pts.len() + 1 } else { prof_pts.len() };
     let v_count = frames.len();
     let mut points = Vec::with_capacity(u_count * v_count);
@@ -212,31 +224,20 @@ fn build_sweep_host(
         }
     }
 
-    let is_planar = detect_planar_grid(&points, &normals);
-    ParametricHost {
-        host_id: crate::types::fresh_host_id(),
+    SweepGridData {
+        u_count,
+        v_count,
+        points,
+        normals,
         ring_axis: None,
-        kind: HostKind::ParamGrid {
-            index: Default::default(),
-            u_count,
-            v_count,
-            u_range: (0.0, 1.0),
-            v_range: (0.0, 1.0),
-            points,
-            normals,
-            is_planar,
-        },
         u_periodic: closed_profile.then_some(PeriodicRange { min: 0.0, max: 1.0 }),
         v_periodic: closed_spine.then_some(PeriodicRange { min: 0.0, max: 1.0 }),
-        clip_planes: Vec::new(),
-        transform: DMat4::IDENTITY.to_cols_array(),
     }
 }
 
 // A straight profile carried around a circle can meet the rotation axis.
-// Snap roundoff-equivalent endpoint positions in the mesh and the UV host.
-fn collapse_sweep_poles(mesh: &mut TriMesh3D, host: &mut ParametricHost, frames: &[RmfFrame], m: usize) {
-    let HostKind::ParamGrid { points, .. } = &mut host.kind else { return };
+// Snap roundoff-equivalent endpoint positions in the mesh and the UV grid.
+fn collapse_sweep_poles(mesh: &mut TriMesh3D, grid: &mut SweepGridData, frames: &[RmfFrame], m: usize) {
     let path: Vec<_> = frames.iter().map(|f| f.pos).collect();
     if !crate::geometry::rotation::circular(&path) {
         return;
@@ -248,13 +249,13 @@ fn collapse_sweep_poles(mesh: &mut TriMesh3D, host: &mut ParametricHost, frames:
         if mesh.vertices.iter().skip(j).step_by(m).any(|p| p.pos.distance(pos) > eps) {
             continue;
         }
-        for p in points.iter_mut().skip(j).step_by(m) {
+        for p in grid.points.iter_mut().skip(j).step_by(m) {
             *p = pos.to_array();
         }
         for vertex in mesh.vertices.iter_mut().skip(j).step_by(m) {
             vertex.pos = pos;
         }
-        host.ring_axis = Some(crate::types::RingAxis::V);
+        grid.ring_axis = Some(RingAxis::V);
     }
 }
 
@@ -282,9 +283,9 @@ fn build_sweep_surface(
         }
     }
 
-    let mut host = build_sweep_host(frames, prof_pts, &prof_norms, closed_profile, closed_spine);
+    let mut grid = build_sweep_grid(frames, prof_pts, &prof_norms, closed_profile, closed_spine);
     if closed_spine && !closed_profile {
-        collapse_sweep_poles(&mut mesh, &mut host, frames, m);
+        collapse_sweep_poles(&mut mesh, &mut grid, frames, m);
     }
     let seg_count = if closed_profile { m } else { m - 1 };
     let span_count = if closed_spine { ring_count } else { ring_count - 1 };
@@ -298,15 +299,47 @@ fn build_sweep_surface(
         }
     }
 
+    let is_planar = detect_planar_grid(&grid.points, &grid.normals);
+    let wall_surf = SurfaceInstance::sampled_grid(
+        Arc::new(GridSurface::new(
+            grid.u_count,
+            grid.v_count,
+            (0.0, 1.0),
+            (0.0, 1.0),
+            grid.points,
+            grid.normals,
+            is_planar,
+        )),
+        ChartDomain {
+            ring_axis: grid.ring_axis,
+            u_periodic: grid.u_periodic,
+            v_periodic: grid.v_periodic,
+            clip_planes: Vec::new(),
+        },
+    );
+    let mut surfaces = vec![wall_surf];
+    let mut face_sources = vec![FaceSource { surface: 0, flipped: false }; mesh.indices.len()];
+
     let mut masks = crate::mesh::grid_masks(&mesh.indices, m);
     if closed_profile && cap && !closed_spine {
         append_sweep_cap(&mut mesh, frames[0], prof_pts, false);
-        append_sweep_cap(&mut mesh, frames[frames.len() - 1], prof_pts, true);
+        let n0 = -frames[0].tangent;
+        let c0 = surfaces.len() as u32;
+        surfaces.push(SurfaceInstance::plane(n0, -n0.dot(frames[0].pos)));
+        face_sources.resize(mesh.indices.len(), FaceSource { surface: c0, flipped: false });
+
+        let last = frames[frames.len() - 1];
+        append_sweep_cap(&mut mesh, last, prof_pts, true);
+        let n1 = last.tangent;
+        let c1 = surfaces.len() as u32;
+        surfaces.push(SurfaceInstance::plane(n1, -n1.dot(last.pos)));
+        face_sources.resize(mesh.indices.len(), FaceSource { surface: c1, flipped: false });
     }
 
     masks.resize(mesh.indices.len(), 0);
     mesh.grid_edges = Some(masks);
-    mesh.host = Some(host);
+    mesh.surfaces = surfaces;
+    mesh.face_sources = Some(face_sources);
     mesh
 }
 
@@ -414,6 +447,6 @@ mod tests {
         );
         assert!(pipe.indices.len() > 400);
         assert!(ribbon.indices.len() > 200);
-        assert!(ribbon.host.is_some());
+        assert!(ribbon.primary_chart().is_ok());
     }
 }

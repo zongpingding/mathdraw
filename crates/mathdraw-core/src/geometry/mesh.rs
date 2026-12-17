@@ -1,6 +1,7 @@
+use crate::surface::{ChartDomain, FaceSource, GridSurface, SurfaceId, SurfaceInstance, SurfaceKind};
 use crate::tolerance::{angular, parametric, scalar, WorldTolerance};
 use std::f64::consts::PI;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 
 use glam::{DMat3, DMat4, DQuat, DVec2, DVec3};
 use parry3d_f64::bounding_volume::Aabb;
@@ -8,33 +9,13 @@ use parry3d_f64::math::Point;
 use parry3d_f64::query::visitors::BoundingVolumeIntersectionsVisitor;
 use parry3d_f64::shape::TriMesh as ParryTriMesh;
 
-use crate::types::{HostKind, ParametricHost, PeriodicRange};
+use crate::types::PeriodicRange;
 
 #[derive(Clone, Copy, Debug)]
 pub struct MeshVertex {
     pub pos: DVec3,
     pub normal: DVec3,
     pub uv: DVec2,
-}
-
-/// Geometric surface category used for provenance-gated crease fitting.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum SurfaceKind {
-    Unknown,
-    Planar,
-    SmoothCurved,
-}
-
-/// Per-face provenance tag pairing a source surface identifier with its kind.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct FaceProvenance {
-    pub source_id: u32,
-    pub kind: SurfaceKind,
-}
-
-pub fn fresh_source_id() -> u32 {
-    static NEXT: AtomicU32 = AtomicU32::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 #[derive(Clone, Debug)]
@@ -44,9 +25,10 @@ pub struct TriMesh3D {
     pub vertices: Vec<MeshVertex>,
     pub indices: Vec<[usize; 3]>,
     pub vertex_colors: Option<Vec<[f32; 3]>>,
-    pub host: Option<ParametricHost>,
-    /// Optional per-face provenance aligned with `indices`.
-    pub face_provenance: Option<Vec<FaceProvenance>>,
+    /// Distinct mathematical surface instances referenced by `face_sources`.
+    pub surfaces: Vec<Arc<SurfaceInstance>>,
+    /// Optional per-face provenance aligned with `indices`, indexing `surfaces`.
+    pub face_sources: Option<Vec<FaceSource>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -255,43 +237,82 @@ impl TriMesh3D {
             vertices: Vec::new(),
             indices: Vec::new(),
             vertex_colors: None,
-            host: None,
-            face_provenance: None,
+            surfaces: Vec::new(),
+            face_sources: None,
         }
     }
 
-    /// Generates a parametric cylinder with analytic normals, UV coordinates,
-    /// and periodic ParametricHost metadata.
-    pub fn cylinder(spec: CylinderSpec, host_id: u64) -> Self {
-        crate::geometry::rotation::frustum(spec, spec.radius, Some(host_id))
+    /// Resolves the mathematical surface instance backing face `tri_idx`.
+    pub fn face_surface(&self, tri_idx: usize) -> Option<&Arc<SurfaceInstance>> {
+        let fs = self.face_sources.as_ref()?.get(tri_idx)?;
+        self.surfaces.get(fs.surface as usize)
     }
 
-    /// Generates a parametric sphere with exact outward unit normals and ParametricHost.
+    pub fn face_surface_id(&self, tri_idx: usize) -> Option<SurfaceId> {
+        self.face_surface(tri_idx).map(|s| s.id)
+    }
+
+    pub fn face_kind(&self, tri_idx: usize) -> SurfaceKind {
+        self.face_surface(tri_idx).map_or(SurfaceKind::Discrete, |s| s.kind())
+    }
+
+    /// Returns the unique chart-capable surface instance on this mesh.
+    pub fn primary_chart(&self) -> Result<&Arc<SurfaceInstance>, &'static str> {
+        let mut chosen: Option<&Arc<SurfaceInstance>> = None;
+        for surf in &self.surfaces {
+            if !surf.has_chart() {
+                continue;
+            }
+            if chosen.is_some() {
+                return Err("AMBIGUOUS_SURFACE_CHART");
+            }
+            chosen = Some(surf);
+        }
+        chosen.ok_or("NO_SURFACE_CHART")
+    }
+
+    pub fn surface_ids(&self) -> Vec<SurfaceId> {
+        self.surfaces.iter().map(|s| s.id).collect()
+    }
+
+    pub fn add_surface(&mut self, surf: Arc<SurfaceInstance>) -> u32 {
+        let idx = self.surfaces.len() as u32;
+        self.surfaces.push(surf);
+        idx
+    }
+
+    pub fn estimated_surface_bytes(&self) -> usize {
+        let surf_bytes: usize = self.surfaces.iter().map(|s| s.estimated_bytes()).sum();
+        let fs_bytes = self.face_sources.as_ref().map_or(0, |v| v.len() * std::mem::size_of::<FaceSource>());
+        surf_bytes + fs_bytes
+    }
+
+    /// Generates a parametric cylinder with analytic lateral Frustum and planar cap sources.
+    pub fn cylinder(spec: CylinderSpec) -> Self {
+        crate::geometry::rotation::frustum(spec, spec.radius)
+    }
+
+    /// Generates a parametric sphere with exact outward unit normals and analytic Sphere source.
     pub fn sphere(spec: SphereSpec) -> Self {
-        Self::sphere_with_host(spec, crate::types::fresh_host_id())
-    }
-
-    /// Generates a parametric sphere with an explicit host_id.
-    pub fn sphere_with_host(spec: SphereSpec, host_id: u64) -> Self {
         let u_segs = spec.u_segs.max(12);
         let v_segs = spec.v_segs.max(8);
         let mut vertices = Vec::new();
         let mut indices = Vec::new();
         append_sphere_grid(&mut vertices, &mut indices, spec, u_segs, v_segs);
-        let host = ParametricHost::sphere(host_id, [spec.center.x, spec.center.y, spec.center.z], spec.radius);
-        let prov = vec![FaceProvenance { source_id: fresh_source_id(), kind: SurfaceKind::SmoothCurved }; indices.len()];
+        let surf = SurfaceInstance::sphere(spec.center, spec.radius);
+        let face_sources = vec![FaceSource { surface: 0, flipped: false }; indices.len()];
         Self {
             grid_edges: Some(grid_masks(&indices, u_segs + 1)),
             vertices,
             indices,
             vertex_colors: None,
-            host: Some(host),
-            face_provenance: Some(prov),
+            surfaces: vec![surf],
+            face_sources: Some(face_sources),
         }
     }
 
-    /// Builds a parametric surface mesh from a (u_count x v_count) grid with ParametricHost.
-    pub fn from_param_grid(grid: ParamSurfaceGrid, host_id: u64) -> Self {
+    /// Builds a parametric surface mesh from a (u_count x v_count) grid with shared GridSurface.
+    pub fn from_param_grid(grid: ParamSurfaceGrid) -> Self {
         if grid.u_count < 2
             || grid.v_count < 2
             || grid.u_count.checked_mul(grid.v_count) != Some(grid.points.len())
@@ -350,32 +371,31 @@ impl TriMesh3D {
             }
         }
 
-        let host = ParametricHost {
-            host_id,
+        let grid_surf = Arc::new(GridSurface::new(
+            grid.u_count,
+            grid.v_count,
+            grid.u_range,
+            grid.v_range,
+            grid.points,
+            normals,
+            is_planar,
+        ));
+        let chart = ChartDomain {
             ring_axis: None,
-            kind: HostKind::ParamGrid {
-                index: Default::default(),
-                u_count: grid.u_count,
-                v_count: grid.v_count,
-                u_range: grid.u_range,
-                v_range: grid.v_range,
-                points: grid.points,
-                normals,
-                is_planar,
-            },
             u_periodic: grid.u_periodic.then_some(PeriodicRange { min: grid.u_range.0, max: grid.u_range.1 }),
             v_periodic: grid.v_periodic.then_some(PeriodicRange { min: grid.v_range.0, max: grid.v_range.1 }),
             clip_planes: Vec::new(),
-            transform: DMat4::IDENTITY.to_cols_array(),
         };
+        let surf = SurfaceInstance::sampled_grid(grid_surf, chart);
+        let face_sources = vec![FaceSource { surface: 0, flipped: false }; indices.len()];
 
         Self {
             grid_edges: Some(grid_masks(&indices, grid.u_count)),
             vertices,
             indices,
             vertex_colors: None,
-            host: Some(host),
-            face_provenance: None,
+            surfaces: vec![surf],
+            face_sources: Some(face_sources),
         }
     }
 
@@ -410,8 +430,12 @@ impl TriMesh3D {
                 }
             }),
             vertex_colors: self.vertex_colors.clone(),
-            host: self.host.as_ref().filter(|_| mat.inverse().is_finite()).map(|h| h.with_transform(mat)),
-            face_provenance: self.face_provenance.clone(),
+            surfaces: if mat.inverse().is_finite() {
+                self.surfaces.iter().map(|s| s.with_transform(mat)).collect()
+            } else {
+                Vec::new()
+            },
+            face_sources: if mat.inverse().is_finite() { self.face_sources.clone() } else { None },
         }
     }
 
@@ -592,7 +616,7 @@ mod tests {
             u_periodic: false,
             v_periodic: false,
         };
-        let mesh = TriMesh3D::from_param_grid(grid, 7);
-        assert!(mesh.host.as_ref().unwrap().is_planar());
+        let mesh = TriMesh3D::from_param_grid(grid);
+        assert!(mesh.primary_chart().unwrap().is_planar());
     }
 }

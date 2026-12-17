@@ -27,43 +27,32 @@ impl Default for SsiSpec {
     }
 }
 
-/// Projects a 3D point onto F1(x) = 0 and F2(x) = 0 using Gauss-Newton 2x3 pseudoinverse.
+fn eval_expr_normalized(f: &Expr, p: DVec3) -> Option<crate::surface::ImplicitEval> {
+    let j = f.eval_jet(p);
+    let gnorm = j.grad.length();
+    if !j.val.is_finite() || !gnorm.is_finite() || gnorm <= scalar::SSI_GRAM_DET_MIN {
+        return None;
+    }
+    Some(crate::surface::ImplicitEval { f_world: j.val / gnorm, grad_world: j.grad / gnorm, grad_norm: gnorm })
+}
+
+/// Projects a 3D point onto F1(x) = 0 and F2(x) = 0 using the shared normalized Gauss-Newton solver.
 pub fn gauss_newton_project(f1: &Expr, f2: &Expr, start: DVec3, max_iters: usize, tol: f64) -> Option<DVec3> {
-    let mut x = start;
-    for _ in 0..max_iters {
-        let j1 = f1.eval_jet(x);
-        let j2 = f2.eval_jet(x);
-        if !j1.grad.is_finite() || !j2.grad.is_finite() {
-            return None;
-        }
-        if j1.val.abs() <= tol && j2.val.abs() <= tol {
-            return Some(x);
-        }
-
-        let a = j1.grad.dot(j1.grad);
-        let b = j1.grad.dot(j2.grad);
-        let c = j2.grad.dot(j2.grad);
-        let det = a * c - b * b;
-        if det.abs() < scalar::SSI_GRAM_DET_MIN {
-            return None;
-        }
-
-        let l1 = (c * j1.val - b * j2.val) / det;
-        let l2 = (-b * j1.val + a * j2.val) / det;
-        let step = j1.grad * l1 + j2.grad * l2;
-        if !step.is_finite() {
-            return None;
-        }
-        x -= step;
-    }
-
-    let r1 = f1.eval_jet(x).val.abs();
-    let r2 = f2.eval_jet(x).val.abs();
-    if r1 <= tol && r2 <= tol {
-        Some(x)
-    } else {
-        None
-    }
+    let cfg = crate::operations::intersection::LocalSolveConfig {
+        max_iters,
+        residual_tol: tol.max(crate::tolerance::seam::SSI_RESIDUAL_TOL_FLOOR),
+        max_disp: f64::INFINITY,
+        min_sin2: scalar::SSI_GRAM_DET_MIN,
+    };
+    let sol = crate::operations::intersection::solve_normalized_pair(
+        start,
+        |p| eval_expr_normalized(f1, p),
+        |p| eval_expr_normalized(f2, p),
+        cfg,
+    )?;
+    let r1 = f1.eval_jet(sol).val.abs();
+    let r2 = f2.eval_jet(sol).val.abs();
+    (r1 <= tol && r2 <= tol).then_some(sol)
 }
 
 fn cell_has_sign_change(vals: &[f64], stride_y: usize, stride_z: usize, ix: usize, iy: usize, iz: usize) -> bool {

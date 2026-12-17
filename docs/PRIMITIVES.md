@@ -33,7 +33,7 @@ Constructors and operators take configuration records (`*Spec`) first and primar
 | `Mesh3D` | Opaque remote handle to an oriented triangle mesh (`TriMesh3D`) |
 | `Curve3D` | Pure 3D polyline points with optional analytical tangent vectors |
 | `Asset2D` / `PdfDoc` | Single 2D vector/raster asset handle (with cached `pt` size) / cached multi-page PDF handle |
-| `Wrapped3D` | Surface-bound 3D decal handle attached to a `ParametricHost` |
+| `Wrapped3D` | Surface-bound 3D decal handle attached to a `SurfaceInstance` with `ChartDomain` |
 | `Scene3D` | Pure associative node list (`Monoid` = list concatenation), decoupled from camera and lighting |
 | `ViewSpec` | Camera, lighting, render visibility/fog, and optional `TuningSpec` |
 | `Box2D` | Composable physical-`pt` layout tree of rendered panels and fixed struts |
@@ -91,7 +91,7 @@ meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 
 #### Capability Matrix
 
-| Constructor | `ParametricHost` | `ParameterGrid` Edges | Watertight for `meshBool` |
+| Constructor | `SurfaceInstance` / `ChartDomain` | `ParameterGrid` Edges | Watertight for `meshBool` |
 | --- | --- | --- | --- |
 | `meshCylinder` / `meshCone` | Yes (side wall) | Yes | When `capped = True` |
 | `meshSphere` | Yes | Yes | Yes |
@@ -109,17 +109,15 @@ meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 meshTransform       :: Mat4 -> Mesh3D -> Draw Mesh3D
 meshInstanced       :: Mesh3D -> [(Mat4, Maybe (Double, Double, Double))] -> Draw Mesh3D
 meshSetVertexColors :: [(Double, Double, Double)] -> Mesh3D -> Draw Mesh3D
-meshCutByPlane      :: CutSpec -> Plane3D -> Mesh3D -> Draw CutResult
-meshSplitByMesh     :: BoolSpec -> Mesh3D -> Mesh3D -> Draw CutResult
-meshSplitByImplicit :: ImplicitSplitSpec -> ImplicitEq -> Mesh3D -> Draw CutResult
+meshSplit           :: SplitSpec -> Cutter -> Mesh3D -> Draw SplitResult
 meshBool            :: BoolSpec -> BoolOp -> Mesh3D -> Mesh3D -> Draw Mesh3D
 meshProject         :: Plane3D -> Maybe Vec3 -> Mesh3D -> Draw Mesh3D
 ```
 
 - `meshTransform` bakes a 4x4 affine matrix into world-space vertices for subsequent boolean/cut/bounds queries. For render-time placement without baking or re-building BVHs, set `nodeTransform` on `MeshNode` (which only keys the render cache).
 - Per-vertex colors (`meshSetVertexColors`) and per-instance colors (`meshInstanced`) use sRGB `(r, g, b)` triples without per-vertex alpha; surface opacity is controlled by `MaterialSpec.matBaseColor`. `meshSetVertexColors` returns `VERTEX_COLOR_LENGTH_MISMATCH` if the list length does not equal the mesh vertex count.
-- `meshSplitByMesh spec cutter target` splits a closed watertight `target` by a closed watertight `cutter` via `Manifold::split`, returning `CutResult` with `cutUpper = target ∩ cutter` (inside) and `cutLower = target \ cutter` (outside).
-- `meshSplitByImplicit opts eq target` builds a padded closed half-space `{ f(x, y, z) >= level }` via `Manifold::level_set_with_tolerance` (BCC tetrahedra + ITP root-finding) and splits a watertight `target` into `cutUpper` (`f >= level`) and `cutLower` (`f <= level`). Both halves can be styled independently as separate `MeshNode`s.
+- `meshSplit spec (MeshCutter cutter) target` splits a closed watertight `target` by a closed watertight `cutter` via `Manifold::split`, returning `SplitResult` with `splitPositive = target ∩ cutter` (inside) and `splitNegative = target \ cutter` (outside), with paired zero-crack shared seam refinement.
+- `meshSplit spec (ImplicitCutter eq opts) target` builds a padded closed half-space `{ f(x, y, z) >= level }` via `Manifold::level_set_with_tolerance` and splits a watertight `target` into `splitPositive` (`f >= level`) and `splitNegative` (`f <= level`), with normalized-residual seam projection and paired zero-crack boundary transactions.
 - `meshProject plane Nothing m` performs orthographic projection; `meshProject plane (Just dir) m` performs oblique projection.
 
 ### 2.4 Spatial Intersections & Queries (5)
@@ -240,7 +238,7 @@ regionClassify   :: Region2 -> [Pt2] -> Draw [PointClass]
 - **Session & Scope (4)**: `RequireProtocol` (`version: 3`), `BeginScope`, `EndScope`, `EndSession`
 - **3D Mesh Construction (9)**: `RegisterPrimitive` (`Cylinder` / `Sphere` / `Cone`), `RegisterParamSurface`, `RegisterPolyhedron`, `RegisterRevolve`, `RegisterLoft`, `RegisterRegion`, `Sweep`, `ImportMesh3D`, `BuildInstancedMesh`
 - **2D Regularized Regions (6)**: `RegionFromPath`, `RegionFromAsset`, `RegionFromField`, `RegionBool`, `RegionComponents`, `RegionClassify`
-- **3D Mesh Ops & Queries (12)**: `TransformMesh`, `SetVertexColors`, `CutByPlane`, `SplitByMesh`, `SplitByImplicit`, `BoolOp`, `ProjectMesh`, `IntersectSurfaces`, `IntersectCurveSurface`, `BoundingBox`, `ProjectPoint`, `MeasureScene`
+- **3D Mesh Ops & Queries (10)**: `TransformMesh`, `SetVertexColors`, `Split`, `BoolOp`, `ProjectMesh`, `IntersectSurfaces`, `IntersectCurveSurface`, `BoundingBox`, `ProjectPoint`, `MeasureScene`
 - **2D Assets (8)**: `ImportAsset`, `ImportPdfDoc`, `ExtractPdfPage`, `FormulaAsset`, `TextLayout`, `BuildPath2D`, `ParseSvgPath`, `BuildPixelAsset`
 - **UV Mapping & Rendering (4)**: `WrapWith`, `UnwrapItems`, `Render2DOverlay`, `RenderWith`
 - **Export (3)**: `ExportPdf`, `ExportSvg`, `ExportGlb`
@@ -283,9 +281,11 @@ data RevolveSpec    = RevolveSpec { revolveClampFull :: Bool, revolveClosedV :: 
 data GeometrySolver = SolverAuto | SolverLightCut | SolverManifold
 data BoolOp         = BoolUnion | BoolIntersect | BoolDifference
 data BoolSpec       = BoolSpec { boolSolver :: GeometrySolver, boolCreaseAngleDeg :: Double }
-data CutSpec        = CutSpec { cutSolver :: GeometrySolver, cutCap :: Bool, cutPlaneEps :: Double, cutCapWeldEps :: Double }
-data ImplicitSplitSpec = ImplicitSplitSpec { isEdgeLength :: Maybe Double, isLevel :: Double, isTolerance :: Maybe Double, isCreaseAngleDeg :: Double }
-data CutResult      = CutResult { cutLower :: Mesh3D, cutUpper :: Mesh3D }
+data PlaneCutSpec    = PlaneCutSpec { planeCutCap :: Bool, planeCutEps :: Double, planeCutCapWeldEps :: Double }
+data ImplicitCutSpec = ImplicitCutSpec { implicitCutEdgeLength :: Maybe Double, implicitCutLevel :: Double, implicitCutTolerance :: Maybe Double }
+data Cutter             = PlaneCutter Plane3D PlaneCutSpec | MeshCutter Mesh3D | ImplicitCutter ImplicitEq ImplicitCutSpec
+data SplitSpec          = SplitSpec { splitSolver :: GeometrySolver, splitCreaseAngleDeg :: Double }
+data SplitResult        = SplitResult { splitNegative :: Mesh3D, splitPositive :: Mesh3D }
 data MeshImportSpec = MeshImportSpec { importCreaseAngleDeg :: Double, importRecomputeNormals :: Bool, importNormalizeUnit :: Bool }
 newtype ImplicitEq  = ImplicitEq String
 data SsiSpec        = SsiSpec

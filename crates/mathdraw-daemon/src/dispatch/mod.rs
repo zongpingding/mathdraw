@@ -58,16 +58,10 @@ pub(super) fn dispatch_request(
         SetVertexColors { target, colors } => geometry::set_vertex_colors(&target, &colors, cache, pins),
         BoundingBox { target } => geometry::bounding_box(&target, cache, pins),
 
-        CutByPlane { target, plane, solver, opts } => {
-            operations::cut_by_plane(&target, plane, solver, opts, cache, pins)
-        }
+        Split { target, cutter, spec } => operations::split(&target, &cutter, spec, cache, pins),
         BoolOp { bool_op, a, b, solver, crease_angle_deg } => {
             operations::bool_op(bool_op, &a, &b, solver, crease_angle_deg, cache, pins)
         }
-        SplitByMesh { target, cutter, solver, crease_angle_deg } => {
-            operations::split_by_mesh(&target, &cutter, solver, crease_angle_deg, cache, pins)
-        }
-        SplitByImplicit { target, eq, opts } => operations::split_by_implicit(&target, &eq, opts, cache, pins),
         ProjectMesh { target, plane, dir } => operations::project_mesh(&target, plane, dir, cache, pins),
         UnwrapItems { host, items, viewport_pt, view } => {
             mapping::unwrap(&host, &items, viewport_pt, view.as_deref(), cache, pins)

@@ -1,7 +1,8 @@
 use crate::tolerance::parametric;
 use glam::{DVec2, DVec3};
 
-use crate::types::{Asset2D, ColorRgba, ParametricHost, RasterImage2D, UVRect};
+use crate::surface::{SurfaceId, SurfaceInstance};
+use crate::types::{Asset2D, ColorRgba, RasterImage2D, UVRect};
 
 /// Normalized 2D polygon path in [0, 1] x [0, 1] with optional interior holes.
 #[derive(Clone, Debug)]
@@ -39,13 +40,13 @@ pub struct WrappedPolygon3D {
     pub triangles: Vec<[usize; 3]>,
     pub boundary_loop: Vec<usize>,
     pub fill_visible: ColorRgba,
-    pub host_id: Option<u64>,
+    pub surface_id: Option<SurfaceId>,
 }
 
 /// Raster image mapped onto a 3D parametric surface grid for inverse-UV rendering + vector clipping.
 #[derive(Clone, Debug)]
 pub struct WrappedRaster3D {
-    pub host_id: Option<u64>,
+    pub surface_id: Option<SurfaceId>,
     pub vertices_3d: Vec<DVec3>,
     pub normals_3d: Vec<DVec3>,
     pub uv_norm: Vec<DVec2>,
@@ -53,7 +54,7 @@ pub struct WrappedRaster3D {
     pub image: RasterImage2D,
 }
 
-/// Result of wrapping a unified Asset2D onto a ParametricHost.
+/// Result of wrapping a unified Asset2D onto a SurfaceInstance.
 #[derive(Clone, Debug)]
 pub enum WrappedAsset3D {
     Polys(Vec<WrappedPolygon3D>),
@@ -95,16 +96,16 @@ fn refine(points: &mut Vec<DVec2>, tris: &[[usize; 3]], step: f64) -> Vec<[usize
     }
     result
 }
-/// Maps a 2D polygon (with optional holes) onto any ParametricHost within `rect`.
-/// Automatically uses a zero-subdivision planar fast-path when `host.is_planar()`.
+/// Maps a 2D polygon (with optional holes) onto any SurfaceInstance within `rect`.
+/// Automatically uses a zero-subdivision planar fast-path when `surface.is_planar()`.
 pub fn wrap_onto_host(
-    host: &ParametricHost,
+    surface: &SurfaceInstance,
     rect: UVRect,
     opts: WrapSpec,
     poly: &Polygon2D,
     fill_visible: ColorRgba,
 ) -> WrappedPolygon3D {
-    let eff_step = if host.is_planar() { 1e9 } else { opts.max_subdiv_step.max(parametric::WRAP_MIN_SUBDIV) };
+    let eff_step = if surface.is_planar() { 1e9 } else { opts.max_subdiv_step.max(parametric::WRAP_MIN_SUBDIV) };
 
     let ext_2d = clean_ring(&poly.exterior);
     let boundary_len = ext_2d.len();
@@ -135,7 +136,7 @@ pub fn wrap_onto_host(
     for p in &all_2d {
         let u = rect.u_min + p.x * (rect.u_max - rect.u_min);
         let v = rect.v_min + p.y * (rect.v_max - rect.v_min);
-        let (pos, n) = host.eval_uv(u, v);
+        let (pos, n) = surface.eval_uv(u, v).unwrap_or((DVec3::ZERO, DVec3::Z));
         vertices_3d.push(pos);
         normals_3d.push(n);
         uv_vertices.push(DVec2::new(u, v));
@@ -148,18 +149,18 @@ pub fn wrap_onto_host(
         triangles,
         boundary_loop: (0..boundary_len).collect(),
         fill_visible,
-        host_id: Some(host.host_id),
+        surface_id: Some(surface.id),
     }
 }
 
-/// Maps a RasterImage2D onto a ParametricHost grid (planar fast-path uses 1x1 quad).
+/// Maps a RasterImage2D onto a SurfaceInstance grid (planar fast-path uses 1x1 quad).
 pub fn wrap_raster_onto_host(
-    host: &ParametricHost,
+    surface: &SurfaceInstance,
     rect: UVRect,
     opts: WrapSpec,
     image: RasterImage2D,
 ) -> WrappedRaster3D {
-    let (nu, nv) = if host.is_planar() {
+    let (nu, nv) = if surface.is_planar() {
         (1usize, 1usize)
     } else {
         let steps = (1.0 / opts.max_subdiv_step.max(0.02)).ceil() as usize;
@@ -177,7 +178,7 @@ pub fn wrap_raster_onto_host(
         for iu in 0..=nu {
             let tx = iu as f64 / nu as f64;
             let u = rect.u_min + tx * (rect.u_max - rect.u_min);
-            let (pos, n) = host.eval_uv(u, v);
+            let (pos, n) = surface.eval_uv(u, v).unwrap_or((DVec3::ZERO, DVec3::Z));
             vertices_3d.push(pos);
             normals_3d.push(n);
             uv_norm.push(DVec2::new(tx, ty));
@@ -197,7 +198,7 @@ pub fn wrap_raster_onto_host(
         }
     }
 
-    WrappedRaster3D { host_id: Some(host.host_id), vertices_3d, normals_3d, uv_norm, triangles, image }
+    WrappedRaster3D { surface_id: Some(surface.id), vertices_3d, normals_3d, uv_norm, triangles, image }
 }
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
@@ -227,30 +228,36 @@ pub struct Decal {
 }
 
 impl Decal {
-    pub fn new(host: &ParametricHost, rect: UVRect, opts: WrapSpec, style: WrapStyle, asset: WrappedAsset3D) -> Self {
-        let (u, v) = host.uv_bounds();
+    pub fn new(
+        surface: &SurfaceInstance,
+        rect: UVRect,
+        opts: WrapSpec,
+        style: WrapStyle,
+        asset: WrappedAsset3D,
+    ) -> Self {
+        let (u, v) = surface.uv_bounds().unwrap_or(((0.0, 1.0), (0.0, 1.0)));
         Self {
             domain: [u, v],
-            periodic: [host.u_periodic.is_some(), host.v_periodic.is_some()],
+            periodic: surface.chart.as_ref().map_or([false; 2], |c| [c.u_periodic.is_some(), c.v_periodic.is_some()]),
             asset,
             opacity: style.opacity * style.tint.map_or(1., |c| c.a),
             back: style.back,
             rect,
             lift: opts.wrap_lift,
-            planes: host.clip_planes.clone(),
-            transform: host.transform,
+            planes: surface.chart.as_ref().map_or_else(Vec::new, |c| c.clip_planes.clone()),
+            transform: surface.placement.mat.to_cols_array(),
         }
     }
-    pub fn host_id(&self) -> Option<u64> {
+    pub fn surface_id(&self) -> Option<SurfaceId> {
         match &self.asset {
-            WrappedAsset3D::Polys(ps) => ps.first().and_then(|p| p.host_id),
-            WrappedAsset3D::Raster(r) => r.host_id,
+            WrappedAsset3D::Polys(ps) => ps.first().and_then(|p| p.surface_id),
+            WrappedAsset3D::Raster(r) => r.surface_id,
         }
     }
 }
 
 pub fn wrap_asset_onto_host(
-    host: &ParametricHost,
+    surface: &SurfaceInstance,
     rect: UVRect,
     opts: WrapSpec,
     asset: &Asset2D,
@@ -267,7 +274,7 @@ pub fn wrap_asset_onto_host(
                     };
                     let fill = s.fill.unwrap_or_else(|| ColorRgba::rgb(0.12, 0.14, 0.18));
                     let color = style.tint.unwrap_or(fill).with_alpha(fill.a);
-                    wrap_onto_host(host, rect, opts, &poly, color)
+                    wrap_onto_host(surface, rect, opts, &poly, color)
                 })
                 .collect();
             WrappedAsset3D::Polys(polys)
@@ -280,16 +287,16 @@ pub fn wrap_asset_onto_host(
                     px[..3].copy_from_slice(&rgb);
                 }
             }
-            WrappedAsset3D::Raster(wrap_raster_onto_host(host, rect, opts, image))
+            WrappedAsset3D::Raster(wrap_raster_onto_host(surface, rect, opts, image))
         }
     };
-    Decal::new(host, rect, opts, style, wrapped)
+    Decal::new(surface, rect, opts, style, wrapped)
 }
 
 /// Wraps every canonical component (outer + holes) of a `Region2Data` onto a parametric host surface.
 /// Coordinates in `region` are interpreted in the same `[0, 1]^2` UV-patch space as `WrapPolygon` and `Asset2D`.
 pub fn wrap_region_onto_host(
-    host: &ParametricHost,
+    surface: &SurfaceInstance,
     rect: UVRect,
     opts: WrapSpec,
     region: &crate::Region2Data,
@@ -307,7 +314,7 @@ pub fn wrap_region_onto_host(
         })
         .collect();
     let asset = Asset2D::Vector { width_pt: 1.0, height_pt: 1.0, shapes };
-    wrap_asset_onto_host(host, rect, opts, &asset, style)
+    wrap_asset_onto_host(surface, rect, opts, &asset, style)
 }
 
 impl From<WrappedAsset3D> for Decal {

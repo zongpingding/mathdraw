@@ -4,20 +4,17 @@ use std::sync::Arc;
 
 const VP: (f64, f64) = (240., 200.);
 const RECT: UVRect = UVRect { u_min: 0., u_max: 1., v_min: 0., v_max: 1. };
-fn sheet(z: f64, alpha: f32, id: u64) -> SceneMesh {
-    let mesh = TriMesh3D::from_param_grid(
-        ParamSurfaceGrid {
-            u_count: 2,
-            v_count: 2,
-            u_range: (0., 1.),
-            v_range: (0., 1.),
-            points: vec![[-1., -1., z], [1., -1., z], [-1., 1., z], [1., 1., z]],
-            normals: vec![[0., 0., 1.]; 4],
-            u_periodic: false,
-            v_periodic: false,
-        },
-        id,
-    );
+fn sheet(z: f64, alpha: f32, _id: u64) -> SceneMesh {
+    let mesh = TriMesh3D::from_param_grid(ParamSurfaceGrid {
+        u_count: 2,
+        v_count: 2,
+        u_range: (0., 1.),
+        v_range: (0., 1.),
+        points: vec![[-1., -1., z], [1., -1., z], [-1., 1., z], [1., 1., z]],
+        normals: vec![[0., 0., 1.]; 4],
+        u_periodic: false,
+        v_periodic: false,
+    });
     let material = MaterialSpec {
         base_color: ColorRgba::new(1., 0., 0., alpha),
         back_color: None,
@@ -47,7 +44,7 @@ fn raster() -> Asset2D {
         image: RasterImage2D { width: 2, height: 1, rgba: vec![0, 0, 255, 0, 255, 0, 0, 128], interpolate: true },
     }
 }
-fn decal(host: &ParametricHost, asset: &Asset2D, rect: UVRect) -> Arc<Decal> {
+fn decal(host: &SurfaceInstance, asset: &Asset2D, rect: UVRect) -> Arc<Decal> {
     wrap_asset_onto_host(host, rect, Default::default(), asset, WrapStyle { opacity: 0.4, ..Default::default() }).into()
 }
 fn scene(meshes: Vec<SceneMesh>, decals: Vec<Arc<Decal>>) -> Scene3D {
@@ -99,7 +96,7 @@ fn alpha_endpoints_and_curve_policies() {
 #[test]
 fn two_glass_layers_attenuate_once_per_sheet_and_preserve_source_alpha() {
     let base = sheet(0., 1., 9);
-    let host = base.mesh.host.as_ref().unwrap();
+    let host = base.mesh.primary_chart().unwrap();
     let a = decal(host, &vector(), RECT);
     let b = decal(host, &raster(), RECT);
     let items = [UVItem::Decal(a.clone()), UVItem::Decal(b.clone())];
@@ -133,7 +130,7 @@ fn two_glass_layers_attenuate_once_per_sheet_and_preserve_source_alpha() {
 #[test]
 fn opaque_occlusion_reprojects_to_chart_for_both_cameras() {
     let base = sheet(0., 1., 9);
-    let host = base.mesh.host.as_ref().unwrap();
+    let host = base.mesh.primary_chart().unwrap();
     let d = decal(host, &vector(), RECT);
     let items = [UVItem::Decal(d.clone())];
     let mut wall = sheet(1., 1., 2);
@@ -150,14 +147,14 @@ fn opaque_occlusion_reprojects_to_chart_for_both_cameras() {
     assert!(unwrap_items(host, &items, VP, Some(view(&s))).unwrap().paint.is_empty());
     assert!(!unwrap_items(host, &items, VP, None).unwrap().paint.is_empty());
     let other = sheet(0., 1., 11);
-    assert_eq!(unwrap_items(other.mesh.host.as_ref().unwrap(), &items, VP, None).unwrap_err(), "HOST_MISMATCH");
+    assert_eq!(unwrap_items(other.mesh.primary_chart().unwrap(), &items, VP, None).unwrap_err(), "HOST_MISMATCH");
 }
 
 #[test]
 fn periodic_seam_is_split_for_vector_raster_and_colored_curve() {
-    let host = ParametricHost::cylinder(1, [0.; 3], 1., (-1., 1.));
+    let host = SurfaceInstance::cylinder(P::ZERO, 1., (-1., 1.));
     let rect = UVRect { u_min: 2.8, u_max: 3.4, v_min: -0.6, v_max: 0.6 };
-    let mut c = line(vec![host.eval_uv(2.9, 0.).0, host.eval_uv(-2.9, 0.).0]);
+    let mut c = line(vec![host.eval_uv(2.9, 0.).unwrap().0, host.eval_uv(-2.9, 0.).unwrap().0]);
     c.vertex_colors = Some(vec![ColorRgba::rgb(1., 0., 0.), ColorRgba::rgb(0., 0., 1.)]);
     let items =
         [UVItem::Decal(decal(&host, &vector(), rect)), UVItem::Curve(c), UVItem::Decal(decal(&host, &raster(), rect))];
@@ -173,7 +170,7 @@ fn periodic_seam_is_split_for_vector_raster_and_colored_curve() {
 #[test]
 fn tint_back_and_opacity_are_independent_of_source_alpha() {
     let base = sheet(0., 1., 9);
-    let host = base.mesh.host.as_ref().unwrap();
+    let host = base.mesh.primary_chart().unwrap();
     let style = WrapStyle { opacity: 0.4, back: Some(0.5), tint: Some(ColorRgba::new(0., 1., 0., 0.5)) };
     let d = wrap_asset_onto_host(host, RECT, Default::default(), &vector(), style);
     let mut s = scene(vec![], vec![d.into()]);
@@ -192,8 +189,8 @@ fn noncoplanar_decals_use_depth_and_coplanar_decals_keep_order() {
     for dz in [0., 1.] {
         let a = sheet(0., 1., 3);
         let b = sheet(dz, 1., 4);
-        let far = decal(a.mesh.host.as_ref().unwrap(), &vector(), RECT);
-        let near = decal(b.mesh.host.as_ref().unwrap(), &raster(), RECT);
+        let far = decal(a.mesh.primary_chart().unwrap(), &vector(), RECT);
+        let near = decal(b.mesh.primary_chart().unwrap(), &raster(), RECT);
         let mut s = scene(vec![], vec![near, far]);
         let p = s.render_2d(VP);
         assert_eq!(matches!(p.paint[0].ink, Ink::Raster(_)), dz == 0.);
@@ -226,24 +223,22 @@ fn outline_policy_is_independent_of_hidden_style_in_both_shading_modes() {
 
 #[test]
 fn ambiguous_curve_uv_reports_poles_and_folded_cells() {
-    let sphere = ParametricHost::sphere(2, [0.; 3], 1.);
+    let sphere = SurfaceInstance::sphere(P::ZERO, 1.);
     let curve = [UVItem::Curve(line(vec![P::Z, P::X]))];
     assert_eq!(unwrap_items(&sphere, &curve, VP, None).unwrap_err(), "AMBIGUOUS_UV");
-    let host = TriMesh3D::from_param_grid(
-        ParamSurfaceGrid {
-            u_count: 3,
-            v_count: 2,
-            u_range: (0., 2.),
-            v_range: (0., 1.),
-            points: vec![[0., 0., 0.], [1., 0., 0.], [0., 0., 0.], [0., 1., 0.], [1., 1., 0.], [0., 1., 0.]],
-            normals: vec![[0., 0., 1.]; 6],
-            u_periodic: false,
-            v_periodic: false,
-        },
-        9,
-    )
-    .host
-    .unwrap();
+    let host = TriMesh3D::from_param_grid(ParamSurfaceGrid {
+        u_count: 3,
+        v_count: 2,
+        u_range: (0., 2.),
+        v_range: (0., 1.),
+        points: vec![[0., 0., 0.], [1., 0., 0.], [0., 0., 0.], [0., 1., 0.], [1., 1., 0.], [0., 1., 0.]],
+        normals: vec![[0., 0., 1.]; 6],
+        u_periodic: false,
+        v_periodic: false,
+    })
+    .primary_chart()
+    .unwrap()
+    .clone();
     for lift in [0., 0.015] {
         let curve = [UVItem::Curve(line(vec![P::X * 0.8 + P::Z * lift, P::X * 0.9 + P::Z * lift]))];
         assert_eq!(unwrap_items(&host, &curve, VP, None).unwrap_err(), "AMBIGUOUS_UV");
@@ -260,22 +255,22 @@ fn two_periodic_axes_and_lifted_torus_curves() {
             (0..=60).map(move |i| position(-PI + i as f64 / 60. * TAU, -PI + j as f64 / 36. * TAU, 0.58).to_array())
         })
         .collect();
-    let host = TriMesh3D::from_param_grid(
-        ParamSurfaceGrid {
-            u_count: 61,
-            v_count: 37,
-            u_range: (-PI, PI),
-            v_range: (-PI, PI),
-            points,
-            normals: vec![],
-            u_periodic: true,
-            v_periodic: true,
-        },
-        8,
-    )
-    .host
-    .unwrap();
-    assert!(host.eval_uv(PI + 0.17, -PI - 0.2).0.distance(host.eval_uv(-PI + 0.17, PI - 0.2).0) < 1e-8);
+    let host = TriMesh3D::from_param_grid(ParamSurfaceGrid {
+        u_count: 61,
+        v_count: 37,
+        u_range: (-PI, PI),
+        v_range: (-PI, PI),
+        points,
+        normals: vec![],
+        u_periodic: true,
+        v_periodic: true,
+    })
+    .primary_chart()
+    .unwrap()
+    .clone();
+    assert!(
+        host.eval_uv(PI + 0.17, -PI - 0.2).unwrap().0.distance(host.eval_uv(-PI + 0.17, PI - 0.2).unwrap().0) < 1e-8
+    );
     let sample = |n, uv: &dyn Fn(f64) -> (f64, f64)| {
         let points = (0..=n)
             .map(|i| {
@@ -310,7 +305,7 @@ fn two_periodic_axes_and_lifted_torus_curves() {
 #[test]
 fn markers_and_both_decal_types_share_exact_opacity_boundaries() {
     let base = sheet(0., 1., 7);
-    let host = base.mesh.host.as_ref().unwrap();
+    let host = base.mesh.primary_chart().unwrap();
     let assets = [decal(host, &vector(), RECT), decal(host, &raster(), RECT)];
     for a in [0., 0.1, 0.5, 0.95, 0.9989, 0.999, 0.9991, 1.] {
         let mut s = scene(vec![sheet(1., a, 11)], assets.to_vec());
@@ -340,7 +335,7 @@ fn markers_and_both_decal_types_share_exact_opacity_boundaries() {
 #[test]
 fn chart_rejects_wrong_transform_and_untraceable_decal() {
     let base = sheet(0., 1., 7);
-    let host = base.mesh.host.as_ref().unwrap();
+    let host = base.mesh.primary_chart().unwrap();
     let mut d = decal(host, &vector(), RECT);
     let shifted = host.with_transform(glam::DMat4::from_translation(P::X));
     let result = unwrap_items(&shifted, &[UVItem::Decal(d.clone())], VP, None);
@@ -414,7 +409,7 @@ fn curve_on_an_intersection_is_not_layered_behind_its_own_support() {
 
 #[test]
 fn uv_curve_splits_at_occluder_edges_without_scene_curves() {
-    let host = sheet(0., 1., 1).mesh.host.unwrap();
+    let host = sheet(0., 1., 1).mesh.primary_chart().unwrap().clone();
     let mut blocker = sheet(1., 1., 2);
     blocker.mesh = blocker.mesh.scale(P::new(0.25, 1., 1.));
     let s = scene(vec![blocker], vec![]);
@@ -445,7 +440,7 @@ fn lifted_print_tracks_host_side_but_respects_other_walls() {
     for asset in [vector(), raster()] {
         for lift in [0., 0.015] {
             let decal = wrap_asset_onto_host(
-                base.mesh.host.as_ref().unwrap(),
+                base.mesh.primary_chart().unwrap(),
                 RECT,
                 WrapSpec { wrap_lift: lift, ..Default::default() },
                 &asset,
@@ -529,28 +524,30 @@ fn grid_provenance_survives_reflection_and_excludes_caps() {
     let mut m = sheet(0., 1., 23);
     let pen = StrokeStyle::solid(ColorRgba::rgb(0., 0., 0.), 1.);
     m.material.mesh_edge = Some(MeshEdge::ParameterGrid(pen));
-    m.mesh = TriMesh3D::from_param_grid(
-        ParamSurfaceGrid {
-            u_count: 3,
-            v_count: 3,
-            u_range: (0., 1.),
-            v_range: (0., 1.),
-            points: (0..9).map(|i| [(i % 3) as f64 - 1., (i / 3) as f64 - 1., 0.]).collect(),
-            normals: vec![[0., 0., 1.]; 9],
-            u_periodic: false,
-            v_periodic: false,
-        },
-        4,
-    )
+    m.mesh = TriMesh3D::from_param_grid(ParamSurfaceGrid {
+        u_count: 3,
+        v_count: 3,
+        u_range: (0., 1.),
+        v_range: (0., 1.),
+        points: (0..9).map(|i| [(i % 3) as f64 - 1., (i / 3) as f64 - 1., 0.]).collect(),
+        normals: vec![[0., 0., 1.]; 9],
+        u_periodic: false,
+        v_periodic: false,
+    })
     .scale(P::new(-1., 1., 1.));
     let panel = scene(vec![m], vec![]).render_2d(VP);
     let edges = &panel.meshes[0].front_mesh_edges;
     assert_eq!(edges.len(), 12);
     assert!(edges.iter().all(|e| e.a.x == e.b.x || e.a.y == e.b.y));
-    let cyl = TriMesh3D::cylinder(
-        CylinderSpec { center: P::ZERO, radius: 1., z_min: -1., z_max: 1., u_segs: 24, v_segs: 2, capped: true },
-        5,
-    );
+    let cyl = TriMesh3D::cylinder(CylinderSpec {
+        center: P::ZERO,
+        radius: 1.,
+        z_min: -1.,
+        z_max: 1.,
+        u_segs: 24,
+        v_segs: 2,
+        capped: true,
+    });
     let masks = cyl.grid_edges.unwrap();
     assert_eq!(masks.len(), cyl.indices.len());
     assert!(masks.iter().rev().take(48).all(|&mask| mask == 0));
@@ -567,7 +564,7 @@ fn sample_ink(panel: &RenderedScene2D, q: V) -> Vec<u64> {
             u >= 0. && v >= 0. && u + v <= 1.
         };
         if mesh.front_tris.iter().any(contains) {
-            hits.push(mesh.host_id.unwrap());
+            hits.push(mesh.surface_ids[0].0);
         }
     }
     hits
@@ -588,6 +585,7 @@ fn verify_planes(perspective: bool, alpha: f32, reverse: bool) {
             m
         })
         .collect();
+    let sheet_ids: Vec<u64> = meshes.iter().map(|m| m.mesh.surface_ids()[0].0).collect();
     if reverse {
         meshes.reverse();
     }
@@ -604,9 +602,10 @@ fn verify_planes(perspective: bool, alpha: f32, reverse: bool) {
     for _ in 0..128 {
         let xy = V::new(random(), random()) * 1.4;
         let (q, _) = scene.camera.project_point(xy.extend(0.), VP).unwrap();
-        let mut expected: Vec<_> = (0..6u64).collect();
-        let depth = |i: u64| slopes[i as usize].dot(xy);
-        expected.sort_by(|&i, &j| depth(i).total_cmp(&depth(j)));
+        let mut order: Vec<_> = (0..6usize).collect();
+        let depth = |i: usize| slopes[i].dot(xy);
+        order.sort_by(|&i, &j| depth(i).total_cmp(&depth(j)));
+        let expected: Vec<u64> = order.into_iter().map(|i| sheet_ids[i]).collect();
         let hits = sample_ink(&panel, q);
         if alpha == 1. {
             assert_eq!(hits.last(), expected.last(), "{xy:?}");
@@ -699,20 +698,17 @@ fn saddle_bands_reach_the_front_and_back_boundary_without_lift() {
         })
         .collect::<Vec<_>>();
     let normals = points.iter().map(|&[x, y, _]| P::new(-y, -x, 1.).normalize().to_array()).collect();
-    surf.mesh = TriMesh3D::from_param_grid(
-        ParamSurfaceGrid {
-            u_count: 25,
-            v_count: 25,
-            u_range: (-1., 1.),
-            v_range: (-1., 1.),
-            points,
-            normals,
-            u_periodic: false,
-            v_periodic: false,
-        },
-        9,
-    );
-    let host = surf.mesh.host.as_ref().unwrap();
+    surf.mesh = TriMesh3D::from_param_grid(ParamSurfaceGrid {
+        u_count: 25,
+        v_count: 25,
+        u_range: (-1., 1.),
+        v_range: (-1., 1.),
+        points,
+        normals,
+        u_periodic: false,
+        v_periodic: false,
+    });
+    let host = surf.mesh.primary_chart().unwrap();
     let mut asset = vector();
     if let Asset2D::Vector { shapes, .. } = &mut asset {
         shapes.truncate(1);

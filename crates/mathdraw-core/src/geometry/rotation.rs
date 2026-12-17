@@ -1,12 +1,13 @@
-use crate::tolerance::{angular, WorldTolerance};
+use crate::surface::{FaceSource, SurfaceGeometry, SurfaceInstance};
+use crate::tolerance::WorldTolerance;
 use crate::types::RingAxis;
-use crate::mesh::{fresh_source_id, FaceProvenance, SurfaceKind};
-use crate::{CylinderSpec, MeshVertex, ParamSurfaceGrid, ParametricHost, TriMesh3D};
+use crate::{CylinderSpec, MeshVertex, TriMesh3D};
 use glam::{DVec2, DVec3};
 use std::f64::consts::{PI, TAU};
+use std::sync::Arc;
 
 /// One angular grid per wall, with coincident pole positions but distinct limiting normals.
-pub(crate) fn frustum(spec: CylinderSpec, top: f64, cylinder_id: Option<u64>) -> TriMesh3D {
+pub(crate) fn frustum(spec: CylinderSpec, top: f64) -> TriMesh3D {
     let n = spec.u_segs.max(8);
     let m = spec.v_segs.max(1);
     let h = spec.z_max - spec.z_min;
@@ -26,80 +27,57 @@ pub(crate) fn frustum(spec: CylinderSpec, top: f64, cylinder_id: Option<u64>) ->
             });
         }
     }
-    let mut mesh = if let Some(id) = cylinder_id {
-        let host = ParametricHost::cylinder(id, spec.center.to_array(), spec.radius, (spec.z_min, spec.z_max));
-        let indices = super::mesh::triangulate_param_grid(n + 1, m + 1, &vertices);
-        TriMesh3D {
-            grid_edges: Some(super::mesh::grid_masks(&indices, n + 1)),
-            vertices,
-            indices,
-            host: Some(host),
-            vertex_colors: None,
-            face_provenance: None,
-        }
-    } else {
-        let grid = ParamSurfaceGrid {
-            u_count: n + 1,
-            v_count: m + 1,
-            u_range: (-PI, PI),
-            v_range: (spec.z_min, spec.z_max),
-            points: vertices.iter().map(|v| v.pos.to_array()).collect(),
-            normals: vertices.iter().map(|v| v.normal.to_array()).collect(),
-            u_periodic: true,
-            v_periodic: false,
-        };
-        let mut mesh = TriMesh3D::from_param_grid(grid, crate::types::fresh_host_id());
-        mesh.host.as_mut().unwrap().ring_axis = Some(RingAxis::U);
-        mesh
+    let indices = super::mesh::triangulate_param_grid(n + 1, m + 1, &vertices);
+    let wall = SurfaceInstance::frustum(spec.center, spec.radius, top, (spec.z_min, spec.z_max));
+    let mut surfaces: Vec<Arc<SurfaceInstance>> = vec![wall];
+    let mut face_sources = vec![FaceSource { surface: 0, flipped: false }; indices.len()];
+    let mut grid_edges = super::mesh::grid_masks(&indices, n + 1);
+    let mut mesh = TriMesh3D {
+        grid_edges: Some(grid_edges.clone()),
+        vertices,
+        indices,
+        vertex_colors: None,
+        surfaces: Vec::new(),
+        face_sources: None,
     };
-    let mut prov = vec![
-        FaceProvenance { source_id: fresh_source_id(), kind: SurfaceKind::SmoothCurved };
-        mesh.indices.len()
-    ];
     if spec.capped {
         for (r, z, is_top) in [(spec.radius, spec.z_min, false), (top, spec.z_max, true)] {
-            if r > 0. {
-                let before = mesh.indices.len();
-                super::mesh::append_cap(
-                    &mut mesh.vertices,
-                    &mut mesh.indices,
-                    CylinderSpec { radius: r, ..spec },
-                    n,
-                    z,
-                    is_top,
-                );
-                let cap_prov = FaceProvenance { source_id: fresh_source_id(), kind: SurfaceKind::Planar };
-                prov.resize(mesh.indices.len(), cap_prov);
-                let _ = before;
+            if r <= 0. {
+                continue;
             }
+            super::mesh::append_cap(
+                &mut mesh.vertices,
+                &mut mesh.indices,
+                CylinderSpec { radius: r, ..spec },
+                n,
+                z,
+                is_top,
+            );
+            let normal = if is_top { DVec3::Z } else { -DVec3::Z };
+            let z_world = spec.center.z + z;
+            let d = if is_top { -z_world } else { z_world };
+            let cap_idx = surfaces.len() as u32;
+            surfaces.push(SurfaceInstance::plane(normal, d));
+            face_sources.resize(mesh.indices.len(), FaceSource { surface: cap_idx, flipped: false });
         }
     }
-    mesh.face_provenance = Some(prov);
-    if let Some(bits) = &mut mesh.grid_edges {
-        bits.resize(mesh.indices.len(), 0);
-    }
+    grid_edges.resize(mesh.indices.len(), 0);
+    mesh.grid_edges = Some(grid_edges);
+    mesh.surfaces = surfaces;
+    mesh.face_sources = Some(face_sources);
     mesh
 }
 
 /// A ring surface with constant normals along its generators has a straight
 /// horizon. At a pole there is no single vertex normal to interpolate.
 pub(crate) fn straight_generators(mesh: &TriMesh3D) -> bool {
-    let Some(host) = &mesh.host else { return false };
-    let crate::HostKind::ParamGrid { u_count, v_count, normals, .. } = &host.kind else { return false };
-    let (n, m) = (*u_count, *v_count);
-    if n < 2 || m < 2 || n.checked_mul(m) != Some(normals.len()) {
-        return false;
+    let Ok(surf) = mesh.primary_chart() else { return false };
+    // Cylinders already have exact analytical smooth normals; frustums with a pole/cone
+    // or straight-generator grids need the constant-generator path.
+    if let SurfaceGeometry::Frustum { r_bottom, r_top, .. } = surf.geometry.as_ref() {
+        return (r_bottom - r_top).abs() > WorldTolerance::SCALE_FLOOR;
     }
-    let stride = match host.ring_axis {
-        Some(RingAxis::U) => n,
-        Some(RingAxis::V) => 1,
-        None => return false,
-    };
-    (stride..normals.len()).all(|i| {
-        (stride == 1 && i % n == 0)
-            || DVec3::from_array(normals[i]).distance_squared(DVec3::from_array(normals[i - stride]))
-                < angular::NORMAL_DIFF_SQ_EPS
-    })
+    surf.straight_generators()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -113,10 +91,11 @@ pub(crate) enum EdgeKind {
 /// Profile turns run along a ring. Sector joins and diagonals are smooth,
 /// including the two copies of a periodic seam and pole corner attributes.
 pub(crate) fn edge_kind(mesh: &TriMesh3D, a: MeshVertex, b: MeshVertex) -> EdgeKind {
-    if mesh.host.as_ref().is_some_and(|h| matches!(h.kind, crate::HostKind::Sphere { .. })) {
+    let Ok(surf) = mesh.primary_chart() else { return EdgeKind::Unknown };
+    if matches!(surf.geometry.as_ref(), SurfaceGeometry::Sphere { .. }) {
         return EdgeKind::Smooth;
     }
-    let longitudinal = match mesh.host.as_ref().and_then(|h| h.ring_axis) {
+    let longitudinal = match surf.chart.as_ref().and_then(|c| c.ring_axis) {
         Some(RingAxis::U) => a.uv.y != b.uv.y,
         Some(RingAxis::V) => a.uv.x != b.uv.x,
         None => return EdgeKind::Unknown,

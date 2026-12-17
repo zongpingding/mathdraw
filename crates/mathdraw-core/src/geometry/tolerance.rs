@@ -206,6 +206,7 @@ impl ScreenTolerancePt {
     pub(crate) const CREASE_FIT_ERR_PT: f64 = 0.1;
     pub(crate) const CREASE_FIT_HANDLE_MIN_RATIO: f64 = 1e-4;
     pub(crate) const CREASE_FIT_HANDLE_MAX_RATIO: f64 = 0.75;
+    pub(crate) const CREASE_COLLINEAR_DIST_SQ_PT2: f64 = 1e-4;
 }
 
 /// Quantize in a local frame so large world translations do not saturate the keys.
@@ -229,6 +230,16 @@ impl PositionGrid {
 }
 
 pub(crate) mod seam {
+    /// Minimum squared area ratio relative to max 1-ring triangle area below which a facet is treated as a sliver.
+    pub const ONE_RING_SLIVER_AREA_SQ_RATIO: f64 = 1.0e-2;
+    /// Absolute floor for 1-ring sliver squared area.
+    pub const ONE_RING_SLIVER_AREA_SQ_FLOOR: f64 = 1.0e-20;
+    /// Minimum retained squared area ratio after seam reprojection.
+    pub const ONE_RING_MIN_AREA_SQ_RATIO: f64 = 1.0e-10;
+    /// Minimum squared radius ratio for non-tangent sphere-plane circle intersection.
+    pub const SPHERE_PLANE_MIN_RADIUS_SQ_RATIO: f64 = 1.0e-8;
+    /// Floor for normalized SSI residual tolerance.
+    pub const SSI_RESIDUAL_TOL_FLOOR: f64 = 1.0e-12;
     pub(crate) const CAP_AREA_SQ_MIN: f64 = 1e-20;
     pub(crate) const ANALYTIC_RADIUS_MIN: f64 = 1e-12;
     pub(crate) const ANALYTIC_CONVERGE_EPS: f64 = 1e-10;

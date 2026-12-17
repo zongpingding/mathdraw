@@ -16,13 +16,23 @@ pub fn geometry() -> Result<(), String> {
     {
         return Err("unexpected sphere bounds".into());
     }
-    let cyl = TriMesh3D::cylinder(
-        CylinderSpec { center: P::ZERO, radius: 1., z_min: -1., z_max: 1., u_segs: 32, v_segs: 4, capped: true },
-        1,
-    );
-    let cut = cut_by_plane(&cyl, [0.45, 0., 1., 0.], Default::default());
+    let cyl = TriMesh3D::cylinder(CylinderSpec {
+        center: P::ZERO,
+        radius: 1.,
+        z_min: -1.,
+        z_max: 1.,
+        u_segs: 32,
+        v_segs: 4,
+        capped: true,
+    });
+    let cut = split_mesh(
+        &cyl,
+        mathdraw_core::Cutter::Plane { plane: [0.45, 0., 1., 0.], spec: Default::default() },
+        Default::default(),
+    )
+    .unwrap();
     let lens = boolean_meshes(BoolOp::Intersect, &a, &b)?;
-    for m in [&cut.lower, &cut.upper, &lens] {
+    for m in [&cut.negative, &cut.positive, &lens] {
         if m.vertices.is_empty() || !is_watertight_mesh(m) {
             return Err("open or empty solid".into());
         }

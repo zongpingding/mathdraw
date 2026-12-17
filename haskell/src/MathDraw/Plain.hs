@@ -66,7 +66,9 @@ module MathDraw.Plain
   , defaultExtrude
   , defaultSweep
   , defaultRevolve
-  , defaultCut
+  , defaultSplit
+  , defaultPlaneCut
+  , defaultImplicitCut
   , defaultBool
   , defaultMeshImport
   , defaultFlatten
@@ -412,8 +414,14 @@ defaultSweep = SweepSpec True Nothing Tol.sweepClosureDefault
 defaultRevolve :: RevolveSpec
 defaultRevolve = RevolveSpec True False
 
-defaultCut :: CutSpec
-defaultCut = CutSpec SolverAuto True Tol.cutPlaneDefault Tol.cutWeldDefault
+defaultSplit :: SplitSpec
+defaultSplit = SplitSpec SolverAuto 32.0
+
+defaultPlaneCut :: PlaneCutSpec
+defaultPlaneCut = PlaneCutSpec True Tol.cutPlaneDefault Tol.cutWeldDefault
+
+defaultImplicitCut :: ImplicitCutSpec
+defaultImplicitCut = ImplicitCutSpec Nothing 0.0 Nothing
 
 defaultBool :: BoolSpec
 defaultBool = BoolSpec SolverAuto 35.0

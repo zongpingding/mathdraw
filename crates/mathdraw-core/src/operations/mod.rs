@@ -1,7 +1,10 @@
 pub mod boolean;
+pub(crate) mod boundary;
+pub(crate) mod intersection;
 pub mod lightcut;
 pub mod project;
 pub mod region2;
-pub(crate) mod seam_project;
+pub mod split;
 pub mod ssi;
+pub(crate) mod subdivision;
 pub mod unwrap;

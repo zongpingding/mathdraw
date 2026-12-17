@@ -125,7 +125,7 @@ fn raster_keeps_alpha_in_both_exports() {
     s.meshes.clear();
     s.decals.push(
         Decal::from(WrappedAsset3D::Raster(WrappedRaster3D {
-            host_id: None,
+            surface_id: None,
             vertices_3d: vec![P::ZERO, P::X, P::X + P::Y, P::Y],
             normals_3d: vec![P::Z; 4],
             uv_norm: vec![V::ZERO, V::X, V::ONE, V::Y],
@@ -169,7 +169,10 @@ fn partial_near_and_far_faces_are_retriangulated() {
 #[test]
 fn independent_sphere_occludes_decal_interior() {
     let mut s = test_sphere_scene();
-    let host = TriMesh3D::sphere(SphereSpec { center: P::ZERO, radius: 1., u_segs: 16, v_segs: 8 }).host.unwrap();
+    let host = TriMesh3D::sphere(SphereSpec { center: P::ZERO, radius: 1., u_segs: 16, v_segs: 8 })
+        .primary_chart()
+        .unwrap()
+        .clone();
     let poly = Polygon2D::simple(vec![glam::DVec2::ZERO, glam::DVec2::X, glam::DVec2::ONE, glam::DVec2::Y]);
     let rect = UVRect { u_min: -0.6, u_max: 0.6, v_min: 1., v_max: 2. };
     s.camera = CameraSpec::orthographic(P::X * 5., P::ZERO, 2.);
@@ -191,7 +194,7 @@ fn wrapped_square() -> std::sync::Arc<Decal> {
         triangles: vec![[0, 1, 2], [0, 2, 3]],
         boundary_loop: vec![0, 1, 2, 3],
         fill_visible: ColorRgba::new(0., 1., 0., 0.96),
-        host_id: None,
+        surface_id: None,
     })
     .into()
 }

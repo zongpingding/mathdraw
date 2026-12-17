@@ -301,8 +301,8 @@ pub(super) fn render(
             }
             let other = &sides[j];
             if side.front == other.front
-                && side.decal.host_id().is_some()
-                && side.decal.host_id() == other.decal.host_id()
+                && side.decal.surface_id().is_some()
+                && side.decal.surface_id() == other.decal.surface_id()
                 && side.decal.lift == other.decal.lift
                 && side.decal.transform == other.decal.transform
             {

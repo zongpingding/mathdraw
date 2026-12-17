@@ -69,7 +69,7 @@ pub(super) fn wrap(
     if let Some(ids) = cache.lookup_op(&key, pins) {
         return Ok(RpcResponse::Handle { handle: ids[0] });
     }
-    let host = cache.get_mesh(h).and_then(|m| m.host.clone()).ok_or_else(host_error)?;
+    let host = cache.get_mesh(h).ok_or_else(missing)?.primary_chart().map_err(|_| host_error())?.clone();
     let opts = WrapSpec { wrap_lift: opts.wrap_lift, max_subdiv_step: opts.max_subdiv_step };
     let decal = match source {
         WrapSource::Asset { asset } => {
@@ -185,7 +185,7 @@ pub(super) fn unwrap(
     }
     let scene =
         view.zip(inputs).map(|(v, i)| build_scene_from_ref(&v.scene, Some(&v.view), cache, i.meshes)).transpose()?;
-    let host = cache.get_mesh(h).and_then(|m| m.host.as_ref()).ok_or_else(host_error)?;
+    let host = cache.get_mesh(h).ok_or_else(missing)?.primary_chart().map_err(|_| host_error())?;
     let observation = view.zip(scene.as_ref()).map(|(v, scene)| UVView {
         scene,
         viewport: v.viewport_pt.into(),

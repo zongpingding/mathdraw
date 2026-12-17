@@ -3,9 +3,9 @@ use std::f64::consts::PI;
 use glam::{DMat4, DVec3};
 use mathdraw_core::{
     boolean_meshes_with, build_cone, build_instanced_mesh, build_loft, build_polyhedron, build_revolve_with,
-    cut_by_plane, is_watertight_mesh, split_by_plane_manifold, sweep_profile, unwrap_items, wrap_asset_onto_host,
-    Asset2D, BoolOp, BoolSpec, ColorRgba, ConeSpec, CutSpec, CylinderSpec, ExtrudeSpec, Profile2D, ProfileRegion,
-    RevolveSpec, SphereSpec, SweepSpec, TriMesh3D, UVItem, UVRect, VectorShape2D, WrapSpec, WrapStyle,
+    is_watertight_mesh, split_mesh, sweep_profile, unwrap_items, wrap_asset_onto_host, Asset2D, BoolOp, BoolSpec,
+    ColorRgba, ConeSpec, Cutter, CylinderSpec, ExtrudeSpec, GeometrySolver, Profile2D, ProfileRegion, RevolveSpec,
+    SphereSpec, SplitSpec, SweepSpec, TriMesh3D, UVItem, UVRect, VectorShape2D, WrapSpec, WrapStyle,
 };
 
 fn signed_volume(mesh: &TriMesh3D) -> f64 {
@@ -36,11 +36,16 @@ fn assert_grid_edges_valid(label: &str, mesh: &TriMesh3D) {
 }
 
 fn closed_generators() -> Vec<(&'static str, TriMesh3D)> {
-    let cyl = TriMesh3D::cylinder(
-        CylinderSpec { center: DVec3::ZERO, radius: 0.7, z_min: -0.8, z_max: 0.8, u_segs: 24, v_segs: 4, capped: true },
-        1,
-    );
-    let sph = TriMesh3D::sphere_with_host(SphereSpec { center: DVec3::ZERO, radius: 0.8, u_segs: 24, v_segs: 12 }, 2);
+    let cyl = TriMesh3D::cylinder(CylinderSpec {
+        center: DVec3::ZERO,
+        radius: 0.7,
+        z_min: -0.8,
+        z_max: 0.8,
+        u_segs: 24,
+        v_segs: 4,
+        capped: true,
+    });
+    let sph = TriMesh3D::sphere(SphereSpec { center: DVec3::ZERO, radius: 0.8, u_segs: 24, v_segs: 12 });
     let cone = build_cone(ConeSpec {
         center: DVec3::new(0.0, 0.0, -0.6),
         r_bottom: 0.7,
@@ -113,10 +118,8 @@ fn closed_generators() -> Vec<(&'static str, TriMesh3D)> {
 
 #[test]
 fn closed_generators_satisfy_finite_volume_watertight_and_ops_invariants() {
-    let probe = TriMesh3D::sphere_with_host(
-        SphereSpec { center: DVec3::new(0.35, 0.15, 0.1), radius: 0.45, u_segs: 16, v_segs: 8 },
-        99,
-    );
+    let probe =
+        TriMesh3D::sphere(SphereSpec { center: DVec3::new(0.35, 0.15, 0.1), radius: 0.45, u_segs: 16, v_segs: 8 });
     let cut_plane = [0.0, 0.0, 1.0, 0.0];
     let rot = DMat4::from_rotation_x(0.4) * DMat4::from_translation(DVec3::new(0.2, -0.1, 0.0));
     for (label, mesh) in closed_generators() {
@@ -130,10 +133,19 @@ fn closed_generators_satisfy_finite_volume_watertight_and_ops_invariants() {
         let instanced = build_instanced_mesh(&mesh, &[(rot.to_cols_array(), None)]);
         assert_grid_edges_valid(label, &instanced);
 
-        let cut_light = cut_by_plane(&mesh, cut_plane, CutSpec::default());
-        assert_finite_mesh(label, &cut_light.lower);
-        assert_finite_mesh(label, &cut_light.upper);
-        let cut_mani = split_by_plane_manifold(&mesh, cut_plane);
+        let cut_light = split_mesh(
+            &mesh,
+            Cutter::Plane { plane: cut_plane, spec: Default::default() },
+            SplitSpec { solver: GeometrySolver::LightCut, ..Default::default() },
+        )
+        .unwrap();
+        assert_finite_mesh(label, &cut_light.negative);
+        assert_finite_mesh(label, &cut_light.positive);
+        let cut_mani = split_mesh(
+            &mesh,
+            Cutter::Plane { plane: cut_plane, spec: Default::default() },
+            SplitSpec { solver: GeometrySolver::Manifold, ..Default::default() },
+        );
         assert!(cut_mani.is_ok(), "{label}: Manifold cut failed: {cut_mani:?}");
 
         let diff = boolean_meshes_with(BoolSpec::default(), BoolOp::Difference, &mesh, &probe);
@@ -153,23 +165,20 @@ fn parametric_generators_round_trip_wrap_and_unwrap() {
     let cases = [
         (
             "cylinder",
-            TriMesh3D::cylinder(
-                CylinderSpec {
-                    center: DVec3::ZERO,
-                    radius: 1.0,
-                    z_min: -1.0,
-                    z_max: 1.0,
-                    u_segs: 24,
-                    v_segs: 4,
-                    capped: true,
-                },
-                10,
-            ),
+            TriMesh3D::cylinder(CylinderSpec {
+                center: DVec3::ZERO,
+                radius: 1.0,
+                z_min: -1.0,
+                z_max: 1.0,
+                u_segs: 24,
+                v_segs: 4,
+                capped: true,
+            }),
             UVRect { u_min: -0.5, u_max: 0.5, v_min: -0.4, v_max: 0.4 },
         ),
         (
             "sphere",
-            TriMesh3D::sphere_with_host(SphereSpec { center: DVec3::ZERO, radius: 1.0, u_segs: 24, v_segs: 12 }, 11),
+            TriMesh3D::sphere(SphereSpec { center: DVec3::ZERO, radius: 1.0, u_segs: 24, v_segs: 12 }),
             UVRect { u_min: -0.5, u_max: 0.5, v_min: 1.0, v_max: 2.0 },
         ),
         (
@@ -188,7 +197,7 @@ fn parametric_generators_round_trip_wrap_and_unwrap() {
         ),
     ];
     for (label, mesh, rect) in cases {
-        let host = mesh.host.as_ref().expect(label);
+        let host = mesh.primary_chart().expect(label);
         let decal = wrap_asset_onto_host(host, rect, WrapSpec::default(), &asset, WrapStyle::default());
         let panel = unwrap_items(host, &[UVItem::Decal(decal.into())], (120.0, 90.0), None);
         assert!(panel.is_ok(), "{label}: unwrap failed: {panel:?}");

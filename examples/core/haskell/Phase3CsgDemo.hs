@@ -77,7 +77,7 @@ buildCsgDemo outPdf outSvg outGlb = do
   dMesh <- meshBool bSpec BoolDifference sph cyl
 
   let cutPlane = planeFromPointNormal (0.0, 0.0, 0.0) (0.22, 0.14, 1.0)
-  cutRes <- meshCutByPlane (CutSpec SolverManifold True 1e-8 1e-5) cutPlane dMesh
+  cutRes <- meshSplit (SplitSpec SolverManifold 32.0) (PlaneCutter cutPlane (PlaneCutSpec True 1e-8 1e-5)) dMesh
 
   pUnion <- buildCsgPanel cobalt uMesh
   pInter <- buildCsgPanel coral iMesh
@@ -113,8 +113,8 @@ buildCsgDemo outPdf outSvg outGlb = do
       camCut = CameraSpec (6.0, -5.4, 3.6) (0.2, 0.0, 0.2) 34.0 Nothing Nothing Nothing
       cutScene = mempty
         { sceneMeshes =
-            [ MeshNode (cutLower cutRes) identityMat4                    lowerMat lowerSil
-            , MeshNode (cutUpper cutRes) (translateMat4 (0.0, 0.0, 0.52)) upperMat upperSil
+            [ MeshNode (splitNegative cutRes) identityMat4                    lowerMat lowerSil
+            , MeshNode (splitPositive cutRes) (translateMat4 (0.0, 0.0, 0.52)) upperMat upperSil
             ]
         }
       cutView = ViewSpec camCut defaultLightingSpec defaultRenderSpec Nothing

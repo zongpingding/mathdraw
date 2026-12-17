@@ -99,13 +99,13 @@ runLiveIntegration sockPath outDir = do
       (P.defaultSsi { ssiGridRes = 16, ssiRequireSymbolic = True })
       (ImplicitEq "x^2 + y^2 + z^2 == 4")
       (ImplicitEq "(x - 1)^2 + y^2 == 1")
-    splitMeshRes <- meshSplitByMesh (BoolSpec SolverManifold 32.0) cn cyl
-    splitImpRes <- meshSplitByImplicit
-      (ImplicitSplitSpec (Just 0.18) 0.0 (Just 1.0e-4) 32.0)
-      (ImplicitEq "z - 0.15*sin(2*x)")
+    splitMeshRes <- meshSplit (SplitSpec SolverManifold 32.0) (MeshCutter cn) cyl
+    splitImpRes <- meshSplit
+      (SplitSpec SolverManifold 32.0)
+      (ImplicitCutter (ImplicitEq "z - 0.15*sin(2*x)") (ImplicitCutSpec (Just 0.18) 0.0 (Just 1.0e-4)))
       cyl
-    splitMeshBounds <- meshBounds (cutUpper splitMeshRes)
-    splitImpBounds <- meshBounds (cutLower splitImpRes)
+    splitMeshBounds <- meshBounds (splitPositive splitMeshRes)
+    splitImpBounds <- meshBounds (splitNegative splitImpRes)
     scopedBounds <- withScope $ do
       tmp <- meshSphere (SphereSpec (0, 0, 0) 0.5 12 6)
       meshBounds tmp
@@ -201,7 +201,7 @@ testPlainLayer eps = do
   -- Canonical defaults and (|>) + with* modifiers
   assertTrue "defaultCylinder centered at origin" (cylCenter P.defaultCylinder == (0.0, 0.0, 0.0))
   assertTrue "defaultRender uses OpaqueOnly" (outlineVisibility P.defaultRender == OpaqueOnly)
-  assertTrue "defaultCut uses SolverAuto" (cutSolver P.defaultCut == SolverAuto)
+  assertTrue "defaultSplit uses SolverAuto" (splitSolver P.defaultSplit == SolverAuto)
   assertTrue "defaultMeshImport normalizes unit" (importNormalizeUnit P.defaultMeshImport)
   let mat = P.defaultMaterial
         |> P.withBaseColor (P.rgb 0.2 0.3 0.4)
