@@ -99,4 +99,58 @@
   - `python3 -B scripts/check_hygiene.py` 通过（90 个 Rust 文件，`<= 100` 行/函数，嵌套深度 `<= 3`）。
   - `cargo test --release --workspace --locked -j 2` 全部 **161/161** 通过。
   - **四球壳性能无回退**：两圈默认冷执行 `414.9 / 414.9 / 414.8 ms`（中位数 **`414.9 ms`**，相对基线提速 **3.78×**），热执行 **`64.2 ms`**，`faces = 13,838`、`projected = 24,920`、`order_us = 92.8 ms`、`finish_us = 31.9 ms`；原切刀冷执行 `665.6 / 666.1 / 615.3 ms`，热执行 **`64.4 ms`**，`order_us = 94.4 ms`。
+---
 
+## 第二轮修复与内核下沉（在 `f42251e` 基线上）
+
+### 1. 斜切圆柱 LightCut 轮廓缺口修复
+
+- **改动文件**：`crates/mathdraw-core/src/visibility/silhouette.rs`、`crates/mathdraw-core/src/operations/lightcut.rs`、`crates/mathdraw-core/src/geometry/tolerance.rs`
+- **根因**：
+  1. 光滑侧面与平面端盖/切面相交的棱边（`SmoothCurved` vs `Planar`）在 `split_vis_hid_subchains` 中仅按 BVH 平面三角边缘拆分，未在光滑顶点法向零点 `n_smooth · dir = 0` 处分段，导致原本包含可见前半段的边被中点判为隐藏，在上下右缘形成 `1.129 pt` / `0.543 pt` 缺口；同时 `crease_offset_normal` 此前使用平均法向，在掠射处容易向实体内部倾斜。
+  2. `lightcut::append_cap_polygon` 偶发产出零面积共线细长三角，引发伪棱边干扰。
+- **修复**：
+  1. 仅对 `SmoothCurved` 与 `Planar` 相邻的棱边记录 `smooth_normal`，在 `split_vis_hid_subchains` 中补插光滑零点参数 `t_sil`，并在 `crease_offset_normal` 中于正面半段采用光滑法向（保持紧致偏置不破坏 `M` 槽口隐藏立棱回归）。
+  2. 在 `append_cap_polygon` 中使用无量纲缩放不变判据（`sin^2(theta) <= CAP_AREA_SQ_MIN`）跳过零面积退化切盖三角。
+- **回归测试**：
+  - 新增 `oblique_cylinder_lightcut_right_rim_closes_with_smooth_silhouette`（断言上下两片右缘光滑轮廓到棱边缺口 `< 0.05 pt`，实测 `0.000 pt`）。
+  - `smooth_cone_and_marker_outlines_meet_at_the_true_pole`、`hidden_vertical_crease_behind_top_cap_does_not_leak_visible_stub` 及 `boundaries.rs` 13/13（含 `1e-6` 极小缩放不变性）全部通过。
+
+### 2. 布尔交线顶点解析回投 + `SurfaceSplitDemo` 细线宽
+
+- **改动文件**：`crates/mathdraw-core/src/operations/seam_project.rs`（新增）、`crates/mathdraw-core/src/operations/mod.rs`、`crates/mathdraw-core/src/operations/boolean.rs`、`examples/core/haskell/SurfaceSplitDemo.hs`
+- **做法**：
+  - 在 `from_manifold_with_seam` 完成顶点拆分与法向累加前，对同时归属两方 `orig_id`（且无第三方曲面）且具备解析 `ParametricHost`（`Sphere` / `Cylinder` 侧面）的共享交线顶点，执行最多 4 步阻尼 Gauss-Newton 迭代回投至精确解析交线（跳过端盖与近切点奇异区域）。
+  - 填色边界与提取的截口描边共享同一批 3D 顶点位置，消除 Panel 2 球-柱三角交线波纹且绝不脱节；重算的法向同步保持 Gouraud 明暗过渡自然。
+  - 将 `SurfaceSplitDemo.hs` 描边线宽调细至 `0.38 pt`（隐藏虚线 `0.32 pt`），便于矢量 PDF 放大审阅。
+- **验证**：新增 `sphere_cylinder_split_projects_seam_vertices_onto_exact_analytic_intersection`，断言所有球-柱接缝顶点 `|ds| < 1e-8` 且 `|dc| < 1e-8`；重新生成 `core_surface_split_demo_fixed.pdf`。
+
+### 3. 阶段 3 布尔提速下沉到内核（AABB 引导共面预细分）
+
+- **改动文件**：`crates/mathdraw-core/src/operations/seam_project.rs`、`crates/mathdraw-core/src/operations/boolean.rs`
+- **做法**：
+  - 在 `to_manifold_pair` 中焊接顶点后、送入 `Manifold` 前，计算双方 AABB 与特征中位边长；仅当一侧存在跨越对手 AABB 且长度 `> 3.5 * other_median_edge` 的超大边（且对手三角数 `>= 64`）时，做最多 3 轮水密红绿（1-to-2 / 1-to-3 / 1-to-4）中点共面预细分。
+  - 几何零变化、无 T 型裂缝，同分辨率网格直接零开销跳过。
+- **实测对照（四球壳，同机 Release，`perf/run_demo.py`）**：
+
+| 切刀模式 | 第一轮冷执行 (ms) | 第二轮冷执行 (ms) | 第二轮热执行 (ms) | `order_us` (ms) | `finish_us` (ms) | `projected` 三角数 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 两圈默认 | 414.9 | **364.6** | 64.2 | 87.9 | 31.7 | 24,920 |
+| 原切刀 (`--orig-cutter`) | 665.6 | **364.5** | 64.4 | 86.1 | 31.3 | 24,944 |
+
+- 原切刀冷执行由 `665.6 ms` 降至 **`364.5 ms`**（提速 **1.83×**，且与手工两圈切刀 `364.6 ms` 完全持平），证明阶段 3 的共面切分提速已成功下沉至内核自动触发。
+
+### 4. 校验与未安装工具说明
+
+- `python3 -B scripts/check_hygiene.py`：**PASSED**（91 Rust files, `<=100` lines, depth `<=3`）。
+- `cargo test --release --workspace --locked -j 2`：**160/160 全部通过**。
+- `ghc -O1 -Wall -Werror -XHaskell2010`：`SurfaceSplitDemo.hs`、`LuadrawSphericalRegionsShellDemo.hs`、`LightCutCheck.hs` 零警告通过。
+- 备注：当前 VM 工具链未安装 `cargo-clippy` 组件，请在本地执行一次 `cargo clippy --workspace --all-targets -- -D warnings` 复核。
+
+### 5. `SurfaceSplitDemo` Panel 2 二次审阅修复（凹面轮廓泄露 + 光滑-光滑交线零点拆分）
+
+- **改动文件**：`crates/mathdraw-core/src/visibility/silhouette.rs`
+- **根因与修复**：
+  1. **上方红圈多出的深蓝实线短段（`3.01 pt`）**：内孔圆柱壁属于**凹面**光滑轮廓（`(p1 - p0) · (n1 - n0) < 0`），原 `SampleKind::Smooth` 的法向侧偏 `sil_smooth_norm` 将光线起点向内孔空腔横向推移，绕过了球面前唇遮挡导致隐藏立线漏出。新增 `SampleKind::ConcaveSmooth`，对凹面光滑轮廓仅沿视向做紧致偏置 `dir * sil_smooth_view`，不再施加横向法向偏移。
+  2. **下方红圈 `0.39 pt` 微小断口**：上一轮 `smooth_normal` 仅对 `SmoothCurved` + `Planar` 棱边生效，未覆盖 `SmoothCurved` + `SmoothCurved`（球-柱交线），导致交线跨过球面光滑轮廓零点时整条边被中点判为隐藏。改为对所有 `smooth_pair` 棱边同时记录两侧 `SmoothCurved` 法向并在 `push_smooth_sil_crossing` 中双侧补插零点，断口收敛至 `0.0000 pt`。
+- **回归测试**：新增 `sphere_cylinder_borehole_has_no_concave_leak_and_closes_smooth_seam`；`cargo test --release --workspace --locked -j 2` 161/161 全部通过。

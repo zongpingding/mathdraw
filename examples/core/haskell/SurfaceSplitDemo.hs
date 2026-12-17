@@ -58,12 +58,12 @@ upperMaterial = MaterialSpec
 
 lowerOutline :: SilhouetteSpec
 lowerOutline = SilhouetteSpec
-  (Just (StrokeStyle (Color 0.08 0.18 0.34 0.94) 0.78 []))
-  (Just (StrokeStyle (Color 0.95 0.85 0.36 0.80) 0.62 [2.2, 1.6]))
+  (Just (StrokeStyle (Color 0.08 0.18 0.34 0.94) 0.38 []))
+  (Just (StrokeStyle (Color 0.95 0.85 0.36 0.80) 0.32 [1.8, 1.3]))
 
 upperOutline :: SilhouetteSpec
 upperOutline = SilhouetteSpec
-  (Just (StrokeStyle (Color 0.46 0.22 0.06 0.94) 0.78 []))
+  (Just (StrokeStyle (Color 0.46 0.22 0.06 0.94) 0.38 []))
   Nothing
 
 renderSplitPanel :: Vec3 -> CutResult -> Draw Box2D

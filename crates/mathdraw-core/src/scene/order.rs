@@ -573,7 +573,10 @@ fn split_occluded_sheet(mesh: ProjectedMesh2D, index: &Index, others: &[&Index])
     if behind_tris.is_empty() || rest_tris.is_empty() {
         return vec![mesh];
     }
-    vec![build_partitioned_mesh(&mesh, behind_tris, true), build_partitioned_mesh(&mesh, rest_tris, false)]
+    vec![
+        build_partitioned_mesh(&mesh, behind_tris, true),
+        build_partitioned_mesh(&mesh, rest_tris, false),
+    ]
 }
 
 fn resolve_scc_depth_layers(

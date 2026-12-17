@@ -58,7 +58,13 @@ fn lerp_colored(a: ColoredVert, b: ColoredVert, t: f64) -> ColoredVert {
     ColoredVert { v, c }
 }
 
-fn push_tri(mesh: &mut TriMesh3D, v0: ColoredVert, v1: ColoredVert, v2: ColoredVert, prov: Option<FaceProvenance>) {
+fn push_tri(
+    mesh: &mut TriMesh3D,
+    v0: ColoredVert,
+    v1: ColoredVert,
+    v2: ColoredVert,
+    prov: Option<FaceProvenance>,
+) {
     let base = mesh.vertices.len();
     mesh.vertices.push(v0.v);
     mesh.vertices.push(v1.v);
@@ -184,7 +190,13 @@ fn append_cap_polygon(
 
     for chunk in tri_indices.as_chunks::<3>().0 {
         let (i0, i1, i2) = (base + chunk[0], base + chunk[1], base + chunk[2]);
-        let n = (mesh.vertices[i1].pos - mesh.vertices[i0].pos).cross(mesh.vertices[i2].pos - mesh.vertices[i0].pos);
+        let e1 = mesh.vertices[i1].pos - mesh.vertices[i0].pos;
+        let e2 = mesh.vertices[i2].pos - mesh.vertices[i0].pos;
+        let n = e1.cross(e2);
+        let ref_sq = e1.length_squared() * e2.length_squared();
+        if ref_sq == 0.0 || n.length_squared() <= ref_sq * crate::tolerance::seam::CAP_AREA_SQ_MIN {
+            continue;
+        }
         if n.dot(cap_normal) >= 0.0 {
             mesh.indices.push([i0, i1, i2]);
         } else {

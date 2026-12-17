@@ -227,3 +227,11 @@ impl PositionGrid {
         (q.x as i64, q.y as i64, q.z as i64)
     }
 }
+
+pub(crate) mod seam {
+    pub(crate) const CAP_AREA_SQ_MIN: f64 = 1e-20;
+    pub(crate) const ANALYTIC_RADIUS_MIN: f64 = 1e-12;
+    pub(crate) const ANALYTIC_CONVERGE_EPS: f64 = 1e-10;
+    pub(crate) const MEDIAN_EDGE_MIN: f64 = 1e-9;
+    pub(crate) const SIL_CROSS_PARAM_PAD: f64 = 1e-4;
+}

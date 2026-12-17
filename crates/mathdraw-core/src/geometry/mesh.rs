@@ -279,8 +279,7 @@ impl TriMesh3D {
         let mut indices = Vec::new();
         append_sphere_grid(&mut vertices, &mut indices, spec, u_segs, v_segs);
         let host = ParametricHost::sphere(host_id, [spec.center.x, spec.center.y, spec.center.z], spec.radius);
-        let prov =
-            vec![FaceProvenance { source_id: fresh_source_id(), kind: SurfaceKind::SmoothCurved }; indices.len()];
+        let prov = vec![FaceProvenance { source_id: fresh_source_id(), kind: SurfaceKind::SmoothCurved }; indices.len()];
         Self {
             grid_edges: Some(grid_masks(&indices, u_segs + 1)),
             vertices,

@@ -230,7 +230,12 @@ fn find_corner_splits(pts: &[DVec2], corner_cos: f64) -> Vec<usize> {
 /// Adaptively fits cubic Bezier curves to a verified smooth curved cut polyline,
 /// strictly locking endpoints and sharp corners while bounding bidirectional
 /// screen deviation to `max_err_pt`.
-pub(crate) fn fit_error_bounded_beziers(pts: &[DVec2], corner_cos: f64, max_err_pt: f64, out: &mut Vec<CubicBezier2D>) {
+pub(crate) fn fit_error_bounded_beziers(
+    pts: &[DVec2],
+    corner_cos: f64,
+    max_err_pt: f64,
+    out: &mut Vec<CubicBezier2D>,
+) {
     let n = pts.len();
     if n < 2 {
         return;
@@ -248,7 +253,11 @@ pub(crate) fn fit_error_bounded_beziers(pts: &[DVec2], corner_cos: f64, max_err_
             continue;
         }
         let t_start = if s == 0 && smooth_seam { seam_tan } else { unit_dir(sub[0], sub[1]) };
-        let t_end = if e == n - 1 && smooth_seam { seam_tan } else { unit_dir(sub[sub.len() - 2], sub[sub.len() - 1]) };
+        let t_end = if e == n - 1 && smooth_seam {
+            seam_tan
+        } else {
+            unit_dir(sub[sub.len() - 2], sub[sub.len() - 1])
+        };
         fit_recursive(sub, t_start, t_end, err_sq_limit, 0, out);
     }
 }

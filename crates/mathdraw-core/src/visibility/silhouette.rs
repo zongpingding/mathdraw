@@ -20,6 +20,7 @@ pub struct CubicBezier2D {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SampleKind {
     Smooth,
+    ConcaveSmooth,
     Crease,
     OpenBoundary,
 }
@@ -29,6 +30,14 @@ struct IsoSample3D {
     pos: DVec3,
     normal: DVec3,
     kind: SampleKind,
+    smooth_normals: [Option<DVec3>; 2],
+}
+
+fn lerp_opt_normal(a: Option<DVec3>, b: Option<DVec3>, t: f64) -> Option<DVec3> {
+    match (a, b) {
+        (Some(na), Some(nb)) => Some(na.lerp(nb, t).normalize_or_zero()),
+        (na, nb) => na.or(nb),
+    }
 }
 
 impl IsoSample3D {
@@ -37,29 +46,60 @@ impl IsoSample3D {
             SampleKind::OpenBoundary
         } else if self.kind == SampleKind::Crease || other.kind == SampleKind::Crease {
             SampleKind::Crease
+        } else if self.kind == SampleKind::ConcaveSmooth || other.kind == SampleKind::ConcaveSmooth {
+            SampleKind::ConcaveSmooth
         } else {
             SampleKind::Smooth
         };
-        Self { pos: self.pos.lerp(other.pos, t), normal: self.normal.lerp(other.normal, t).normalize_or_zero(), kind }
+        Self {
+            pos: self.pos.lerp(other.pos, t),
+            normal: self.normal.lerp(other.normal, t).normalize_or_zero(),
+            kind,
+            smooth_normals: [
+                lerp_opt_normal(self.smooth_normals[0], other.smooth_normals[0], t),
+                lerp_opt_normal(self.smooth_normals[1], other.smooth_normals[1], t),
+            ],
+        }
     }
 }
 
-fn find_zero_crossing(p0: DVec3, p1: DVec3, n0: DVec3, n1: DVec3, g0: f64, g1: f64) -> Option<IsoSample3D> {
-    if (g0 > 0.0 && g1 > 0.0) || (g0 < 0.0 && g1 < 0.0) {
+fn crease_offset_normal(sample: IsoSample3D, dir: DVec3) -> DVec3 {
+    let mut best: Option<(f64, DVec3)> = None;
+    for sn in sample.smooth_normals.into_iter().flatten() {
+        if sn.length_squared() >= 0.25 {
+            let d = sn.dot(dir);
+            if d >= 0.0 && best.is_none_or(|(bd, _)| d > bd) {
+                best = Some((d, sn));
+            }
+        }
+    }
+    best.map_or(sample.normal, |(_, n)| n)
+}
+
+fn find_zero_crossing(p: [DVec3; 2], n: [DVec3; 2], g: [f64; 2], kind: SampleKind) -> Option<IsoSample3D> {
+    if (g[0] > 0.0 && g[1] > 0.0) || (g[0] < 0.0 && g[1] < 0.0) {
         return None;
     }
-    let denom = g0 - g1;
+    let denom = g[0] - g[1];
     if denom.abs() < angular::SIL_DOT_DELTA_MIN {
         return None;
     }
-    let t = (g0 / denom).clamp(0.0, 1.0);
-    Some(IsoSample3D { pos: p0.lerp(p1, t), normal: n0.lerp(n1, t).normalize_or_zero(), kind: SampleKind::Smooth })
+    let t = (g[0] / denom).clamp(0.0, 1.0);
+    Some(IsoSample3D {
+        pos: p[0].lerp(p[1], t),
+        normal: n[0].lerp(n[1], t).normalize_or_zero(),
+        kind,
+        smooth_normals: [None, None],
+    })
 }
 
 fn extract_tri_isocontour(p: [DVec3; 3], n: [DVec3; 3], g: [f64; 3]) -> Option<(IsoSample3D, IsoSample3D)> {
+    let c = (p[0] + p[1] + p[2]) * (1.0 / 3.0);
+    let curv_sum = (p[0] - c).dot(n[0]) + (p[1] - c).dot(n[1]) + (p[2] - c).dot(n[2]);
+    let kind = if curv_sum < 0.0 { SampleKind::ConcaveSmooth } else { SampleKind::Smooth };
     let mut hits: Vec<IsoSample3D> = Vec::with_capacity(3);
     for (a, b) in [(0, 1), (1, 2), (2, 0)] {
-        if let Some(sample) = find_zero_crossing(p[a], p[b], n[a], n[b], g[a], g[b]) {
+        if let Some(sample) = find_zero_crossing([p[a], p[b]], [n[a], n[b]], [g[a], g[b]], kind) {
             if hits.iter().all(|h| h.pos.distance_squared(sample.pos) > WorldTolerance::SIL_HIT_DISTANCE_SQ_MIN) {
                 hits.push(sample);
             }
@@ -140,10 +180,13 @@ fn is_sample_visible_against(
             SampleKind::Crease => {
                 // Sharp creases lie on exact mesh edges with no chord sagitta; keep the view
                 // bias tight so hidden vertical creases behind a cap do not leak visible stubs.
+                // On silhouette creases (one front face, one back face), pick the front-facing
+                // adjacent normal so the averaged normal does not dip into the solid at grazing rims.
                 let en = tol.sil_smooth_view;
                 let ed = tol.sil_smooth_view;
-                if sample.normal.length_squared() >= 0.25 {
-                    (sample.pos + sample.normal * en + dir * ed, ed)
+                let pick = crease_offset_normal(sample, dir);
+                if pick.length_squared() >= 0.25 {
+                    (sample.pos + pick * en + dir * ed, ed)
                 } else {
                     (sample.pos + dir * ed, ed)
                 }
@@ -160,6 +203,10 @@ fn is_sample_visible_against(
                 } else {
                     (sample.pos + dir * ed, ed)
                 }
+            }
+            SampleKind::ConcaveSmooth => {
+                let ed = tol.sil_smooth_view;
+                (sample.pos + dir * ed, ed)
             }
             SampleKind::Smooth => {
                 let en = tol.sil_smooth_norm;
@@ -181,6 +228,28 @@ fn flush_run(runs: &mut Vec<Vec<DVec2>>, current: &mut Vec<DVec2>) {
         runs.push(std::mem::take(current));
     } else {
         current.clear();
+    }
+}
+
+fn push_smooth_sil_crossing(
+    a: IsoSample3D,
+    b: IsoSample3D,
+    q0: DVec3,
+    q1: DVec3,
+    camera: &CameraSpec,
+    ts: &mut Vec<f64>,
+) {
+    let pad = crate::tolerance::seam::SIL_CROSS_PARAM_PAD;
+    for (opt_a, opt_b) in a.smooth_normals.into_iter().zip(b.smooth_normals) {
+        let (Some(sna), Some(snb)) = (opt_a, opt_b) else { continue };
+        let ga = sna.dot(camera.view_dir_from(q0));
+        let gb = snb.dot(camera.view_dir_from(q1));
+        if (ga > 0.0) != (gb > 0.0) && (ga - gb).abs() > angular::SIL_DOT_DELTA_MIN {
+            let t_sil = (ga / (ga - gb)).clamp(0.0, 1.0);
+            if t_sil > pad && t_sil < 1.0 - pad {
+                ts.push(t_sil);
+            }
+        }
     }
 }
 
@@ -207,6 +276,7 @@ fn split_vis_hid_subchains(
         for (ctx, _) in bvhs {
             crate::hlr::collect_events(ctx, [q0, q1], [s0, s1], &mut ts);
         }
+        push_smooth_sil_crossing(a, b, q0, q1, camera, &mut ts);
         crate::hlr::sort_events(&mut ts);
         let screen = |t| s0.0.lerp(s1.0, crate::hlr::world_t_to_screen_s(t, s0.1, s1.1, camera.is_orthographic()));
         for interval in ts.windows(2) {
@@ -417,6 +487,7 @@ fn polyline_to_linear_beziers(pts: &[DVec2]) -> Vec<CubicBezier2D> {
     out
 }
 
+
 #[derive(Clone, Copy, Debug)]
 struct CreaseSeg3D {
     a: IsoSample3D,
@@ -492,11 +563,7 @@ fn collect_crease_segments_3d(
         let jump = faces.get(1).is_some_and(|other| {
             let a = faces[0].1.dot(other.1) < angular::CREASE_NORMAL_COS;
             let b = faces[0].2.dot(other.2) < angular::CREASE_NORMAL_COS;
-            if kind == EdgeKind::Smooth {
-                a && b
-            } else {
-                a || b
-            }
+            if kind == EdgeKind::Smooth { a && b } else { a || b }
         });
         let is_crease = classify(kind, faces.len(), face_dot, crease_cos, jump) == EdgeKind::Crease;
         let horizon = faceted.is_some_and(|cam| {
@@ -517,9 +584,19 @@ fn collect_crease_segments_3d(
         let skind = if is_boundary { SampleKind::OpenBoundary } else { SampleKind::Crease };
         let pair_provs = (faces[0].4, faces.get(1).and_then(|f| f.4));
         let smooth_pair = smooth_cut_pair(pair_provs, !horizon_only && !is_boundary && is_crease && faces.len() == 2);
+        let (sn_a, sn_b) = if !is_boundary && faces.len() == 2 && smooth_pair.is_some() {
+            let s0 = matches!(faces[0].4.map(|p| p.kind), Some(SurfaceKind::SmoothCurved));
+            let s1 = matches!(faces[1].4.map(|p| p.kind), Some(SurfaceKind::SmoothCurved));
+            (
+                [s0.then(|| faces[0].1.normalize_or_zero()), s1.then(|| faces[1].1.normalize_or_zero())],
+                [s0.then(|| faces[0].2.normalize_or_zero()), s1.then(|| faces[1].2.normalize_or_zero())],
+            )
+        } else {
+            ([None, None], [None, None])
+        };
         segs.push(CreaseSeg3D {
-            a: IsoSample3D { pos: pa, normal: na_out, kind: skind },
-            b: IsoSample3D { pos: pb, normal: nb_out, kind: skind },
+            a: IsoSample3D { pos: pa, normal: na_out, kind: skind, smooth_normals: sn_a },
+            b: IsoSample3D { pos: pb, normal: nb_out, kind: skind, smooth_normals: sn_b },
             smooth_pair,
         });
     }
@@ -809,8 +886,12 @@ mod tests {
 
     #[test]
     fn sphere_lightcut_emits_bounded_smooth_beziers() {
-        let sph =
-            TriMesh3D::sphere(crate::mesh::SphereSpec { center: DVec3::ZERO, radius: 1.5, u_segs: 72, v_segs: 36 });
+        let sph = TriMesh3D::sphere(crate::mesh::SphereSpec {
+            center: DVec3::ZERO,
+            radius: 1.5,
+            u_segs: 72,
+            v_segs: 36,
+        });
         let cut = crate::lightcut::cut_by_plane(&sph, [0.0, 0.0, 1.0, -0.4], crate::lightcut::CutSpec::default());
         let cam = CameraSpec::orthographic(DVec3::new(0.0, 0.0, 8.0), DVec3::ZERO, 4.0);
         let vp = (300.0, 300.0);
@@ -848,8 +929,7 @@ mod tests {
             },
             1,
         );
-        let oblique =
-            crate::lightcut::cut_by_plane(&cyl, [0.45, 0.25, 0.85, -0.1], crate::lightcut::CutSpec::default());
+        let oblique = crate::lightcut::cut_by_plane(&cyl, [0.45, 0.25, 0.85, -0.1], crate::lightcut::CutSpec::default());
         let cam = CameraSpec::perspective(DVec3::new(4.2, -3.6, 2.8), DVec3::ZERO, 35.0);
         let (vis_obl, _) = extract_crease_edges_hlr(&oblique.lower, &[&oblique.lower], &cam, (300.0, 300.0));
         assert!(
@@ -857,8 +937,12 @@ mod tests {
             "oblique cylinder cut must emit smooth curved Beziers"
         );
 
-        let sph =
-            TriMesh3D::sphere(crate::mesh::SphereSpec { center: DVec3::ZERO, radius: 1.4, u_segs: 36, v_segs: 20 });
+        let sph = TriMesh3D::sphere(crate::mesh::SphereSpec {
+            center: DVec3::ZERO,
+            radius: 1.4,
+            u_segs: 36,
+            v_segs: 20,
+        });
         let cutter = TriMesh3D::cylinder(
             CylinderSpec {
                 center: DVec3::new(0.55, 0.0, 0.0),
@@ -877,5 +961,95 @@ mod tests {
             vis_carved.iter().any(|b| bezier_max_chord_dev(*b) > 1.0e-3),
             "sphere-cylinder boolean seam must emit smooth curved Beziers"
         );
+    }
+
+
+    #[test]
+    fn oblique_cylinder_lightcut_right_rim_closes_with_smooth_silhouette() {
+        let cyl = TriMesh3D::cylinder(
+            CylinderSpec {
+                center: DVec3::ZERO,
+                radius: 1.05,
+                z_min: -1.4,
+                z_max: 1.4,
+                u_segs: 48,
+                v_segs: 8,
+                capped: true,
+            },
+            1,
+        );
+        let n = DVec3::new(0.45, 0.25, 0.85).normalize();
+        let cut = crate::lightcut::cut_by_plane(&cyl, [n.x, n.y, n.z, 0.0], crate::lightcut::CutSpec::default());
+        let upper = cut.upper.translate(DVec3::new(0.0, 0.0, 0.45));
+        let cam = CameraSpec::perspective(DVec3::new(5.8, -5.2, 3.8), DVec3::new(0.0, 0.0, 0.15), 34.0);
+        let vp = (210.0, 210.0);
+
+        let (l_sv, _) = extract_smooth_silhouettes_hlr(&cut.lower, &[&cut.lower, &upper], &cam, vp);
+        let (l_cv, _) = extract_crease_edges_hlr(&cut.lower, &[&cut.lower, &upper], &cam, vp);
+        let l_right = l_sv.last().expect("lower smooth silhouette").p3;
+        let l_gap = l_cv.iter().map(|b| b.p0.distance(l_right).min(b.p3.distance(l_right))).fold(f64::INFINITY, f64::min);
+        assert!(l_gap < 0.05, "lower right smooth silhouette end should close to rim crease, gap={l_gap:.4}");
+
+        let (u_sv, _) = extract_smooth_silhouettes_hlr(&upper, &[&cut.lower, &upper], &cam, vp);
+        let (u_cv, _) = extract_crease_edges_hlr(&upper, &[&cut.lower, &upper], &cam, vp);
+        let u_right = u_sv.iter().flat_map(|b| [b.p0, b.p3]).filter(|p| p.x > 130.0 && p.y < 100.0).min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        let u_gap = u_cv.iter().map(|b| b.p0.distance(u_right).min(b.p3.distance(u_right))).fold(f64::INFINITY, f64::min);
+        assert!(u_gap < 0.05, "upper right smooth silhouette end should close to cut rim crease, gap={u_gap:.4}");
+    }
+
+    #[test]
+    fn sphere_cylinder_borehole_has_no_concave_leak_and_closes_smooth_seam() {
+        let sph = TriMesh3D::sphere(crate::mesh::SphereSpec { center: DVec3::ZERO, radius: 1.45, u_segs: 56, v_segs: 36 });
+        let cyl = TriMesh3D::cylinder(
+            CylinderSpec {
+                center: DVec3::new(0.45, 0.0, 0.0),
+                radius: 0.78,
+                z_min: -2.0,
+                z_max: 2.0,
+                u_segs: 48,
+                v_segs: 6,
+                capped: true,
+            },
+            2,
+        );
+        let res = crate::boolean::split_by_mesh_with(crate::boolean::BoolSpec::default(), &sph, &cyl).unwrap();
+        let cam = CameraSpec::perspective(DVec3::new(5.8, -5.2, 3.8), DVec3::new(0.15, 0.0, 0.20), 34.0);
+        let vp = (210.0, 210.0);
+
+        let (sv, _) = extract_smooth_silhouettes_hlr(&res.lower, &[&res.lower], &cam, vp);
+        let (cv, ch) = extract_crease_edges_hlr(&res.lower, &[&res.lower], &cam, vp);
+
+        let top_leaks = sv
+            .iter()
+            .filter(|b| {
+                let m = (b.p0 + b.p3) * 0.5;
+                (145.0..149.0).contains(&m.x) && (115.0..126.0).contains(&m.y)
+            })
+            .count();
+        assert_eq!(top_leaks, 0, "concave borehole silhouette must not leak visible stub behind front lip");
+
+        let bot_sv_pt = sv
+            .iter()
+            .flat_map(|b| [b.p0, b.p3])
+            .filter(|p| (p.x - 142.44).abs() < 1.0 && (p.y - 58.72).abs() < 1.0)
+            .min_by(|a, b| a.y.total_cmp(&b.y))
+            .expect("outer sphere smooth silhouette endpoint");
+        let min_cv = cv.iter().map(|b| b.p0.distance(bot_sv_pt).min(b.p3.distance(bot_sv_pt))).fold(f64::INFINITY, f64::min);
+        let min_ch = ch.iter().map(|b| b.p0.distance(bot_sv_pt).min(b.p3.distance(bot_sv_pt))).fold(f64::INFINITY, f64::min);
+        assert!(min_cv < 0.02 && min_ch < 0.02, "smooth-smooth seam must close at silhouette crossing: cv={min_cv:.4} ch={min_ch:.4}");
+
+        let upper = res.upper.translate(DVec3::new(0.58, 0.0, 0.34));
+        let (u_sv, u_sh) = extract_smooth_silhouettes_hlr(&upper, &[&upper], &cam, vp);
+        let (u_cv, _) = extract_crease_edges_hlr(&upper, &[&upper], &cam, vp);
+        let u_right_hid = u_sh.iter().filter(|b| b.p0.x > 165.0 && b.p0.y > 120.0).count();
+        assert_eq!(u_right_hid, 0, "convex upper cylinder right silhouette must not be misclassified as hidden");
+        let u_top_pt = u_sv
+            .iter()
+            .flat_map(|b| [b.p0, b.p3])
+            .filter(|p| p.x > 165.0 && p.y > 125.0)
+            .max_by(|a, b| a.y.total_cmp(&b.y))
+            .expect("upper cylinder right top silhouette endpoint");
+        let u_gap = u_cv.iter().map(|b| b.p0.distance(u_top_pt).min(b.p3.distance(u_top_pt))).fold(f64::INFINITY, f64::min);
+        assert!(u_gap < 0.25, "upper cylinder right silhouette should meet top rim, gap={u_gap:.4}");
     }
 }

@@ -540,7 +540,10 @@ mod scene_ordering_tests {
             transparency: TransparencyMode::PerSheetGroup,
             shading: ShadingMode::Faceted,
         };
-        let inner_mat = MaterialSpec { base_color: ColorRgba::new(0.9, 0.2, 0.2, 1.0), ..outer_mat.clone() };
+        let inner_mat = MaterialSpec {
+            base_color: ColorRgba::new(0.9, 0.2, 0.2, 1.0),
+            ..outer_mat.clone()
+        };
         let scene = Scene3D {
             meshes: vec![
                 SceneMesh { mesh: outer, material: outer_mat, silhouette_stroke: None, hidden_silhouette_stroke: None },
@@ -556,11 +559,7 @@ mod scene_ordering_tests {
             tuning: TuningSpec::default(),
         };
         let rendered = scene.render_2d((240.0, 240.0));
-        assert_eq!(
-            rendered.meshes.len(),
-            4,
-            "nested boxes should split into outer_back, inner_back, inner_front, outer_front"
-        );
+        assert_eq!(rendered.meshes.len(), 4, "nested boxes should split into outer_back, inner_back, inner_front, outer_front");
         assert!(rendered.meshes[0].material.base_color.a < 0.999 && rendered.meshes[0].front_tris.is_empty());
         assert!(rendered.meshes[1].material.base_color.a >= 0.999 && rendered.meshes[1].front_tris.is_empty());
         assert!(rendered.meshes[2].material.base_color.a >= 0.999 && rendered.meshes[2].back_tris.is_empty());
@@ -574,8 +573,10 @@ mod scene_ordering_tests {
         let cam = CameraSpec::orthographic(DVec3::new(0.0, 0.0, 10.0), DVec3::ZERO, 6.0);
         let quad = |pts: [DVec3; 4]| {
             let mut m = TriMesh3D::new();
-            m.vertices =
-                pts.into_iter().map(|pos| crate::mesh::MeshVertex { pos, normal: DVec3::Z, uv: DVec2::ZERO }).collect();
+            m.vertices = pts
+                .into_iter()
+                .map(|pos| crate::mesh::MeshVertex { pos, normal: DVec3::Z, uv: DVec2::ZERO })
+                .collect();
             m.indices = vec![[0, 1, 2], [0, 2, 3]];
             m
         };

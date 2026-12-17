@@ -1,6 +1,6 @@
-use crate::mesh::{fresh_source_id, FaceProvenance, SurfaceKind};
 use crate::tolerance::{angular, WorldTolerance};
 use crate::types::RingAxis;
+use crate::mesh::{fresh_source_id, FaceProvenance, SurfaceKind};
 use crate::{CylinderSpec, MeshVertex, ParamSurfaceGrid, ParametricHost, TriMesh3D};
 use glam::{DVec2, DVec3};
 use std::f64::consts::{PI, TAU};
@@ -52,8 +52,10 @@ pub(crate) fn frustum(spec: CylinderSpec, top: f64, cylinder_id: Option<u64>) ->
         mesh.host.as_mut().unwrap().ring_axis = Some(RingAxis::U);
         mesh
     };
-    let mut prov =
-        vec![FaceProvenance { source_id: fresh_source_id(), kind: SurfaceKind::SmoothCurved }; mesh.indices.len()];
+    let mut prov = vec![
+        FaceProvenance { source_id: fresh_source_id(), kind: SurfaceKind::SmoothCurved };
+        mesh.indices.len()
+    ];
     if spec.capped {
         for (r, z, is_top) in [(spec.radius, spec.z_min, false), (top, spec.z_max, true)] {
             if r > 0. {
