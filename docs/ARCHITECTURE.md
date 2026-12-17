@@ -132,6 +132,12 @@ flowchart LR
 | 平面切分时共面环或相切点导致错误封盖，布尔后折边变软。 | 切分统一归一平面与分类，封盖由开边环生成。按来源传递颜色及宿主，按边分类恢复折角。见 [audit_regression.rs](../crates/mathdraw-core/tests/audit_regression.rs) 与 `phase3-csg-demo`。 |
 | GHC 直编报找不到 `Network.Socket`，已安装依赖实际位于 Cabal store。 | 示例默认使用 Cabal。直编模式需让 GHC 看到兼容的包数据库。两种构建从仓库根运行，以统一素材与产物路径。 |
 
+### 性能调研入口
+
+- [四球壳超时与画序](../perf/shell_study/REPORT.md)记录 d993898 后端运行四块未按赤道切分的球壳时的超时、阶段计时和面级排序原型。报告附有固定输入、补丁和复现命令。
+- [开源 CAD/CAE 内核调研](../perf/cad_cae/REPORT.md)对照 Blender、Open CASCADE、CGAL 和 Manifold 的截口与布尔处理，附有 [MathDraw 复现实验](../perf/cad_cae/REPRODUCE.md)，覆盖直边拟合、切刀划分、操作数复用和并行求交。
+- [perf/ 总索引](../perf/README.md)汇总两份调研的源码、日志和渲染对照。
+
 ## 开发与发布
 
 以下命令从仓库根目录运行。源码开发需要 Rust/Cargo、GHC/Cabal、Python 3 和 Giac。全量示例与严格发布验收另需 `latex`、amsmath、amssymb、`dvisvgm`、Typst 和 `pdfinfo`。离线运行前准备好 Cargo 和 Cabal 所需依赖。
