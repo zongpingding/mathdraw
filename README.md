@@ -47,7 +47,7 @@ main = runMathDrawDefault example >>= either (die . show) pure
 
 ## 内核验收
 
-**Core Finalization（F01–F13）已冻结。** 维护者接受完整数值与拓扑安全检查的切分成本，并确认约 58 ms/帧的离线 SVG 生成速度满足用途。实时渲染不在验收范围内，纯值求值的性能差异独立跟踪。 [冻结与验收记录](perf/finalization/README.md#冻结结论) · [2400 帧压测](perf/ANIMATION_STRESS_REPORT.md)
+**Core Finalization（F01–F13）已冻结。** 维护者接受完整数值与拓扑安全检查的切分成本，并确认约 58 ms/帧的离线 SVG 生成速度满足用途。实时渲染不在验收范围内，纯值求值的性能差异独立跟踪（详细冻结与压测证据归档于 `perf` 历史分支）。
 
 准备场景和逐帧资源管理见[实施方案](docs/NEXT_ROUND_PLAN.md)。
 
@@ -92,5 +92,4 @@ cabal run --offline exe:mathdraw-example
 | `examples/plain/` | 基于 `MathDraw.Plain` 的全套 20 个功能示例（`haskell/`）与 12 组综合压测（`stress/`） |
 | `examples/core/` | 纯 `MathDraw.Core` 实现（含 20 个与 `examples/plain/` 等价的对照示例及纯 Core 示例，如 `SurfaceSplitDemo.hs`） |
 | `examples/rust/`、`examples/cas/` | Rust 引擎示例与外部 CAS 适配器示例 |
-| `review/` | 保留的合并审阅 PDF，页码见 [审阅索引](perf/finalization/PAGES.md) |
 | `docs/` | 中英文核心原语手册、Plain 格式库手册、外部 CAS 契约与架构文档 |

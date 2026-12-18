@@ -22,7 +22,7 @@
 
 Core 支持 `prepareScene`、持久网格节点 ID、`measurePreparedFrame` 和 `renderPreparedFrame`。逐帧更新相机、刚体姿态和材质。帧作用域回收临时面板和派生数据，按现有预算计量缓存数据。帧率、缓动、相机轨迹与动画封装由上层决定。[实施方案](NEXT_ROUND_PLAN.md)
 
-已验收的动画交付面向离线矢量输出。PDF 动画可由 LaTeX `animate` 封装，SVG 动画由上层组织为离散帧，视频可用外部编码器。维护者接受压测中约 58 ms/帧的 SVG 生成速度，实时渲染不列入路线。局部 BVH 复用、动态曲线和几何替换独立于当前范围。[十二面体 SVG](../assets/animations/dodecahedron-unfolding.svg) · [长序列压测](../perf/ANIMATION_STRESS_REPORT.md)
+已验收的动画交付面向离线矢量输出。PDF 动画可由 LaTeX `animate` 封装，SVG 动画由上层组织为离散帧，视频可用外部编码器。维护者接受压测中约 58 ms/帧的 SVG 生成速度，实时渲染不列入路线。局部 BVH 复用、动态曲线和几何替换独立于当前范围。[十二面体 SVG](../assets/animations/dodecahedron-unfolding.svg)
 
 ### 3.2 任意曲面与多面体的展开（评估现有 `unwrap` 接口）
 
@@ -70,7 +70,7 @@ Core 支持 `prepareScene`、持久网格节点 ID、`measurePreparedFrame` 和 
 
 ## 5. 几何内核深度演进（范围外遗留项）
 
-**Core Finalization（F01–F13）已冻结。** 维护者接受完整数值与拓扑安全检查的切分成本，并确认约 58 ms/帧的离线 SVG 生成速度满足用途。实时渲染不在验收范围内，纯值求值的性能差异独立跟踪。 逐项证据见[冻结记录](../perf/finalization/README.md#冻结结论)。以下项目独立于已冻结的范围。
+**Core Finalization（F01–F13）已冻结。** 维护者接受完整数值与拓扑安全检查的切分成本，并确认约 58 ms/帧的离线 SVG 生成速度满足用途。实时渲染不在验收范围内，纯值求值的性能差异独立跟踪。 以下项目独立于已冻结的范围。
 
 - **3D 自适应共享边界精化与只读 Rendering Proxy（K10）**：在现有“低成本 3D 零裂隙回投 + 2D 误差有界贝塞尔拟合”之上，按输出屏幕误差预算在 3D 共享交线上做保守局部边细分（两侧与成对切分双半同步重三角化），并在相机裁剪/BVH/HLR/填充前派生只读 Rendering Proxy，同时保持 GLB 与几何查询的计算语义纯净。
 
