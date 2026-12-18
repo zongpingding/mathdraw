@@ -112,6 +112,7 @@ module MathDraw.Plain
   , withClip
   , fitView
   , fitViewFrames
+  , fitViewPreparedFrames
 
     -- * Parametric sampling (Dual analytical and numeric)
   , sampleSurface
@@ -846,4 +847,12 @@ fitViewFrames marginPt vp view frames = do
   cam <- fitCameraWith marginPt vp (viewCamera view) $ \c -> do
     ms <- mapM (measureScene c vp) frames
     pure (unionSceneMeasures [ m | Just m <- ms ])
+  pure (view { viewCamera = cam })
+
+-- | Fits one camera to independent pose updates of a prepared scene.
+fitViewPreparedFrames :: Double -> Viewport -> ViewSpec -> PreparedScene -> [[NodeUpdate]] -> Draw ViewSpec
+fitViewPreparedFrames marginPt vp view prepared frames = do
+  cam <- fitCameraWith marginPt vp (viewCamera view) $ \c -> do
+    ms <- mapM (measurePreparedFrame prepared c vp) frames
+    pure (unionSceneMeasures [m | Just m <- ms])
   pure (view { viewCamera = cam })

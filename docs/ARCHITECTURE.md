@@ -8,7 +8,7 @@ MathDraw 面向数学与工程出版。Haskell2010 EDSL 负责采样、组合与
 
 ```mermaid
 flowchart LR
-    H["Haskell EDSL · 严格采样与排版"] <-->|"Unix Socket · MessagePack (Protocol v3)"| D["mathdraw-daemon · 会话与缓存"]
+    H["Haskell EDSL · 严格采样与排版"] <-->|"Unix Socket · MessagePack (Protocol v4)"| D["mathdraw-daemon · 会话与缓存"]
     D <-->|"受管子进程"| G["mathdraw-cas-worker · Giac"]
     D <-->|"JSON Lines v2"| C["可选外部 CAS"]
     D --> F["按需调用的 LaTeX 或 Typst"]
@@ -30,7 +30,7 @@ flowchart LR
 
 数值闭包在 Haskell 中严格采样，所有重算子在 `Draw` 中立即发送请求并返回不可变句柄（`Mesh3D`、`Asset2D`、`Wrapped3D`、`Box2D`）、数值或结构化错误。派生缓存键由操作类型、输入内容哈希和参数哈希组成。
 
-`runMathDraw` 管理套接字的异常释放，连接开始时以 `RequireProtocol` 校验 Core RPC v3。会话引用的几何会被钉住，支持 `withScope`（`BeginScope`/`EndScope`）词法作用域即时回收局部句柄，同时将作用域内产出的面板提升至根作用域以便外层排版引用。守护进程默认以 512 MB 字节预算管理 LRU，未改动的绘图可在热重载后命中原有缓存。协议和数据结构以 [Rust 请求定义](../crates/mathdraw-daemon/src/protocol.rs) 与 [Haskell 编解码](../haskell/src/MathDraw/Core/Encode.hs) 为准。发布时 Haskell 库、daemon 和 Worker 使用配套版本，内部 Rust API 可随重构调整。
+`runMathDraw` 管理 Unix 套接字，连接开始时校验 Core RPC v4。`withScope` 成功退出后可以把明确选取的资源交给直接父作用域，未交接的局部引用失效。面板、网格和素材共用规则，daemon 区分对外资源引用与缓存数据身份。默认 512 MiB 的 LRU 由 `--max-cache-mb` 配置。缓存命中可生成新的有效引用，同一数据留在缓存也不会恢复已过期的引用。协议及 Haskell 签名见[原语参考](PRIMITIVES.zh-CN.md)。
 
 每个 Core RPC 请求帧最多 256 MiB，读取端先检查长度再分配。协议、发行清单、CLI 和 Haskell 库配套更新。外部 CAS 独立使用 JSON Lines v2（详见 [CAS_ADAPTER.md](CAS_ADAPTER.md)）。
 
@@ -280,6 +280,12 @@ python3 scripts/build_all_demos.py --skip-rust-build --filter decal-visibility
 
 完整运行生成 23 个 PDF、18 个 SVG 和 2 个 GLB。脚本检查是否刷新且非空，并在测试模式下解析 PDF、SVG 根节点和 GLB 头及数据块。缺少 `pdfinfo` 会提示跳过 PDF 解析。维护者在 [review/](../review) 做视觉复核。
 
+### 准备场景与逐帧输出
+
+`prepareScene` 验证场景和依赖并生成场景内稳定的网格节点 ID。`measurePreparedFrame` 与 `renderPreparedFrame` 接收相机、刚体姿态和材质，按准备时的基准状态独立求值。每帧仍走现有几何放置、裁剪、投影、消隐与画序。帧面板最后一个引用释放后回收。准备场景和帧面板在预算不足时以 `CACHE_BUDGET_EXCEEDED` 拒绝提交，单帧渲染的临时分配另计。接口边界见[实施方案](NEXT_ROUND_PLAN.md)。
+
+同一帧可在一个作用域内输出到多个后端。十二面体示例将 70 张矢量帧封装为单文件 SVG，通过离散的 SVG `<animate>` 切换帧组，帧 ID 与相应引用各自隔离，首帧默认可见。播放帧率由上层封装决定。[README 动画](../assets/animations/dodecahedron-unfolding.svg) · [源码](../examples/plain/stress/DodecaNetDemo.hs)
+
 ### 原语压测与合册审阅
 
 独立 Cabal 目标 `mathdraw-stress` 使用公开 API。压测样例位于 `examples/plain/stress`（纯微核对照版位于 `examples/core/stress`）。以下命令分别跑轻量集、全尺寸 PDF 和单图重复测量。
@@ -290,6 +296,8 @@ python3 -B scripts/run_stress.py --full
 python3 -B scripts/run_stress.py --figure 3 --format svg --cold 5 --warm 2
 python3 -B scripts/merge_review_pdfs.py --run
 ```
+
+运行器从 `mathdraw-stress --list-cases` 取得图号、变体、档位和产物清单。新增用例在 Haskell 侧登记。2400 帧装配动画通过 `python3 -B scripts/run_stress.py --figure 13 --format mp4 --timeout 900` 显式运行。样例逐帧导出 SVG，再用带 librsvg 和 libx264 的 FFmpeg 编成 120 fps 的 MP4。FFprobe 校验帧数、帧率和时长。
 
 每个冷态样本使用独立 daemon，热态重新连接同一服务。输出路径在启动时打印。环境、日志和 JSONL 记录位于 `target/stress/`，首次成功输出复制到 `review/stress/`。客户端采样与编码合并计时，往返包含服务端工作，禁止与内层计时相加。RSS 为 Linux 进程高水位，热态服务端沿用该进程累计高水位。图 4 同时输出默认与工程图模式。图 5 的 `05-relief` 从法语墙取一段文字做平面浮雕特写，PDF 组同时导出实体 GLB。图 7 使用 PSTricks 源文件的几何和配色。图 12（`ChainedBoolDemo`）以三联图依次展示同一球体经 `BoolUnion` → `BoolDifference` → `BoolIntersect` 三步链式布尔及多层表面贴花裁剪。
 
@@ -306,7 +314,7 @@ python3 scripts/package_release.py
 python3 scripts/test_release.py
 ```
 
-发布验收脚本需要 Python 的 `msgpack` 包，用于连接临时安装的 daemon，执行 Core RPC 3 握手、建球、作用域与 SSI 请求。首发打包目标为 Linux x86-64。输出位于 `target/dist/`，包含运行时归档、Haskell 库源码归档和 SHA-256 清单。运行时包只分发生产程序、文档、最小 Cabal 模板、CAS 适配器示范及许可和清单。Giac、GHC、Cabal 和所选排版工具由目标环境提供。
+发布验收脚本需要 Python 的 `msgpack` 包，用于连接临时安装的 daemon，执行 Core RPC 4 握手、建球、作用域与 SSI 请求。首发打包目标为 Linux x86-64。输出位于 `target/dist/`，包含运行时归档、Haskell 库源码归档和 SHA-256 清单。运行时包只分发生产程序、文档、最小 Cabal 模板、CAS 适配器示范及许可和清单。Giac、GHC、Cabal 和所选排版工具由目标环境提供。
 
 安装器校验清单并写入版本化目录。`<prefix>/libexec/mathdraw/<version>/` 存放配套程序，`<prefix>/share/mathdraw/<version>/` 存放模板、库、文档和适配器。通过离线自检后切换 `bin/mathdraw`。升级用同一前缀，`python3 install.py --activate <version>` 可重新校验并切换版本，`--uninstall <version>` 校验后删除所属文件，改动过的文件会阻止卸载。切换后重启服务。
 
@@ -316,9 +324,9 @@ python3 scripts/test_release.py
 
 ### Kernel Finalization 架构契约（F01–F13）
 
-F01–F12 的功能证据已归档。维护者确认 Rust 测试、构建与 Clippy、Cabal 测试、打包与安装验收，以及生成的 PDF、SVG、GLB 全部通过。F13 的验证与目视签核已完成，切分与纯值计算的性能取舍仍待裁定。 各项证据与原始命令见[内核复核记录](../perf/finalization/README.md)。
+**Core Finalization（F01–F13）已冻结。** 维护者接受完整数值与拓扑安全检查的切分成本，并确认约 58 ms/帧的离线 SVG 生成速度满足用途。实时渲染不在验收范围内，纯值求值的性能差异独立跟踪。 各项证据与原始命令见[内核复核记录](../perf/finalization/README.md#冻结结论)。
 
 - **显式拓扑与边语义（F01 / F09）**：`TriMesh3D` 携带 `TopologyMap`（`Identity | Indexed`）与稀疏确定性 `EdgeTable`（`EdgeRole`、`EdgeConstraint`、`EdgeReconstruction`、`ViewEdgeOrigin`）。Manifold、LightCut 与视锥裁剪统一写入边语义与视图裁剪标记（`ViewEdgeOrigin::ViewClip`）；`visibility/silhouette.rs`、`scene/mesh.rs` 与 `geometry/rotation.rs` 直接消费拓扑和边表，仅对 `EdgeReconstruction::Verified` 的光滑交线子链执行 Bézier 拟合，`Locked` / `Discrete` 边严格保直。
 - **双半共享界面与统一边界事务（F02 / F04 / F07 / F08）**：平面切分（Manifold 与 LightCut）只创建一份数学平面支撑（`support_id`），正负两半通过 `FaceSource.flipped` 记录相反定向；`boundary.rs` 对 Manifold 使用 27 邻桶双向唯一配对与反向片边界核对，对 LightCut 使用源边事件与有向截边检查。两条路径均检查双侧位移预算、一环法向、局部接触并原子回滚。Manifold 原始界面回滚后按双向逐面覆盖验收，LightCut 在回投后共用一次封盖三角化；隐式切刀显式分类人工 AABB 闭合面并拒绝 `ARTIFICIAL_CLOSURE_INTERSECTION`。
 - **可失败仿射链、保留域与编译态求值（F03 / F05 / F06 / F11）**：`AffinePlacement` 全链路可失败原子校验；`RetainedDomain` 取代布尔标记并显式拒绝 `UnresolvedTrim`；生产热路径统一使用编译态 `NumericFunction` + 可复用 `NumericWorkspace` 与尺度鲁棒 `normalize_implicit_eval`；`GridSurface` 明确双线性偏导契约。参数网格与平面求交只在参数可唯一恢复且局部横截成立时提交，移动限制在唯一来源单元内。已满足残差门槛的网格边界点逐个复核相邻单元及周期接缝，可原位提交。
-- **缓存级共享资源账本、异常安全作用域与协议同步（F10 / F12）**：`DaemonCache` 对网格共享定义按 `Arc` 分配身份跨条目去重，预留惰性格点索引预算，编译程序容量计入共享字节；Haskell `withScope` 以 `mask` + `onException` 保证异常安全与正常清理失败可见；CLI `--version`、安装 `manifest.json`、守护进程握手与 Haskell 客户端统一对齐 `Core RPC 3, CAS 2`。
+- **缓存级共享资源账本、异常安全作用域与协议同步（F10 / F12）**：`DaemonCache` 对网格共享定义按 `Arc` 分配身份跨条目去重，预留惰性格点索引预算，编译程序容量计入共享字节；Haskell `withScope` 以 `mask` + `onException` 保证异常安全与正常清理失败可见；CLI `--version`、安装 `manifest.json`、守护进程握手与 Haskell 客户端统一对齐 `Core RPC 4, CAS 2`。

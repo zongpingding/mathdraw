@@ -33,12 +33,12 @@ def installed_rpc(path, symbolic):
         stream.settimeout(15)
         stream.connect(str(path))
         with stream.makefile("rb") as incoming:
-            assert request("RequireProtocol", version=3)["status"] == "Ok"
+            assert request("RequireProtocol", version=4)["status"] == "Ok"
             assert request("BeginScope")["status"] == "Ok"
             sphere = dict(center=[0., 0., 0.], radius=1., u_segs=24, v_segs=12)
             mesh = request("RegisterPrimitive", spec={"Sphere": sphere})
             assert mesh["status"] == "Handle", mesh
-            assert request("EndScope")["status"] == "Ok"
+            assert request("EndScope", transfer=[])["status"] == "Ok"
             args = dict(eq1="x*y", eq2="z", grid_res=8, bbox_min=[-1.] * 3,
                         bbox_max=[1.] * 3, timeout_ms=5000, require_symbolic=True)
             result = request("IntersectSurfaces", **args)

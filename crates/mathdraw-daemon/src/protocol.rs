@@ -5,7 +5,7 @@ use mathdraw_core::{
 use mathdraw_core::{GeomHandle, GeomInput};
 use serde::{Deserialize, Serialize};
 
-pub const CORE_RPC_VERSION: u32 = 3;
+pub const CORE_RPC_VERSION: u32 = 4;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub enum RpcSolver {
@@ -256,6 +256,14 @@ pub struct Scene3DRef {
     pub overlays_2d: Vec<Overlay2DLayerRef>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeUpdateRef {
+    pub node: u64,
+    pub transform: Option<[f64; 16]>,
+    pub material: Option<MaterialSpec>,
+}
+
 /// Composable 2D physical-pt layout tree referencing rendered panels in daemon memory.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
@@ -351,7 +359,7 @@ pub struct TexLabel {
     pub latex: String,
 }
 
-/// Immediate Unix Domain Socket RPC request (MessagePack, Protocol v3).
+/// Immediate Unix Domain Socket RPC request (MessagePack, Protocol v4).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op")]
 pub enum RpcRequest {
@@ -359,7 +367,9 @@ pub enum RpcRequest {
         version: u32,
     },
     BeginScope,
-    EndScope,
+    EndScope {
+        transfer: Vec<GeomHandle>,
+    },
     RegisterPrimitive {
         spec: PrimitiveSpec,
     },
@@ -538,6 +548,21 @@ pub enum RpcRequest {
         viewport_pt: [f64; 2],
         scene: Scene3DRef,
     },
+    PrepareScene {
+        scene: Scene3DRef,
+    },
+    RenderPreparedFrame {
+        prepared: GeomHandle,
+        view: ViewSpecRef,
+        viewport_pt: [f64; 2],
+        updates: Vec<NodeUpdateRef>,
+    },
+    MeasurePreparedFrame {
+        prepared: GeomHandle,
+        camera: CameraRef,
+        viewport_pt: [f64; 2],
+        updates: Vec<NodeUpdateRef>,
+    },
     Render2DOverlay {
         viewport_pt: [f64; 2],
         layer: Overlay2DLayerRef,
@@ -569,6 +594,10 @@ pub enum RpcRequest {
 pub enum RpcResponse {
     Handle {
         handle: GeomHandle,
+    },
+    Prepared {
+        handle: GeomHandle,
+        nodes: Vec<u64>,
     },
     SplitHandles {
         negative: GeomHandle,

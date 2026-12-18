@@ -275,16 +275,19 @@ sampleCurveNum   :: (Double -> Pt3) -> (Double, Double) -> Int -> Curve3D
 - `sampleSurfaceNum` omits `paramNormals` (`[]`), letting `mathdraw-daemon` estimate smooth vertex normals from the mesh geometry; use it for piecewise or non-differentiable surfaces.
 - `sampleCurve` evaluates `f` with `evalWithDeriv` to populate both `curvePoints` and analytical `curveTangents`; `sampleCurveNum` leaves `curveTangents = []`.
 
-### 2.8 Camera Auto-Framing (2)
+### 2.8 Camera Auto-Framing (3)
 
 ```haskell
 fitView       :: Double -> Viewport -> ViewSpec -> Scene3D -> Draw ViewSpec
 fitViewFrames :: Double -> Viewport -> ViewSpec -> [Scene3D] -> Draw ViewSpec
+fitViewPreparedFrames :: Double -> Viewport -> ViewSpec -> PreparedScene -> [[NodeUpdate]] -> Draw ViewSpec
 ```
 
 - `fitView marginPt viewport view scene` queries `Core.measureScene` iteratively (up to 8 iterations) and returns an updated `ViewSpec` whose projected ink fits `viewport` with uniform `marginPt` padding on all four sides (converging within `0.4%` scale and `0.5 pt` centering error).
 - **Framing policy**: preserves the user's viewing direction (`camTarget - camEye`) and projection mode (`camOrthoHalfHeight` for orthographic vs. `camFovDeg` for perspective); automatically pulls `camEye` backward if perspective geometry starts behind the eye (`smBehindCamera == True`), accounts for fixed-`pt` `Label3D` boxes, and sets safe `camNear`/`camFar` clip planes. Empty scenes return `view` unchanged.
 - `fitViewFrames marginPt viewport view frames` unions `SceneMeasure` across all frames on each iteration so multi-frame animations share one fixed camera with zero zoom jitter.
+
+- `fitViewPreparedFrames marginPt viewport view prepared updates` measures each frame through the same prepared scene. Pass one list of node updates per frame. The fitted camera can be reused with `renderPreparedFrame`. See the [dodecahedron example](../examples/plain/stress/DodecaNetDemo.hs).
 
 ### 2.9 2D Box Layout & Default Session Entry (5)
 

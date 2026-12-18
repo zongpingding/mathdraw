@@ -232,8 +232,8 @@ poseScene meshes hinges t rotZ =
   in Scene3D nodes [] [] [] [] []
 
 -- Compact Core-only orthographic multi-frame fitter using Core.measureScene.
-fitOrthoFrames :: Double -> Viewport -> CameraSpec -> [Scene3D] -> Draw CameraSpec
-fitOrthoFrames marginPt vp@(Viewport vw vh) cam0 frames = go (0 :: Int) cam0
+fitOrthoFrames :: Double -> Viewport -> CameraSpec -> (CameraSpec -> Draw [Maybe SceneMeasure]) -> Draw CameraSpec
+fitOrthoFrames marginPt (Viewport vw vh) cam0 measure = go (0 :: Int) cam0
   where
     availW = max 1.0 (vw - 2.0 * marginPt)
     availH = max 1.0 (vh - 2.0 * marginPt)
@@ -254,7 +254,7 @@ fitOrthoFrames marginPt vp@(Viewport vw vh) cam0 frames = go (0 :: Int) cam0
     go iter cam
       | iter >= 6 = pure cam
       | otherwise = do
-          ms <- mapM (measureScene cam vp) frames
+          ms <- measure cam
           case unionM [ m | Just m <- ms ] of
             Nothing -> pure cam
             Just sm ->
@@ -370,7 +370,7 @@ buildNetPage = do
       ts = [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0]
       scenes = [ poseScene meshes hinges t (0.35 * t) | t <- ts ]
       baseCam = CameraSpec (3.2, -4.6, 3.0) (0.0, 0.0, 0.0) 35.0 (Just 2.0) Nothing Nothing
-  fittedCam <- fitOrthoFrames 8.0 stripVp baseCam scenes
+  fittedCam <- fitOrthoFrames 8.0 stripVp baseCam (\cam -> mapM (measureScene cam stripVp) scenes)
   let view = ViewSpec fittedCam (LightingSpec (0.7, -0.6, 1.4) 0.42 0.58)
                       (RenderSpec HiddenLine OpaqueOnly Nothing Nothing) Nothing
   stripPanels <- mapM (renderScene view stripVp) scenes
@@ -394,17 +394,21 @@ renderAnimFrames tmpDir fmt = do
         | k <- [0 .. animFrameCount - 1]
         ]
       baseCam = CameraSpec (4.0, -4.2, 3.0) (0.0, 0.0, 0.0) 35.0 (Just 2.0) Nothing Nothing
-  fittedCam <- fitOrthoFrames 12.0 vp baseCam frames
+  prepared <- prepareScene (poseScene meshes hinges 0 0)
+  let updates sc = zipWith (\ident node -> NodeUpdate ident (Just (nodeTransform node)) Nothing)
+                    (preparedMeshNodes prepared) (sceneMeshes sc)
+      changes = map updates frames
+  fittedCam <- fitOrthoFrames 12.0 vp baseCam (\cam -> mapM (measurePreparedFrame prepared cam vp) changes)
   let tun = TuningSpec 0.0025 0.012 1.0e-4 0.004 0.0015 0.0004 41.4 0.35 420 0.18 0.0
       view = ViewSpec fittedCam (LightingSpec (0.7, -0.6, 1.4) 0.42 0.58)
                       (RenderSpec HiddenLine OpaqueOnly Nothing Nothing) (Just tun)
-      exportFrame (k, sc) = withScope $ do
-        panel <- renderScene view vp sc
+      exportFrame (k, update) = withScope ReleaseAll $ do
+        panel <- renderPreparedFrame prepared view vp update
         let path = tmpDir </> printf "frame-%03d" k <.> fmt
         if fmt == "svg"
           then shipoutSvg path panel
           else shipoutPdf path Nothing panel
-  mapM_ exportFrame (zip [0 :: Int ..] frames)
+  mapM_ exportFrame (zip [0 :: Int ..] changes)
 
 packageAnim :: FilePath -> String -> FilePath -> IO ()
 packageAnim tmpDir "pdf" outPath = do

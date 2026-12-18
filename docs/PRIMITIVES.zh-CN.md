@@ -1,14 +1,14 @@
-# MathDraw 核心原语参考（Core v3 / Protocol v3）
+# MathDraw 核心原语参考（Core / Protocol v4）
 
 > English version: [`PRIMITIVES.md`](PRIMITIVES.md)
 
-`MathDraw.Core` 是一个类 TeX 风格的不可约纯矢量三维数学绘图微核，通过 Unix Domain Socket 上的 MessagePack RPC（Protocol v3）与 `mathdraw-daemon` 通信。
+`MathDraw.Core` 是一个类 TeX 风格的不可约纯矢量三维数学绘图微核，通过 Unix Domain Socket 上的 MessagePack RPC（Protocol v4）与 `mathdraw-daemon` 通信。
 
 ## 1. 架构与模块接口
 
 `mathdraw` 库仅暴露四个纯 Haskell2010 模块（零 `LANGUAGE` 扩展）：
 
-- `MathDraw.Core`：完整的不可约原语集合（47 个 `Draw` 原语 + 4 个纯二维盒排版原语，以及核心类型与访问器）。不含任何默认值（`default*`）、预设、语法糖或向上依赖。
+- `MathDraw.Core`：完整的不可约原语集合（50 个 `Draw` 原语 + 4 个纯二维盒排版原语，以及核心类型与访问器）。不含任何默认值（`default*`）、预设、语法糖或向上依赖。
 - `MathDraw.Core.Tuning`：面向专家的数值容差与拟合控制（`TuningSpec`，通过 `ViewSpec.viewTuning` 可选挂载）。
 - `MathDraw.Core.Dual`：独立的一阶前向自动微分对偶数模块（`Dual`、`constD`、`evalWithDeriv`、`evalSurfaceWithNormal`），用于计算精确解析导数与曲面法向。它有意不被 `MathDraw.Core` 重导出；用户可直接导入 `MathDraw.Core.Dual`，或通过 `MathDraw.Plain` 一并引入。
 - `MathDraw.Plain`：直接构建在 `MathDraw.Core` 之上的单文件 `plain.tex` 风格格式库（见 [`PLAIN.zh-CN.md`](PLAIN.zh-CN.md)），独立于未来的 `MathDraw.Std` 格式。
@@ -60,13 +60,16 @@ data Color     = Color Double Double Double Double  -- sRGB RGBA in [0, 1]
 
 ```haskell
 runMathDraw :: FilePath -> Draw a -> IO (Either DrawError a)
-withScope   :: Draw a -> Draw a
+withScope   :: ScopeExit a -> Draw a
 drawError   :: DrawError -> Draw a
+
+data ScopeExit a = ReleaseAll | TransferToParent (a -> [ResourceRef])
+boxResources :: Box2D -> [ResourceRef]
 ```
 
-- `runMathDraw`：连接守护进程 Unix 套接字，执行 Protocol v3 握手，并在正常退出或异常退出时均保证发送 `EndSession`。
-- `withScope`：采用异常安全的 `bracket` 语义，进入时发送 `BeginScope`，退出时（即便发生错误或异常）必定发送 `EndScope`。支持嵌套：每次内层 `EndScope` 仅解除该内层新固定句柄（`Mesh3D`、`Asset2D`、`PdfDoc`、`Wrapped3D`）的固定标记，使其可被 LRU 回收。将非面板句柄带出其作用域属于运行时错误（被回收后触发 `INVALID_HANDLE`），而非编译期错误。
-- **面板提升规则**：在任意层（含嵌套）`withScope` 中由 `renderScene`、`renderOverlay` 或 `unwrapUV` 生成的 `Box2D` 渲染面板会自动提升至根会话作用域，从而保证返回的 `Box2D` 排版树在 `EndSession` 之前始终有效，可供 `shipoutPdf` / `shipoutSvg` 输出。
+- `runMathDraw`：连接守护进程 Unix 套接字，执行 Protocol v4 握手，并在正常退出或异常退出时均保证发送 `EndSession`。
+- `withScope` 创建词法资源作用域。`ReleaseAll` 释放本层引用。`TransferToParent` 从成功结果中选取资源引用，原子交接给直接父作用域。无效或过期引用返回 `INVALID_HANDLE`，对应数据即使仍在 LRU 中也一样。
+- `boxResources` 从排版树提取面板引用。例如 `withScope (TransferToParent boxResources) buildFigure` 将排版盒交给外层导出。`meshResource`、`regionResource`、`assetResource`、`pdfDocResource`、`wrappedResource` 和 `preparedResource` 是纯引用访问器。
 - `drawError`：在本地以结构化 `DrawError` 短路终止 `Draw` 计算。
 
 ### 2.2 三维网格构造器（10）
@@ -204,14 +207,34 @@ shipoutGlb    :: FilePath -> Scene3D -> Draw ()
 - `Label3D` 将 `Asset2D` 公告牌锚定在三维空间中（直接渲染进 PDF/SVG 几何）：资源的**左下角 `(0, 0)`** 对齐至 `project(labelAnchor) + labelOffsetPt`，偏移采用 PostScript `pt` 坐标系（`+X` 向右、`+Y` 向上）。相比之下，`shipoutPdf` 中的 `TexLabel` 会输出配套的 `.pdf_tex` 叠层文件供外部 LaTeX 编译。
 - `shipoutGlb` 仅导出 `sceneMeshes`，并将每个节点的 `nodeTransform` 烘焙进 glTF 网格节点（二维叠层、曲线与标注不导出至 `.glb`）。
 
-## 3. 守护进程 Protocol v3（`RpcRequest`，46 个变体）
+### 2.9 准备场景与帧（3）
 
-- **会话与作用域（4）**：`RequireProtocol`（`version: 3`）、`BeginScope`、`EndScope`、`EndSession`
+```haskell
+prepareScene :: Scene3D -> Draw PreparedScene
+preparedMeshNodes :: PreparedScene -> [MeshNodeId]
+renderPreparedFrame :: PreparedScene -> ViewSpec -> Viewport -> [NodeUpdate] -> Draw Box2D
+measurePreparedFrame :: PreparedScene -> CameraSpec -> Viewport -> [NodeUpdate] -> Draw (Maybe SceneMeasure)
+
+data NodeUpdate = NodeUpdate
+  { updateNode      :: MeshNodeId
+  , updateTransform :: Maybe Mat4
+  , updateMaterial  :: Maybe MaterialSpec
+  }
+```
+
+`prepareScene` 验证并持有场景与依赖。`preparedMeshNodes` 按输入网格顺序返回不透明节点 ID。每帧每个节点最多更新一次。变换是与 `nodeTransform` 同为列主序的绝对刚体姿态，材质按整条记录替换。省略字段取准备时的值。可以独立测量、渲染和重试各帧。
+
+在 `withScope ReleaseAll` 内渲染并导出，可在帧结束时回收临时面板。同一帧可共用面板输出 PDF 和 SVG。准备场景及帧面板沿用 daemon 缓存预算，回收后仍不足时返回 `CACHE_BUDGET_EXCEEDED`。默认 512 MiB，可用 `mathdraw daemon --max-cache-mb N` 调整。详见[实施方案](NEXT_ROUND_PLAN.md)。
+
+## 3. 守护进程 Protocol v4（`RpcRequest`，49 个变体）
+
+- **会话与作用域（4）**：`RequireProtocol`（`version: 4`）、`BeginScope`、`EndScope`（`transfer`）、`EndSession`
 - **三维网格构造（9）**：`RegisterPrimitive`（`Cylinder` / `Sphere` / `Cone`）、`RegisterParamSurface`、`RegisterPolyhedron`、`RegisterRevolve`、`RegisterLoft`、`RegisterRegion`、`Sweep`、`ImportMesh3D`、`BuildInstancedMesh`
 - **二维正则化区域（6）**：`RegionFromPath`、`RegionFromAsset`、`RegionFromField`、`RegionBool`、`RegionComponents`、`RegionClassify`
 - **三维网格算子与查询（10）**：`TransformMesh`、`SetVertexColors`、`Split`、`BoolOp`、`ProjectMesh`、`IntersectSurfaces`、`IntersectCurveSurface`、`BoundingBox`、`ProjectPoint`、`MeasureScene`
 - **二维资源（8）**：`ImportAsset`、`ImportPdfDoc`、`ExtractPdfPage`、`FormulaAsset`、`TextLayout`、`BuildPath2D`、`ParseSvgPath`、`BuildPixelAsset`
 - **UV 映射与渲染（4）**：`WrapWith`、`UnwrapItems`、`Render2DOverlay`、`RenderWith`
+- **准备场景（3）**：`PrepareScene`、`MeasurePreparedFrame`、`RenderPreparedFrame`
 - **导出（3）**：`ExportPdf`、`ExportSvg`、`ExportGlb`
 
 ## 4. 核心数据类型与完整字段附录

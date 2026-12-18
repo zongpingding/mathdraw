@@ -16,6 +16,8 @@ pub struct WorldTolerance {
 impl WorldTolerance {
     // Mesh scale, planarity and surface evaluation.
     pub(crate) const SCALE_FLOOR: f64 = 1e-14;
+    /// Maximum deviation of a rigid frame pose from an orthonormal basis.
+    pub const RIGID_POSE_EPS: f64 = 1e-9;
     pub(crate) const AFFINE_ROW_EPS: f64 = 1e-12;
     pub(crate) const REL_POSITION_EPS: f64 = 1e-9;
     pub(crate) const REL_WELD_EPS: f64 = 1e-8;

@@ -275,16 +275,19 @@ sampleCurveNum   :: (Double -> Pt3) -> (Double, Double) -> Int -> Curve3D
 - `sampleSurfaceNum` 将 `paramNormals` 留空（`[]`），交由 `mathdraw-daemon` 根据几何自动估计平滑顶点法向；适用于分段或非可微曲面。
 - `sampleCurve` 通过 `evalWithDeriv` 同时填充 `curvePoints` 与解析 `curveTangents`；`sampleCurveNum` 保留 `curveTangents = []`。
 
-### 2.8 相机自动取景（2）
+### 2.8 相机自动取景（3）
 
 ```haskell
 fitView       :: Double -> Viewport -> ViewSpec -> Scene3D -> Draw ViewSpec
 fitViewFrames :: Double -> Viewport -> ViewSpec -> [Scene3D] -> Draw ViewSpec
+fitViewPreparedFrames :: Double -> Viewport -> ViewSpec -> PreparedScene -> [[NodeUpdate]] -> Draw ViewSpec
 ```
 
 - `fitView marginPt viewport view scene` 迭代调用 `Core.measureScene`（最多 8 轮），返回更新后的 `ViewSpec`，使场景投影墨迹在 `viewport` 四周均匀保留 `marginPt` 留白（缩放误差 `< 0.4%`、居中误差 `< 0.5 pt`）。
 - **取景策略**：严格保留调用方的视线方向（`camTarget - camEye`）与投影模式（正交调整 `camOrthoHalfHeight`，透视保持 `camFovDeg` 并沿视线拉推 `camEye`）；若透视几何体初始位于相机后方（`smBehindCamera == True`）则先自动退回相机，同时精确计入固定 `pt` 尺寸的 `Label3D` 标注盒，并设置安全的 `camNear`/`camFar` 裁剪面。空场景原样返回 `view`。
 - `fitViewFrames marginPt viewport view frames` 在每轮迭代中对多帧 `SceneMeasure` 取并集，保证多帧动画共享同一固定相机、无缩放抖动。
+
+- `fitViewPreparedFrames marginPt viewport view prepared updates` 通过同一个准备场景测量所有帧。每帧提供一组节点更新。求出的统一相机可交给 `renderPreparedFrame` 使用。[十二面体样例](../examples/plain/stress/DodecaNetDemo.hs)
 
 ### 2.9 二维盒排版与默认运行入口（5）
 

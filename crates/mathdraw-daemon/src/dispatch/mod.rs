@@ -1,8 +1,10 @@
 mod assets;
 mod export;
 mod geometry;
+pub(crate) mod handles;
 mod mapping;
 mod operations;
+pub(crate) mod prepared;
 mod raster;
 mod region2;
 mod render;
@@ -26,9 +28,12 @@ pub(super) fn dispatch_request(
     match req {
         RequireProtocol { version } if version == crate::protocol::CORE_RPC_VERSION => RpcResponse::Ok,
         RequireProtocol { .. } => RpcResponse::Err {
-            error: crate::protocol::EngineError::new("PROTOCOL_MISMATCH", "expected MathDraw protocol 3"),
+            error: crate::protocol::EngineError::new(
+                "PROTOCOL_MISMATCH",
+                format!("expected MathDraw protocol {}", super::protocol::CORE_RPC_VERSION),
+            ),
         },
-        BeginScope | EndScope => RpcResponse::Ok,
+        BeginScope | EndScope { .. } => RpcResponse::Ok,
         RegisterPrimitive { spec } => geometry::register_primitive(spec, cache, pins),
         RegisterParamSurface { u_count, v_count, u_range, v_range, points, normals, u_periodic, v_periodic } => {
             geometry::register_param_surface(
@@ -89,6 +94,13 @@ pub(super) fn dispatch_request(
 
         ProjectPoint { camera, viewport_pt, point } => render::project_point(camera, viewport_pt, point),
         MeasureScene { camera, viewport_pt, scene } => render::measure_scene(camera, viewport_pt, &scene, cache, pins),
+        PrepareScene { scene } => prepared::prepare(scene, cache, pins),
+        RenderPreparedFrame { prepared: h, view, viewport_pt, updates } => {
+            prepared::render(h, &updates, &view, viewport_pt, cache, pins)
+        }
+        MeasurePreparedFrame { prepared: h, camera, viewport_pt, updates } => {
+            prepared::measure(h, &updates, camera, viewport_pt, cache)
+        }
         Render2DOverlay { viewport_pt, layer } => render::render_2d_overlay(viewport_pt, &layer, cache, pins),
         RenderWith { view, viewport_pt, scene } => render::render_2d(viewport_pt, &scene, &view, cache, pins),
 

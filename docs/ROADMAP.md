@@ -16,17 +16,13 @@
 - 当前 `Box2D` 已提供定长刚性间距（`strutX` / `strutY`）与基础拼盒（`hcat` / `vcat`）。
 - 后续计划引入类 TeX 的弹性胶水原语（`glueX` / `glueY`、`hfil` / `hfill` / `vfil` / `vfill`），支持自然宽度、伸长量（stretch）与收缩量（shrink）按盒模型自动分配，并补齐多面板基线对齐与页眉/图注自动居中。
 
-## 3. Core v3.x / Protocol v3.x 演进与核心原语 TODO
+## 3. Core / Protocol v4 演进与核心原语 TODO
 
-### 3.1 通用动画与多帧导出接口（复用已构建场景）
+### 3.1 准备场景与多帧导出
 
-- **目标**：避免动画/参数步进时每帧重新编译或重复序列化整棵 `Scene3D`，同时解决长序列下 `DaemonCache` 会话期固定对象导致的内存膨胀问题。
-- **推荐分层**：
-  - **Core 负责场景复用与两层生命周期**：提供 `prepareScene`（固定持久节点 ID、拓扑与局部空间索引）与逐帧增量更新（相机、刚体姿态、材质、可见性、动态曲线/受控几何替换）；帧级临时面板与派生网格在多后端写出后自动释放，支持可恢复写出清单（按内容摘要校验已有帧）。
-  - **上层（`Std` / 用户代码）管理时间轴**：帧率、缓动、相机轨迹与路径命名留在客户端，内核只接收确定性帧增量。
-- **PDF / SVG 动画是否需要另造 `animate` 库**：**无需在 Core 内自建独立 `animate` 库**。
-  - **PDF**：编号矢量帧 PDF 为母版，可合并为多页静态 PDF 页册，或由极薄 LaTeX 包装模板调用现成 CTAN `animate` 宏包（`\animategraphics`）生成可播放 PDF；视频发布则按清单固定 DPI 栅格化后交由外部编码器。
-  - **SVG**：由导出层输出单文件动态 SVG（同 `viewBox` 帧分组 + 原生离散 `<animate>` 切换可见性，重写每帧 ID/clipPath/渐变作用域并保证首帧静态回退）。
+Core 支持 `prepareScene`、持久网格节点 ID、`measurePreparedFrame` 和 `renderPreparedFrame`。逐帧更新相机、刚体姿态和材质。帧作用域回收临时面板和派生数据，按现有预算计量缓存数据。帧率、缓动、相机轨迹与动画封装由上层决定。[实施方案](NEXT_ROUND_PLAN.md)
+
+已验收的动画交付面向离线矢量输出。PDF 动画可由 LaTeX `animate` 封装，SVG 动画由上层组织为离散帧，视频可用外部编码器。维护者接受压测中约 58 ms/帧的 SVG 生成速度，实时渲染不列入路线。局部 BVH 复用、动态曲线和几何替换独立于当前范围。[十二面体 SVG](../assets/animations/dodecahedron-unfolding.svg) · [长序列压测](../perf/ANIMATION_STRESS_REPORT.md)
 
 ### 3.2 任意曲面与多面体的展开（评估现有 `unwrap` 接口）
 
@@ -74,7 +70,7 @@
 
 ## 5. 几何内核深度演进（范围外遗留项）
 
-F01–F12 的功能证据已归档。维护者确认 Rust 测试、构建与 Clippy、Cabal 测试、打包与安装验收，以及生成的 PDF、SVG、GLB 全部通过。F13 的验证与目视签核已完成，切分与纯值计算的性能取舍仍待裁定。 逐项状态见[内核复核记录](../perf/finalization/README.md)。以下项目超出本轮范围。
+**Core Finalization（F01–F13）已冻结。** 维护者接受完整数值与拓扑安全检查的切分成本，并确认约 58 ms/帧的离线 SVG 生成速度满足用途。实时渲染不在验收范围内，纯值求值的性能差异独立跟踪。 逐项证据见[冻结记录](../perf/finalization/README.md#冻结结论)。以下项目独立于已冻结的范围。
 
 - **3D 自适应共享边界精化与只读 Rendering Proxy（K10）**：在现有“低成本 3D 零裂隙回投 + 2D 误差有界贝塞尔拟合”之上，按输出屏幕误差预算在 3D 共享交线上做保守局部边细分（两侧与成对切分双半同步重三角化），并在相机裁剪/BVH/HLR/填充前派生只读 Rendering Proxy，同时保持 GLB 与几何查询的计算语义纯净。
 

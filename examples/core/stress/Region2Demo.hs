@@ -338,7 +338,7 @@ panel6FieldSolid regFinal = do
   renderScene (mkView (4.2, -5.2, 4.0) (0.0, 0.0, 0.2) 2.45) (Viewport panelW panelH) scene
 
 buildScene :: Draw Box2D
-buildScene = withScope $ do
+buildScene = withScope (TransferToParent boxResources) $ do
   regField <- buildFieldStencil
   p1 <- panel1Booleans
   p2 <- panel2FieldHeatmap regField

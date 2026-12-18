@@ -2,9 +2,18 @@ module MathDraw.Core.Session
   ( rpcDraw
   , runMathDraw
   , withScope
+  , boxResources
+  , meshResource
+  , regionResource
+  , wrappedResource
+  , assetResource
+  , pdfDocResource
+  , preparedResource
   ) where
 
 import Control.Exception (bracket, finally, mask, onException)
+import Data.List (group, sort)
+import MathDraw.Core.Layout (Box2D (..))
 import System.IO.Error (tryIOError)
 import MathDraw.Core.Types
 import MathDraw.Core.Wire (parseResponse)
@@ -29,23 +38,57 @@ runMathDraw sockPath action =
 
 requireProtocol :: Draw ()
 requireProtocol = Draw $ \conn -> do
-  let request = MpMap [("op", MpStr "RequireProtocol"), ("version", MpUInt 3)]
+  let request = MpMap [("op", MpStr "RequireProtocol"), ("version", MpUInt 4)]
   result <- unDraw (rpcDraw request (const (Right ()))) conn
   pure $ case result of
     Left (DrawError "DECODE_ERROR" _) ->
       Left (DrawError "PROTOCOL_MISMATCH" "Rebuild mathdraw-daemon and the Haskell client together")
     _ -> result
 
-withScope :: Draw a -> Draw a
-withScope action = Draw $ \conn -> mask $ \restore -> do
-  beginRes <- unDraw (rpcDraw (MpMap [("op", MpStr "BeginScope")]) (const (Right ()))) conn
+withScope :: ScopeExit a -> Draw a -> Draw a
+withScope policy action = Draw $ \conn -> mask $ \restore -> do
+  let runScope fields = unDraw (rpcDraw (MpMap fields) (const (Right ()))) conn
+      closeOnWire result = case result of
+        Left (DrawError "WIRE_ERR" _) -> closeDaemon conn >> pure result
+        _ -> pure result
+      finish refs = (runScope [("op", MpStr "EndScope"), ("transfer", MpArr (map encode refs))]
+        >>= closeOnWire) `onException` closeDaemon conn
+      encode (ResourceRef ident) = MpUInt ident
+      resources val = case policy of
+        ReleaseAll -> []
+        TransferToParent select -> select val
+  beginRes <- (runScope [("op", MpStr "BeginScope")] >>= closeOnWire) `onException` closeDaemon conn
   case beginRes of
     Left err -> pure (Left err)
     Right () -> do
-      let endScope = unDraw (rpcDraw (MpMap [("op", MpStr "EndScope")]) (const (Right ()))) conn
-      res <- restore (unDraw action conn) `onException` endScope
-      endRes <- endScope
-      pure $ case (res, endRes) of
-        (Left primaryErr, _)       -> Left primaryErr
-        (Right _, Left cleanupErr) -> Left cleanupErr
-        (Right val, Right ())      -> Right val
+      res <- restore (unDraw action conn) `onException` closeDaemon conn
+      case res of
+        Left primaryErr -> finish [] >> pure (Left primaryErr)
+        Right val -> fmap (fmap (const val)) (finish (resources val))
+
+boxResources :: Box2D -> [ResourceRef]
+boxResources = map head . group . sort . panels
+  where
+    panels (Panel2D ident _ _) = [ResourceRef ident]
+    panels (HCat2D cs) = concatMap panels cs
+    panels (VCat2D cs) = concatMap panels cs
+    panels (StrutX2D _) = []
+    panels (StrutY2D _) = []
+
+meshResource :: Mesh3D -> ResourceRef
+meshResource = ResourceRef . meshHandle
+
+regionResource :: Region2 -> ResourceRef
+regionResource = ResourceRef . regionHandle
+
+wrappedResource :: Wrapped3D -> ResourceRef
+wrappedResource = ResourceRef . wrappedHandle
+
+assetResource :: Asset2D -> ResourceRef
+assetResource = ResourceRef . assetHandle
+
+pdfDocResource :: PdfDoc -> ResourceRef
+pdfDocResource = ResourceRef . pdfDocHandle
+
+preparedResource :: PreparedScene -> ResourceRef
+preparedResource (PreparedScene ident _) = ResourceRef ident

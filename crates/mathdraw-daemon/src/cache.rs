@@ -1,3 +1,5 @@
+use crate::dispatch::prepared::PreparedScene;
+use crate::protocol::EngineError;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -58,6 +60,8 @@ pub enum CachedPayload {
     RenderedPanel(Box<RenderedScene2D>),
     CurveBranches(CachedCurveBranches),
     Region2(Region2Data),
+    Prepared(std::sync::Arc<PreparedScene>),
+    FramePanel(Box<RenderedScene2D>),
 }
 
 pub struct DaemonCache {
@@ -309,7 +313,7 @@ impl DaemonCache {
 
     pub fn get_panel(&self, handle: GeomHandle) -> Option<&RenderedScene2D> {
         match self.entries.get(&handle) {
-            Some(CachedPayload::RenderedPanel(p)) => Some(p),
+            Some(CachedPayload::RenderedPanel(p) | CachedPayload::FramePanel(p)) => Some(p),
             _ => None,
         }
     }
@@ -440,6 +444,59 @@ impl DaemonCache {
         self.insert_payload(CachedPayload::CurveBranches(res), bytes, content_hash, session_pins)
     }
 
+    pub(crate) fn fresh_id(&mut self) -> GeomHandle {
+        let handle = GeomHandle(self.next_handle);
+        self.next_handle += 1;
+        handle
+    }
+
+    fn reserve(&mut self, bytes: usize) -> Result<(), EngineError> {
+        self.evict_to(self.config.max_bytes.saturating_sub(bytes));
+        if self.total_bytes().saturating_add(bytes) > self.config.max_bytes {
+            return Err(EngineError::new(
+                "CACHE_BUDGET_EXCEEDED",
+                format!(
+                    "cache budget {} bytes, retained {} bytes, additional {} bytes required",
+                    self.config.max_bytes,
+                    self.total_bytes(),
+                    bytes
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn insert_prepared(
+        &mut self,
+        mut scene: PreparedScene,
+        bytes: usize,
+        pins: &mut HashSet<GeomHandle>,
+    ) -> Result<GeomHandle, EngineError> {
+        if let Err(error) = self.reserve(bytes) {
+            self.unpin_session(&mut scene.dependencies);
+            return Err(error);
+        }
+        Ok(self.insert_payload(CachedPayload::Prepared(scene.into()), bytes, 0, pins))
+    }
+
+    pub(crate) fn prepared(&self, h: GeomHandle) -> Option<std::sync::Arc<PreparedScene>> {
+        if let Some(CachedPayload::Prepared(scene)) = self.entries.get(&h) {
+            Some(scene.clone())
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn insert_frame_panel(
+        &mut self,
+        panel: RenderedScene2D,
+        pins: &mut HashSet<GeomHandle>,
+    ) -> Result<GeomHandle, EngineError> {
+        let bytes = estimate_panel_bytes(&panel);
+        self.reserve(bytes)?;
+        Ok(self.insert_payload(CachedPayload::FramePanel(Box::new(panel)), bytes, 0, pins))
+    }
+
     fn insert_payload(
         &mut self,
         payload: CachedPayload,
@@ -458,8 +515,7 @@ impl DaemonCache {
         content_hash: u64,
         session_pins: &mut HashSet<GeomHandle>,
     ) -> GeomHandle {
-        let handle = GeomHandle(self.next_handle);
-        self.next_handle += 1;
+        let handle = self.fresh_id();
         self.tick += 1;
 
         let mut shared_keys = Vec::with_capacity(shared_allocs.len());
@@ -493,16 +549,28 @@ impl DaemonCache {
 
     /// Unpins every handle owned by the ending session or lexical scope and triggers LRU eviction.
     pub fn unpin_session(&mut self, session_pins: &mut HashSet<GeomHandle>) {
-        for handle in session_pins.drain() {
-            if let Some(m) = self.meta.get_mut(&handle) {
-                m.pin_count = m.pin_count.saturating_sub(1);
-            }
-        }
+        self.release_pins(session_pins.drain());
         self.evict_lru_if_needed();
     }
 
+    fn release_pins(&mut self, handles: impl IntoIterator<Item = GeomHandle>) {
+        for handle in handles {
+            let Some(meta) = self.meta.get_mut(&handle) else { continue };
+            meta.pin_count = meta.pin_count.saturating_sub(1);
+            let transient =
+                matches!(self.entries.get(&handle), Some(CachedPayload::Prepared(_) | CachedPayload::FramePanel(_)));
+            if meta.pin_count == 0 && transient {
+                self.remove_handle(handle);
+            }
+        }
+    }
+
     fn evict_lru_if_needed(&mut self) {
-        if self.total_bytes() <= self.config.max_bytes {
+        self.evict_to(self.config.max_bytes);
+    }
+
+    fn evict_to(&mut self, limit: usize) {
+        if self.total_bytes() <= limit {
             return;
         }
         let mut candidates: Vec<(u64, GeomHandle)> =
@@ -510,7 +578,7 @@ impl DaemonCache {
         candidates.sort_by_key(|&(tick, _)| tick);
 
         for (_, handle) in candidates {
-            if self.total_bytes() <= self.config.max_bytes {
+            if self.total_bytes() <= limit {
                 break;
             }
             self.remove_handle(handle);
@@ -536,7 +604,9 @@ impl DaemonCache {
                 self.release_shared_key(key);
             }
         }
-        self.entries.remove(&handle);
+        if let Some(CachedPayload::Prepared(scene)) = self.entries.remove(&handle) {
+            self.release_pins(scene.dependencies.iter().copied());
+        }
         self.handle_hashes.remove(&handle);
     }
 }

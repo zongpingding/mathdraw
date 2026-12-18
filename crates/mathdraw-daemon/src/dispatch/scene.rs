@@ -1,6 +1,7 @@
 use crate::cache::DaemonCache;
 use crate::protocol::{
-    CameraRef, CurveMarkerRef, EngineError, Marker3DRef, MarkerKindRef, Overlay2DLayerRef, Scene3DRef, ViewSpecRef,
+    CameraRef, CurveMarkerRef, EngineError, Marker3DRef, MarkerKindRef, Overlay2DLayerRef, Scene3DRef, SceneMeshRef,
+    ViewSpecRef,
 };
 use glam::{DMat4, DVec2, DVec3, DVec4};
 use mathdraw_core::{
@@ -27,23 +28,45 @@ pub(super) fn scene_inputs(
         inputs.meshes.push(h);
         inputs.hashes.push(hash);
     }
+    for h in scene_assets(scene) {
+        if cache.asset_ref(h).is_none() {
+            return Err(EngineError::new("INVALID_HANDLE", "expected scene asset"));
+        }
+        pin_dependency(h, cache, pins, &mut inputs.hashes)?;
+    }
+    for &h in &scene.decals {
+        if cache.get_wrapped_asset(h).is_none() {
+            return Err(EngineError::new("INVALID_HANDLE", "expected scene decal"));
+        }
+        pin_dependency(h, cache, pins, &mut inputs.hashes)?;
+    }
+    Ok(inputs)
+}
+
+fn pin_dependency(
+    h: GeomHandle,
+    cache: &mut DaemonCache,
+    pins: &mut HashSet<GeomHandle>,
+    hashes: &mut Vec<u64>,
+) -> Result<(), EngineError> {
+    let hash = cache.content_hash_of(h).ok_or_else(|| EngineError::new("INVALID_HANDLE", "missing scene resource"))?;
+    cache.pin_handle(h, pins);
+    hashes.push(hash);
+    Ok(())
+}
+
+fn scene_assets(scene: &Scene3DRef) -> impl Iterator<Item = GeomHandle> + '_ {
     let markers = scene.curves.iter().flat_map(|c| &c.markers).filter_map(|m| match m.kind {
         crate::protocol::MarkerKindRef::ScreenAsset { asset, .. } => Some(asset),
         _ => None,
     });
-    let assets = scene
+    scene
         .labels
         .iter()
         .map(|l| l.asset)
         .chain(scene.markers_3d.iter().map(|m| m.asset))
         .chain(scene.overlays_2d.iter().flat_map(|l| l.stamps.iter().map(|s| s.asset)))
-        .chain(markers);
-    for h in scene.decals.iter().copied().chain(assets) {
-        let hash = cache.content_hash_of(h).ok_or_else(|| EngineError::new("INVALID_HANDLE", "missing scene asset"))?;
-        cache.pin_handle(h, pins);
-        inputs.hashes.push(hash);
-    }
-    Ok(inputs)
+        .chain(markers)
 }
 
 fn transform_mesh_node(base_mesh: &TriMesh3D, raw: &[f64; 16]) -> Result<TriMesh3D, EngineError> {
@@ -63,21 +86,35 @@ pub(super) fn build_scene_from_ref(
     cache: &mut DaemonCache,
     handles: Vec<GeomHandle>,
 ) -> Result<Scene3D, EngineError> {
+    build_scene_from_nodes(scene_ref, &scene_ref.meshes, view_ref, cache, &handles)
+}
+
+pub(super) fn validate_node(sm: &SceneMeshRef, base_mesh: &TriMesh3D) -> Result<(), EngineError> {
+    let mat = &sm.material;
+    if !(0.0..=1.0).contains(&mat.base_color.a) {
+        return Err(EngineError::new("INVALID_OPACITY", "material alpha must be in [0,1]"));
+    }
+    if mat.back_color.is_some_and(|back| back.a != mat.base_color.a) {
+        return Err(EngineError::new("INVALID_OPACITY", "both sides must share one opacity"));
+    }
+    if base_mesh.grid_edges.is_none() && matches!(mat.mesh_edge, Some(mathdraw_core::MeshEdge::ParameterGrid(_))) {
+        return Err(EngineError::new("MISSING_GRID", "missing original parameter grid topology"));
+    }
+    Ok(())
+}
+
+pub(super) fn build_scene_from_nodes(
+    scene_ref: &Scene3DRef,
+    nodes: &[SceneMeshRef],
+    view_ref: Option<&ViewSpecRef>,
+    cache: &mut DaemonCache,
+    handles: &[GeomHandle],
+) -> Result<Scene3D, EngineError> {
     let mut meshes = Vec::with_capacity(handles.len());
-    for (sm, h) in scene_ref.meshes.iter().zip(handles) {
-        if !(0.0..=1.0).contains(&sm.material.base_color.a) {
-            return Err(EngineError::new("INVALID_OPACITY", "material alpha must be in [0,1]"));
-        }
+    for (sm, &h) in nodes.iter().zip(handles) {
         let base_mesh =
             cache.get_mesh(h).ok_or_else(|| EngineError::new("INVALID_HANDLE", "scene mesh handle missing"))?;
-        if sm.material.back_color.is_some_and(|back| back.a != sm.material.base_color.a) {
-            return Err(EngineError::new("INVALID_OPACITY", "both sides must share one opacity"));
-        }
-        if base_mesh.grid_edges.is_none()
-            && matches!(sm.material.mesh_edge, Some(mathdraw_core::MeshEdge::ParameterGrid(_)))
-        {
-            return Err(EngineError::new("MISSING_GRID", "missing original parameter grid topology"));
-        }
+        validate_node(sm, base_mesh)?;
         let mesh = transform_mesh_node(base_mesh, &sm.transform)?;
         meshes.push(SceneMesh {
             mesh,

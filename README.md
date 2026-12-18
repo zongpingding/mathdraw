@@ -4,11 +4,21 @@ MathDraw 是一套基于 Rust 几何与渲染引擎和 Haskell2010 前端（零 
 
 [示例与压力测试 PDF](review/all_review.pdf) · [核心原语](docs/PRIMITIVES.md)（[中文](docs/PRIMITIVES.zh-CN.md)） · [Plain 格式库](docs/PLAIN.md)（[中文](docs/PLAIN.zh-CN.md)） · [接入外部 CAS](docs/CAS_ADAPTER.md) · [架构与开发](docs/ARCHITECTURE.md) · [后续规划](docs/ROADMAP.md)
 
+## 十二面体展开
+
+[![十二面体展开为平面网图的矢量动画](assets/animations/dodecahedron-unfolding.svg)](assets/animations/dodecahedron-unfolding.svg)
+
+70 帧在单个 SVG 中以 20 fps 循环播放。可以直接打开图件查看动画，或用以下命令复现。[样例源码](examples/plain/stress/DodecaNetDemo.hs)
+
+```sh
+python3 -B scripts/run_stress.py --figure 10 --format svg
+```
+
 ## 模块分层
 
 `mathdraw` Haskell 库遵循类 TeX 的分层设计，共暴露四个纯 Haskell2010 模块：
 
-- **`MathDraw.Core`**（搭配 `MathDraw.Core.Tuning`、`MathDraw.Core.Dual`）：不可约微核层，提供 47 个 `Draw` 原语与 4 个二维盒排版原语（Protocol v3），零默认参数、零语法糖。详参 [PRIMITIVES.zh-CN.md](docs/PRIMITIVES.zh-CN.md)。
+- **`MathDraw.Core`**（搭配 `MathDraw.Core.Tuning`、`MathDraw.Core.Dual`）：不可约微核层，提供 50 个 `Draw` 原语与 4 个二维盒排版原语（Protocol v4），零默认参数、零语法糖。详参 [PRIMITIVES.zh-CN.md](docs/PRIMITIVES.zh-CN.md)。
 - **`MathDraw.Plain`**：直接构建在 `MathDraw.Core` 之上的单文件日常格式库（类比 `plain.tex`），自动重导出 `Core` / `Tuning` / `Dual`，提供与 Rust 内核对齐的 `default*` 默认记录、管道符 `(|>)`、`with*` 记录修改器、三维向量/平面/矩阵代数、解析采样和二维盒排版组合子。详参 [PLAIN.zh-CN.md](docs/PLAIN.zh-CN.md)。
 
 ## 最小示例
@@ -37,7 +47,9 @@ main = runMathDrawDefault example >>= either (die . show) pure
 
 ## 内核验收
 
-维护者已确认 Rust 测试、构建与 Clippy、Cabal 测试、打包和安装验收通过，生成的 PDF、SVG 与 GLB 也已完成目视审核。逐项证据和性能基准见[内核复核记录](perf/finalization/README.md)。
+**Core Finalization（F01–F13）已冻结。** 维护者接受完整数值与拓扑安全检查的切分成本，并确认约 58 ms/帧的离线 SVG 生成速度满足用途。实时渲染不在验收范围内，纯值求值的性能差异独立跟踪。 [冻结与验收记录](perf/finalization/README.md#冻结结论) · [2400 帧压测](perf/ANIMATION_STRESS_REPORT.md)
+
+准备场景和逐帧资源管理见[实施方案](docs/NEXT_ROUND_PLAN.md)。
 
 ## 安装与启动
 

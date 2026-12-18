@@ -1,5 +1,5 @@
 use crate::cache::{hash_serde, DaemonCache, OpCacheKey};
-use crate::protocol::{CameraRef, Diagram2DRef, Overlay2DLayerRef, RpcResponse, Scene3DRef, ViewSpecRef};
+use crate::protocol::{CameraRef, Diagram2DRef, Overlay2DLayerRef, RpcResponse, Scene3DRef, SceneMeshRef, ViewSpecRef};
 use glam::{DVec2, DVec3};
 use mathdraw_core::{
     region_bool, region_from_path, Asset2D, AssetFlattenSpec, FillRule, GeomHandle, Ink, Paint, ProfileRegion,
@@ -126,8 +126,8 @@ impl MeasureAcc {
         }
     }
 
-    fn visit_meshes(&mut self, scene_ref: &Scene3DRef, handles: &[GeomHandle], cache: &mut DaemonCache) {
-        for (sm, &handle) in scene_ref.meshes.iter().zip(handles) {
+    fn visit_meshes(&mut self, nodes: &[SceneMeshRef], handles: &[GeomHandle], cache: &mut DaemonCache) {
+        for (sm, &handle) in nodes.iter().zip(handles) {
             let Some(base_mesh) = cache.get_mesh(handle) else { continue };
             let mv = self.vm * glam::DMat4::from_cols_array(&sm.transform);
             let pad = sm.silhouette_stroke.as_ref().map(|s| s.width_pt as f64 * 0.5).unwrap_or(0.0);
@@ -180,9 +180,20 @@ pub(super) fn measure_scene(
         Ok(v) => v,
         Err(error) => return RpcResponse::Err { error },
     };
+    measure_nodes(camera, viewport_pt, scene_ref, &scene_ref.meshes, &inputs.meshes, cache)
+}
+
+pub(super) fn measure_nodes(
+    camera: CameraRef,
+    viewport_pt: [f64; 2],
+    scene_ref: &Scene3DRef,
+    nodes: &[SceneMeshRef],
+    handles: &[GeomHandle],
+    cache: &mut DaemonCache,
+) -> RpcResponse {
     let cam = resolve_camera(&camera);
     let mut acc = MeasureAcc::new(&cam, viewport_pt);
-    acc.visit_meshes(scene_ref, &inputs.meshes, cache);
+    acc.visit_meshes(nodes, handles, cache);
     acc.visit_curves_and_annotations(scene_ref);
     if !acc.has_any || !acc.ink_min[0].is_finite() {
         return RpcResponse::SceneMeasure {
@@ -253,7 +264,11 @@ fn raster_stamp_to_projected(
     }
 }
 
-fn append_overlay_rasters(rendered: &mut RenderedScene2D, overlays: &[Overlay2DLayerRef], cache: &mut DaemonCache) {
+pub(super) fn append_overlay_rasters(
+    rendered: &mut RenderedScene2D,
+    overlays: &[Overlay2DLayerRef],
+    cache: &mut DaemonCache,
+) {
     let before = rendered.meshes.len() * 2;
     for layer_ref in overlays {
         if layer_ref.clip_cmds.as_deref().is_some_and(|c| c.is_empty()) {

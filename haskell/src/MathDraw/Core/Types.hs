@@ -38,6 +38,19 @@ instance Monad Draw where
 drawError :: DrawError -> Draw a
 drawError e = Draw $ \_ -> pure (Left e)
 
+newtype ResourceRef = ResourceRef Word64 deriving (Show, Eq, Ord)
+
+data ScopeExit a = ReleaseAll | TransferToParent (a -> [ResourceRef])
+
+newtype MeshNodeId = MeshNodeId Word64 deriving (Show, Eq)
+data PreparedScene = PreparedScene Word64 [MeshNodeId] deriving (Show, Eq)
+
+data NodeUpdate = NodeUpdate
+  { updateNode      :: MeshNodeId
+  , updateTransform :: Maybe Mat4
+  , updateMaterial  :: Maybe MaterialSpec
+  } deriving (Show, Eq)
+
 -- sRGB RGBA in [0, 1].
 data Color = Color Double Double Double Double deriving (Show, Eq)
 

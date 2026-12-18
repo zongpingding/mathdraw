@@ -2,6 +2,10 @@ module MathDraw.Core.Scene
   ( unwrapUV
   , measureScene
   , renderScene
+  , prepareScene
+  , renderPreparedFrame
+  , measurePreparedFrame
+  , preparedMeshNodes
   , renderOverlay
   , shipoutPdf
   , shipoutSvg
@@ -43,31 +47,75 @@ unwrapUV host vp mView items
       , ("view", encMaybe encUVView mView)
       ]
 
+measureRequest :: [(String, MpVal)] -> Draw (Maybe SceneMeasure)
+measureRequest fields = rpcDraw (MpMap fields) parse
+  where
+    expectBoolVal (MpBool b) = Right b
+    expectBoolVal _ = Left "expected bool"
+    parse kvs = do
+      isEmpty <- lookupKey "empty" kvs >>= expectBoolVal
+      if isEmpty
+        then Right Nothing
+        else do
+          mn <- lookupKey "ink_min" kvs >>= decodePoint2
+          mx <- lookupKey "ink_max" kvs >>= decodePoint2
+          z0 <- lookupKey "z_min" kvs >>= expectDouble
+          z1 <- lookupKey "z_max" kvs >>= expectDouble
+          bh <- lookupKey "behind_camera" kvs >>= expectBoolVal
+          Right (Just (SceneMeasure mn mx (z0, z1) bh))
+
 measureScene :: CameraSpec -> Viewport -> Scene3D -> Draw (Maybe SceneMeasure)
 measureScene cam vp scene
   | invalidSceneTransform scene = invalidTransform
-  | otherwise =
-      let req = MpMap
-            [ ("op", MpStr "MeasureScene")
-            , ("camera", encCamSpec cam)
-            , ("viewport_pt", encViewport vp)
-            , ("scene", encScene3D scene)
-            ]
-          expectBoolVal v = case v of
-            MpBool b -> Right b
-            _        -> Left "expected bool"
-          parse kvs = do
-            isEmpty <- lookupKey "empty" kvs >>= expectBoolVal
-            if isEmpty
-              then Right Nothing
-              else do
-                mn <- lookupKey "ink_min" kvs >>= decodePoint2
-                mx <- lookupKey "ink_max" kvs >>= decodePoint2
-                z0 <- lookupKey "z_min" kvs >>= expectDouble
-                z1 <- lookupKey "z_max" kvs >>= expectDouble
-                bh <- lookupKey "behind_camera" kvs >>= expectBoolVal
-                Right (Just (SceneMeasure mn mx (z0, z1) bh))
-      in rpcDraw req parse
+  | otherwise = measureRequest
+      [ ("op", MpStr "MeasureScene")
+      , ("camera", encCamSpec cam)
+      , ("viewport_pt", encViewport vp)
+      , ("scene", encScene3D scene)
+      ]
+
+prepareScene :: Scene3D -> Draw PreparedScene
+prepareScene scene
+  | invalidSceneTransform scene = invalidTransform
+  | otherwise = rpcDraw (MpMap [("op", MpStr "PrepareScene"), ("scene", encScene3D scene)]) parse
+  where
+    parse kvs = do
+      ident <- lookupKey "handle" kvs >>= expectUInt
+      ns <- lookupKey "nodes" kvs
+      case ns of
+        MpArr nodes -> PreparedScene ident <$> mapM (fmap MeshNodeId . expectUInt) nodes
+        _ -> Left "expected prepared scene node IDs"
+
+preparedMeshNodes :: PreparedScene -> [MeshNodeId]
+preparedMeshNodes (PreparedScene _ nodes) = nodes
+
+frameFields :: PreparedScene -> Viewport -> [NodeUpdate] -> [(String, MpVal)]
+frameFields (PreparedScene ident _) vp updates =
+  [ ("prepared", MpUInt ident)
+  , ("viewport_pt", encViewport vp)
+  , ("updates", MpArr (map encode updates))
+  ]
+  where
+    encode (NodeUpdate (MeshNodeId node) transform material) = MpMap
+      [ ("node", MpUInt node)
+      , ("transform", encMaybe (MpArr . map MpFloat) transform)
+      , ("material", encMaybe encMaterial material)
+      ]
+
+validUpdates :: [NodeUpdate] -> Bool
+validUpdates = all (maybe True ((== 16) . length) . updateTransform)
+
+renderPreparedFrame :: PreparedScene -> ViewSpec -> Viewport -> [NodeUpdate] -> Draw Box2D
+renderPreparedFrame scene view vp updates
+  | not (validUpdates updates) = invalidTransform
+  | otherwise = panelRequest
+      (("op", MpStr "RenderPreparedFrame") : ("view", encViewSpec view) : frameFields scene vp updates)
+
+measurePreparedFrame :: PreparedScene -> CameraSpec -> Viewport -> [NodeUpdate] -> Draw (Maybe SceneMeasure)
+measurePreparedFrame scene cam vp updates
+  | not (validUpdates updates) = invalidTransform
+  | otherwise = measureRequest
+      (("op", MpStr "MeasurePreparedFrame") : ("camera", encCamSpec cam) : frameFields scene vp updates)
 
 renderScene :: ViewSpec -> Viewport -> Scene3D -> Draw Box2D
 renderScene view vp scene

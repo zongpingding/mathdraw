@@ -76,13 +76,13 @@ runLiveIntegration sockPath outDir = do
         , viewTuning   = Nothing
         }
       vp = Viewport 180.0 120.0
-  let closeEarly = rpcDraw (MpMap [("op", MpStr "EndScope")]) (const (Right ()))
+  let closeEarly = rpcDraw (MpMap [("op", MpStr "EndScope"), ("transfer", MpArr [])]) (const (Right ()))
       primary = DrawError "PRIMARY" "intentional action failure"
-  cleanup <- runMathDraw sockPath (withScope closeEarly)
+  cleanup <- runMathDraw sockPath (withScope ReleaseAll closeEarly)
   assertTrue "report cleanup underflow after success" (case cleanup of
     Left (DrawError "INVALID_SCOPE" _) -> True
     _ -> False)
-  both <- runMathDraw sockPath (withScope (closeEarly >> drawError primary :: Draw ()))
+  both <- runMathDraw sockPath (withScope ReleaseAll (closeEarly >> drawError primary :: Draw ()))
   assertTrue "preserve primary error on cleanup underflow" (both == Left primary)
   res <- runMathDraw sockPath $ do
     cyl <- meshCylinder (CylinderSpec (0, 0, 0) 0.7 (-0.8) 0.8 24 4 True)
@@ -115,7 +115,7 @@ runLiveIntegration sockPath outDir = do
       cyl
     splitMeshBounds <- meshBounds (splitPositive splitMeshRes)
     splitImpBounds <- meshBounds (splitNegative splitImpRes)
-    scopedBounds <- withScope $ withScope $ do
+    scopedBounds <- withScope ReleaseAll $ withScope ReleaseAll $ do
       tmp <- meshSphere (SphereSpec (0, 0, 0) 0.5 12 6)
       meshBounds tmp
     hpClasses <- mapM
@@ -345,4 +345,4 @@ main = do
     (Just sock, Just outDir) -> runLiveIntegration sock outDir
     _                        -> pure ()
 
-  putStrLn "All MathDraw Haskell2010 Core v3 + Plain tests passed."
+  putStrLn "All MathDraw Haskell2010 Core + Plain tests passed."

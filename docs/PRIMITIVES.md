@@ -1,14 +1,14 @@
-# MathDraw Core Primitives Reference (Core v3 / Protocol v3)
+# MathDraw Core Primitives Reference (Core / Protocol v4)
 
 > 中文版：[`PRIMITIVES.zh-CN.md`](PRIMITIVES.zh-CN.md)
 
-`MathDraw.Core` is a TeX-style irreducible microkernel for pure-vector 3D mathematical graphics, paired with `mathdraw-daemon` over Unix Domain Socket MessagePack RPC (Protocol v3).
+`MathDraw.Core` is a TeX-style irreducible microkernel for pure-vector 3D mathematical graphics, paired with `mathdraw-daemon` over Unix Domain Socket MessagePack RPC (Protocol v4).
 
 ## 1. Architecture & Module Surface
 
 Four Haskell2010 modules (zero `LANGUAGE` pragmas) are exposed by the `mathdraw` library:
 
-- `MathDraw.Core`: The complete irreducible primitive set (47 `Draw` primitives + 4 pure 2D box layout primitives + core types and accessors). Zero defaults (`default*`), zero presets, zero syntax sugar, and zero upward dependencies.
+- `MathDraw.Core`: The complete irreducible primitive set (50 `Draw` primitives + 4 pure 2D box layout primitives + core types and accessors). Zero defaults (`default*`), zero presets, zero syntax sugar, and zero upward dependencies.
 - `MathDraw.Core.Tuning`: Expert numerical tolerances and fitting controls (`TuningSpec`, attached optionally via `ViewSpec.viewTuning`).
 - `MathDraw.Core.Dual`: Standalone pure first-order forward-mode dual numbers (`Dual`, `constD`, `evalWithDeriv`, `evalSurfaceWithNormal`) for analytic derivatives and surface normals. It is intentionally not re-exported by `MathDraw.Core`; users import `MathDraw.Core.Dual` directly or via `MathDraw.Plain`.
 - `MathDraw.Plain`: Single-file `plain.tex`-style format layer built directly on `MathDraw.Core` (see `docs/PLAIN.md`), independent of any future `MathDraw.Std` format.
@@ -60,13 +60,16 @@ data Color     = Color Double Double Double Double  -- sRGB RGBA in [0, 1]
 
 ```haskell
 runMathDraw :: FilePath -> Draw a -> IO (Either DrawError a)
-withScope   :: Draw a -> Draw a
+withScope   :: ScopeExit a -> Draw a
 drawError   :: DrawError -> Draw a
+
+data ScopeExit a = ReleaseAll | TransferToParent (a -> [ResourceRef])
+boxResources :: Box2D -> [ResourceRef]
 ```
 
-- `runMathDraw`: Connects to the daemon Unix socket, performs Protocol v3 handshake, and guarantees `EndSession` on normal exit or exception.
-- `withScope`: Uses exception-safe `bracket` semantics to send `BeginScope` on entry and `EndScope` on exit (even if an error or exception occurs). Nesting is supported: each inner `EndScope` unpins only handles newly pinned in that inner scope (`Mesh3D`, `Asset2D`, `PdfDoc`, `Wrapped3D`), making them eligible for LRU eviction. Escaping a non-panel handle out of its scope is a runtime error (`INVALID_HANDLE` if evicted), not a compile-time error.
-- **Panel Promotion Rule**: Rendered `Box2D` panels produced by `renderScene`, `renderOverlay`, or `unwrapUV` inside any (possibly nested) `withScope` are automatically promoted to the root session scope so returned `Box2D` trees remain pinned and valid for `shipoutPdf` / `shipoutSvg` until `EndSession`.
+- `runMathDraw`: Connects to the daemon Unix socket, performs Protocol v4 handshake, and guarantees `EndSession` on normal exit or exception.
+- `withScope` brackets a lexical resource scope. `ReleaseAll` releases its references. `TransferToParent` selects references from the successful result and atomically transfers them one level outward. Invalid or expired references fail with `INVALID_HANDLE` even if the payload still resides in the LRU.
+- `boxResources` extracts panel references from a layout tree. For example, `withScope (TransferToParent boxResources) buildFigure` lets the caller export the resulting box. `meshResource`, `regionResource`, `assetResource`, `pdfDocResource`, `wrappedResource` and `preparedResource` are pure reference accessors.
 - `drawError`: Short-circuits `Draw` locally with a structured `DrawError`.
 
 ### 2.2 3D Mesh Constructors (10)
@@ -206,6 +209,25 @@ shipoutGlb    :: FilePath -> Scene3D -> Draw ()
 - `shipoutGlb` exports `sceneMeshes` only, baking each node's `nodeTransform` into the glTF mesh nodes (2D overlays, curves, and labels are not exported to `.glb`).
 
 
+### 2.9 Prepared scene frames (3)
+
+```haskell
+prepareScene :: Scene3D -> Draw PreparedScene
+preparedMeshNodes :: PreparedScene -> [MeshNodeId]
+renderPreparedFrame :: PreparedScene -> ViewSpec -> Viewport -> [NodeUpdate] -> Draw Box2D
+measurePreparedFrame :: PreparedScene -> CameraSpec -> Viewport -> [NodeUpdate] -> Draw (Maybe SceneMeasure)
+
+data NodeUpdate = NodeUpdate
+  { updateNode      :: MeshNodeId
+  , updateTransform :: Maybe Mat4
+  , updateMaterial  :: Maybe MaterialSpec
+  }
+```
+
+`prepareScene` validates and retains the scene and its dependencies. `preparedMeshNodes` returns opaque IDs in input mesh order. Pass a node at most once per request. A supplied transform is an absolute rigid pose in the same column-major format as `nodeTransform`. A supplied material replaces the base material. Unspecified fields come from the prepared scene, so frames can be measured or rendered independently.
+
+Render and export a frame within `withScope ReleaseAll` to reclaim its temporary panel. The same panel can be exported to PDF and SVG in that scope. Memory admission for prepared scenes and frame panels uses the configured daemon cache budget and reports `CACHE_BUDGET_EXCEEDED` if reclamation cannot make enough room. The default is 512 MiB, adjustable with `mathdraw daemon --max-cache-mb N`. See [implementation plan](NEXT_ROUND_PLAN.md).
+
 ### 2D Regularized Regions (6)
 
 ```haskell
@@ -236,14 +258,15 @@ regionClassify   :: Region2 -> [Pt2] -> Draw [PointClass]
 
 - **Known boundary**: The only uncovered combination is interior continuous `colorFunction` shading on an **arbitrary holed `Region2`** under a strict **"zero `/Subtype /Image` objects in PDF" (mandatory Type 4)** constraint. In practice, `Region2` vector clipping paired with `assetPixels` (`pixelInterpolate = True`) keeps all outer/hole boundaries 100% vector-sharp and renders visually indistinguishable from Type 4 at up to 1600% zoom in viewers such as MuPDF.
 
-## 3. Daemon Protocol v3 (`RpcRequest`, 46 Variants)
+## 3. Daemon Protocol v4 (`RpcRequest`, 49 Variants)
 
-- **Session & Scope (4)**: `RequireProtocol` (`version: 3`), `BeginScope`, `EndScope`, `EndSession`
+- **Session & Scope (4)**: `RequireProtocol` (`version: 4`), `BeginScope`, `EndScope` (`transfer`), `EndSession`
 - **3D Mesh Construction (9)**: `RegisterPrimitive` (`Cylinder` / `Sphere` / `Cone`), `RegisterParamSurface`, `RegisterPolyhedron`, `RegisterRevolve`, `RegisterLoft`, `RegisterRegion`, `Sweep`, `ImportMesh3D`, `BuildInstancedMesh`
 - **2D Regularized Regions (6)**: `RegionFromPath`, `RegionFromAsset`, `RegionFromField`, `RegionBool`, `RegionComponents`, `RegionClassify`
 - **3D Mesh Ops & Queries (10)**: `TransformMesh`, `SetVertexColors`, `Split`, `BoolOp`, `ProjectMesh`, `IntersectSurfaces`, `IntersectCurveSurface`, `BoundingBox`, `ProjectPoint`, `MeasureScene`
 - **2D Assets (8)**: `ImportAsset`, `ImportPdfDoc`, `ExtractPdfPage`, `FormulaAsset`, `TextLayout`, `BuildPath2D`, `ParseSvgPath`, `BuildPixelAsset`
 - **UV Mapping & Rendering (4)**: `WrapWith`, `UnwrapItems`, `Render2DOverlay`, `RenderWith`
+- **Prepared scenes (3)**: `PrepareScene`, `MeasurePreparedFrame`, `RenderPreparedFrame`
 - **Export (3)**: `ExportPdf`, `ExportSvg`, `ExportGlb`
 
 ## 4. Core Data Types & Record Fields Appendix

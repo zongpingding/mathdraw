@@ -61,4 +61,4 @@ target/release/mathdraw daemon --cas-adapter "$adapter"
 
 - **严格字段校验与强制 `completeness`**：`Hello`、`SsiResultPayload` 与 `DiffResultPayload` 均启用 `#[serde(deny_unknown_fields)]`，拒绝未知字段、缺失 `completeness`、不匹配的响应载荷类型以及 `completeness = "incomplete"`（按 `SOLVE_FAILED` 拒绝），并向 daemon 缓存与 Haskell `SsiResult` 透传 `SsiCompleteness`。
 - **原子握手、单帧上限与共享总截止**：`connect()` 仅在握手完全成功后替换活动连接，单帧发送严格限制 `<= 1 MiB`，所有后端与回退阶段共享单一 `Instant` 截止时间且到期后不伪造最小毫秒预算。
-- **协议版本单一来源**：`mathdraw --version` 输出 `MathDraw 0.1.0 (Core RPC 3, CAS 2)`，`scripts/package_release.py` 从构建产物动态读取版本写入 `manifest.json`，`mathdraw --check` 与安装态 `runtime.rs` 均按同一协议版本校验。
+- **协议版本单一来源**：`mathdraw --version` 输出 `MathDraw 0.1.0 (Core RPC 4, CAS 2)`，`scripts/package_release.py` 从构建产物动态读取版本写入 `manifest.json`，`mathdraw --check` 与安装态 `runtime.rs` 均按同一协议版本校验。
