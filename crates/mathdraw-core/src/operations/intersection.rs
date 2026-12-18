@@ -23,10 +23,15 @@ impl LocalSolveConfig {
 /// Solves `ea(p) = 0` and `eb(p) = 0` using normalized-residual damped Gauss-Newton
 /// with backtracking line search, condition-number guard, displacement budget, and
 /// mandatory final residual re-evaluation.
-pub(crate) fn solve_normalized_pair<FA, FB>(p0: DVec3, eval_a: FA, eval_b: FB, cfg: LocalSolveConfig) -> Option<DVec3>
+pub(crate) fn solve_normalized_pair<FA, FB>(
+    p0: DVec3,
+    mut eval_a: FA,
+    mut eval_b: FB,
+    cfg: LocalSolveConfig,
+) -> Option<DVec3>
 where
-    FA: Fn(DVec3) -> Option<ImplicitEval>,
-    FB: Fn(DVec3) -> Option<ImplicitEval>,
+    FA: FnMut(DVec3) -> Option<ImplicitEval>,
+    FB: FnMut(DVec3) -> Option<ImplicitEval>,
 {
     let mut p = p0;
     for _ in 0..cfg.max_iters {
@@ -37,19 +42,31 @@ where
             break;
         }
         let step = gauss_newton_step(ea, eb, cfg.min_sin2)?;
-        let next = damped_step(p, p0, step, res, &eval_a, &eval_b, cfg.max_disp)?;
+        let next = damped_step(p, p0, step, res, &mut eval_a, &mut eval_b, cfg.max_disp)?;
         p = next;
+    }
+    verify_intersection_point(p, p0, &mut eval_a, &mut eval_b, cfg)
+}
+
+fn verify_intersection_point<FA, FB>(
+    p: DVec3,
+    p0: DVec3,
+    eval_a: &mut FA,
+    eval_b: &mut FB,
+    cfg: LocalSolveConfig,
+) -> Option<DVec3>
+where
+    FA: FnMut(DVec3) -> Option<ImplicitEval>,
+    FB: FnMut(DVec3) -> Option<ImplicitEval>,
+{
+    if !p.is_finite() || p.distance(p0) > cfg.max_disp {
+        return None;
     }
     let ea = eval_a(p)?;
     let eb = eval_b(p)?;
     let final_res = ea.f_world.abs().max(eb.f_world.abs());
-    let tangent = ea.grad_world.cross(eb.grad_world);
-    let sin2 = tangent.length_squared();
-    if p.is_finite() && p.distance(p0) <= cfg.max_disp && final_res <= cfg.residual_tol && sin2 >= cfg.min_sin2 * 0.25 {
-        Some(p)
-    } else {
-        None
-    }
+    let sin2 = ea.grad_world.cross(eb.grad_world).length_squared();
+    (final_res <= cfg.residual_tol && sin2 >= cfg.min_sin2 * 0.25).then_some(p)
 }
 
 fn gauss_newton_step(ea: ImplicitEval, eb: ImplicitEval, min_sin2: f64) -> Option<DVec3> {
@@ -69,13 +86,13 @@ fn damped_step<FA, FB>(
     p0: DVec3,
     raw_step: DVec3,
     cur_res: f64,
-    eval_a: &FA,
-    eval_b: &FB,
+    eval_a: &mut FA,
+    eval_b: &mut FB,
     max_disp: f64,
 ) -> Option<DVec3>
 where
-    FA: Fn(DVec3) -> Option<ImplicitEval>,
-    FB: Fn(DVec3) -> Option<ImplicitEval>,
+    FA: FnMut(DVec3) -> Option<ImplicitEval>,
+    FB: FnMut(DVec3) -> Option<ImplicitEval>,
 {
     let mut scale = 1.0;
     let len = raw_step.length();
@@ -146,9 +163,17 @@ pub(crate) fn project_to_surface_pair(
     b: &SurfaceInstance,
     max_disp: f64,
 ) -> Option<DVec3> {
-    if let Some(hit) = try_analytic_fast_path(p0, a, b, max_disp) {
-        return Some(hit);
-    }
     let cfg = LocalSolveConfig::for_seam(max_disp);
+    if let Some(hit) = try_analytic_fast_path(p0, a, b, max_disp) {
+        if let Some(ok) = verify_intersection_point(
+            hit,
+            p0,
+            &mut |p| a.eval_implicit_world(p),
+            &mut |p| b.eval_implicit_world(p),
+            cfg,
+        ) {
+            return Some(ok);
+        }
+    }
     solve_normalized_pair(p0, |p| a.eval_implicit_world(p), |p| b.eval_implicit_world(p), cfg)
 }

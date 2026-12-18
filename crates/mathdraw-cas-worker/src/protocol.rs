@@ -116,12 +116,14 @@ pub struct Request {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SsiArguments {
     pub variables: [String; 3],
     pub equations: [String; 2],
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DiffArguments {
     pub expr: String,
     pub var: String,
@@ -144,11 +146,26 @@ pub struct Failure {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Hello {
     pub backend: String,
     pub version: String,
     pub ops: Vec<String>,
     pub expression_schema: u8,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SsiResultPayload {
+    pub points: Vec<[f64; 3]>,
+    pub completeness: Completeness,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiffResultPayload {
+    pub expr: String,
+    pub completeness: Completeness,
 }
 
 pub fn serve(req: &Request, backend: &dyn crate::SymbolicBackend) -> Result<Value, (&'static str, String)> {
@@ -167,7 +184,7 @@ pub fn serve(req: &Request, backend: &dyn crate::SymbolicBackend) -> Result<Valu
     let args = req.args.as_ref().ok_or(("INPUT", "missing args".into()))?;
     let sym_req = decode_request(&req.op, args)?;
     let sym_res = backend.execute(&sym_req).map_err(|e| (e.code.as_str(), e.message))?;
-    Ok(encode_result(sym_res))
+    encode_result(&sym_req, sym_res)
 }
 
 fn decode_request(op: &str, args: &Value) -> Result<SymbolicRequest, (&'static str, String)> {
@@ -192,14 +209,15 @@ fn decode_request(op: &str, args: &Value) -> Result<SymbolicRequest, (&'static s
     }
 }
 
-fn encode_result(res: SymbolicResult) -> Value {
-    match res {
-        SymbolicResult::SsiSingularities { points, completeness } => {
-            json!({ "points": points, "completeness": completeness })
+fn encode_result(req: &SymbolicRequest, res: SymbolicResult) -> Result<Value, (&'static str, String)> {
+    match (req, res) {
+        (SymbolicRequest::SsiSingularities { .. }, SymbolicResult::SsiSingularities { points, completeness }) => {
+            Ok(json!({ "points": points, "completeness": completeness }))
         }
-        SymbolicResult::Expression { expr, completeness } => {
-            json!({ "expr": expr, "completeness": completeness })
+        (SymbolicRequest::Differentiate { .. }, SymbolicResult::Expression { expr, completeness }) => {
+            Ok(json!({ "expr": expr, "completeness": completeness }))
         }
+        _ => Err(("SOLVE_FAILED", "backend returned mismatched result kind".into())),
     }
 }
 

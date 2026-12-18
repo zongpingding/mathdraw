@@ -17,7 +17,6 @@ impl WorldTolerance {
     // Mesh scale, planarity and surface evaluation.
     pub(crate) const SCALE_FLOOR: f64 = 1e-14;
     pub(crate) const AFFINE_ROW_EPS: f64 = 1e-12;
-    pub(crate) const IMPLICIT_GRAD_MIN_ABS: f64 = 1e-300;
     pub(crate) const REL_POSITION_EPS: f64 = 1e-9;
     pub(crate) const REL_WELD_EPS: f64 = 1e-8;
     pub(crate) const PLANE_COPLANAR_EPS: f64 = 1e-6;
@@ -35,6 +34,9 @@ impl WorldTolerance {
     pub(crate) const LIGHTCUT_MAX_RATIO: f64 = 10.;
     pub(crate) const IMPLICIT_SPLIT_DIAG_MIN: f64 = 1e-6;
     pub(crate) const IMPLICIT_SPLIT_TOL_RATIO: f64 = 1e-4;
+    pub(crate) const IMPLICIT_WALL_EPS_RATIO: f64 = 1e-3;
+    pub(crate) const IMPLICIT_WALL_EPS_MIN: f64 = 1e-6;
+    pub(crate) const IMPLICIT_WALL_ZERO_EPS: f64 = 1e-5;
     pub(crate) const EXTRUDE_HEIGHT_MIN: f64 = 1e-6;
     pub(crate) const SSI_AXIS_STEP_MIN: f64 = 1e-12;
     pub(crate) const ARC_LENGTH_MIN: f64 = 1e-12;
@@ -128,6 +130,7 @@ pub(crate) mod angular {
 
 /// Curve parameters, barycentric coordinates and UV domains.
 pub(crate) mod parametric {
+    pub(crate) const UV_CELL_SPAN_SQ_MIN: f32 = 1e-18;
     pub(crate) const MARKER_ENDPOINT_EPS: f64 = 0.001;
     pub(crate) const SPAN_EPS: f64 = 1e-12;
     pub(crate) const T_DEDUP_EPS: f64 = 1e-10;
@@ -231,6 +234,7 @@ impl PositionGrid {
 }
 
 pub(crate) mod seam {
+    pub(crate) const COLOR_SEAM_EPS: f32 = 1e-4;
     /// Minimum squared area ratio relative to max 1-ring triangle area below which a facet is treated as a sliver.
     pub const ONE_RING_SLIVER_AREA_SQ_RATIO: f64 = 1.0e-2;
     /// Absolute floor for 1-ring sliver squared area.
@@ -241,7 +245,6 @@ pub(crate) mod seam {
     pub const SPHERE_PLANE_MIN_RADIUS_SQ_RATIO: f64 = 1.0e-8;
     /// Floor for normalized SSI residual tolerance.
     pub const SSI_RESIDUAL_TOL_FLOOR: f64 = 1.0e-12;
-    pub(crate) const CAP_AREA_SQ_MIN: f64 = 1e-20;
     pub(crate) const ANALYTIC_RADIUS_MIN: f64 = 1e-12;
     pub(crate) const ANALYTIC_CONVERGE_EPS: f64 = 1e-10;
     pub(crate) const MEDIAN_EDGE_MIN: f64 = 1e-9;

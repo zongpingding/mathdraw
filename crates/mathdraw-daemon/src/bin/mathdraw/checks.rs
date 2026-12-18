@@ -9,7 +9,7 @@ fn sphere() -> TriMesh3D {
 
 pub fn geometry() -> Result<(), String> {
     let a = sphere();
-    let b = a.transform_affine(DMat4::from_translation(P::X));
+    let b = a.transform_affine(DMat4::from_translation(P::X)).expect("translation");
     let (lo, hi) = b.bounding_box();
     if P::from(lo).distance(P::new(0., -1., -1.)) > WorldTolerance::BOUNDS_CHECK_EPS
         || P::from(hi).distance(P::new(2., 1., 1.)) > WorldTolerance::BOUNDS_CHECK_EPS

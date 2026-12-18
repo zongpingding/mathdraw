@@ -24,7 +24,7 @@ pub(super) fn dispatch_request(
 ) -> RpcResponse {
     use RpcRequest::*;
     match req {
-        RequireProtocol { version: 3 } => RpcResponse::Ok,
+        RequireProtocol { version } if version == crate::protocol::CORE_RPC_VERSION => RpcResponse::Ok,
         RequireProtocol { .. } => RpcResponse::Err {
             error: crate::protocol::EngineError::new("PROTOCOL_MISMATCH", "expected MathDraw protocol 3"),
         },

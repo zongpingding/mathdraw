@@ -162,7 +162,7 @@ pub fn build_curve_cone_mesh_from_base(
         DQuat::from_rotation_arc(DVec3::Z, dir)
     };
     let mat = DMat4::from_translation(base_pos) * DMat4::from_quat(rot);
-    let mesh = local_cone.transform_affine(mat);
+    let mesh = local_cone.transform_affine(mat).unwrap_or(local_cone);
     SceneMesh {
         mesh,
         material: MaterialSpec {

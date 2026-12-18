@@ -217,6 +217,7 @@ impl Default for WrapStyle {
 #[derive(Clone, Debug)]
 pub struct Decal {
     pub asset: WrappedAsset3D,
+    pub support_id: Option<SurfaceId>,
     pub opacity: f32,
     pub back: Option<f32>,
     pub rect: UVRect,
@@ -240,6 +241,7 @@ impl Decal {
             domain: [u, v],
             periodic: surface.chart.as_ref().map_or([false; 2], |c| [c.u_periodic.is_some(), c.v_periodic.is_some()]),
             asset,
+            support_id: Some(surface.support_id),
             opacity: style.opacity * style.tint.map_or(1., |c| c.a),
             back: style.back,
             rect,
@@ -321,6 +323,7 @@ impl From<WrappedAsset3D> for Decal {
     fn from(asset: WrappedAsset3D) -> Self {
         Self {
             asset,
+            support_id: None,
             opacity: 1.,
             back: None,
             lift: 0.,

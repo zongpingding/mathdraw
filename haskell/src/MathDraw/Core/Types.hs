@@ -237,10 +237,17 @@ data SsiBackend
   | SsiNumericalFallback String
   deriving (Show, Eq)
 
+data SsiCompleteness
+  = SsiExact
+  | SsiCandidatesOnly
+  | SsiIncomplete
+  deriving (Show, Eq)
+
 data SsiResult = SsiResult
   { ssiBranches      :: [Curve3D]
   , ssiSingularities :: [Pt3]
   , ssiBackend       :: SsiBackend
+  , ssiCompleteness  :: Maybe SsiCompleteness
   } deriving (Show, Eq)
 
 data MeshImportSpec = MeshImportSpec

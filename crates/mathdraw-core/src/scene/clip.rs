@@ -1,5 +1,6 @@
 use super::*;
 use crate::geometry::clip::mix;
+use crate::geometry::edge::{EdgeKey, EdgeTable, ViewEdgeOrigin};
 use crate::mesh::MeshVertex;
 use std::borrow::Cow;
 
@@ -18,10 +19,13 @@ pub(crate) fn clipped<'a>(sm: &'a SceneMesh, cam: &CameraSpec) -> Cow<'a, SceneM
     mesh.grid_edges = sm.mesh.grid_edges.as_ref().map(|_| Vec::new());
     mesh.surfaces = sm.mesh.surfaces.clone();
     mesh.face_sources = sm.mesh.face_sources.as_ref().map(|_| Vec::new());
+    let mut edge_table = EdgeTable::new();
     for (index, ids) in sm.mesh.indices.iter().enumerate() {
         let pts = ids.map(|i| sm.mesh.vertices[i].pos);
         cam.clip_triangle(pts, |weights| {
+            let base = mesh.vertices.len();
             append(&mut mesh, &sm.mesh, *ids, weights);
+            record_clipped_edges(&mut edge_table, &sm.mesh, *ids, base, weights);
             if let (Some(dst), Some(src)) = (&mut mesh.grid_edges, &sm.mesh.grid_edges) {
                 dst.push(clipped_mask(weights, src[index]));
             }
@@ -30,12 +34,31 @@ pub(crate) fn clipped<'a>(sm: &'a SceneMesh, cam: &CameraSpec) -> Cow<'a, SceneM
             }
         });
     }
+    mesh.edges = Some(edge_table);
     Cow::Owned(SceneMesh {
         mesh,
         material: sm.material.clone(),
         silhouette_stroke: sm.silhouette_stroke.clone(),
         hidden_silhouette_stroke: sm.hidden_silhouette_stroke.clone(),
     })
+}
+
+fn record_clipped_edges(dst: &mut EdgeTable, src: &TriMesh3D, ids: [usize; 3], base: usize, w: [DVec3; 3]) {
+    for i in 0..3 {
+        let key = EdgeKey::new((base + i) as u32, (base + (i + 1) % 3) as u32);
+        let orig_k = (0..3).find(|&k| w[i][(k + 2) % 3] == 0.0 && w[(i + 1) % 3][(k + 2) % 3] == 0.0);
+        if let Some(k) = orig_k {
+            let orig_key = EdgeKey::new(src.topo_of(ids[k]), src.topo_of(ids[(k + 1) % 3]));
+            let t0 = w[i][(k + 1) % 3];
+            let t1 = w[(i + 1) % 3][(k + 1) % 3];
+            dst.insert_view_origin(key, ViewEdgeOrigin::Original { edge: orig_key, t_range: [t0.min(t1), t0.max(t1)] });
+            if let Some(rec) = src.edges.as_ref().and_then(|t| t.get(orig_key)) {
+                dst.insert(key, *rec);
+            }
+        } else {
+            dst.insert_view_origin(key, ViewEdgeOrigin::ViewClip);
+        }
+    }
 }
 
 // On an original edge the barycentric weight of the opposite vertex is zero.

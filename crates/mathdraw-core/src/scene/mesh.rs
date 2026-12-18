@@ -12,11 +12,10 @@ use crate::types::{ColorRgba, MaterialSpec, ShadingMode, TuningSpec};
 
 use super::{order, LightingSpec, ProjectedEdge2D, ProjectedMesh2D, ProjectedTri2D, SceneMesh};
 
-type QuantPos = (i64, i64, i64);
-type EdgeKey = (QuantPos, QuantPos);
+use crate::geometry::edge::EdgeKey;
 
 struct MeshProjectionAcc {
-    grid: Option<crate::tolerance::PositionGrid>,
+    record_edges: bool,
     back_tris: Vec<ProjectedTri2D>,
     front_tris: Vec<ProjectedTri2D>,
     back_edge_set: HashSet<EdgeKey>,
@@ -29,13 +28,8 @@ struct MeshProjectionAcc {
 
 impl MeshProjectionAcc {
     fn new(sm: &SceneMesh) -> Self {
-        let grid = sm
-            .material
-            .mesh_edge
-            .is_some()
-            .then(|| crate::tolerance::PositionGrid::new(sm.mesh.vertices.iter().map(|v| v.pos)));
         Self {
-            grid,
+            record_edges: sm.material.mesh_edge.is_some(),
             back_tris: Vec::new(),
             front_tris: Vec::new(),
             back_edge_set: HashSet::new(),
@@ -47,9 +41,14 @@ impl MeshProjectionAcc {
         }
     }
 
-    fn record_edge(&mut self, a: MeshVertex, b: MeshVertex, edge: ProjectedEdge2D, front: bool) {
-        let Some(grid) = &self.grid else { return };
-        let key = canonical_edge(grid.key(a.pos), grid.key(b.pos));
+    fn record_edge(&mut self, mesh: &TriMesh3D, ia: usize, ib: usize, edge: ProjectedEdge2D, front: bool) {
+        if !self.record_edges {
+            return;
+        }
+        let key = EdgeKey::new(mesh.topo_of(ia), mesh.topo_of(ib));
+        if mesh.edges.as_ref().is_some_and(|t| t.is_view_artifact(key)) {
+            return;
+        }
         let (set, list) = if front {
             (&mut self.front_edge_set, &mut self.front_mesh_edges)
         } else {
@@ -58,14 +57,6 @@ impl MeshProjectionAcc {
         if set.insert(key) {
             list.push(edge);
         }
-    }
-}
-
-fn canonical_edge(qa: QuantPos, qb: QuantPos) -> EdgeKey {
-    if qa <= qb {
-        (qa, qb)
-    } else {
-        (qb, qa)
     }
 }
 
@@ -200,19 +191,20 @@ fn process_mesh_triangle(
         acc.back_tris.push(tri);
     }
 
-    if acc.grid.is_none() {
+    if !acc.record_edges {
         return;
     }
     let edges =
-        [(v0, v1, s0, s1, 0.5 * (z0 + z1)), (v1, v2, s1, s2, 0.5 * (z1 + z2)), (v2, v0, s2, s0, 0.5 * (z2 + z0))];
+        [(i0, i1, s0, s1, 0.5 * (z0 + z1)), (i1, i2, s1, s2, 0.5 * (z1 + z2)), (i2, i0, s2, s0, 0.5 * (z2 + z0))];
     let mask = sm.mesh.grid_edges.as_ref().and_then(|m| m.get(source_face)).copied().unwrap_or(0);
-    for (i, (pa, pb, sa, sb, ez)) in edges.into_iter().enumerate() {
+    for (i, (ia, ib, sa, sb, ez)) in edges.into_iter().enumerate() {
         if matches!(sm.material.mesh_edge, Some(crate::MeshEdge::ParameterGrid(_))) && mask & (1 << i) == 0 {
             continue;
         }
         acc.record_edge(
-            pa,
-            pb,
+            &sm.mesh,
+            ia,
+            ib,
             ProjectedEdge2D { source_face: source_face as u32, a: sa, b: sb, depth: ez },
             front_facing,
         );

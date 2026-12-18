@@ -56,3 +56,9 @@ target/release/mathdraw daemon --cas-adapter "$adapter"
 | 第一组重复 | (2,0,0) |
 
 运行时按自定义后端（支持该 `op` 时）、Giac、纯数值 SSI 的顺序处理故障。只有首选后端的有效结果可缓存，包括正常空解；SSI 缓存键同时区分 `require_symbolic` 与求解器版本标识，降级结果绝不满足后续 `require_symbolic = true` 请求。查看 daemon 的 `[CAS]` 日志可区分实际调用、命中、异常和降级。协议测试见 `cargo test --release -p mathdraw-cas-worker`。
+
+### Protocol v2 严格解码与版本同步（F12）
+
+- **严格字段校验与强制 `completeness`**：`Hello`、`SsiResultPayload` 与 `DiffResultPayload` 均启用 `#[serde(deny_unknown_fields)]`，拒绝未知字段、缺失 `completeness`、不匹配的响应载荷类型以及 `completeness = "incomplete"`（按 `SOLVE_FAILED` 拒绝），并向 daemon 缓存与 Haskell `SsiResult` 透传 `SsiCompleteness`。
+- **原子握手、单帧上限与共享总截止**：`connect()` 仅在握手完全成功后替换活动连接，单帧发送严格限制 `<= 1 MiB`，所有后端与回退阶段共享单一 `Instant` 截止时间且到期后不伪造最小毫秒预算。
+- **协议版本单一来源**：`mathdraw --version` 输出 `MathDraw 0.1.0 (Core RPC 3, CAS 2)`，`scripts/package_release.py` 从构建产物动态读取版本写入 `manifest.json`，`mathdraw --check` 与安装态 `runtime.rs` 均按同一协议版本校验。

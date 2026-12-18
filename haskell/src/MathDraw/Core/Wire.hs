@@ -6,6 +6,7 @@ module MathDraw.Core.Wire
   , decodeBranches
   , decodeSingularities
   , decodeSsiBackend
+  , decodeSsiCompleteness
   , decodeRpcError
   , mapWireErr
   , parseResponse
@@ -68,6 +69,14 @@ decodeSsiBackend kvs =
     _ -> case lookupKey "fallback_reason" kvs of
       Right (MpStr r) -> Right (Left r)
       _               -> Left "expected symbolic backend or fallback reason in CurveBranches"
+
+decodeSsiCompleteness :: [(String, MpVal)] -> Either String (Maybe String)
+decodeSsiCompleteness kvs =
+  case lookupKey "completeness" kvs of
+    Left _            -> Right Nothing
+    Right MpNil       -> Right Nothing
+    Right (MpStr tag) -> Right (Just tag)
+    Right _           -> Left "expected string or nil completeness in CurveBranches"
 
 decodeRpcError :: [(String, MpVal)] -> (String, String)
 decodeRpcError kvs = case lookupKey "error" kvs >>= expectMap of

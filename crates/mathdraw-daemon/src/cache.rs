@@ -13,11 +13,19 @@ pub struct OpCacheKey {
     pub params_hash: u64,
 }
 
-/// Metadata tracking memory footprint, session pinning, and LRU recency.
+/// Cache-level ledger entry for a deduplicated shared `Arc` allocation.
+#[derive(Clone, Copy, Debug)]
+struct SharedResourceEntry {
+    bytes: usize,
+    ref_count: usize,
+}
+
+/// Metadata tracking own vs shared memory footprint, session pinning, and LRU recency.
 #[derive(Clone, Debug)]
 pub struct CacheEntryMeta {
     pub handle: GeomHandle,
-    pub estimated_bytes: usize,
+    pub own_bytes: usize,
+    pub shared_keys: Vec<usize>,
     pub pin_count: u32,
     pub last_used_tick: u64,
 }
@@ -39,6 +47,7 @@ pub struct CachedCurveBranches {
     pub branches: Vec<Vec<[f64; 3]>>,
     pub singularities: Vec<[f64; 3]>,
     pub backend: String,
+    pub completeness: mathdraw_cas_worker::Completeness,
 }
 
 pub enum CachedPayload {
@@ -55,7 +64,9 @@ pub struct DaemonCache {
     config: DaemonCacheConfig,
     next_handle: u64,
     tick: u64,
-    total_bytes: usize,
+    own_bytes_total: usize,
+    shared_bytes_total: usize,
+    shared_ledger: HashMap<usize, SharedResourceEntry>,
     entries: HashMap<GeomHandle, CachedPayload>,
     meta: HashMap<GeomHandle, CacheEntryMeta>,
     handle_hashes: HashMap<GeomHandle, u64>,
@@ -69,18 +80,27 @@ pub fn hash_bytes(bytes: &[u8]) -> u64 {
 }
 
 pub(crate) fn hash_serde<T: serde::Serialize>(val: &T) -> u64 {
-    let bytes = rmp_serde::to_vec(val).unwrap_or_default();
-    hash_bytes(&bytes)
+    match rmp_serde::to_vec(val) {
+        Ok(bytes) => hash_bytes(&bytes),
+        Err(err) => {
+            debug_assert!(false, "hash_serde serialization failed for {}: {err}", std::any::type_name::<T>());
+            let mut hasher = DefaultHasher::new();
+            0xDEAD_BEEF_CAFE_u64.hash(&mut hasher);
+            std::any::type_name::<T>().hash(&mut hasher);
+            err.to_string().hash(&mut hasher);
+            hasher.finish()
+        }
+    }
 }
 
-fn estimate_mesh_bytes(mesh: &TriMesh3D) -> usize {
+fn estimate_mesh_own_bytes(mesh: &TriMesh3D) -> usize {
     let v_bytes = mesh.vertices.len() * std::mem::size_of::<mathdraw_core::MeshVertex>();
     let i_bytes = mesh.indices.len() * std::mem::size_of::<[usize; 3]>();
     let c_bytes = mesh.vertex_colors.as_ref().map_or(0, |c| c.len() * std::mem::size_of::<[f32; 3]>());
-    // Include approximate BVH overhead factor.
+    // Include approximate BVH overhead factor plus own metadata; shared Arc surfaces are tracked in shared_ledger.
     (v_bytes + i_bytes + c_bytes + mesh.grid_edges.as_ref().map_or(0, Vec::len))
         .saturating_mul(2)
-        .saturating_add(mesh.estimated_surface_bytes())
+        .saturating_add(mesh.estimated_own_metadata_bytes())
         .max(256)
 }
 
@@ -201,7 +221,9 @@ impl DaemonCache {
             config,
             next_handle: 1,
             tick: 0,
-            total_bytes: 0,
+            own_bytes_total: 0,
+            shared_bytes_total: 0,
+            shared_ledger: HashMap::new(),
             entries: HashMap::new(),
             meta: HashMap::new(),
             handle_hashes: HashMap::new(),
@@ -209,9 +231,38 @@ impl DaemonCache {
         }
     }
 
-    #[cfg(test)]
     pub fn total_bytes(&self) -> usize {
-        self.total_bytes
+        self.own_bytes_total.saturating_add(self.shared_bytes_total)
+    }
+
+    #[cfg(test)]
+    pub fn own_bytes(&self) -> usize {
+        self.own_bytes_total
+    }
+
+    #[cfg(test)]
+    pub fn shared_bytes(&self) -> usize {
+        self.shared_bytes_total
+    }
+
+    #[cfg(test)]
+    pub fn pinned_over_budget_bytes(&self) -> usize {
+        self.total_bytes().saturating_sub(self.config.max_bytes)
+    }
+
+    /// Incrementally updates shared allocation estimates (e.g. after lazy UV index build on a GridSurface).
+    #[cfg(test)]
+    pub fn refresh_shared_bytes(&mut self, handle: GeomHandle) {
+        let Some(CachedPayload::Mesh(mesh)) = self.entries.get(&handle) else { return };
+        for (key, new_bytes) in mesh.shared_surface_allocs() {
+            if let Some(entry) = self.shared_ledger.get_mut(&key) {
+                if new_bytes != entry.bytes {
+                    self.shared_bytes_total =
+                        self.shared_bytes_total.saturating_sub(entry.bytes).saturating_add(new_bytes);
+                    entry.bytes = new_bytes;
+                }
+            }
+        }
     }
 
     pub fn content_hash_of(&self, handle: GeomHandle) -> Option<u64> {
@@ -318,8 +369,9 @@ impl DaemonCache {
         content_hash: u64,
         session_pins: &mut HashSet<GeomHandle>,
     ) -> GeomHandle {
-        let bytes = estimate_mesh_bytes(&mesh);
-        self.insert_payload(CachedPayload::Mesh(mesh), bytes, content_hash, session_pins)
+        let own_bytes = estimate_mesh_own_bytes(&mesh);
+        let shared = mesh.shared_surface_allocs();
+        self.insert_payload_with_shared(CachedPayload::Mesh(mesh), own_bytes, shared, content_hash, session_pins)
     }
 
     pub fn insert_wrapped_asset(
@@ -385,7 +437,18 @@ impl DaemonCache {
     fn insert_payload(
         &mut self,
         payload: CachedPayload,
-        estimated_bytes: usize,
+        own_bytes: usize,
+        content_hash: u64,
+        session_pins: &mut HashSet<GeomHandle>,
+    ) -> GeomHandle {
+        self.insert_payload_with_shared(payload, own_bytes, Vec::new(), content_hash, session_pins)
+    }
+
+    fn insert_payload_with_shared(
+        &mut self,
+        payload: CachedPayload,
+        own_bytes: usize,
+        shared_allocs: Vec<(usize, usize)>,
         content_hash: u64,
         session_pins: &mut HashSet<GeomHandle>,
     ) -> GeomHandle {
@@ -393,10 +456,21 @@ impl DaemonCache {
         self.next_handle += 1;
         self.tick += 1;
 
+        let mut shared_keys = Vec::with_capacity(shared_allocs.len());
+        for (key, bytes) in shared_allocs {
+            shared_keys.push(key);
+            let entry = self.shared_ledger.entry(key).or_insert_with(|| {
+                self.shared_bytes_total = self.shared_bytes_total.saturating_add(bytes);
+                SharedResourceEntry { bytes, ref_count: 0 }
+            });
+            entry.ref_count += 1;
+        }
+
         self.entries.insert(handle, payload);
         self.handle_hashes.insert(handle, content_hash);
-        self.meta.insert(handle, CacheEntryMeta { handle, estimated_bytes, pin_count: 0, last_used_tick: self.tick });
-        self.total_bytes += estimated_bytes;
+        self.meta
+            .insert(handle, CacheEntryMeta { handle, own_bytes, shared_keys, pin_count: 0, last_used_tick: self.tick });
+        self.own_bytes_total = self.own_bytes_total.saturating_add(own_bytes);
         self.pin_handle(handle, session_pins);
         self.evict_lru_if_needed();
         handle
@@ -422,7 +496,7 @@ impl DaemonCache {
     }
 
     fn evict_lru_if_needed(&mut self) {
-        if self.total_bytes <= self.config.max_bytes {
+        if self.total_bytes() <= self.config.max_bytes {
             return;
         }
         let mut candidates: Vec<(u64, GeomHandle)> =
@@ -430,7 +504,7 @@ impl DaemonCache {
         candidates.sort_by_key(|&(tick, _)| tick);
 
         for (_, handle) in candidates {
-            if self.total_bytes <= self.config.max_bytes {
+            if self.total_bytes() <= self.config.max_bytes {
                 break;
             }
             self.remove_handle(handle);
@@ -438,9 +512,23 @@ impl DaemonCache {
         self.op_index.retain(|_, hs| hs.iter().all(|h| self.entries.contains_key(h)));
     }
 
+    fn release_shared_key(&mut self, key: usize) {
+        let Some(entry) = self.shared_ledger.get_mut(&key) else { return };
+        entry.ref_count = entry.ref_count.saturating_sub(1);
+        if entry.ref_count == 0 {
+            let released = entry.bytes;
+            self.shared_ledger.remove(&key);
+            self.shared_bytes_total = self.shared_bytes_total.saturating_sub(released);
+        }
+    }
+
     fn remove_handle(&mut self, handle: GeomHandle) {
+        // Release ledger references BEFORE dropping the payload so Arc addresses remain live during lookup.
         if let Some(m) = self.meta.remove(&handle) {
-            self.total_bytes = self.total_bytes.saturating_sub(m.estimated_bytes);
+            self.own_bytes_total = self.own_bytes_total.saturating_sub(m.own_bytes);
+            for key in m.shared_keys {
+                self.release_shared_key(key);
+            }
         }
         self.entries.remove(&handle);
         self.handle_hashes.remove(&handle);
@@ -481,5 +569,69 @@ mod tests {
         assert!(cache.total_bytes() <= 400);
         assert!(cache.get_mesh(h1).is_none());
         assert!(cache.get_mesh(h2).is_some());
+    }
+
+    #[test]
+    fn shared_surface_counted_once_across_entries_and_freed_on_last_eviction() {
+        use mathdraw_core::{ParamSurfaceGrid, SphereSpec};
+        let mut cache = DaemonCache::new(DaemonCacheConfig { max_bytes: 0 });
+        let mut pins_a = HashSet::new();
+        let mut pins_b = HashSet::new();
+
+        // Build a parametric grid mesh with a non-trivial shared GridSurface.
+        let mut pts = Vec::new();
+        for iu in 0..=24 {
+            let u = iu as f64 / 24.0;
+            for iv in 0..=24 {
+                let v = iv as f64 / 24.0;
+                pts.push([u, v, 0.2 * (u * 3.0).sin() * (v * 3.0).cos()]);
+            }
+        }
+        let m1 = TriMesh3D::from_param_grid(ParamSurfaceGrid {
+            points: pts,
+            normals: vec![[0.0, 0.0, 1.0]; 25 * 25],
+            u_count: 25,
+            v_count: 25,
+            u_range: (0.0, 1.0),
+            v_range: (0.0, 1.0),
+            u_periodic: false,
+            v_periodic: false,
+        });
+        let m2 = m1.clone();
+        let h1 = cache.insert_mesh(m1, 101, &mut pins_a);
+        let shared_after_one = cache.shared_bytes();
+        assert!(shared_after_one > 1024, "expected non-trivial shared GridSurface bytes");
+        assert!(cache.pinned_over_budget_bytes() > 0);
+
+        // Second entry sharing the exact same Arc<SurfaceInstance> / Arc<GridSurface> must NOT double-count shared bytes!
+        let h2 = cache.insert_mesh(m2, 102, &mut pins_b);
+        assert_eq!(cache.shared_bytes(), shared_after_one, "shared resource must not be double-counted");
+
+        // Trigger lazy UV index build via inverse_uv on h1, then refresh shared ledger incrementally.
+        let _ = cache.peek_mesh(h1).unwrap().primary_chart().unwrap().inverse_uv(glam::DVec3::new(0.5, 0.5, 0.0));
+        cache.refresh_shared_bytes(h1);
+        let shared_after_lazy = cache.shared_bytes();
+        assert!(shared_after_lazy >= shared_after_one);
+
+        // Unpinning first session evicts h1 (max_bytes = 0), but h2 still holds the shared GridSurface!
+        cache.unpin_session(&mut pins_a);
+        assert!(cache.peek_mesh(h1).is_none());
+        assert!(cache.peek_mesh(h2).is_some());
+        assert_eq!(cache.shared_bytes(), shared_after_lazy, "shared bytes must persist while h2 is live");
+
+        // Unpinning second session evicts h2 and brings ledger cleanly back to zero baseline.
+        cache.unpin_session(&mut pins_b);
+        assert_eq!(cache.own_bytes(), 0);
+        assert_eq!(cache.shared_bytes(), 0);
+        assert_eq!(cache.total_bytes(), 0);
+
+        // Sanity: unrelated sphere mesh also returns cleanly to zero after unpin.
+        let _ = cache.insert_mesh(
+            TriMesh3D::sphere(SphereSpec { center: glam::DVec3::ZERO, radius: 1.0, u_segs: 12, v_segs: 8 }),
+            200,
+            &mut pins_a,
+        );
+        cache.unpin_session(&mut pins_a);
+        assert_eq!(cache.total_bytes(), 0);
     }
 }

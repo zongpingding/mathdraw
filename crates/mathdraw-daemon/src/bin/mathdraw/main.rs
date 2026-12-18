@@ -11,6 +11,8 @@ use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+const CORE_RPC_VERSION: u32 = 3;
+const CAS_PROTOCOL_VERSION: u8 = mathdraw_cas_worker::VERSION;
 const HELP: &str = "Usage: mathdraw --help | --version
        mathdraw daemon [--socket PATH] [--max-cache-mb N] [--cas-timeout-ms N] [--cas-adapter /PATH]
        mathdraw --check [--strict] [--color auto|always|never] [--cas-adapter /PATH]";
@@ -159,7 +161,9 @@ fn main() -> ExitCode {
     let dir = exe.parent().unwrap();
     match args.first().map(String::as_str) {
         Some("--help") | None if args.len() <= 1 => println!("{HELP}"),
-        Some("--version") if args.len() == 1 => println!("MathDraw {VERSION} (Core RPC 1, CAS 1)"),
+        Some("--version") if args.len() == 1 => {
+            println!("MathDraw {VERSION} (Core RPC {CORE_RPC_VERSION}, CAS {CAS_PROTOCOL_VERSION})")
+        }
         Some("daemon") => {
             let e = Command::new(dir.join("mathdraw-daemon")).args(&args[1..]).exec();
             eprintln!("cannot launch daemon: {e}");

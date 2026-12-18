@@ -8,7 +8,7 @@ pub use protocol::{
     BackendInfo, Completeness, SymbolicError, SymbolicErrorCode, SymbolicRequest, SymbolicResult, EXPRESSION_SCHEMA,
     OP_DIFFERENTIATE, OP_SSI_SINGULARITIES, VERSION,
 };
-use protocol::{DiffArguments, Hello, Request, Response, SsiArguments, LIMIT};
+use protocol::{DiffArguments, DiffResultPayload, Hello, Request, Response, SsiArguments, SsiResultPayload, LIMIT};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
@@ -26,6 +26,14 @@ pub trait SymbolicBackend: Send + Sync {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CasSolveOutcome {
     pub points: Vec<[f64; 3]>,
+    pub completeness: Completeness,
+    pub backend: String,
+    pub cacheable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CasDiffOutcome {
+    pub expr: Expr,
     pub completeness: Completeness,
     pub backend: String,
     pub cacheable: bool,
@@ -66,14 +74,17 @@ impl Worker {
     }
 
     fn call(&self, request: &Request, deadline: Instant) -> Result<Value, SymbolicError> {
+        let remaining = remaining_budget(deadline)?;
         let line =
             serde_json::to_string(request).map_err(|e| SymbolicError::new(SymbolicErrorCode::Input, e.to_string()))?;
+        if line.len() + 1 > LIMIT {
+            return Err(SymbolicError::new(SymbolicErrorCode::Input, "CAS request exceeds 1 MiB frame limit"));
+        }
         self.tx
             .as_ref()
             .unwrap()
             .send(line)
             .map_err(|_| SymbolicError::new(SymbolicErrorCode::Transport, "worker disconnected"))?;
-        let remaining = deadline.saturating_duration_since(Instant::now());
         let reply = self
             .rx
             .recv_timeout(remaining)
@@ -102,6 +113,14 @@ impl Worker {
         self.tx.take();
         kill_group(&mut self.child);
     }
+}
+
+fn remaining_budget(deadline: Instant) -> Result<Duration, SymbolicError> {
+    let rem = deadline
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+        .ok_or_else(|| SymbolicError::new(SymbolicErrorCode::Timeout, "CAS deadline expired"))?;
+    Ok(rem)
 }
 
 fn exchange(input: &mut impl Write, output: &mut impl BufRead, line: &str) -> Result<Response, String> {
@@ -168,37 +187,34 @@ impl CasWorkerClient {
         }
     }
 
-    fn call_raw(&mut self, op: &str, args: Option<Value>, deadline: Instant) -> Result<Value, SymbolicError> {
+    fn next_request(&mut self, op: &str, args: Option<Value>, deadline: Instant) -> Result<Request, SymbolicError> {
+        let remaining = remaining_budget(deadline)?;
         self.next_id += 1;
-        let timeout_ms =
-            args.as_ref().map(|_| deadline.saturating_duration_since(Instant::now()).as_millis().max(1) as u64);
-        let req = Request { v: VERSION, id: self.next_id.to_string(), op: op.into(), args, timeout_ms };
-        self.worker.as_ref().unwrap().call(&req, deadline)
+        let timeout_ms = args.as_ref().map(|_| remaining.as_millis().max(1) as u64);
+        Ok(Request { v: VERSION, id: self.next_id.to_string(), op: op.into(), args, timeout_ms })
     }
 
     fn connect(&mut self, deadline: Instant) -> Result<(), SymbolicError> {
         if self.worker.is_some() {
             return Ok(());
         }
-        self.worker = Some(Worker::spawn(&self.path)?);
-        let raw = self.call_raw("hello", None, deadline);
-        let data = match raw {
-            Ok(d) => d,
+        let _ = remaining_budget(deadline)?;
+        let mut candidate = Worker::spawn(&self.path)?;
+        let req = match self.next_request("hello", None, deadline) {
+            Ok(r) => r,
             Err(e) => {
-                self.reset_worker();
+                candidate.stop();
                 return Err(e);
             }
         };
-        let hello: Hello = serde_json::from_value(data)
-            .map_err(|e| SymbolicError::new(SymbolicErrorCode::Transport, format!("CAS handshake: {e}")))?;
-        if hello.expression_schema != EXPRESSION_SCHEMA
-            || hello.ops.is_empty()
-            || hello.backend.trim().is_empty()
-            || hello.version.trim().is_empty()
-        {
-            self.reset_worker();
-            return Err(SymbolicError::new(SymbolicErrorCode::Version, "incomplete CAS v2 handshake"));
-        }
+        let hello = match candidate.call(&req, deadline).and_then(parse_hello) {
+            Ok(h) => h,
+            Err(e) => {
+                candidate.stop();
+                return Err(e);
+            }
+        };
+        self.worker = Some(candidate);
         self.identity = format!("{} {}", hello.backend, hello.version);
         self.ops = hello.ops;
         Ok(())
@@ -210,7 +226,8 @@ impl CasWorkerClient {
         if !self.supports_op(op) {
             return Err(SymbolicError::new(SymbolicErrorCode::Unsupported, format!("backend does not advertise {op}")));
         }
-        let result = self.call_raw(op, Some(args), deadline);
+        let req = self.next_request(op, Some(args), deadline)?;
+        let result = self.worker.as_ref().unwrap().call(&req, deadline);
         eprintln!(
             "[CAS] {:?} {} id={} {} {:?} ok={}",
             self.path,
@@ -243,13 +260,38 @@ impl CasWorkerClient {
         })
         .map_err(|e| SymbolicError::new(SymbolicErrorCode::Input, e.to_string()))?;
         let data = self.query_op(OP_SSI_SINGULARITIES, args, deadline)?;
-        let points: Vec<[f64; 3]> = serde_json::from_value(data["points"].clone())
-            .map_err(|e| SymbolicError::new(SymbolicErrorCode::Transport, format!("CAS point list: {e}")))?;
-        let completeness: Completeness =
-            serde_json::from_value(data["completeness"].clone()).unwrap_or(Completeness::CandidatesOnly);
-        let validated = validate_ssi_singularity_candidates(points, &expr[0], &expr[1], tol)
+        let payload: SsiResultPayload = match serde_json::from_value(data) {
+            Ok(p) => p,
+            Err(e) => {
+                self.reset_worker();
+                return Err(SymbolicError::new(SymbolicErrorCode::Transport, format!("CAS ssi payload: {e}")));
+            }
+        };
+        if payload.completeness == Completeness::Incomplete {
+            return Err(SymbolicError::new(SymbolicErrorCode::SolveFailed, "CAS returned incomplete SSI result"));
+        }
+        let validated = validate_ssi_singularity_candidates(payload.points, &expr[0], &expr[1], tol)
             .map_err(|e| SymbolicError::new(SymbolicErrorCode::SolveFailed, e))?;
-        Ok((validated, completeness))
+        Ok((validated, payload.completeness))
+    }
+
+    fn query_diff(&mut self, canon: &str, var: &str, deadline: Instant) -> Result<(Expr, Completeness), SymbolicError> {
+        let args = serde_json::to_value(DiffArguments { expr: canon.to_owned(), var: var.to_owned() })
+            .map_err(|e| SymbolicError::new(SymbolicErrorCode::Input, e.to_string()))?;
+        let data = self.query_op(OP_DIFFERENTIATE, args, deadline)?;
+        let payload: DiffResultPayload = match serde_json::from_value(data) {
+            Ok(p) => p,
+            Err(e) => {
+                self.reset_worker();
+                return Err(SymbolicError::new(SymbolicErrorCode::Transport, format!("CAS diff payload: {e}")));
+            }
+        };
+        if payload.completeness == Completeness::Incomplete {
+            return Err(SymbolicError::new(SymbolicErrorCode::SolveFailed, "CAS returned incomplete derivative"));
+        }
+        let parsed =
+            Expr::parse(&payload.expr, None).map_err(|e| SymbolicError::new(SymbolicErrorCode::SolveFailed, e))?;
+        Ok((parsed, payload.completeness))
     }
 
     pub fn solve(&mut self, expr: &[Expr; 2], timeout: Option<Duration>, tol: f64) -> Result<CasSolveOutcome, String> {
@@ -277,25 +319,31 @@ impl CasWorkerClient {
         expr: &Expr,
         var: &str,
         timeout: Option<Duration>,
-    ) -> Result<(Expr, String), String> {
+    ) -> Result<CasDiffOutcome, String> {
         let budget = timeout.unwrap_or(self.timeout);
         let deadline = Instant::now().checked_add(budget).ok_or("CAS timeout out of range")?;
         let canon = protocol::canonical(expr)?;
-        let args =
-            serde_json::to_value(DiffArguments { expr: canon, var: var.to_owned() }).map_err(|e| e.to_string())?;
         if let Some(custom) = self.custom.as_mut() {
-            match custom.query_op(OP_DIFFERENTIATE, args.clone(), deadline) {
-                Ok(data) => {
-                    let s = data["expr"].as_str().ok_or("missing expr string")?;
-                    return Ok((Expr::parse(s, None)?, custom.identity.clone()));
+            match custom.query_diff(&canon, var, deadline) {
+                Ok((parsed, completeness)) => {
+                    return Ok(CasDiffOutcome {
+                        expr: parsed,
+                        completeness,
+                        backend: custom.identity.clone(),
+                        cacheable: true,
+                    });
                 }
                 Err(e) if e.code == SymbolicErrorCode::Unsupported => {}
                 Err(e) => eprintln!("[CAS] adapter diff failed ({e}), retrying with Giac"),
             }
         }
-        let data = self.query_op(OP_DIFFERENTIATE, args, deadline).map_err(|e| e.to_string())?;
-        let s = data["expr"].as_str().ok_or("missing expr string")?;
-        Ok((Expr::parse(s, None)?, self.identity.clone()))
+        let (parsed, completeness) = self.query_diff(&canon, var, deadline).map_err(|e| e.to_string())?;
+        Ok(CasDiffOutcome {
+            expr: parsed,
+            completeness,
+            backend: self.identity.clone(),
+            cacheable: self.custom.is_none(),
+        })
     }
 
     pub fn check(&mut self, full: bool) -> Result<&str, String> {
@@ -323,4 +371,17 @@ impl CasWorkerClient {
         }
         Ok(&self.identity)
     }
+}
+
+fn parse_hello(data: Value) -> Result<Hello, SymbolicError> {
+    let hello: Hello = serde_json::from_value(data)
+        .map_err(|e| SymbolicError::new(SymbolicErrorCode::Transport, format!("CAS handshake: {e}")))?;
+    if hello.expression_schema != EXPRESSION_SCHEMA
+        || hello.ops.is_empty()
+        || hello.backend.trim().is_empty()
+        || hello.version.trim().is_empty()
+    {
+        return Err(SymbolicError::new(SymbolicErrorCode::Version, "incomplete CAS v2 handshake"));
+    }
+    Ok(hello)
 }

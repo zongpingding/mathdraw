@@ -28,8 +28,18 @@ def check_required_giac(cli, root):
     log = run(cli, "--check", "--cas-adapter", proxy, env=env, code=1)
     assert "[PASS] Symbolic / Adapter" in log and "[FAIL] Symbolic / Giac" in log
     assert "\x1b[" not in log
+    # Lazy CAS startup: daemon starts and listens even when Giac is absent from PATH.
     path = root / "no-giac.sock"
-    run(cli, "daemon", "--socket", path, "--cas-adapter", proxy, env=env, code=1)
+    lazy_daemon = subprocess.Popen([cli, "daemon", "--socket", path, "--cas-adapter", proxy], env=env)
+    try:
+        for _ in range(100):
+            if path.exists():
+                break
+            time.sleep(0.05)
+        assert path.is_socket()
+    finally:
+        lazy_daemon.terminate()
+        lazy_daemon.wait(timeout=5)
     assert not path.exists()
     for no_color in [False, True]:
         if no_color:
@@ -62,8 +72,19 @@ def check_runtime(cli, share, root):
         run(cli, "daemon", "--socket", socket, env=env, code=1)
         run(cli, "--check", "--color", "invalid", code=2)
         run(cli, "daemon", "--check", code=2)
-        run(cli, "daemon", "--socket", root / "bad.sock", "--cas-adapter", "/bin/false", code=1)
-        assert not (root / "bad.sock").exists()
+        # Failing adapter still allows lazy daemon startup; strict health check fails closed.
+        bad_sock = root / "bad.sock"
+        bad_daemon = subprocess.Popen([cli, "daemon", "--socket", bad_sock, "--cas-adapter", "/bin/false"])
+        try:
+            for _ in range(100):
+                if bad_sock.exists():
+                    break
+                time.sleep(0.05)
+            assert bad_sock.is_socket()
+        finally:
+            bad_daemon.terminate()
+            bad_daemon.wait(timeout=5)
+        assert not bad_sock.exists()
         broken = root / "typst"
         broken.symlink_to("/bin/false")
         missing = dict(env, PATH=str(root) + os.pathsep + env["PATH"])
@@ -91,9 +112,13 @@ def check_package(root, folder):
     check_required_giac(cli, root)
     manifest = share / "manifest.json"
     original = manifest.read_bytes()
-    manifest.write_text(json.dumps(dict(json.loads(original), cas=2)))
-    assert "incompatible manifest" in run(cli, "--check", code=1)
-    run(*cmd, "--activate", version, code=1)
+    parsed_manifest = json.loads(original)
+    for field in ("cas", "core_rpc"):
+        tampered = dict(parsed_manifest)
+        tampered[field] = parsed_manifest[field] + 1
+        manifest.write_text(json.dumps(tampered))
+        assert "incompatible manifest" in run(cli, "--check", code=1)
+        run(*cmd, "--activate", version, code=1)
     manifest.write_bytes(original)
     previous = cli.readlink()
     cli.unlink()

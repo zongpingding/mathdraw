@@ -83,6 +83,7 @@ module MathDraw.Core
   , ImplicitEq (..)
   , SsiSpec (..)
   , SsiBackend (..)
+  , SsiCompleteness (..)
   , SsiResult (..)
   , intersectSurfaces
   , intersectCurveSurface

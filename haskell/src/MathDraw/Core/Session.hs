@@ -4,7 +4,7 @@ module MathDraw.Core.Session
   , withScope
   ) where
 
-import Control.Exception (bracket, finally)
+import Control.Exception (bracket, finally, mask, onException)
 import MathDraw.Core.Types
 import MathDraw.Core.Wire (parseResponse)
 import MathDraw.Wire.Client (callRpc, closeDaemon, connectDaemon)
@@ -35,10 +35,15 @@ requireProtocol = Draw $ \conn -> do
     _ -> result
 
 withScope :: Draw a -> Draw a
-withScope action = Draw $ \conn -> do
+withScope action = Draw $ \conn -> mask $ \restore -> do
   beginRes <- unDraw (rpcDraw (MpMap [("op", MpStr "BeginScope")]) (const (Right ()))) conn
   case beginRes of
     Left err -> pure (Left err)
-    Right () ->
-      unDraw action conn
-        `finally` unDraw (rpcDraw (MpMap [("op", MpStr "EndScope")]) (const (Right ()))) conn
+    Right () -> do
+      let endScope = unDraw (rpcDraw (MpMap [("op", MpStr "EndScope")]) (const (Right ()))) conn
+      res <- restore (unDraw action conn) `onException` endScope
+      endRes <- endScope
+      pure $ case (res, endRes) of
+        (Left primaryErr, _)       -> Left primaryErr
+        (Right _, Left cleanupErr) -> Left cleanupErr
+        (Right val, Right ())      -> Right val

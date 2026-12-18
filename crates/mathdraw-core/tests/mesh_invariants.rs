@@ -128,9 +128,9 @@ fn closed_generators_satisfy_finite_volume_watertight_and_ops_invariants() {
         assert!(signed_volume(&mesh) > 0.0, "{label}: non-positive signed volume");
         assert!(is_watertight_mesh(&mesh), "{label}: expected watertight closed mesh");
 
-        let transformed = mesh.transform_affine(rot);
+        let transformed = mesh.transform_affine(rot).unwrap();
         assert_grid_edges_valid(label, &transformed);
-        let instanced = build_instanced_mesh(&mesh, &[(rot.to_cols_array(), None)]);
+        let instanced = build_instanced_mesh(&mesh, &[(rot.to_cols_array(), None)]).unwrap();
         assert_grid_edges_valid(label, &instanced);
 
         let cut_light = split_mesh(

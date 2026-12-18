@@ -23,7 +23,7 @@ fn instances(n: usize) {
         })
         .collect::<Vec<_>>();
     let t = Instant::now();
-    let mesh = build_instanced_mesh(&proto, &transforms);
+    let mesh = build_instanced_mesh(&proto, &transforms).unwrap();
     let build = t.elapsed();
     let scene = Scene3D {
         meshes: vec![SceneMesh {

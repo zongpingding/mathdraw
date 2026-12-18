@@ -73,7 +73,7 @@ cabal run --offline exe:mathdraw-example
 | --- | --- |
 | `crates/` | Rust 核心几何引擎（`mathdraw-core`）、导出器（`mathdraw-export`）、守护进程（`mathdraw-daemon`）与 Giac CAS Worker |
 | `haskell/` | 纯 Haskell2010 前端库（`MathDraw.Core*`、`MathDraw.Plain`）与单元测试 |
-| `examples/plain/` | 基于 `MathDraw.Plain` 的全套 20 个功能示例（`haskell/`）与 11 组综合压测（`stress/`） |
+| `examples/plain/` | 基于 `MathDraw.Plain` 的全套 20 个功能示例（`haskell/`）与 12 组综合压测（`stress/`） |
 | `examples/core/` | 纯 `MathDraw.Core` 实现（含 20 个与 `examples/plain/` 等价的对照示例及纯 Core 示例，如 `SurfaceSplitDemo.hs`） |
 | `examples/rust/`、`examples/cas/` | Rust 引擎示例与外部 CAS 适配器示例 |
 | `review/mathdraw_showcase.pdf` | 全套示例与压测矢量成品合集（含逐样例书签），可直接在线或本地审阅 |

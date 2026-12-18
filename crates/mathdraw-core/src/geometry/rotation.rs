@@ -1,3 +1,4 @@
+use crate::geometry::topology::TopologyMap;
 use crate::surface::{FaceSource, SurfaceGeometry, SurfaceInstance};
 use crate::tolerance::WorldTolerance;
 use crate::types::RingAxis;
@@ -5,6 +6,37 @@ use crate::{CylinderSpec, MeshVertex, TriMesh3D};
 use glam::{DVec2, DVec3};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
+
+fn build_frustum_topo(n: usize, m: usize, r_bot: f64, r_top: f64) -> (Vec<u32>, u32, Vec<u32>, Vec<u32>) {
+    let mut topo = vec![0u32; (n + 1) * (m + 1)];
+    let mut next_id = 0u32;
+    let mut bottom_ring_ids = Vec::with_capacity(n);
+    let mut top_ring_ids = Vec::with_capacity(n);
+    for j in 0..=m {
+        let t = j as f64 / m as f64;
+        let r = r_bot * (1. - t) + r_top * t;
+        let row_off = j * (n + 1);
+        if r <= WorldTolerance::SCALE_FLOOR {
+            let pole_id = next_id;
+            next_id += 1;
+            topo[row_off..=row_off + n].fill(pole_id);
+            continue;
+        }
+        let row_start = next_id;
+        for i in 0..n {
+            topo[row_off + i] = next_id;
+            next_id += 1;
+        }
+        topo[row_off + n] = row_start;
+        if j == 0 {
+            bottom_ring_ids.extend_from_slice(&topo[row_off..row_off + n]);
+        }
+        if j == m {
+            top_ring_ids.extend_from_slice(&topo[row_off..row_off + n]);
+        }
+    }
+    (topo, next_id, bottom_ring_ids, top_ring_ids)
+}
 
 /// One angular grid per wall, with coincident pole positions but distinct limiting normals.
 pub(crate) fn frustum(spec: CylinderSpec, top: f64) -> TriMesh3D {
@@ -32,6 +64,7 @@ pub(crate) fn frustum(spec: CylinderSpec, top: f64) -> TriMesh3D {
     let mut surfaces: Vec<Arc<SurfaceInstance>> = vec![wall];
     let mut face_sources = vec![FaceSource { surface: 0, flipped: false }; indices.len()];
     let mut grid_edges = super::mesh::grid_masks(&indices, n + 1);
+    let (mut topo, mut next_id, bottom_ring_ids, top_ring_ids) = build_frustum_topo(n, m, spec.radius, top);
     let mut mesh = TriMesh3D {
         grid_edges: Some(grid_edges.clone()),
         vertices,
@@ -39,11 +72,14 @@ pub(crate) fn frustum(spec: CylinderSpec, top: f64) -> TriMesh3D {
         vertex_colors: None,
         surfaces: Vec::new(),
         face_sources: None,
-        topo_ids: None,
+        topology: TopologyMap::Identity,
+        edges: None,
     };
     if spec.capped {
-        for (r, z, is_top) in [(spec.radius, spec.z_min, false), (top, spec.z_max, true)] {
-            if r <= 0. {
+        for (r, z, is_top, ring_ids) in
+            [(spec.radius, spec.z_min, false, &bottom_ring_ids), (top, spec.z_max, true, &top_ring_ids)]
+        {
+            if r <= 0. || ring_ids.len() != n {
                 continue;
             }
             super::mesh::append_cap(
@@ -54,6 +90,9 @@ pub(crate) fn frustum(spec: CylinderSpec, top: f64) -> TriMesh3D {
                 z,
                 is_top,
             );
+            topo.push(next_id);
+            next_id += 1;
+            topo.extend_from_slice(ring_ids);
             let normal = if is_top { DVec3::Z } else { -DVec3::Z };
             let z_world = spec.center.z + z;
             let d = if is_top { -z_world } else { z_world };
@@ -66,13 +105,14 @@ pub(crate) fn frustum(spec: CylinderSpec, top: f64) -> TriMesh3D {
     mesh.grid_edges = Some(grid_edges);
     mesh.surfaces = surfaces;
     mesh.face_sources = Some(face_sources);
+    mesh.topology = TopologyMap::Indexed(topo);
     mesh
 }
 
 /// A ring surface with constant normals along its generators has a straight
 /// horizon. At a pole there is no single vertex normal to interpolate.
 pub(crate) fn straight_generators(mesh: &TriMesh3D) -> bool {
-    let Ok(surf) = mesh.primary_chart() else { return false };
+    let Ok(surf) = mesh.primary_chart_raw() else { return false };
     // Cylinders already have exact analytical smooth normals; frustums with a pole/cone
     // or straight-generator grids need the constant-generator path.
     if let SurfaceGeometry::Frustum { r_bottom, r_top, .. } = surf.geometry.as_ref() {
@@ -91,8 +131,8 @@ pub(crate) enum EdgeKind {
 
 /// Profile turns run along a ring. Sector joins and diagonals are smooth,
 /// including the two copies of a periodic seam and pole corner attributes.
-pub(crate) fn edge_kind(mesh: &TriMesh3D, a: MeshVertex, b: MeshVertex) -> EdgeKind {
-    let Ok(surf) = mesh.primary_chart() else { return EdgeKind::Unknown };
+pub(crate) fn edge_kind_for_surface(surf: Option<&SurfaceInstance>, a: MeshVertex, b: MeshVertex) -> EdgeKind {
+    let Some(surf) = surf else { return EdgeKind::Unknown };
     if matches!(surf.geometry.as_ref(), SurfaceGeometry::Sphere { .. }) {
         return EdgeKind::Smooth;
     }

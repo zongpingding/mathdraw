@@ -16,7 +16,7 @@ fn k03_rejects_projective_matrix() {
         DVec4::new(0.0, 0.0, 1.0, 0.25),
         DVec4::new(0.0, 0.0, 0.0, 1.0),
     );
-    assert!(AffinePlacement::from_mat4(proj).is_none(), "projective matrix must be rejected by AffinePlacement");
+    assert!(AffinePlacement::from_mat4(proj).is_err(), "projective matrix must be rejected by AffinePlacement");
 }
 
 /// K03: AffinePlacement::from_mat4 must accept valid uniform small scale (e.g., 1e-5, det=1e-15).
@@ -24,7 +24,7 @@ fn k03_rejects_projective_matrix() {
 fn k03_accepts_uniform_small_scale() {
     let mat = DMat4::from_scale(DVec3::splat(1e-5));
     let placement = AffinePlacement::from_mat4(mat);
-    assert!(placement.is_some(), "valid uniform scale 1e-5 must be accepted");
+    assert!(placement.is_ok(), "valid uniform scale 1e-5 must be accepted");
 }
 
 /// K01: is_watertight_mesh must require consistent orientation (every undirected edge

@@ -3,7 +3,7 @@ module Main (main) where
 import qualified Data.ByteString as BS
 import MathDraw.Core
 import MathDraw.Core.Types (Mesh3D (..), unDraw)
-import MathDraw.Core.Wire (decodeSsiBackend)
+import MathDraw.Core.Wire (decodeSsiBackend, decodeSsiCompleteness)
 import MathDraw.Core.Dual
   ( Dual (..)
   , constD
@@ -314,6 +314,12 @@ main = do
   assertTrue "decodeSsiBackend fallback"
     (decodeSsiBackend [("backend", MpNil), ("fallback_reason", MpStr "timed out")]
       == Right (Left "timed out"))
+  assertTrue "decodeSsiCompleteness parses exact"
+    (decodeSsiCompleteness [("completeness", MpStr "exact")] == Right (Just "exact"))
+  assertTrue "decodeSsiCompleteness rejects non-string"
+    (case decodeSsiCompleteness [("completeness", MpInt 1)] of
+       Left _  -> True
+       Right _ -> False)
   assertTrue "decodeSsiBackend rejects missing fields"
     (case decodeSsiBackend [("backend", MpNil), ("fallback_reason", MpNil)] of
       Left _ -> True

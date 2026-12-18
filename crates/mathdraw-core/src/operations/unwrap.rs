@@ -54,7 +54,7 @@ impl View {
         let (width, height) = self.lines.viewport_pt;
         let bounds = [[0., 0.], [width, 0.], [width, height], [0., height]];
         let inside = t.p.iter().all(|p| p.min_element() >= 0. && p.x <= width && p.y <= height);
-        let parts = self.cover.partition(std::iter::once(t), decal, true);
+        let parts = self.cover.partition(std::iter::once(t), decal, None, true);
         for part in parts {
             if inside {
                 for ring in part.rings {
@@ -387,6 +387,9 @@ pub fn unwrap_items(
         return Err("MISSING_UV");
     }
     let padding = 16f64.min(vp.0.min(vp.1) * 0.1);
+    if matches!(host.retained_domain(), crate::surface::RetainedDomain::UnresolvedTrim) {
+        return Err("UNRESOLVED_TRIM_DOMAIN: host surface has an unresolved non-planar trim domain");
+    }
     let chart = Chart {
         host,
         origin: V::new(u, s),

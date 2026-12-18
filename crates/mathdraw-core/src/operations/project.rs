@@ -136,7 +136,8 @@ pub fn project_mesh_onto_plane(mesh: &TriMesh3D, plane: [f64; 4], dir: Option<DV
         vertex_colors: None,
         surfaces: Vec::new(),
         face_sources: None,
-        topo_ids: None,
+        topology: crate::geometry::topology::TopologyMap::Identity,
+        edges: None,
     })
 }
 

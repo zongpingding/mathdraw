@@ -1,7 +1,7 @@
+use crate::expr::{Expr, NumericFunction, NumericWorkspace, ScalarFunction};
+use crate::surface::{normalize_implicit_eval, ImplicitEval};
 use crate::tolerance::{scalar, WorldTolerance};
 use glam::DVec3;
-
-use crate::expr::Expr;
 
 /// Configuration for hybrid grid-seeded Gauss-Newton surface-surface intersection.
 #[derive(Clone, Copy, Debug)]
@@ -27,32 +27,47 @@ impl Default for SsiSpec {
     }
 }
 
-fn eval_expr_normalized(f: &Expr, p: DVec3) -> Option<crate::surface::ImplicitEval> {
-    let j = f.eval_jet(p);
-    let gnorm = j.grad.length();
-    if !j.val.is_finite() || !gnorm.is_finite() || gnorm <= scalar::SSI_GRAM_DET_MIN {
-        return None;
-    }
-    Some(crate::surface::ImplicitEval { f_world: j.val / gnorm, grad_world: j.grad / gnorm, grad_norm: gnorm })
+fn compile_xyz_expr(expr: &Expr) -> Result<NumericFunction, String> {
+    let vars = vec!["x".to_string(), "y".to_string(), "z".to_string()];
+    let sf = ScalarFunction::new(vars, expr.clone()).map_err(|e| e.to_string())?;
+    sf.compile().map_err(|e| e.to_string())
 }
 
-/// Projects a 3D point onto F1(x) = 0 and F2(x) = 0 using the shared normalized Gauss-Newton solver.
-pub fn gauss_newton_project(f1: &Expr, f2: &Expr, start: DVec3, max_iters: usize, tol: f64) -> Option<DVec3> {
+fn eval_compiled_normalized(func: &NumericFunction, p: DVec3, ws: &mut NumericWorkspace) -> Option<ImplicitEval> {
+    let j = func.eval_jet3_with(p, ws).ok()?;
+    normalize_implicit_eval(j.val, j.grad)
+}
+
+fn gauss_newton_project_compiled(
+    f1: &NumericFunction,
+    f2: &NumericFunction,
+    start: DVec3,
+    max_iters: usize,
+    tol: f64,
+    ws1: &mut NumericWorkspace,
+    ws2: &mut NumericWorkspace,
+) -> Option<DVec3> {
     let cfg = crate::operations::intersection::LocalSolveConfig {
         max_iters,
         residual_tol: tol.max(crate::tolerance::seam::SSI_RESIDUAL_TOL_FLOOR),
         max_disp: f64::INFINITY,
         min_sin2: scalar::SSI_GRAM_DET_MIN,
     };
-    let sol = crate::operations::intersection::solve_normalized_pair(
+    crate::operations::intersection::solve_normalized_pair(
         start,
-        |p| eval_expr_normalized(f1, p),
-        |p| eval_expr_normalized(f2, p),
+        |p| eval_compiled_normalized(f1, p, ws1),
+        |p| eval_compiled_normalized(f2, p, ws2),
         cfg,
-    )?;
-    let r1 = f1.eval_jet(sol).val.abs();
-    let r2 = f2.eval_jet(sol).val.abs();
-    (r1 <= tol && r2 <= tol).then_some(sol)
+    )
+}
+
+/// Projects a 3D point onto F1(x) = 0 and F2(x) = 0 using the shared normalized Gauss-Newton solver.
+pub fn gauss_newton_project(f1: &Expr, f2: &Expr, start: DVec3, max_iters: usize, tol: f64) -> Option<DVec3> {
+    let c1 = compile_xyz_expr(f1).ok()?;
+    let c2 = compile_xyz_expr(f2).ok()?;
+    let mut ws1 = NumericWorkspace::for_function(&c1);
+    let mut ws2 = NumericWorkspace::for_function(&c2);
+    gauss_newton_project_compiled(&c1, &c2, start, max_iters, tol, &mut ws1, &mut ws2)
 }
 
 fn cell_has_sign_change(vals: &[f64], stride_y: usize, stride_z: usize, ix: usize, iy: usize, iz: usize) -> bool {
@@ -67,21 +82,27 @@ fn cell_has_sign_change(vals: &[f64], stride_y: usize, stride_z: usize, ix: usiz
         vals[base + stride_z + stride_y],
         vals[base + stride_z + stride_y + 1],
     ];
+    if !corners.iter().all(|v| v.is_finite()) {
+        return false;
+    }
     let has_pos = corners.iter().any(|&v| v >= 0.0);
     let has_neg = corners.iter().any(|&v| v <= 0.0);
     has_pos && has_neg
 }
 
-fn sample_scalar_grid(expr: &Expr, cfg: SsiSpec) -> Vec<f64> {
+fn sample_scalar_grid(func: &NumericFunction, cfg: SsiSpec, ws: &mut NumericWorkspace) -> Vec<f64> {
     let n = cfg.grid_res;
     let size = n + 1;
     let step = (cfg.bbox_max - cfg.bbox_min) / n as f64;
     let mut vals = Vec::with_capacity(size * size * size);
     for iz in 0..=n {
+        let z = cfg.bbox_min.z + iz as f64 * step.z;
         for iy in 0..=n {
+            let y = cfg.bbox_min.y + iy as f64 * step.y;
             for ix in 0..=n {
-                let p = cfg.bbox_min + DVec3::new(ix as f64, iy as f64, iz as f64) * step;
-                vals.push(expr.eval_jet(p).val);
+                let x = cfg.bbox_min.x + ix as f64 * step.x;
+                let v = func.eval_with(&[x, y, z], ws).unwrap_or(f64::NAN);
+                vals.push(v);
             }
         }
     }
@@ -89,28 +110,34 @@ fn sample_scalar_grid(expr: &Expr, cfg: SsiSpec) -> Vec<f64> {
 }
 
 struct VoxelField<'a> {
-    f1: &'a Expr,
-    f2: &'a Expr,
+    f1: &'a NumericFunction,
+    f2: &'a NumericFunction,
     v1: &'a [f64],
     v2: &'a [f64],
     cfg: SsiSpec,
 }
 
-fn try_seed_voxel(field: &VoxelField<'_>, ijk: [usize; 3], out: &mut Vec<DVec3>) {
+fn try_seed_voxel(
+    field: &VoxelField<'_>,
+    ijk: [usize; 3],
+    ws1: &mut NumericWorkspace,
+    ws2: &mut NumericWorkspace,
+    out: &mut Vec<DVec3>,
+) {
     let [ix, iy, iz] = ijk;
     let cfg = field.cfg;
     let stride_y = cfg.grid_res + 1;
     let stride_z = stride_y * stride_y;
-    if !cell_has_sign_change(field.v1, stride_y, stride_z, ix, iy, iz) {
-        return;
-    }
-    if !cell_has_sign_change(field.v2, stride_y, stride_z, ix, iy, iz) {
+    if !cell_has_sign_change(field.v1, stride_y, stride_z, ix, iy, iz)
+        || !cell_has_sign_change(field.v2, stride_y, stride_z, ix, iy, iz)
+    {
         return;
     }
 
     let step = (cfg.bbox_max - cfg.bbox_min) / cfg.grid_res as f64;
     let center = cfg.bbox_min + DVec3::new(ix as f64 + 0.5, iy as f64 + 0.5, iz as f64 + 0.5) * step;
-    let Some(pt) = gauss_newton_project(field.f1, field.f2, center, cfg.max_newton_iters, cfg.tol) else {
+    let Some(pt) = gauss_newton_project_compiled(field.f1, field.f2, center, cfg.max_newton_iters, cfg.tol, ws1, ws2)
+    else {
         return;
     };
     if !in_bbox(pt, cfg.bbox_min, cfg.bbox_max) {
@@ -122,22 +149,27 @@ fn try_seed_voxel(field: &VoxelField<'_>, ijk: [usize; 3], out: &mut Vec<DVec3>)
     }
 }
 
-fn collect_ssi_seeds(f1: &Expr, f2: &Expr, cfg: SsiSpec) -> Vec<DVec3> {
-    let v1 = sample_scalar_grid(f1, cfg);
-    let v2 = sample_scalar_grid(f2, cfg);
+fn collect_ssi_seeds(
+    f1: &NumericFunction,
+    f2: &NumericFunction,
+    cfg: SsiSpec,
+    ws1: &mut NumericWorkspace,
+    ws2: &mut NumericWorkspace,
+) -> Vec<DVec3> {
+    let v1 = sample_scalar_grid(f1, cfg, ws1);
+    let v2 = sample_scalar_grid(f2, cfg, ws2);
     let field = VoxelField { f1, f2, v1: &v1, v2: &v2, cfg };
     let mut seeds = Vec::new();
     for iz in 0..cfg.grid_res {
         for iy in 0..cfg.grid_res {
             for ix in 0..cfg.grid_res {
-                try_seed_voxel(&field, [ix, iy, iz], &mut seeds);
+                try_seed_voxel(&field, [ix, iy, iz], ws1, ws2, &mut seeds);
             }
         }
     }
     seeds
 }
 
-/// Traces one smooth curve branch from a seed using tangent-guided marching + Gauss-Newton.
 fn clip_step_to_bbox(curr: DVec3, next: DVec3, bmin: DVec3, bmax: DVec3) -> Option<DVec3> {
     let mut t_max = 1.0_f64;
     let d = next - curr;
@@ -153,79 +185,111 @@ fn clip_step_to_bbox(curr: DVec3, next: DVec3, bmin: DVec3, bmax: DVec3) -> Opti
             t_max = t_max.min(t_exit);
         }
     }
-    if (0.0..=1.0).contains(&t_max) {
-        Some(curr + d * t_max)
-    } else {
-        None
-    }
+    (0.0..=1.0).contains(&t_max).then_some(curr + d * t_max)
 }
 
 fn in_bbox(p: DVec3, bmin: DVec3, bmax: DVec3) -> bool {
     p.x >= bmin.x && p.x <= bmax.x && p.y >= bmin.y && p.y <= bmax.y && p.z >= bmin.z && p.z <= bmax.z
 }
 
-fn boundary_root(f: &Expr, g: &Expr, mut x: DVec3, cfg: &SsiSpec) -> Option<DVec3> {
+fn boundary_root(
+    f: &NumericFunction,
+    g: &NumericFunction,
+    mut x: DVec3,
+    cfg: &SsiSpec,
+    ws1: &mut NumericWorkspace,
+    ws2: &mut NumericWorkspace,
+) -> Option<DVec3> {
     let gap = (x - cfg.bbox_min).abs().min((x - cfg.bbox_max).abs());
     let i = (0..3).min_by(|&i, &j| gap[i].total_cmp(&gap[j]))?;
     let (u, v) = ((i + 1) % 3, (i + 2) % 3);
     x[i] =
         if (x[i] - cfg.bbox_min[i]).abs() < (x[i] - cfg.bbox_max[i]).abs() { cfg.bbox_min[i] } else { cfg.bbox_max[i] };
     for _ in 0..cfg.max_newton_iters {
-        let (a, b) = (f.eval_jet(x), g.eval_jet(x));
-        if a.val.abs().max(b.val.abs()) <= cfg.tol {
+        let a = eval_compiled_normalized(f, x, ws1)?;
+        let b = eval_compiled_normalized(g, x, ws2)?;
+        if a.f_world.abs().max(b.f_world.abs()) <= cfg.tol {
             break;
         }
-        let det = a.grad[u] * b.grad[v] - a.grad[v] * b.grad[u];
-        if det == 0. {
+        let det = a.grad_world[u] * b.grad_world[v] - a.grad_world[v] * b.grad_world[u];
+        if !det.is_finite() || det.abs() <= scalar::SSI_GRAM_DET_MIN {
             return None;
         }
-        x[u] += (b.val * a.grad[v] - a.val * b.grad[v]) / det;
-        x[v] += (a.val * b.grad[u] - b.val * a.grad[u]) / det;
+        x[u] += (b.f_world * a.grad_world[v] - a.f_world * b.grad_world[v]) / det;
+        x[v] += (a.f_world * b.grad_world[u] - b.f_world * a.grad_world[u]) / det;
+        if !x.is_finite() {
+            return None;
+        }
     }
-    (in_bbox(x, cfg.bbox_min, cfg.bbox_max) && f.eval_jet(x).val.abs() <= cfg.tol && g.eval_jet(x).val.abs() <= cfg.tol)
-        .then_some(x)
+    if !in_bbox(x, cfg.bbox_min, cfg.bbox_max) {
+        return None;
+    }
+    let a = eval_compiled_normalized(f, x, ws1)?;
+    let b = eval_compiled_normalized(g, x, ws2)?;
+    (a.f_world.abs() <= cfg.tol && b.f_world.abs() <= cfg.tol).then_some(x)
+}
+
+fn compute_step_tangent(
+    f1: &NumericFunction,
+    f2: &NumericFunction,
+    curr: DVec3,
+    prev_dir: DVec3,
+    ws1: &mut NumericWorkspace,
+    ws2: &mut NumericWorkspace,
+) -> DVec3 {
+    let (Some(e1), Some(e2)) = (eval_compiled_normalized(f1, curr, ws1), eval_compiled_normalized(f2, curr, ws2))
+    else {
+        return prev_dir;
+    };
+    let raw = e1.grad_world.cross(e2.grad_world);
+    if raw.length_squared() < scalar::SSI_TANGENT_SQ_EPS {
+        return prev_dir;
+    }
+    let unit = raw.normalize();
+    if unit.dot(prev_dir) < 0.0 {
+        -unit
+    } else {
+        unit
+    }
+}
+
+struct SsiTraceCtx<'a> {
+    f1: &'a NumericFunction,
+    f2: &'a NumericFunction,
+    step_len: f64,
+    singularities: &'a [DVec3],
+    cfg: &'a SsiSpec,
 }
 
 fn trace_branch_dir(
-    f1: &Expr,
-    f2: &Expr,
+    ctx: &SsiTraceCtx<'_>,
     start: DVec3,
     init_dir: DVec3,
-    step_len: f64,
-    singularities: &[DVec3],
-    cfg: &SsiSpec,
+    ws1: &mut NumericWorkspace,
+    ws2: &mut NumericWorkspace,
 ) -> Vec<DVec3> {
     let mut pts = Vec::new();
     let mut curr = start;
     let mut prev_dir = init_dir;
 
-    for step_idx in 0..cfg.max_trace_steps {
-        let g1 = f1.eval_jet(curr).grad;
-        let g2 = f2.eval_jet(curr).grad;
-        let mut tang = g1.cross(g2);
-        if tang.length_squared() < scalar::SSI_TANGENT_SQ_EPS {
-            tang = prev_dir;
-        } else {
-            tang = tang.normalize();
-            if tang.dot(prev_dir) < 0.0 {
-                tang = -tang;
-            }
-        }
+    for step_idx in 0..ctx.cfg.max_trace_steps {
+        let tang = compute_step_tangent(ctx.f1, ctx.f2, curr, prev_dir, ws1, ws2);
 
-        let guess = curr + tang * step_len;
-        let Some(next) = gauss_newton_project(f1, f2, guess, cfg.max_newton_iters, cfg.tol) else {
+        let guess = curr + tang * ctx.step_len;
+        let Some(next) =
+            gauss_newton_project_compiled(ctx.f1, ctx.f2, guess, ctx.cfg.max_newton_iters, ctx.cfg.tol, ws1, ws2)
+        else {
             break;
         };
 
-        // Snap cleanly to an isolated singularity if approaching it.
-        if let Some(&sing) = singularities.iter().find(|s| s.distance(next) < step_len * 0.9) {
+        if let Some(&sing) = ctx.singularities.iter().find(|s| s.distance(next) < ctx.step_len * 0.9) {
             pts.push(sing);
             break;
         }
 
-        if !in_bbox(next, cfg.bbox_min, cfg.bbox_max) {
-            if let Some(edge_pt) =
-                clip_step_to_bbox(curr, next, cfg.bbox_min, cfg.bbox_max).and_then(|x| boundary_root(f1, f2, x, cfg))
+        if !in_bbox(next, ctx.cfg.bbox_min, ctx.cfg.bbox_max) {
+            if let Some(edge_pt) = clip_step_to_bbox(curr, next, ctx.cfg.bbox_min, ctx.cfg.bbox_max)
+                .and_then(|x| boundary_root(ctx.f1, ctx.f2, x, ctx.cfg, ws1, ws2))
             {
                 pts.push(edge_pt);
             }
@@ -235,7 +299,7 @@ fn trace_branch_dir(
         prev_dir = (next - curr).normalize_or_zero();
         curr = next;
 
-        if step_idx > 6 && curr.distance(start) < step_len * 0.85 {
+        if step_idx > 6 && curr.distance(start) < ctx.step_len * 0.85 {
             pts.push(start);
             break;
         }
@@ -245,10 +309,7 @@ fn trace_branch_dir(
 
 fn pick_unvisited_seed(seeds: &[DVec3], visited: &[bool], singularities: &[DVec3], step: f64) -> Option<usize> {
     for (idx, &p) in seeds.iter().enumerate() {
-        if visited[idx] {
-            continue;
-        }
-        if singularities.iter().all(|s| s.distance(p) > step * 1.5) {
+        if !visited[idx] && singularities.iter().all(|s| s.distance(p) > step * 1.5) {
             return Some(idx);
         }
     }
@@ -264,8 +325,68 @@ fn mark_visited_along_branch(seeds: &[DVec3], visited: &mut [bool], branch: &[DV
     }
 }
 
+fn point_satisfies_surface(func: &NumericFunction, p: DVec3, tol: f64, ws: &mut NumericWorkspace) -> bool {
+    let Ok(j) = func.eval_jet3_with(p, ws) else {
+        return false;
+    };
+    if let Some(ev) = normalize_implicit_eval(j.val, j.grad) {
+        ev.f_world.abs() <= tol
+    } else {
+        j.grad == DVec3::ZERO && j.val.is_finite() && j.val.abs() <= tol
+    }
+}
+
+fn validate_single_singularity(
+    point: [f64; 3],
+    c1: &NumericFunction,
+    c2: &NumericFunction,
+    tol: f64,
+    ws1: &mut NumericWorkspace,
+    ws2: &mut NumericWorkspace,
+) -> Result<(), String> {
+    if !point.iter().all(|v| v.is_finite()) {
+        return Err("invalid singularity candidate: non-finite coordinates".into());
+    }
+    let p = DVec3::from_array(point);
+    let j1 = c1.eval_jet3_with(p, ws1).map_err(|_| "invalid singularity candidate: f1 domain/derivative error")?;
+    let j2 = c2.eval_jet3_with(p, ws2).map_err(|_| "invalid singularity candidate: f2 domain/derivative error")?;
+    let e1 = normalize_implicit_eval(j1.val, j1.grad);
+    let e2 = normalize_implicit_eval(j2.val, j2.grad);
+
+    match (e1, e2) {
+        (Some(a), Some(b)) => {
+            if a.f_world.abs() > tol || b.f_world.abs() > tol {
+                return Err("invalid singularity candidate: surface residual exceeds tolerance".into());
+            }
+            let sin2 = a.grad_world.cross(b.grad_world).length_squared();
+            let rank_tol_sq = (tol * tol).max(scalar::SSI_GRAM_DET_MIN);
+            if !sin2.is_finite() || sin2 > rank_tol_sq {
+                return Err("invalid singularity candidate: regular transverse intersection point".into());
+            }
+            Ok(())
+        }
+        (a_opt, b_opt) => {
+            let a_ok = match a_opt {
+                Some(a) => a.f_world.abs() <= tol,
+                None => j1.grad == DVec3::ZERO && j1.val.is_finite() && j1.val.abs() <= tol,
+            };
+            let b_ok = match b_opt {
+                Some(b) => b.f_world.abs() <= tol,
+                None => j2.grad == DVec3::ZERO && j2.val.is_finite() && j2.val.abs() <= tol,
+            };
+            if a_ok && b_ok {
+                Ok(())
+            } else {
+                Err("invalid singularity candidate: degenerate residual or non-finite gradient".into())
+            }
+        }
+    }
+}
+
 /// Validates and deduplicates symbolic SSI singularity candidates against parsed implicit equations.
-/// Checks both surface residuals and gradient colinearity `||grad f1 x grad f2|| <= tol * scale`.
+/// Regular points are checked via scale-invariant normalized world residual and rank deficiency
+/// `||n1 x n2||^2 <= max(tol^2, SSI_GRAM_DET_MIN)`. Exact zero-gradient points are handled in a
+/// separate degenerate branch verifying zero value without fabricating a unit normal.
 pub fn validate_ssi_singularity_candidates(
     points: Vec<[f64; 3]>,
     f1: &Expr,
@@ -275,26 +396,16 @@ pub fn validate_ssi_singularity_candidates(
     if points.len() > 4096 {
         return Err("too many candidates".into());
     }
+    if !tol.is_finite() || tol <= 0.0 {
+        return Err("invalid singularity tolerance".into());
+    }
+    let c1 = compile_xyz_expr(f1)?;
+    let c2 = compile_xyz_expr(f2)?;
+    let mut ws1 = NumericWorkspace::for_function(&c1);
+    let mut ws2 = NumericWorkspace::for_function(&c2);
     let mut accepted = Vec::new();
     for point in points {
-        let p = DVec3::from_array(point);
-        let a = f1.eval_jet(p);
-        let b = f2.eval_jet(p);
-        let ga = a.grad.length();
-        let gb = b.grad.length();
-        let scale = ga * gb;
-        let ra = if ga > WorldTolerance::IMPLICIT_GRAD_MIN_ABS { a.val.abs() / ga.max(1.0) } else { a.val.abs() };
-        let rb = if gb > WorldTolerance::IMPLICIT_GRAD_MIN_ABS { b.val.abs() / gb.max(1.0) } else { b.val.abs() };
-        if !point.iter().all(|v| v.is_finite())
-            || !a.val.is_finite()
-            || !b.val.is_finite()
-            || ra > tol
-            || rb > tol
-            || !scale.is_finite()
-            || a.grad.cross(b.grad).length() > tol * scale.max(1.0)
-        {
-            return Err("invalid singularity candidate".into());
-        }
+        validate_single_singularity(point, &c1, &c2, tol, &mut ws1, &mut ws2)?;
         if !accepted.iter().any(|q: &[f64; 3]| (0..3).all(|i| (q[i] - point[i]).abs() <= tol)) {
             accepted.push(point);
         }
@@ -302,7 +413,7 @@ pub fn validate_ssi_singularity_candidates(
     Ok(accepted)
 }
 
-/// Computes multi-branch algebraic surface-surface intersection curves from already-parsed expressions.
+/// Computes multi-branch algebraic surface-surface intersection curves from implicit equation strings.
 pub fn intersect_implicit_surfaces(
     eq1: &str,
     eq2: &str,
@@ -325,22 +436,27 @@ pub fn intersect_implicit_exprs(
         || !cfg.bbox_min.is_finite()
         || !cfg.bbox_max.is_finite()
         || !cfg.bbox_min.cmplt(cfg.bbox_max).all()
-        || cfg.tol <= 0.
+        || cfg.tol <= 0.0
         || !cfg.tol.is_finite()
     {
         return Err("invalid SSI bounds, resolution or tolerance".into());
     }
+    let c1 = compile_xyz_expr(f1)?;
+    let c2 = compile_xyz_expr(f2)?;
+    let mut ws1 = NumericWorkspace::for_function(&c1);
+    let mut ws2 = NumericWorkspace::for_function(&c2);
+
     let anchors: Vec<_> = singularities
         .iter()
         .copied()
         .filter(|&x| {
             in_bbox(x, cfg.bbox_min, cfg.bbox_max)
-                && f1.eval_jet(x).val.abs() <= cfg.tol
-                && f2.eval_jet(x).val.abs() <= cfg.tol
+                && point_satisfies_surface(&c1, x, cfg.tol, &mut ws1)
+                && point_satisfies_surface(&c2, x, cfg.tol, &mut ws2)
         })
         .collect();
     let singularities = &anchors[..];
-    let seeds = collect_ssi_seeds(f1, f2, cfg);
+    let seeds = collect_ssi_seeds(&c1, &c2, cfg, &mut ws1, &mut ws2);
     if seeds.is_empty() {
         return Ok(Vec::new());
     }
@@ -348,23 +464,28 @@ pub fn intersect_implicit_exprs(
     let step_len = (cfg.bbox_max - cfg.bbox_min).length() / (cfg.grid_res as f64 * 4.0);
     let mut visited = vec![false; seeds.len()];
     let mut branches = Vec::new();
+    let trace_ctx = SsiTraceCtx { f1: &c1, f2: &c2, step_len, singularities, cfg: &cfg };
 
     while let Some(seed_idx) = pick_unvisited_seed(&seeds, &visited, singularities, step_len) {
         let start = seeds[seed_idx];
         visited[seed_idx] = true;
 
-        let g1 = f1.eval_jet(start).grad;
-        let g2 = f2.eval_jet(start).grad;
-        let t0 = g1.cross(g2).normalize_or_zero();
+        let Some(e1) = eval_compiled_normalized(&c1, start, &mut ws1) else {
+            continue;
+        };
+        let Some(e2) = eval_compiled_normalized(&c2, start, &mut ws2) else {
+            continue;
+        };
+        let t0 = e1.grad_world.cross(e2.grad_world).normalize_or_zero();
         if t0.length_squared() < 0.5 {
             continue;
         }
 
-        let fwd = trace_branch_dir(f1, f2, start, t0, step_len, singularities, &cfg);
+        let fwd = trace_branch_dir(&trace_ctx, start, t0, &mut ws1, &mut ws2);
         let is_closed = fwd.last().is_some_and(|&end| end.distance(start) < step_len * 0.5);
         let mut branch = Vec::new();
         if !is_closed {
-            let mut bwd = trace_branch_dir(f1, f2, start, -t0, step_len, singularities, &cfg);
+            let mut bwd = trace_branch_dir(&trace_ctx, start, -t0, &mut ws1, &mut ws2);
             bwd.reverse();
             branch.extend(bwd);
         }

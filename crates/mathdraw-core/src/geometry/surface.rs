@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 
 use glam::{DMat3, DMat4, DVec2, DVec3, DVec4};
 
-use crate::expr::Expr;
+use crate::expr::{Expr, NumericFunction, ScalarFunction};
 use crate::geometry::grid::{CurveGrid, GridIndex};
 use crate::tolerance::{angular, parametric, seam, WorldTolerance};
 use crate::types::{PeriodicRange, RingAxis};
@@ -26,6 +26,76 @@ pub enum SurfaceKind {
     SmoothCurved,
 }
 
+/// Structured failure returned when validating or composing a 3D affine transform.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TransformError {
+    NonFinite,
+    NonAffineBottomRow,
+    SingularOrIllConditioned,
+    CompositionIllConditioned,
+    InstanceFailed { index: usize, reason: Box<TransformError> },
+    TopologyOverflow,
+}
+
+impl std::fmt::Display for TransformError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NonFinite => write!(f, "transform matrix contains non-finite values"),
+            Self::NonAffineBottomRow => write!(f, "transform matrix bottom row must be [0, 0, 0, 1]"),
+            Self::SingularOrIllConditioned => write!(f, "transform matrix is singular or ill-conditioned"),
+            Self::CompositionIllConditioned => write!(f, "composed transform is singular or ill-conditioned"),
+            Self::InstanceFailed { index, reason } => write!(f, "instance {index} transform failed: {reason}"),
+            Self::TopologyOverflow => write!(f, "instanced mesh topological vertex count overflows u32"),
+        }
+    }
+}
+
+impl std::error::Error for TransformError {}
+
+/// Retained parameter-domain status of a surface instance after cutting or booleans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RetainedDomain {
+    Full,
+    PlanarHalfSpaces,
+    VerifiedLocalCoverage,
+    UnresolvedTrim,
+}
+
+/// Structured chart selection error for wrap, unwrap, and self-occlusion queries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChartError {
+    NoSurfaceChart,
+    AmbiguousSurfaceChart,
+    UnresolvedTrimDomain,
+    InvalidMesh(&'static str),
+}
+
+impl ChartError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NoSurfaceChart => "NO_SURFACE_CHART",
+            Self::AmbiguousSurfaceChart => "AMBIGUOUS_SURFACE_CHART",
+            Self::UnresolvedTrimDomain => "UNRESOLVED_TRIM_DOMAIN",
+            Self::InvalidMesh(_) => "INVALID_MESH",
+        }
+    }
+}
+
+impl std::fmt::Display for ChartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoSurfaceChart => write!(f, "target mesh has no parametric surface chart"),
+            Self::AmbiguousSurfaceChart => write!(f, "target mesh has multiple active surface charts"),
+            Self::UnresolvedTrimDomain => {
+                write!(f, "target surface has an unresolved non-planar trim domain")
+            }
+            Self::InvalidMesh(msg) => write!(f, "target mesh is invalid: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for ChartError {}
+
 /// Validated invertible 3D affine placement (`p_world = mat * p_local`).
 #[derive(Clone, Copy, Debug)]
 pub struct AffinePlacement {
@@ -40,35 +110,43 @@ impl AffinePlacement {
         Self { mat: DMat4::IDENTITY, inv: DMat4::IDENTITY, inv_t: DMat4::IDENTITY, det: 1.0 }
     }
 
-    pub fn from_mat4(mat: DMat4) -> Option<Self> {
+    pub fn from_mat4(mat: DMat4) -> Result<Self, TransformError> {
         if !mat.is_finite() {
-            return None;
+            return Err(TransformError::NonFinite);
         }
         let r3 = mat.row(3);
         let row_err = r3.x.abs().max(r3.y.abs()).max(r3.z.abs()).max((r3.w - 1.0).abs());
         if !row_err.is_finite() || row_err > WorldTolerance::AFFINE_ROW_EPS {
-            return None;
+            return Err(TransformError::NonAffineBottomRow);
         }
-        let lin = DMat3::from_mat4(mat);
+        // Normalize accepted bottom row to exact [0, 0, 0, 1] before inversion.
+        let mut clean = mat;
+        clean.x_axis.w = 0.0;
+        clean.y_axis.w = 0.0;
+        clean.z_axis.w = 0.0;
+        clean.w_axis.w = 1.0;
+
+        let lin = DMat3::from_mat4(clean);
         let max_s = lin.x_axis.length().max(lin.y_axis.length()).max(lin.z_axis.length());
         if !max_s.is_finite() || max_s <= f64::MIN_POSITIVE {
-            return None;
+            return Err(TransformError::SingularOrIllConditioned);
         }
         let nlin = DMat3::from_cols(lin.x_axis / max_s, lin.y_axis / max_s, lin.z_axis / max_s);
         let ndet = nlin.determinant();
         if !ndet.is_finite() || ndet.abs() <= WorldTolerance::SCALE_FLOOR {
-            return None;
+            return Err(TransformError::SingularOrIllConditioned);
         }
         let det = lin.determinant();
-        let inv = mat.inverse();
+        let inv = clean.inverse();
         if !inv.is_finite() || !det.is_finite() {
-            return None;
+            return Err(TransformError::SingularOrIllConditioned);
         }
-        Some(Self { mat, inv, inv_t: inv.transpose(), det })
+        Ok(Self { mat: clean, inv, inv_t: inv.transpose(), det })
     }
 
-    pub fn compose(&self, world_mat: DMat4) -> Option<Self> {
-        Self::from_mat4(world_mat * self.mat)
+    pub fn compose(&self, world_mat: DMat4) -> Result<Self, TransformError> {
+        let step = Self::from_mat4(world_mat)?;
+        Self::from_mat4(step.mat * self.mat).map_err(|_| TransformError::CompositionIllConditioned)
     }
 
     pub fn is_identity(&self) -> bool {
@@ -155,6 +233,33 @@ impl GridSurface {
         Some((pos, nrm))
     }
 
+    /// Evaluates piecewise bilinear position and exact local partials `(pos, dP/du, dP/dv)` on the cell.
+    pub fn eval_bilinear_partials(&self, u: f64, v: f64) -> Option<(DVec3, DVec3, DVec3)> {
+        if self.u_count < 2 || self.v_count < 2 {
+            return None;
+        }
+        let u_span = self.u_range.1 - self.u_range.0;
+        let v_span = self.v_range.1 - self.v_range.0;
+        if u_span == 0.0 || v_span == 0.0 || !u.is_finite() || !v.is_finite() {
+            return None;
+        }
+        let tu = ((u - self.u_range.0) / u_span).clamp(0.0, 1.0) * (self.u_count - 1) as f64;
+        let tv = ((v - self.v_range.0) / v_span).clamp(0.0, 1.0) * (self.v_count - 1) as f64;
+        let iu0 = (tu.floor() as usize).min(self.u_count - 2);
+        let iv0 = (tv.floor() as usize).min(self.v_count - 2);
+        let s = tu - iu0 as f64;
+        let t = tv - iv0 as f64;
+        let idx = |iv: usize, iu: usize| iv * self.u_count + iu;
+        let p = |iv: usize, iu: usize| DVec3::from_array(self.points[idx(iv, iu)]);
+        let (p00, p10, p01, p11) = (p(iv0, iu0), p(iv0, iu0 + 1), p(iv0 + 1, iu0), p(iv0 + 1, iu0 + 1));
+        let pos = p00.lerp(p10, s).lerp(p01.lerp(p11, s), t);
+        let ds = (1.0 - t) * (p10 - p00) + t * (p11 - p01);
+        let dt = (1.0 - s) * (p01 - p00) + s * (p11 - p10);
+        let du_step = u_span / (self.u_count - 1) as f64;
+        let dv_step = v_span / (self.v_count - 1) as f64;
+        Some((pos, ds / du_step, dt / dv_step))
+    }
+
     pub fn estimated_bytes(&self) -> usize {
         let base = (self.points.len() + self.normals.len()) * std::mem::size_of::<[f64; 3]>();
         let idx_bytes = if self.index.get().is_some() { self.points.len() * 32 } else { 0 };
@@ -162,17 +267,45 @@ impl GridSurface {
     }
 }
 
+/// Scale-robust regularization for `r = F(p) - level` and world gradient `g = A^(-T) grad F`.
+/// Computes `m = max(|g_i|)`, `h = g / m`, `n = h / ||h||`, `d = (r / m) / ||h||` without squaring extreme magnitudes.
+pub fn normalize_implicit_eval(r: f64, g: DVec3) -> Option<ImplicitEval> {
+    if !r.is_finite() || !g.is_finite() {
+        return None;
+    }
+    let m = g.x.abs().max(g.y.abs()).max(g.z.abs());
+    if !m.is_finite() || m == 0.0 {
+        return None;
+    }
+    let h = g / m;
+    let h_norm = h.length();
+    if !h_norm.is_finite() || h_norm == 0.0 {
+        return None;
+    }
+    let n = h / h_norm;
+    let d = (r / m) / h_norm;
+    let grad_norm = m * h_norm;
+    if !d.is_finite() || !n.is_finite() || !grad_norm.is_finite() {
+        return None;
+    }
+    Some(ImplicitEval { f_world: d, grad_world: n, grad_norm })
+}
+
 /// Implicit mathematical surface `expr(x, y, z) = level`.
 #[derive(Clone, Debug)]
 pub struct ImplicitSurface {
     pub expr: Arc<Expr>,
+    pub compiled: Option<Arc<NumericFunction>>,
     pub source: String,
     pub level: f64,
 }
 
 impl ImplicitSurface {
     pub fn eval_local(&self, q: DVec3) -> Option<(f64, DVec3)> {
-        let j = self.expr.eval_jet(q);
+        let j = match &self.compiled {
+            Some(func) => func.eval_jet3(q).ok()?,
+            None => self.expr.try_eval_jet(q).ok()?,
+        };
         let f = j.val - self.level;
         let g = j.grad;
         if !f.is_finite() || !g.is_finite() {
@@ -378,10 +511,14 @@ impl SurfaceInstance {
 
     pub fn implicit(expr: Arc<Expr>, source: String, level: f64) -> Arc<Self> {
         let id = fresh_surface_id();
+        let compiled = ScalarFunction::new(vec!["x".into(), "y".into(), "z".into()], (*expr).clone())
+            .ok()
+            .and_then(|sf| sf.compile().ok())
+            .map(Arc::new);
         Arc::new(Self {
             id,
             support_id: id,
-            geometry: Arc::new(SurfaceGeometry::Implicit(ImplicitSurface { expr, source, level })),
+            geometry: Arc::new(SurfaceGeometry::Implicit(ImplicitSurface { expr, compiled, source, level })),
             placement: AffinePlacement::identity(),
             chart: None,
         })
@@ -534,15 +671,7 @@ impl SurfaceInstance {
         }
         let (f_local, g_local) = eval_local_implicit(&self.geometry, q)?;
         let g_world = self.placement.inv_t.transform_vector3(g_local);
-        let grad_norm = g_world.length();
-        if !grad_norm.is_finite() || grad_norm <= WorldTolerance::IMPLICIT_GRAD_MIN_ABS {
-            return None;
-        }
-        let f_world = f_local / grad_norm;
-        if !f_world.is_finite() {
-            return None;
-        }
-        Some(ImplicitEval { f_world, grad_world: g_world / grad_norm, grad_norm })
+        normalize_implicit_eval(f_local, g_world)
     }
 
     /// Returns a characteristic world length scale for step/displacement budgets.
@@ -581,15 +710,32 @@ impl SurfaceInstance {
         }
     }
 
+    pub fn retained_domain(&self) -> RetainedDomain {
+        let Some(c) = self.chart.as_ref() else {
+            return RetainedDomain::UnresolvedTrim;
+        };
+        if c.has_nonplanar_cut {
+            RetainedDomain::UnresolvedTrim
+        } else if !c.clip_planes.is_empty() {
+            RetainedDomain::PlanarHalfSpaces
+        } else {
+            RetainedDomain::Full
+        }
+    }
+
     /// Produces a new spatially distinct instance with composed affine transform.
-    pub fn with_transform(&self, world_mat: DMat4) -> Option<Arc<Self>> {
+    pub fn with_transform(&self, world_mat: DMat4) -> Result<Arc<Self>, TransformError> {
         self.with_transform_with_support(world_mat, fresh_surface_id())
     }
 
     /// Produces a transformed surface instance while assigning an explicit shared `support_id`.
-    pub fn with_transform_with_support(&self, world_mat: DMat4, support_id: SurfaceId) -> Option<Arc<Self>> {
+    pub fn with_transform_with_support(
+        &self,
+        world_mat: DMat4,
+        support_id: SurfaceId,
+    ) -> Result<Arc<Self>, TransformError> {
         let step = AffinePlacement::from_mat4(world_mat)?;
-        let placement = self.placement.compose(world_mat)?;
+        let placement = self.placement.compose(step.mat)?;
         let chart = self.chart.as_ref().map(|c| {
             let clip_planes = c
                 .clip_planes
@@ -602,7 +748,7 @@ impl SurfaceInstance {
                 .collect();
             ChartDomain { clip_planes, ..*c }
         });
-        Some(Arc::new(Self {
+        Ok(Arc::new(Self {
             id: fresh_surface_id(),
             support_id,
             geometry: Arc::clone(&self.geometry),

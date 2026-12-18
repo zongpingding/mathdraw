@@ -42,7 +42,7 @@ import MathDraw.Core.Encode
 import MathDraw.Core.Layout (Viewport (..))
 import MathDraw.Core.Session (rpcDraw)
 import MathDraw.Core.Types
-import MathDraw.Core.Wire (decodeBranches, decodePoint2, decodePoint3, decodePointList, decodeSingularities, decodeSsiBackend, expectArr)
+import MathDraw.Core.Wire (decodeBranches, decodePoint2, decodePoint3, decodePointList, decodeSingularities, decodeSsiBackend, decodeSsiCompleteness, expectArr)
 import MathDraw.Wire.MsgPack (MpVal (..), expectDouble, expectMap, expectUInt, lookupKey)
 
 parseMeshHandle :: [(String, MpVal)] -> Either String Mesh3D
@@ -407,9 +407,16 @@ intersectSurfaces opts (ImplicitEq eq1) (ImplicitEq eq2) =
       parse kvs = do
         brs <- decodeBranches kvs
         sgs <- decodeSingularities kvs
-        bk  <- decodeSsiBackend kvs
+        bk   <- decodeSsiBackend kvs
+        comp <- decodeSsiCompleteness kvs
+        parsedComp <- case comp of
+          Nothing                -> Right Nothing
+          Just "exact"           -> Right (Just SsiExact)
+          Just "candidates_only" -> Right (Just SsiCandidatesOnly)
+          Just "incomplete"      -> Right (Just SsiIncomplete)
+          Just other             -> Left ("unknown SSI completeness: " ++ other)
         let backend = either SsiNumericalFallback SsiSymbolic bk
-        Right (SsiResult (map (\pts -> Curve3D pts []) brs) sgs backend)
+        Right (SsiResult (map (\pts -> Curve3D pts []) brs) sgs backend parsedComp)
   in rpcDraw req parse
 
 intersectCurveSurface :: Curve3D -> Mesh3D -> Draw [Pt3]

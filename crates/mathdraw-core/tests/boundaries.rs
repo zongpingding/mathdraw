@@ -26,7 +26,7 @@ fn curve(a: f64, b: f64) -> Curve3D {
 fn closed_cut_is_invariant_to_scale_and_plane_representation() {
     let mesh = cylinder();
     for s in [1e-6, 1e-3, 1., 1e3, 1e6] {
-        let m = mesh.transform_affine(glam::DMat4::from_scale(P::splat(s)));
+        let m = mesh.transform_affine(glam::DMat4::from_scale(P::splat(s))).unwrap();
         for k in [1., 1e-10, 1e10] {
             let split =
                 split_mesh(&m, Cutter::Plane { plane: [0., 0., k, 0.], spec: Default::default() }, Default::default())
@@ -117,7 +117,7 @@ fn skew_bilinear_inverse_and_singular_transform() {
     for uv in [V::new(0.25, 0.25), V::new(0.6, 0.2), V::X, V::Y] {
         assert!(host.inverse_uv(host.eval_uv(uv.x, uv.y).unwrap().0).unwrap().distance(uv) < 1e-9);
     }
-    assert!(mesh.transform_affine(glam::DMat4::from_scale(P::new(1., 1., 0.))).primary_chart().is_err());
+    assert!(mesh.transform_affine(glam::DMat4::from_scale(P::new(1., 1., 0.))).is_err());
 }
 #[test]
 fn bounded_ssi_preserves_residual_and_excludes_external_anchor() {
@@ -248,8 +248,22 @@ fn exact_cone_survives_solid_operations_but_touching_poles_are_not_manifold() {
     assert!(is_watertight_mesh(&shared));
     let up = glam::DMat4::IDENTITY;
     let down = glam::DMat4::from_translation(P::Z * 4.) * glam::DMat4::from_scale(P::new(1., 1., -1.));
-    let pair = build_instanced_mesh(&c, &[up, down].map(|m| (m.to_cols_array(), None)));
-    assert!(!is_watertight_mesh(&pair));
+    let pair = build_instanced_mesh(&c, &[up, down].map(|m| (m.to_cols_array(), None))).unwrap();
+    // F01: independent instances touching at a point stay topologically separate.
+    assert!(is_watertight_mesh(&pair));
+    // Merging the two touching apexes into one shared topological vertex creates a non-manifold pinch.
+    let mut pinched = pair.clone();
+    let apex = P::new(0., 0., 2.);
+    let mut tids: Vec<u32> = (0..pinched.vertices.len()).map(|i| pinched.topo_of(i)).collect();
+    let first_apex = (0..pinched.vertices.len()).find(|&i| pinched.vertices[i].pos.distance(apex) < 1e-6).unwrap();
+    let apex_tid = tids[first_apex];
+    for i in 0..pinched.vertices.len() {
+        if pinched.vertices[i].pos.distance(apex) < 1e-6 {
+            tids[i] = apex_tid;
+        }
+    }
+    pinched.topology = TopologyMap::Indexed(tids);
+    assert!(!is_watertight_mesh(&pinched));
 }
 
 fn radial_count(m: &TriMesh3D, angle: f64) -> usize {

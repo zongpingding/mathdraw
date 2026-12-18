@@ -132,7 +132,10 @@ pub(super) fn transform_mesh(
             error: EngineError::new("INVALID_TRANSFORM", "expected an invertible affine matrix"),
         };
     }
-    let transformed = base.transform_affine(mat);
+    let transformed = match base.transform_affine(mat) {
+        Ok(m) => m,
+        Err(err) => return RpcResponse::Err { error: EngineError::new("INVALID_TRANSFORM", err.to_string()) },
+    };
     let ch = hash_serde(&(h_hash, matrix));
     let handle = cache.insert_mesh(transformed, ch, pins);
     cache.insert_op_result(key, vec![handle]);
@@ -240,19 +243,28 @@ pub(super) fn build_instanced_mesh(
         Ok(v) => v,
         Err(e) => return RpcResponse::Err { error: e },
     };
+    for (index, (mat_arr, _)) in instances.iter().enumerate() {
+        if let Err(err) = mathdraw_core::AffinePlacement::from_mat4(DMat4::from_cols_array(mat_arr)) {
+            return RpcResponse::Err {
+                error: EngineError::new("INVALID_TRANSFORM", format!("instance {index} transform failed: {err}")),
+            };
+        }
+    }
     let params_hash = hash_serde(&instances);
-    cache_mesh_with_key(
-        "BuildInstancedMesh",
-        vec![hash_in],
-        params_hash,
-        |c| {
-            c.peek_mesh(h_in)
-                .map(|proto| mathdraw_core::build_instanced_mesh(proto, instances))
-                .ok_or_else(|| "invalid mesh handle".into())
-        },
-        cache,
-        pins,
-    )
+    let key = OpCacheKey { op_name: "BuildInstancedMesh", input_hashes: vec![hash_in], params_hash };
+    if let Some(handles) = cache.lookup_op(&key, pins) {
+        return RpcResponse::Handle { handle: handles[0] };
+    }
+    let Some(proto) = cache.peek_mesh(h_in) else {
+        return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "invalid mesh handle") };
+    };
+    let mesh = match mathdraw_core::build_instanced_mesh(proto, instances) {
+        Ok(m) => m,
+        Err(err) => return RpcResponse::Err { error: EngineError::new("INVALID_TRANSFORM", err.to_string()) },
+    };
+    let handle = cache.insert_mesh(mesh, params_hash, pins);
+    cache.insert_op_result(key, vec![handle]);
+    RpcResponse::Handle { handle }
 }
 
 pub(super) fn set_vertex_colors(

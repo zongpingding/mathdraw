@@ -40,6 +40,18 @@ pub struct PlaneCutSpec {
     pub cap_weld_eps: f64,
 }
 
+impl PlaneCutSpec {
+    pub fn validate(&self) -> Result<(), SplitError> {
+        if !self.plane_eps.is_finite() || self.plane_eps <= 0.0 {
+            return Err(SplitError::new("INVALID_TOLERANCE", "plane_eps must be finite and positive"));
+        }
+        if !self.cap_weld_eps.is_finite() || self.cap_weld_eps <= 0.0 {
+            return Err(SplitError::new("INVALID_TOLERANCE", "cap_weld_eps must be finite and positive"));
+        }
+        Ok(())
+    }
+}
+
 impl Default for PlaneCutSpec {
     fn default() -> Self {
         Self {
@@ -134,6 +146,7 @@ fn split_plane(
     cut_spec: PlaneCutSpec,
     spec: SplitSpec,
 ) -> Result<SplitResult, SplitError> {
+    cut_spec.validate()?;
     let Some(norm_plane) = crate::geometry::clip::normalized_plane(plane) else {
         return Err(SplitError::new("INVALID_PLANE", "expected finite nonzero plane normal"));
     };

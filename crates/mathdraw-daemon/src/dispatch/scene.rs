@@ -54,7 +54,7 @@ fn transform_mesh_node(base_mesh: &TriMesh3D, raw: &[f64; 16]) -> Result<TriMesh
     if !mat.inverse().is_finite() || mat.row(3) != DVec4::W {
         return Err(EngineError::new("INVALID_TRANSFORM", "expected an invertible affine matrix"));
     }
-    Ok(base_mesh.transform_affine(mat))
+    base_mesh.transform_affine(mat).map_err(|e| EngineError::new("INVALID_TRANSFORM", e.to_string()))
 }
 
 pub(super) fn build_scene_from_ref(

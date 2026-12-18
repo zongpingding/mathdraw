@@ -2,7 +2,7 @@
 //! is their spatial intersection projected into the viewport.
 use super::*;
 use crate::tolerance::{parametric, ScreenTolerancePt, WorldTolerance};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 #[path = "face_order.rs"]
 mod face_order;
@@ -667,12 +667,39 @@ struct Blocker {
     marker: bool,
     cells: Vec<[glam::Vec2; 2]>,
     face_surfaces: Vec<Option<crate::surface::SurfaceId>>,
+    raw_face_surfaces: Vec<Option<crate::surface::SurfaceId>>,
+    face_front: Vec<bool>,
     index: Index,
     before: usize,
     alpha: f32,
 }
 
 impl Blocker {
+    fn bias_for(
+        &self,
+        id: usize,
+        target_sid: Option<crate::surface::SurfaceId>,
+        target_support: Option<crate::surface::SurfaceId>,
+        front: Option<bool>,
+        uv: [DVec2; 3],
+        decal: &crate::Decal,
+    ) -> f64 {
+        if target_sid.is_some()
+            && self.face_surfaces.get(id).copied().flatten() == target_sid
+            && local_cell(self.cells[id], uv, decal)
+        {
+            return WorldTolerance::DECAL_DEPTH_REL_EPS;
+        }
+        if target_support.is_some()
+            && self.raw_face_surfaces.get(id).copied().flatten() == target_support
+            && self.face_surfaces.get(id).copied().flatten().is_none()
+            && front.is_none_or(|f| self.face_front.get(id).copied() == Some(f))
+        {
+            return WorldTolerance::DECAL_DEPTH_REL_EPS;
+        }
+        WorldTolerance::DEPTH_TIE_REL_EPS
+    }
+
     fn covers(&self, p: DVec2, z: f64, ids: &mut Vec<usize>) -> bool {
         let f = Face::new([p; 3], DVec3::splat(z));
         self.index.candidates(&f, ids);
@@ -687,6 +714,7 @@ impl Blocker {
 
 pub(crate) struct Cover {
     blockers: Vec<Blocker>,
+    present_surfaces: HashSet<crate::surface::SurfaceId>,
     has_markers: bool,
     perspective: bool,
     pub(crate) end: usize,
@@ -720,10 +748,71 @@ fn combine(a: &Region, b: &Region, op: OverlayRule) -> Region {
 }
 
 impl Cover {
+    fn push_mesh_side(&mut self, i: usize, mesh: &ProjectedMesh2D, src_mesh: &TriMesh3D, marker: bool, front: bool) {
+        let alpha = mesh.material.base_color.a;
+        let whole = mesh.material.transparency == crate::TransparencyMode::WholeObjectGroup && alpha < 1.;
+        if alpha <= 0. || (whole && !front) {
+            return;
+        }
+        let tris = if front { &mesh.front_tris } else { &mesh.back_tris };
+        let (mut cells, mut face_surfaces, mut raw_face_surfaces, mut face_front) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let has_surfaces = !mesh.surface_ids.is_empty();
+        let faces: Vec<_> = tris
+            .iter()
+            .map(|t| (t, front))
+            .chain(mesh.back_tris.iter().filter(|_| whole).map(|t| (t, false)))
+            .inspect(|&(t, is_front)| {
+                face_front.push(is_front);
+                if has_surfaces {
+                    let cell = source_cell(src_mesh, t.source_face);
+                    let uv_valid = (cell[1] - cell[0]).length_squared() > parametric::UV_CELL_SPAN_SQ_MIN;
+                    let surf = src_mesh
+                        .face_sources
+                        .as_ref()
+                        .and_then(|fs| fs.get(t.source_face as usize))
+                        .and_then(|fs| src_mesh.surfaces.get(fs.surface as usize));
+                    let raw_sid = surf.map(|s| s.support_id);
+                    if !marker {
+                        self.present_surfaces.extend(raw_sid);
+                    }
+                    let sid = surf
+                        .filter(|s| {
+                            uv_valid && !matches!(s.retained_domain(), crate::surface::RetainedDomain::UnresolvedTrim)
+                        })
+                        .map(|s| s.id);
+                    cells.push(cell);
+                    face_surfaces.push(sid);
+                    raw_face_surfaces.push(raw_sid);
+                }
+            })
+            .map(|(t, _)| Face::new(t.p, t.depth_key))
+            .collect();
+        if faces.is_empty() {
+            return;
+        }
+        let before = 2 * i + usize::from(front);
+        self.blockers.push(Blocker {
+            marker,
+            cells,
+            face_surfaces,
+            raw_face_surfaces,
+            face_front,
+            index: Index::new(faces),
+            before,
+            alpha,
+        });
+    }
+
     pub(crate) fn new(meshes: &[ProjectedMesh2D], raw: &[&SceneMesh], scene: &Scene3D, needed: bool) -> Self {
         let has_markers = raw.len() > scene.meshes.len();
-        let mut cover =
-            Self { blockers: vec![], has_markers, perspective: !scene.camera.is_orthographic(), end: 2 * meshes.len() };
+        let mut cover = Self {
+            blockers: vec![],
+            present_surfaces: HashSet::new(),
+            has_markers,
+            perspective: !scene.camera.is_orthographic(),
+            end: 2 * meshes.len(),
+        };
         if !needed && !has_markers {
             return cover;
         }
@@ -732,67 +821,84 @@ impl Cover {
             if !needed && !marker {
                 continue;
             }
+            let src_mesh = &raw[mesh.source_mesh].mesh;
             for front in [false, true] {
-                let alpha = mesh.material.base_color.a;
-                if alpha <= 0. {
-                    continue;
-                }
-                let whole = mesh.material.transparency == crate::TransparencyMode::WholeObjectGroup && alpha < 1.;
-                if whole && !front {
-                    continue;
-                }
-                let tris = if front { &mesh.front_tris } else { &mesh.back_tris };
-                let mut cells = Vec::new();
-                let mut face_surfaces = Vec::new();
-                let src_mesh = &raw[mesh.source_mesh].mesh;
-                let has_surfaces = !mesh.surface_ids.is_empty();
-                let faces: Vec<_> = tris
-                    .iter()
-                    .chain(mesh.back_tris.iter().filter(|_| whole))
-                    .inspect(|t| {
-                        if has_surfaces {
-                            cells.push(source_cell(src_mesh, t.source_face));
-                            face_surfaces.push(src_mesh.face_surface_id(t.source_face as usize));
-                        }
-                    })
-                    .map(|t| Face::new(t.p, t.depth_key))
-                    .collect();
-                if faces.is_empty() {
-                    continue;
-                }
-                let before = 2 * i + usize::from(front);
-                cover.blockers.push(Blocker { marker, cells, face_surfaces, index: Index::new(faces), before, alpha });
+                cover.push_mesh_side(i, mesh, src_mesh, marker, front);
             }
         }
         cover
+    }
+
+    fn host_support_mask(&self, face: &Face, target_sid: crate::surface::SurfaceId, front: bool, lift: f64) -> Region {
+        let mut support = Vec::new();
+        let (mut ids, mut poly) = (Vec::new(), Vec::new());
+        let max_gap = (lift.abs() * 14.0).max(0.28);
+        for b in &self.blockers {
+            if b.marker {
+                continue;
+            }
+            b.index.candidates(face, &mut ids);
+            for &id in &ids {
+                if b.raw_face_surfaces.get(id).copied().flatten() != Some(target_sid)
+                    || b.face_front.get(id).copied() != Some(front)
+                {
+                    continue;
+                }
+                let Some(d) = face.overlap(&b.index.faces[id], &mut poly) else { continue };
+                let w_avg = poly.iter().copied().sum::<DVec3>() / poly.len() as f64;
+                let z_d = w_avg.dot(face.z);
+                let z_h = z_d + w_avg.dot(d);
+                let depth_diff = if self.perspective { (1.0 / z_h - 1.0 / z_d).abs() } else { (z_h - z_d).abs() };
+                if !depth_diff.is_finite() || depth_diff > max_gap {
+                    continue;
+                }
+                let mut ring: Vec<[f64; 2]> = poly.iter().map(|&w| face.at(w).to_array()).collect();
+                if face.area < 0.0 {
+                    ring.reverse();
+                }
+                support.push(ring);
+            }
+        }
+        support
     }
 
     pub(crate) fn partition<'a>(
         &self,
         tris: impl Iterator<Item = &'a crate::raster_proj::ScreenTriUv>,
         decal: &crate::Decal,
+        front: Option<bool>,
         attenuate: bool,
     ) -> Vec<Piece> {
         let mut visible_parts: Region = Vec::new();
         let mut layers = BTreeMap::<usize, (f32, Region)>::new();
         let target_sid = decal.surface_id();
+        let target_support = decal.support_id;
+        let host_clip =
+            front.and_then(|f| target_support.filter(|sid| self.present_surfaces.contains(sid)).map(|sid| (sid, f)));
         for tri in tris {
             let (p, z) = (tri.p, tri.depth);
             let uv = decal.host_uv(tri.uv);
             let Some(t) = ccw_tri_2d(p[0], p[1], p[2]) else { continue };
             let face = Face::new(p, depth_key(z, self.perspective));
+            let base: Region = if let Some((sid, is_front)) = host_clip {
+                let support = self.host_support_mask(&face, sid, is_front, decal.lift);
+                if support.is_empty() {
+                    continue;
+                }
+                [t.as_slice()]
+                    .overlay(&support, OverlayRule::Intersect, FillRule::NonZero)
+                    .into_iter()
+                    .flatten()
+                    .collect()
+            } else {
+                vec![t.to_vec()]
+            };
+            if base.is_empty() {
+                continue;
+            }
             let mut tri_opaque = Vec::new();
             for b in &self.blockers {
-                let bias = |id| {
-                    if target_sid.is_some()
-                        && b.face_surfaces.get(id).copied().flatten() == target_sid
-                        && local_cell(b.cells[id], uv, decal)
-                    {
-                        WorldTolerance::DECAL_DEPTH_REL_EPS
-                    } else {
-                        WorldTolerance::DEPTH_TIE_REL_EPS
-                    }
-                };
+                let bias = |id| b.bias_for(id, target_sid, target_support, front, uv, decal);
                 let covered = mask_with_bias(&face, &b.index, bias, b.alpha >= 1.);
                 if covered.is_empty() {
                     continue;
@@ -804,10 +910,9 @@ impl Cover {
                 }
             }
             if tri_opaque.is_empty() {
-                visible_parts.push(t.to_vec());
+                visible_parts.extend(base);
             } else {
-                let rem = [t.as_slice()].overlay(&tri_opaque, OverlayRule::Difference, FillRule::NonZero);
-                visible_parts.extend(rem.into_iter().flatten());
+                visible_parts.extend(combine(&base, &tri_opaque, OverlayRule::Difference));
             }
         }
         if visible_parts.is_empty() {

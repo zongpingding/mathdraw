@@ -37,8 +37,8 @@ fn check_wrap(rect: UVRect, opts: RpcWrapSpec, style: WrapStyle) -> Result<(), E
 fn missing() -> EngineError {
     EngineError::new("INVALID_HANDLE", "missing or mismatched mapping input")
 }
-fn host_error() -> EngineError {
-    EngineError::new("MISSING_HOST", "target has no parametric host")
+fn chart_error(err: mathdraw_core::ChartError) -> EngineError {
+    EngineError::new(err.code(), err.to_string())
 }
 
 pub(super) fn wrap(
@@ -69,7 +69,7 @@ pub(super) fn wrap(
     if let Some(ids) = cache.lookup_op(&key, pins) {
         return Ok(RpcResponse::Handle { handle: ids[0] });
     }
-    let host = cache.get_mesh(h).ok_or_else(missing)?.primary_chart().map_err(|_| host_error())?.clone();
+    let host = cache.get_mesh(h).ok_or_else(missing)?.primary_chart().map_err(chart_error)?.clone();
     let opts = WrapSpec { wrap_lift: opts.wrap_lift, max_subdiv_step: opts.max_subdiv_step };
     let decal = match source {
         WrapSource::Asset { asset } => {
@@ -185,7 +185,7 @@ pub(super) fn unwrap(
     }
     let scene =
         view.zip(inputs).map(|(v, i)| build_scene_from_ref(&v.scene, Some(&v.view), cache, i.meshes)).transpose()?;
-    let host = cache.get_mesh(h).ok_or_else(missing)?.primary_chart().map_err(|_| host_error())?;
+    let host = cache.get_mesh(h).ok_or_else(missing)?.primary_chart().map_err(chart_error)?;
     let observation = view.zip(scene.as_ref()).map(|(v, scene)| UVView {
         scene,
         viewport: v.viewport_pt.into(),

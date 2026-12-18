@@ -194,3 +194,52 @@
 - `RUSTFLAGS="-D warnings" cargo check --release --workspace --all-targets --locked -j 2`：**0 错误、0 警告**。
 - `python3 scripts/check_hygiene.py`：**PASSED（97 Rust files, <=100 lines, depth <=3）**。
 - `mathdraw --check --cas-adapter .../examples/cas/cas_adapter.py`：Runtime、Symbolic/Giac (`giac 1.9.0`)、Symbolic/Adapter (`example-giac 1.9.0`)、Geometry、Rendering、LaTeX、Socket/Sessions **7 项全部 PASS**（当前 VM 未安装 `cabal`、`typst`、`cargo-fmt`、`cargo-clippy`，需在本地补充 `cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings` 与 Haskell/Export 联调）。
+
+---
+
+## 第四轮：Kernel Finalization（F01–F13）架构收口与验收
+
+本轮严格按 `MATHDRAW_KERNEL_FINALIZATION.md` 执行 F01–F13，零向后兼容，移除所有遗留启发式/兼容分支（`MISSING_HOST`、`smooth_surface_seam_pair`、`is_diff_surface_seam`、sliver 豁免、世界坐标边猜测等），并在 `crates/mathdraw-core/tests/kernel_finalization_batch_{a,b,c}.rs`、`crates/mathdraw-cas-worker/tests/adapter.rs`、`crates/mathdraw-daemon/src/cache.rs` 中建立全路径自动化回归。
+
+### 1. F01–F13 状态与证据表
+
+| 编号 | 状态 | 核心实现与消费点 | 已移除路径 | 验证测试与结果 |
+|---|---|---|---|---|
+| F01 | VERIFIED | `geometry/topology.rs` (`TopologyMap`, `validate_mesh`), `geometry/edge.rs` (`EdgeTable`)，全构造器与 IO 接线 | 坐标回退焊点与隐式拓扑假设 | `kernel_finalization_batch_a` + `mesh_invariants` PASS |
+| F02 | VERIFIED | `boolean.rs` 单平面共享 `support_id` + `flipped`，`boundary.rs` 边度=2 锁定、27 邻桶双向 1-to-1 证明、位移交集、无豁免 sliver 校验、原子回滚 | 双平面无关支撑、单向最近点配对、sliver `continue` 豁免 | `kernel_refactor_probes` (3/3) + `kernel_finalization_batch_c` PASS |
+| F03 | VERIFIED | `TransformError`、可失败仿射链与原子性，`daemon` 透传 `INVALID_TRANSFORM` | 静默吞错或半更新矩阵 | `kernel_finalization_batch_a` + `kernel_audit_repro` PASS |
+| F04 | VERIFIED | Manifold `merge_from_vert`/`merge_to_vert`、`run_index`/`face_id`、颜色缝隔离、可失败 `finalize_raw_manifold` | 忽略颜色缝与不可失败 finalize | `kernel_finalization_batch_a` + `kernel_refactor_probes` PASS |
+| F05 | VERIFIED | `RetainedDomain`、`ChartError`、`unwrap.rs` 与 `scene/order.rs` 严格拒绝 `UnresolvedTrim` | `MISSING_HOST` 兼容路径 | `kernel_finalization_batch_a` + `visibility` PASS |
+| F06 | VERIFIED | `normalize_implicit_eval`、`GridSurface::eval_bilinear_partials`、球-平面快路径接入统一验证、正规/奇异秩判别 | 未归一化标量残差与孤立快路径 | `kernel_finalization_batch_b` + `ssi` PASS |
+| F07 | VERIFIED | `lightcut.rs` 共享平面支撑与精确拓扑映射，接入 `reproject_lightcut_pair`（`cut_cap=true/false`） | 无盖不投影、坐标猜公共切口 | `kernel_finalization_batch_c` + `silhouette` LightCut 用例 PASS |
+| F08 | VERIFIED | `PlaneCutSpec::validate`、`boolean_meshes_checked` 结构化错误码、隐式人工闭合面显式分类 `ARTIFICIAL_CLOSURE_INTERSECTION` | 错误码扁平化为 `BOOLEAN_ERROR`、人工闭合面误认 | `kernel_finalization_batch_c` + `daemon` dispatch PASS |
+| F09 | VERIFIED | `EdgeTable` 写入（Manifold/LightCut/clip），`visibility/silhouette.rs`、`scene/clip.rs`、`scene/mesh.rs` 与 `rotation.rs` 消费显式拓扑/边表与 `ViewEdgeOrigin::ViewClip` | `smooth_surface_seam_pair`、`is_diff_surface_seam`、逐边扫描 `primary_chart` | `kernel_finalization_batch_c` (`f09_*`) + `visibility` (25/25) + `export_regression` (15/15) PASS |
+| F10 | VERIFIED | `DaemonCache` 缓存级共享资源账本（`shared_ledger`、`own_bytes`/`shared_bytes`）、`hash_serde` 加固、Haskell `withScope` `mask`+`onException` | 单网格局部去重双计、`hash_serde` 静默空输入、`EndScope` 吞错 | `cache::tests::shared_surface_counted_once_*` + `server::tests` (27/27) + `runghc DualSpec.hs` PASS |
+| F11 | VERIFIED | 编译态 `NumericFunction` + 可复用 `NumericWorkspace` 接入 `ImplicitSurface`/Manifold/`ssi.rs`，统一实数域检查 | 生产热路径解释执行与不对称域检查 | `kernel_finalization_batch_b` + `expr::tests` PASS |
+| F12 | VERIFIED | Protocol v2 `#[serde(deny_unknown_fields)]`、强制 `completeness`、`Approx` 精确往返、原子握手、共享总截止、`Core RPC 3 / CAS 2` 统一至 CLI/manifest/Haskell/打包脚本 | `Core RPC 1/2` 与 `CAS 1` 硬编码漂移、`max(1)` 伪造剩余超时 | `adapter` (12/12) + `mathdraw --version` + `package_release.py` + `runghc DualSpec.hs` PASS |
+| F13 | BLOCKED（等待本地工具链与人工视觉审阅） | Rust 全量测试、零警告构建、卫生检查、基准对照、Giac+Adapter 严检、Haskell `ghc -Wall -Werror` + `DualSpec.hs`、发行包构建均已通过 | 见下方阻塞项 | 缺 `cabal`/`typst`/`cargo-fmt`/`cargo-clippy` 及维护者本轮 PDF/SVG/GLB 人工视觉签核 |
+
+### 2. 自动化与性能对照（同 2-core Linux VM，Release 模式）
+
+- **测试与静态检查**：
+  - `cargo test --release --workspace --locked -j 2`：**195/195 全部通过**（`mathdraw-cas-worker` 16、`mathdraw-core` 130、`mathdraw-daemon` 27、`mathdraw-examples` 6、`mathdraw-export` 16）。
+  - `RUSTFLAGS="-D warnings" cargo build --release --workspace --locked -j 2`：**0 错误、0 警告**。
+  - `python3 scripts/check_hygiene.py`：**PASSED（102 Rust files, <=100 lines, depth <=3）**。
+  - `ghc -XHaskell2010 -Wall -Werror -fno-code`（11 个核心模块）与 `runghc DualSpec.hs`：**全部通过，0 警告**。
+  - `mathdraw --version`：`MathDraw 0.1.0 (Core RPC 3, CAS 2)`。
+  - `mathdraw --check --strict --cas-adapter examples/cas/cas_adapter.py`：Runtime、Symbolic/Giac (`giac 1.9.0`)、Symbolic/Adapter (`example-giac 1.9.0`)、Geometry、Rendering、LaTeX、Socket/Sessions **7/7 PASS**；仅 `Typst` 与 `Cabal` 因 VM 未安装对应二进制报 `No such file or directory`。
+  - `python3 scripts/package_release.py`：**PASSED**，生成 `mathdraw-0.1.0-linux-x86_64.tar.gz` 与 `mathdraw-0.3.0.0.tar.gz` 及 `SHA256SUMS`。
+- **`primitive_bench` 基线 vs 收口后**：
+  - `standalone context build`：`0.416 ms -> 0.432 ms`
+  - `1000 inverse_uv 32x32 / 64x64 / 128x128`：`1.141 / 1.218 / 1.281 ms -> 1.220 / 1.283 / 1.356 ms`
+  - `2208 triangles base`：`1.763 ms -> 1.931 ms`
+  - `SVG wrap + first render` / `SVG render`：`13.267 / 12.571 ms -> 14.290 / 13.155 ms`
+  - `3 PNG render` / `glass + SVG + PNG`：`16.780 / 19.535 ms -> 16.894 / 19.608 ms`
+  - `UV visible=false / true`：`2.669 / 17.679 ms -> 2.639 / 17.299 ms`
+- **阻塞项与本地恢复命令**：
+  - 当前 VM 未安装 `cargo-fmt`、`cargo-clippy`、`cabal`、`typst`，且尚未执行维护者本轮 PDF/SVG/GLB 人工视觉审阅。请在本地执行：
+    - `cargo fmt --all -- --check`
+    - `cargo clippy --workspace --all-targets --locked -- -D warnings`
+    - `cabal test mathdraw-test`
+    - `python3 scripts/build_all_demos.py --test`
+    - `python3 scripts/test_release.py`

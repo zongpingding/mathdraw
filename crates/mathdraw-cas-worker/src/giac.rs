@@ -154,10 +154,7 @@ cat("__MD_", "RESULT__",string(evalf(solve([f1=0,f2=0,cr[0]=0,cr[1]=0,cr[2]=0],[
             }
             SymbolicRequest::Differentiate { expr, var } => {
                 if !is_valid_giac_ident(var) {
-                    return Err(SymbolicError::new(
-                        SymbolicErrorCode::Input,
-                        format!("invalid variable name: {var}"),
-                    ));
+                    return Err(SymbolicError::new(SymbolicErrorCode::Input, format!("invalid variable name: {var}")));
                 }
                 let parsed = Expr::parse(expr, None).map_err(|e| SymbolicError::new(SymbolicErrorCode::Input, e))?;
                 let canon = canonical(&parsed).map_err(|e| SymbolicError::new(SymbolicErrorCode::Input, e))?;
@@ -204,7 +201,7 @@ mod tests {
         };
         assert_eq!(completeness, Completeness::Exact);
         let parsed = Expr::parse(&expr, Some(&["x"])).unwrap();
-        let nf = mathdraw_core::ScalarFunction::new(vec!["x".into()], parsed).compile().unwrap();
+        let nf = mathdraw_core::ScalarFunction::new(vec!["x".into()], parsed).unwrap().compile().unwrap();
         assert!((nf.eval(&[2.0]).unwrap() - 14.0).abs() < 1e-12);
     }
 

@@ -4,6 +4,7 @@ use std::f64::consts::PI;
 use glam::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 
+use crate::geometry::topology::TopologyMap;
 use crate::mesh::{detect_planar_grid, MeshVertex, TriMesh3D};
 use crate::surface::{ChartDomain, FaceSource, GridSurface, SurfaceInstance};
 use crate::types::{PeriodicRange, RingAxis};
@@ -136,7 +137,14 @@ fn profile_2d_normals(pts: &[DVec2], closed: bool) -> Vec<DVec2> {
     normals
 }
 
-fn append_sweep_cap(mesh: &mut TriMesh3D, frame: RmfFrame, prof_pts: &[DVec2], is_end: bool) {
+fn append_sweep_cap(
+    mesh: &mut TriMesh3D,
+    topo: &mut Vec<u32>,
+    ring_base: usize,
+    frame: RmfFrame,
+    prof_pts: &[DVec2],
+    is_end: bool,
+) {
     if prof_pts.len() < 3 {
         return;
     }
@@ -151,9 +159,10 @@ fn append_sweep_cap(mesh: &mut TriMesh3D, frame: RmfFrame, prof_pts: &[DVec2], i
 
     let cap_normal = if is_end { frame.tangent } else { -frame.tangent };
     let base = mesh.vertices.len();
-    for p in prof_pts {
-        let pos = frame.pos + frame.normal * p.x + frame.binormal * p.y;
+    for (j, p) in prof_pts.iter().enumerate() {
+        let pos = mesh.vertices[ring_base + j].pos;
         mesh.vertices.push(MeshVertex { pos, normal: cap_normal, uv: *p });
+        topo.push(topo[ring_base + j]);
     }
 
     for c in tri_idx.as_chunks::<3>().0 {
@@ -237,7 +246,13 @@ fn build_sweep_grid(
 
 // A straight profile carried around a circle can meet the rotation axis.
 // Snap roundoff-equivalent endpoint positions in the mesh and the UV grid.
-fn collapse_sweep_poles(mesh: &mut TriMesh3D, grid: &mut SweepGridData, frames: &[RmfFrame], m: usize) {
+fn collapse_sweep_poles(
+    mesh: &mut TriMesh3D,
+    topo: &mut [u32],
+    grid: &mut SweepGridData,
+    frames: &[RmfFrame],
+    m: usize,
+) {
     let path: Vec<_> = frames.iter().map(|f| f.pos).collect();
     if !crate::geometry::rotation::circular(&path) {
         return;
@@ -252,8 +267,10 @@ fn collapse_sweep_poles(mesh: &mut TriMesh3D, grid: &mut SweepGridData, frames: 
         for p in grid.points.iter_mut().skip(j).step_by(m) {
             *p = pos.to_array();
         }
-        for vertex in mesh.vertices.iter_mut().skip(j).step_by(m) {
+        let pole_tid = topo[j];
+        for (idx, vertex) in mesh.vertices.iter_mut().enumerate().skip(j).step_by(m) {
             vertex.pos = pos;
+            topo[idx] = pole_tid;
         }
         grid.ring_axis = Some(RingAxis::V);
     }
@@ -283,9 +300,10 @@ fn build_sweep_surface(
         }
     }
 
+    let mut topo: Vec<u32> = (0..mesh.vertices.len() as u32).collect();
     let mut grid = build_sweep_grid(frames, prof_pts, &prof_norms, closed_profile, closed_spine);
     if closed_spine && !closed_profile {
-        collapse_sweep_poles(&mut mesh, &mut grid, frames, m);
+        collapse_sweep_poles(&mut mesh, &mut topo, &mut grid, frames, m);
     }
     let seg_count = if closed_profile { m } else { m - 1 };
     let span_count = if closed_spine { ring_count } else { ring_count - 1 };
@@ -323,14 +341,14 @@ fn build_sweep_surface(
 
     let mut masks = crate::mesh::grid_masks(&mesh.indices, m);
     if closed_profile && cap && !closed_spine {
-        append_sweep_cap(&mut mesh, frames[0], prof_pts, false);
+        append_sweep_cap(&mut mesh, &mut topo, 0, frames[0], prof_pts, false);
         let n0 = -frames[0].tangent;
         let c0 = surfaces.len() as u32;
         surfaces.push(SurfaceInstance::plane(n0, -n0.dot(frames[0].pos)));
         face_sources.resize(mesh.indices.len(), FaceSource { surface: c0, flipped: false });
 
         let last = frames[frames.len() - 1];
-        append_sweep_cap(&mut mesh, last, prof_pts, true);
+        append_sweep_cap(&mut mesh, &mut topo, (ring_count - 1) * m, last, prof_pts, true);
         let n1 = last.tangent;
         let c1 = surfaces.len() as u32;
         surfaces.push(SurfaceInstance::plane(n1, -n1.dot(last.pos)));
@@ -341,6 +359,7 @@ fn build_sweep_surface(
     mesh.grid_edges = Some(masks);
     mesh.surfaces = surfaces;
     mesh.face_sources = Some(face_sources);
+    mesh.topology = TopologyMap::Indexed(topo);
     mesh
 }
 

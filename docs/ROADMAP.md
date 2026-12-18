@@ -72,14 +72,10 @@
 - **具名语义封装**：为参数易混淆的组合助手（如 `MathDraw.Plain.extrudeAsset` 中区分 2D 资源缩放高度 `assetWorldHeight` 与 Z 向拉伸深度 `extrudeHeight`）提供高可读性具名接口。
 - **高阶绘图组件**：三维坐标系与刻度、自动标注避让、出版级配色主题与多子图编号排版。
 
-## 5. 几何内核深度演进（`KERNEL_AUDIT_AND_CAS_REFACTOR` 遗留项）
+## 5. 几何内核深度演进（范围外遗留项）
 
-本轮已完成 Kernel 审计的全部 P0 阻塞项与核心结构收尾（K01–K05、K06 缩放归一化、K11 缓存去重计费），以下偏深层的几何内核演进项纳入后续路线图：
+Kernel Finalization（F01–F13）已全面完成原 K06 残余项与 K07–K09（含 `TopologyMap` + `EdgeTable`、可失败仿射链、Manifold 完整 round-trip、`RetainedDomain`、编译态 `NumericFunction` + `NumericWorkspace`、尺度鲁棒求交与双线性 `GridSurface` 偏导、双半共享平面支撑与原子回滚事务、LightCut 无盖/有盖统一边界事务、人工闭合面显式分类、`visibility/silhouette.rs` 与 `scene/clip.rs` 边表消费、缓存级 `SharedResourceLedger`、异常安全 `withScope` 及 CAS Protocol v2 严检与发行链同步）。仅以下明确超出本轮范围的演进项保留在后续路线图：
 
-- **LightCut 无盖截口与统一网格构建（K07）**：保留 LightCut 专用平面切分与 `earcutr` 封盖算法，但将无盖切口（`cap = false`）的曲面+切面边约束纳入统一边界管道；无来源网格的封盖面显式记录 `Discrete` / `Planar` 来源，并让封盖三角化与双半边界同步校验。
-- **公共配置收口与隐式人工闭合面显式分类（K08）**：进一步收口 `SplitSpec` / `PlaneCutSpec` / `Boolean` 的参数验证与错误类型，避免非法 solver/cap 组合在构造期之外才暴露；将隐式切刀在 Manifold 内部生成的 AABB 人工闭合面从“padding + ID 回退”升级为显式来源分类，杜绝人工闭合面被误认作真实零等值面。
-- **显式几何边语义表（K09）**：在几何层引入显式边角色与重建状态（物理开边、硬折痕、经验证的连续数学交线、未重建离散边、相机视锥临时裁剪边），取代渲染层 `visibility/silhouette.rs` 对 `primary_chart` 与硬编码角度的二次猜测，渲染层只消费边表并独立计算视向轮廓。
-- **求交数值契约细化（K06 残余项）**：在 `SsiSpec` 中分离世界距离容差与标量残差容差单位；将球-平面解析快路径纳入与通用归一化 Gauss–Newton 相同的终态残差/域校验；为 `SampledGrid` 明确分片双线性插值偏导契约，不冒充光滑解析曲面。
 - **3D 自适应共享边界精化与只读 Rendering Proxy（K10）**：在现有“低成本 3D 零裂隙回投 + 2D 误差有界贝塞尔拟合”之上，按输出屏幕误差预算在 3D 共享交线上做保守局部边细分（两侧与成对切分双半同步重三角化），并在相机裁剪/BVH/HLR/填充前派生只读 Rendering Proxy，同时保持 GLB 与几何查询的计算语义纯净。
 
 ## 6. 统一数学计算与 CAS 后续演进（R38 / R40–R42）

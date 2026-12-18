@@ -17,11 +17,17 @@ pub use asset::{
     extract_pdf_page, group_rings_with_holes, layout_plain_text, layout_plain_text_with, load_asset_auto, load_pdf_doc,
     load_raster_image, load_svg_bytes, load_svg_bytes_with, load_svg_file, PdfDocData,
 };
-pub use boolean::{boolean_meshes, boolean_meshes_with, is_watertight_mesh, BoolOp, BoolSpec};
+pub use boolean::{boolean_meshes, boolean_meshes_checked, boolean_meshes_with, is_watertight_mesh, BoolOp, BoolSpec};
 pub use camera::{CameraSpec, Projection};
 pub use context::VisibilityContext;
-pub use expr::{BinaryOp, EvalError, Expr, Jet3, MathConstant, Number, NumericFunction, ScalarFunction, UnaryOp};
+pub use expr::{
+    BinaryOp, EvalError, Expr, Jet3, MathConstant, Number, NumericFunction, NumericWorkspace, ScalarFunction, UnaryOp,
+};
 pub use formula::{CompiledFormula, DvisvgmProvider, FormulaBackend, FormulaProvider, TypstProvider, VectorLayout2D};
+pub use geometry::edge::{
+    EdgeConstraint, EdgeKey, EdgeReconstruction, EdgeRecord, EdgeRole, EdgeTable, ViewEdgeOrigin,
+};
+pub use geometry::topology::{validate_mesh, MeshValidationError, TopologyMap};
 pub use hlr::{
     clip_curve_hlr, clip_curve_hlr_colored, clip_curve_hlr_colored_with_tuning, clip_curve_hlr_with_ctx,
     CurveSegment2D, HlrCurveResult,
@@ -62,8 +68,8 @@ pub use ssi::{
     SsiSpec,
 };
 pub use surface::{
-    AffinePlacement, ChartDomain, FaceSource, GridSurface, ImplicitEval, ImplicitSurface, SurfaceGeometry, SurfaceId,
-    SurfaceInstance, SurfaceKind,
+    normalize_implicit_eval, AffinePlacement, ChartDomain, ChartError, FaceSource, GridSurface, ImplicitEval,
+    ImplicitSurface, RetainedDomain, SurfaceGeometry, SurfaceId, SurfaceInstance, SurfaceKind, TransformError,
 };
 pub use sweep::{sweep_profile, sweep_profile_with_tangents, Profile2D, SweepSpec};
 pub use tolerance::{ScreenTolerancePt, WorldTolerance};

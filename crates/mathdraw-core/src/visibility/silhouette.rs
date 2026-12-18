@@ -568,63 +568,71 @@ struct CreaseSeg3D {
     smooth_pair: Option<(u64, u64)>,
 }
 
-type FaceSurfaceTag = Option<(SurfaceId, SurfaceKind)>;
+type CreaseEdgeFace =
+    (DVec3, DVec3, DVec3, crate::geometry::rotation::EdgeKind, Option<(SurfaceId, SurfaceKind, bool)>);
 
-fn smooth_surface_seam_pair(provs: (FaceSurfaceTag, FaceSurfaceTag), eligible_topology: bool) -> Option<(u64, u64)> {
-    if !eligible_topology {
+fn verified_fit_pair(
+    mesh: &TriMesh3D,
+    key: crate::geometry::edge::EdgeKey,
+    faces: &[CreaseEdgeFace],
+    eligible: bool,
+) -> Option<(u64, u64)> {
+    use crate::geometry::edge::EdgeConstraint;
+    if !eligible || faces.len() != 2 {
         return None;
     }
-    let (Some((id0, k0)), Some((id1, k1))) = provs else { return None };
-    if id0 == id1 {
+    let (Some((id0, k0, _)), Some((id1, k1, _))) = (faces[0].4, faces[1].4) else {
         return None;
-    }
-    if k0 == SurfaceKind::Discrete || k1 == SurfaceKind::Discrete {
+    };
+    if id0 == id1 || k0 == SurfaceKind::Discrete || k1 == SurfaceKind::Discrete {
         return None;
     }
     if k0 != SurfaceKind::SmoothCurved && k1 != SurfaceKind::SmoothCurved {
         return None;
     }
+    if let Some(rec) = mesh.edges.as_ref().and_then(|t| t.get(key)) {
+        if !rec.is_verified_smooth_intersection() {
+            return None;
+        }
+        if let EdgeConstraint::SurfacePair { supports: [s0, s1], .. } = rec.constraint {
+            return Some((s0.0.min(s1.0), s0.0.max(s1.0)));
+        }
+        return None;
+    }
     Some((id0.0.min(id1.0), id0.0.max(id1.0)))
 }
 
-fn is_diff_surface_seam(a: Option<(SurfaceId, SurfaceKind, bool)>, b: Option<(SurfaceId, SurfaceKind, bool)>) -> bool {
-    matches!((a, b), (Some((i0, k0, _)), Some((i1, k1, _))) if i0 != i1 && k0 != SurfaceKind::Discrete && k1 != SurfaceKind::Discrete)
-}
-
-type CreaseEdgeKey = ((i64, i64, i64), (i64, i64, i64));
-type CreaseEdgeFace =
-    (DVec3, DVec3, DVec3, crate::geometry::rotation::EdgeKind, Option<(SurfaceId, SurfaceKind, bool)>);
-
 fn build_crease_edge_map(
     mesh: &TriMesh3D,
-) -> std::collections::BTreeMap<CreaseEdgeKey, (DVec3, DVec3, Vec<CreaseEdgeFace>)> {
-    use crate::geometry::rotation::edge_kind;
-    let grid = crate::tolerance::PositionGrid::new(mesh.vertices.iter().map(|v| v.pos));
-    let mut edge_faces: std::collections::BTreeMap<CreaseEdgeKey, (DVec3, DVec3, Vec<CreaseEdgeFace>)> =
+) -> std::collections::BTreeMap<crate::geometry::edge::EdgeKey, (DVec3, DVec3, Vec<CreaseEdgeFace>)> {
+    use crate::geometry::edge::EdgeKey;
+    use crate::geometry::rotation::edge_kind_for_surface;
+    let mut edge_faces: std::collections::BTreeMap<EdgeKey, (DVec3, DVec3, Vec<CreaseEdgeFace>)> =
         std::collections::BTreeMap::new();
     let has_sources = mesh.face_sources.as_ref().is_some_and(|p| p.len() == mesh.indices.len());
 
     for (tri_idx, &[i0, i1, i2]) in mesh.indices.iter().enumerate() {
+        let idxs = [i0, i1, i2];
         let v = [mesh.vertices[i0], mesh.vertices[i1], mesh.vertices[i2]];
         let p = [v[0].pos, v[1].pos, v[2].pos];
         let fnrm = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
         if fnrm.length_squared() < 0.25 {
             continue;
         }
-        let prov =
-            has_sources.then(|| mesh.face_surface(tri_idx).map(|s| (s.id, s.kind(), s.has_implicit_eval()))).flatten();
+        let surf = has_sources.then(|| mesh.face_surface(tri_idx)).flatten();
+        let prov = surf.map(|s| (s.id, s.kind(), s.has_implicit_eval()));
         for (a, b) in [(0, 1), (1, 2), (2, 0)] {
-            let (qa, qb) = (grid.key(p[a]), grid.key(p[b]));
-            let (key, pa, pb, na, nb) = if qa <= qb {
-                ((qa, qb), p[a], p[b], v[a].normal, v[b].normal)
+            let (ta, tb) = (mesh.topo_of(idxs[a]), mesh.topo_of(idxs[b]));
+            let (key, pa, pb, na, nb) = if ta <= tb {
+                (EdgeKey(ta, tb), p[a], p[b], v[a].normal, v[b].normal)
             } else {
-                ((qb, qa), p[b], p[a], v[b].normal, v[a].normal)
+                (EdgeKey(tb, ta), p[b], p[a], v[b].normal, v[a].normal)
             };
             edge_faces.entry(key).or_insert_with(|| (pa, pb, Vec::new())).2.push((
                 fnrm,
                 na,
                 nb,
-                edge_kind(mesh, v[a], v[b]),
+                edge_kind_for_surface(surf.map(|s| s.as_ref()), v[a], v[b]),
                 prov,
             ));
         }
@@ -642,7 +650,10 @@ fn collect_crease_segments_3d(
     let edge_faces = build_crease_edge_map(mesh);
     let mut segs = Vec::new();
     let crease_cos = crease_angle_deg.clamp(0.0, 180.0).to_radians().cos();
-    for (pa, pb, faces) in edge_faces.into_values() {
+    for (edge_key, (pa, pb, faces)) in edge_faces {
+        if mesh.edges.as_ref().is_some_and(|t| t.is_view_artifact(edge_key)) {
+            continue;
+        }
         let is_boundary = faces.len() == 1;
         let face_dot = if faces.len() >= 2 { faces[0].0.dot(faces[1].0) } else { 1.0 };
         let kind = faces[0].3;
@@ -661,9 +672,14 @@ fn collect_crease_segments_3d(
                 (faces[0].4, faces[1].4),
                 (Some((id0, SurfaceKind::SmoothCurved, true)), Some((id1, SurfaceKind::SmoothCurved, true))) if id0 == id1
             );
-        let is_seam = faces.len() == 2 && face_dot < 0.999 && is_diff_surface_seam(faces[0].4, faces[1].4);
-        let is_crease =
-            !same_smooth && (is_seam || classify(kind, faces.len(), face_dot, crease_cos, jump) == EdgeKind::Crease);
+        let diff_analytic = faces.len() == 2
+            && face_dot < 0.999
+            && matches!(
+                (faces[0].4, faces[1].4),
+                (Some((i0, k0, _)), Some((i1, k1, _))) if i0 != i1 && k0 != SurfaceKind::Discrete && k1 != SurfaceKind::Discrete
+            );
+        let is_crease = !same_smooth
+            && (diff_analytic || classify(kind, faces.len(), face_dot, crease_cos, jump) == EdgeKind::Crease);
         let horizon = faceted.is_some_and(|cam| {
             let v = cam.view_dir_from(pa);
             faces.iter().any(|f| f.0.dot(v) >= 0.) && faces.iter().any(|f| f.0.dot(v) < 0.)
@@ -680,9 +696,7 @@ fn collect_crease_segments_3d(
             (avg, avg)
         };
         let skind = if is_boundary { SampleKind::OpenBoundary } else { SampleKind::Crease };
-        let pair_provs = (faces[0].4.map(|(i, k, _)| (i, k)), faces.get(1).and_then(|f| f.4).map(|(i, k, _)| (i, k)));
-        let smooth_pair =
-            smooth_surface_seam_pair(pair_provs, !horizon_only && !is_boundary && is_crease && faces.len() == 2);
+        let smooth_pair = verified_fit_pair(mesh, edge_key, &faces, !horizon_only && !is_boundary && is_crease);
         let (sn_a, sn_b) = if !is_boundary && faces.len() == 2 && smooth_pair.is_some() {
             let s0 = matches!(faces[0].4.map(|p| p.1), Some(SurfaceKind::SmoothCurved));
             let s1 = matches!(faces[1].4.map(|p| p.1), Some(SurfaceKind::SmoothCurved));

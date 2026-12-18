@@ -43,6 +43,8 @@ def cases(args):
             yield ["10-anim"]
     if not args.figure or 11 in args.figure:
         yield ["11"]
+    if not args.figure or 12 in args.figure:
+        yield ["12"]
 
 
 def metadata():
@@ -182,7 +184,7 @@ def main():
     os.chdir(ROOT)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--full", action="store_true")
-    parser.add_argument("--figure", action="append", type=int, choices=range(1, 12))
+    parser.add_argument("--figure", action="append", type=int, choices=range(1, 13))
     parser.add_argument("--format", choices=["pdf", "svg"], default="pdf")
     parser.add_argument("--timeout", type=positive, default=120)
     parser.add_argument("--cold", type=positive, default=1)

@@ -3,7 +3,7 @@ use crate::protocol::{EngineError, RpcCutter, RpcResponse, RpcSplitSpec, Surface
 use glam::DVec3;
 use mathdraw_cas_worker::{protocol::expression, CasWorkerClient};
 use mathdraw_core::{
-    boolean_meshes_with, intersect_implicit_exprs, project_mesh_onto_plane, split_mesh, sweep_profile_with_tangents,
+    boolean_meshes_checked, intersect_implicit_exprs, project_mesh_onto_plane, split_mesh, sweep_profile_with_tangents,
     BoolOp, BoolSpec, Cutter, GeomHandle, GeomInput, GeometrySolver, Profile2D, SplitSpec, SsiSpec, SweepSpec,
 };
 use std::collections::HashSet;
@@ -121,14 +121,14 @@ pub(super) fn bool_op(
         return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "boolean operand is not a mesh") };
     };
 
-    match boolean_meshes_with(BoolSpec { solver, crease_angle_deg: crease_deg }, op, mesh_a, mesh_b) {
+    match boolean_meshes_checked(BoolSpec { solver, crease_angle_deg: crease_deg }, op, mesh_a, mesh_b) {
         Ok(out_mesh) => {
             let out_hash = hash_serde(&(hash_a, hash_b, params_hash));
             let handle = cache.insert_mesh(out_mesh, out_hash, pins);
             cache.insert_op_result(key, vec![handle]);
             RpcResponse::Handle { handle }
         }
-        Err(msg) => RpcResponse::Err { error: EngineError::new("BOOLEAN_ERROR", msg) },
+        Err(err) => RpcResponse::Err { error: EngineError::new(err.code, err.message) },
     }
 }
 
@@ -269,20 +269,21 @@ pub(super) fn intersect_surfaces(
                 singularities: hit.singularities,
                 backend: Some(hit.backend),
                 fallback_reason: None,
+                completeness: Some(hit.completeness),
             };
         }
     }
 
     let custom_timeout = params.timeout_ms.map(|ms| Duration::from_millis(ms.max(100)));
-    let (mut singularities, backend, fallback_reason, cacheable) =
+    let (mut singularities, backend, fallback_reason, completeness, cacheable) =
         match cas_client.solve(&expr, custom_timeout, cfg.tol) {
-            Ok(out) => (out.points, Some(out.backend), None, out.cacheable),
+            Ok(out) => (out.points, Some(out.backend), None, Some(out.completeness), out.cacheable),
             Err(e) if params.require_symbolic => {
                 return RpcResponse::Err { error: EngineError::new("SSI_SYMBOLIC_UNAVAILABLE", e) };
             }
             Err(e) => {
                 eprintln!("[CAS] Giac failed ({e}), using numerical SSI without anchors");
-                (Vec::new(), None, Some(e), false)
+                (Vec::new(), None, Some(e), None, false)
             }
         };
     singularities.retain(|p| (0..3).all(|i| p[i] >= params.bbox_min[i] && p[i] <= params.bbox_max[i]));
@@ -293,15 +294,19 @@ pub(super) fn intersect_surfaces(
     };
     let wire: Vec<Vec<[f64; 3]>> =
         branches.into_iter().map(|b| b.into_iter().map(|p| p.to_array()).collect()).collect();
-    if let (true, Some(ref bk)) = (cacheable, &backend) {
-        let stored =
-            CachedCurveBranches { branches: wire.clone(), singularities: singularities.clone(), backend: bk.clone() };
+    if let (true, Some(ref bk), Some(comp)) = (cacheable, &backend, completeness) {
+        let stored = CachedCurveBranches {
+            branches: wire.clone(),
+            singularities: singularities.clone(),
+            backend: bk.clone(),
+            completeness: comp,
+        };
         // A reconnect can report a different solver version.
         let key = cache_key(cas_client);
         let handle = cache.insert_curve_branches(stored, key.params_hash, pins);
         cache.insert_op_result(key, vec![handle]);
     }
-    RpcResponse::CurveBranches { branches: wire, singularities, backend, fallback_reason }
+    RpcResponse::CurveBranches { branches: wire, singularities, backend, fallback_reason, completeness }
 }
 
 #[cfg(test)]

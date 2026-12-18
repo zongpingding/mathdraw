@@ -5,6 +5,8 @@ use mathdraw_core::{
 use mathdraw_core::{GeomHandle, GeomInput};
 use serde::{Deserialize, Serialize};
 
+pub const CORE_RPC_VERSION: u32 = 3;
+
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub enum RpcSolver {
     #[default]
@@ -579,6 +581,8 @@ pub enum RpcResponse {
         backend: Option<String>,
         #[serde(default)]
         fallback_reason: Option<String>,
+        #[serde(default)]
+        completeness: Option<mathdraw_cas_worker::Completeness>,
     },
     Points3D {
         points: Vec<[f64; 3]>,
@@ -708,12 +712,14 @@ mod tests {
                 singularities: vec![[0., 0., 0.]],
                 backend: Some("giac 1.9.0".into()),
                 fallback_reason: None,
+                completeness: Some(mathdraw_cas_worker::Completeness::CandidatesOnly),
             },
             RpcResponse::CurveBranches {
                 branches: vec![],
                 singularities: vec![],
                 backend: None,
                 fallback_reason: Some("CAS response timed out".into()),
+                completeness: None,
             },
         ] {
             let bytes = rmp_serde::to_vec_named(&resp).unwrap();

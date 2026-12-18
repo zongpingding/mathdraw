@@ -144,8 +144,55 @@ fn protocol_v2_reports_completeness_and_supports_differentiate() {
     assert_eq!(out.completeness, mathdraw_cas_worker::Completeness::CandidatesOnly);
 
     let e = mathdraw_core::Expr::parse("x^3 + 2*x", Some(&["x"])).unwrap();
-    let (de, backend) = client.differentiate(&e, "x", None).unwrap();
-    assert!(backend.starts_with("giac "));
-    let nf = mathdraw_core::ScalarFunction::new(vec!["x".into()], de).compile().unwrap();
+    let diff_out = client.differentiate(&e, "x", None).unwrap();
+    assert!(diff_out.backend.starts_with("giac "));
+    assert_eq!(diff_out.completeness, mathdraw_cas_worker::Completeness::Exact);
+    let nf = mathdraw_core::ScalarFunction::new(vec!["x".into()], diff_out.expr).unwrap().compile().unwrap();
     assert!((nf.eval(&[3.0]).unwrap() - 29.0).abs() < 1e-12);
+}
+
+#[test]
+fn f12_strict_decoding_rejects_missing_completeness_incomplete_and_mismatched_payload() {
+    use std::os::unix::fs::PermissionsExt;
+    let expr = [expression("x*y").unwrap(), expression("z").unwrap()];
+    let hello = r#"{"v":2,"id":"1","ok":true,"result":{"backend":"mock","version":"1","ops":["ssi.singularities"],"expression_schema":1}}"#;
+    for (label, body) in [
+        ("missing-completeness", r#"{"v":2,"id":"2","ok":true,"result":{"points":[[0,0,0]]}}"#),
+        (
+            "unknown-completeness",
+            r#"{"v":2,"id":"2","ok":true,"result":{"points":[[0,0,0]],"completeness":"partial"}}"#,
+        ),
+        ("incomplete-result", r#"{"v":2,"id":"2","ok":true,"result":{"points":[],"completeness":"incomplete"}}"#),
+        ("mismatched-op-payload", r#"{"v":2,"id":"2","ok":true,"result":{"expr":"2*x","completeness":"exact"}}"#),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join(label);
+        let content = format!("#!/bin/sh\nread -r _\nprintf '%s\\n' '{hello}'\nread -r _\nprintf '%s\\n' '{body}'\n");
+        std::fs::write(&script, content).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut client = CasWorkerClient::new(script);
+        assert!(client.solve(&expr, None, 1e-8).is_err(), "{label} must be rejected");
+    }
+}
+
+#[test]
+fn f12_atomic_handshake_recovers_after_malformed_first_attempt() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let flag = dir.path().join("seen");
+    let script = dir.path().join("flaky-hello");
+    let bad_hello = r#"{"v":2,"id":"1","ok":true,"result":{"backend":"bad"}}"#;
+    let content = format!(
+        "#!/bin/sh\nif [ ! -f '{}' ]; then touch '{}'; read -r _; printf '%s\\n' '{bad_hello}'; exit 0; fi\nexec '{}'\n",
+        flag.display(),
+        flag.display(),
+        env!("CARGO_BIN_EXE_mathdraw-cas-worker"),
+    );
+    std::fs::write(&script, content).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let expr = [expression("x*y").unwrap(), expression("z").unwrap()];
+    let mut client = CasWorkerClient::new(script);
+    assert!(client.solve(&expr, None, 1e-8).is_err(), "first malformed handshake must fail");
+    let ok = client.solve(&expr, None, 1e-8).expect("second attempt must respawn cleanly");
+    assert_eq!(ok.points.len(), 1);
 }

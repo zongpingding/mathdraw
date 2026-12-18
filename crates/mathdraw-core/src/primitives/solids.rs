@@ -3,9 +3,11 @@ use std::f64::consts::PI;
 
 use glam::{DMat4, DVec2, DVec3};
 
+use crate::geometry::edge::EdgeTable;
 use crate::geometry::rotation;
+use crate::geometry::topology::TopologyMap;
 use crate::mesh::{MeshVertex, ParamSurfaceGrid, TriMesh3D};
-use crate::surface::{FaceSource, SurfaceInstance};
+use crate::surface::{FaceSource, SurfaceInstance, TransformError};
 
 /// Built-in perceptual colormaps for scalar-field per-vertex shading.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -298,6 +300,7 @@ pub fn build_polyhedron(vertices: &[DVec3], faces: &[Vec<usize>]) -> Result<TriM
         return Err("polyhedron requires at least 3 vertices and 1 face".to_string());
     }
     let mut out_verts = Vec::new();
+    let mut out_topo = Vec::new();
     let mut out_tris = Vec::new();
     let mut surfaces = Vec::new();
     let mut face_sources = Vec::new();
@@ -313,8 +316,9 @@ pub fn build_polyhedron(vertices: &[DVec3], faces: &[Vec<usize>]) -> Result<TriM
         }
         let norm = newell_face_normal(&fpts);
         let base = out_verts.len();
-        for p in &fpts {
+        for (&idx, p) in face.iter().zip(fpts.iter()) {
             out_verts.push(MeshVertex { pos: *p, normal: norm, uv: DVec2::ZERO });
+            out_topo.push(idx as u32);
         }
         let tris = triangulate_face(&fpts, base)?;
         let surf_idx = surfaces.len() as u32;
@@ -330,7 +334,8 @@ pub fn build_polyhedron(vertices: &[DVec3], faces: &[Vec<usize>]) -> Result<TriM
         vertex_colors: None,
         surfaces,
         face_sources: Some(face_sources),
-        topo_ids: None,
+        topology: TopologyMap::Indexed(out_topo),
+        edges: None,
     })
 }
 
@@ -447,44 +452,63 @@ fn reverse_grid(mesh: &mut TriMesh3D) {
     }
 }
 
-/// Merges multiple transformed instances of a prototype mesh into a single batched TriMesh3D.
-pub fn build_instanced_mesh(proto: &TriMesh3D, instances: &[([f64; 16], Option<[f32; 3]>)]) -> TriMesh3D {
-    let mut verts = Vec::with_capacity(proto.vertices.len() * instances.len());
-    let mut grid_edges = proto.grid_edges.as_ref().map(|_| Vec::new());
-    let mut surfaces = Vec::with_capacity(proto.surfaces.len() * instances.len());
-    let mut face_sources = proto.face_sources.as_ref().map(|_| Vec::new());
-    let mut topo_ids = proto.topo_ids.as_ref().map(|_| Vec::new());
-    let mut next_topo: u32 = 0;
-    let mut tris = Vec::with_capacity(proto.indices.len() * instances.len());
-    let has_colors = proto.vertex_colors.is_some() || instances.iter().any(|(_, c)| c.is_some());
-    let mut vcolors = if has_colors { Vec::with_capacity(proto.vertices.len() * instances.len()) } else { Vec::new() };
+/// Merges multiple validated transformed instances of a prototype mesh into a single batched TriMesh3D.
+pub fn build_instanced_mesh(
+    proto: &TriMesh3D,
+    instances: &[([f64; 16], Option<[f32; 3]>)],
+) -> Result<TriMesh3D, TransformError> {
+    let total_verts = proto.vertices.len().checked_mul(instances.len()).ok_or(TransformError::TopologyOverflow)?;
+    let total_tris = proto.indices.len().checked_mul(instances.len()).ok_or(TransformError::TopologyOverflow)?;
+    let total_surfs = proto.surfaces.len().checked_mul(instances.len()).ok_or(TransformError::TopologyOverflow)?;
+    let mut transformed = Vec::with_capacity(instances.len());
+    for (index, (mat_arr, inst_color)) in instances.iter().enumerate() {
+        let inst = proto
+            .transform_affine(DMat4::from_cols_array(mat_arr))
+            .map_err(|e| TransformError::InstanceFailed { index, reason: Box::new(e) })?;
+        transformed.push((inst, *inst_color));
+    }
 
-    for (mat_arr, inst_color) in instances {
-        let inst = proto.transform_affine(DMat4::from_cols_array(mat_arr));
+    let mut verts = Vec::with_capacity(total_verts);
+    let mut grid_edges = proto.grid_edges.as_ref().map(|_| Vec::with_capacity(total_tris));
+    let mut surfaces = Vec::with_capacity(total_surfs);
+    let mut face_sources = proto.face_sources.as_ref().map(|_| Vec::with_capacity(total_tris));
+    let mut topo_ids = Vec::with_capacity(total_verts);
+    let mut next_topo: u32 = 0;
+    let mut edges = proto.edges.as_ref().map(|_| EdgeTable::new());
+    let mut tris = Vec::with_capacity(total_tris);
+    let has_colors = proto.vertex_colors.is_some() || instances.iter().any(|(_, c)| c.is_some());
+    let mut vcolors = if has_colors { Vec::with_capacity(total_verts) } else { Vec::new() };
+
+    for (inst, inst_color) in transformed {
         if let (Some(bits), Some(src)) = (&mut grid_edges, &inst.grid_edges) {
             bits.extend_from_slice(src);
         }
-        if let Some(dst) = &mut face_sources {
-            if let Some(src) = &inst.face_sources {
-                let surf_offset = surfaces.len() as u32;
-                surfaces.extend(inst.surfaces.iter().cloned());
-                dst.extend(src.iter().map(|fs| FaceSource { surface: fs.surface + surf_offset, flipped: fs.flipped }));
-            } else {
-                face_sources = None;
-                surfaces.clear();
+        if let (Some(dst), Some(src)) = (&mut face_sources, &inst.face_sources) {
+            let surf_offset = u32::try_from(surfaces.len()).map_err(|_| TransformError::TopologyOverflow)?;
+            surfaces.extend(inst.surfaces.iter().cloned());
+            for fs in src {
+                let sidx = fs.surface.checked_add(surf_offset).ok_or(TransformError::TopologyOverflow)?;
+                dst.push(FaceSource { surface: sidx, flipped: fs.flipped });
             }
         }
-        if let (Some(dst_topo), Some(src_topo)) = (&mut topo_ids, &inst.topo_ids) {
-            let max_id = src_topo.iter().copied().max().map_or(0, |m| m + 1);
-            dst_topo.extend(src_topo.iter().map(|&id| id + next_topo));
-            next_topo = next_topo.saturating_add(max_id);
+        let inst_topo_count = u32::try_from(inst.topology.topo_count(inst.vertices.len()))
+            .map_err(|_| TransformError::TopologyOverflow)?;
+        for vi in 0..inst.vertices.len() {
+            let tid = inst.topo_of(vi).checked_add(next_topo).ok_or(TransformError::TopologyOverflow)?;
+            topo_ids.push(tid);
         }
+        if let (Some(dst_e), Some(src_e)) = (&mut edges, &inst.edges) {
+            let empty_map = std::collections::HashMap::new();
+            let remapped = src_e.remap(next_topo, &empty_map).ok_or(TransformError::TopologyOverflow)?;
+            dst_e.records.extend(remapped.records);
+        }
+        next_topo = next_topo.checked_add(inst_topo_count).ok_or(TransformError::TopologyOverflow)?;
         let offset = verts.len();
         verts.extend_from_slice(&inst.vertices);
         tris.extend(inst.indices.iter().map(|&[a, b, c]| [a + offset, b + offset, c + offset]));
         if has_colors {
             if let Some(rgb) = inst_color {
-                vcolors.extend(std::iter::repeat_n(*rgb, inst.vertices.len()));
+                vcolors.extend(std::iter::repeat_n(rgb, inst.vertices.len()));
             } else if let Some(ref pvc) = inst.vertex_colors {
                 vcolors.extend_from_slice(pvc);
             } else {
@@ -493,15 +517,16 @@ pub fn build_instanced_mesh(proto: &TriMesh3D, instances: &[([f64; 16], Option<[
         }
     }
 
-    TriMesh3D {
+    Ok(TriMesh3D {
         grid_edges,
         vertices: verts,
         indices: tris,
         vertex_colors: if has_colors { Some(vcolors) } else { None },
         surfaces,
         face_sources,
-        topo_ids,
-    }
+        topology: if topo_ids.is_empty() { TopologyMap::Identity } else { TopologyMap::Indexed(topo_ids) },
+        edges,
+    })
 }
 
 #[cfg(test)]

@@ -207,7 +207,7 @@ fn outline_policy_is_independent_of_hidden_style_in_both_shading_modes() {
         base.silhouette_stroke = Some(style.clone());
         base.material.shading = shading;
         let mut cover = sheet(1., 0.5, 2);
-        cover.mesh = cover.mesh.scale(P::splat(1.2));
+        cover.mesh = cover.mesh.scale(P::splat(1.2)).expect("scale");
         let mut s = scene(vec![base, cover], vec![]);
         let count = |p: &RenderedScene2D| p.meshes.iter().map(|m| m.smooth_silhouettes.len()).sum::<usize>();
         let before = count(&s.render_2d(VP));
@@ -411,7 +411,7 @@ fn curve_on_an_intersection_is_not_layered_behind_its_own_support() {
 fn uv_curve_splits_at_occluder_edges_without_scene_curves() {
     let host = sheet(0., 1., 1).mesh.primary_chart().unwrap().clone();
     let mut blocker = sheet(1., 1., 2);
-    blocker.mesh = blocker.mesh.scale(P::new(0.25, 1., 1.));
+    blocker.mesh = blocker.mesh.scale(P::new(0.25, 1., 1.)).expect("scale");
     let s = scene(vec![blocker], vec![]);
     let items = [UVItem::Curve(line(vec![-P::X, P::X]))];
     let panel = unwrap_items(&host, &items, VP, Some(view(&s))).unwrap();
@@ -534,7 +534,8 @@ fn grid_provenance_survives_reflection_and_excludes_caps() {
         u_periodic: false,
         v_periodic: false,
     })
-    .scale(P::new(-1., 1., 1.));
+    .scale(P::new(-1., 1., 1.))
+    .expect("scale");
     let panel = scene(vec![m], vec![]).render_2d(VP);
     let edges = &panel.meshes[0].front_mesh_edges;
     assert_eq!(edges.len(), 12);
@@ -788,4 +789,29 @@ fn screen_arrows_stop_at_the_notch_in_physical_units() {
     let short = s.render_2d(VP);
     assert!(short.curves.is_empty());
     assert_eq!(short.wrapped_polys.len(), 1);
+}
+
+#[test]
+fn decal_clips_to_surviving_host_surface_after_boolean_cut() {
+    let sphere = TriMesh3D::sphere(SphereSpec { center: P::ZERO, radius: 1.5, u_segs: 32, v_segs: 20 });
+    let cutter = TriMesh3D::sphere(SphereSpec { center: P::new(0.0, 0.0, 1.35), radius: 0.9, u_segs: 24, v_segs: 16 });
+    let cut = boolean_meshes(BoolOp::Difference, &sphere, &cutter).expect("boolean difference");
+    let decal = wrap_asset_onto_host(
+        sphere.primary_chart().unwrap(),
+        UVRect { u_min: -1.5, u_max: 1.5, v_min: 0.1, v_max: 1.4 },
+        WrapSpec { wrap_lift: 0.015, max_subdiv_step: 0.08 },
+        &vector(),
+        WrapStyle { back: None, ..Default::default() },
+    );
+    let mut node = sheet(0., 1., 1);
+    node.mesh = cut;
+    let mut s = scene(vec![node], vec![decal.into()]);
+    s.camera = CameraSpec::perspective(P::new(0.0, 0.0, 6.0), P::ZERO, 35.0);
+    let panel = s.render_2d(VP);
+    assert!(!panel.wrapped_polys.is_empty(), "surviving sphere region must still carry its decal");
+    let center = s.camera.project_point(P::new(0.0, 0.0, 1.5), VP).unwrap().0;
+    assert!(
+        panel.wrapped_polys.iter().all(|poly| { poly.contours.iter().flatten().all(|pt| pt.distance(center) > 20.0) }),
+        "decal must not float over the cut-away cavity where the host sphere was removed"
+    );
 }
