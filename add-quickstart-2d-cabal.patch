@@ -1,0 +1,15 @@
+diff --git a/examples/plain/haskell/mathdraw-examples.cabal b/examples/plain/haskell/mathdraw-examples.cabal
+index 8d0dd4f..f4d073e 100644
+--- a/examples/plain/haskell/mathdraw-examples.cabal
++++ b/examples/plain/haskell/mathdraw-examples.cabal
+@@ -224,3 +224,10 @@ executable chmutov-surface-demo
+   default-language: Haskell2010
+   ghc-options: -Wall -Werror
+   build-depends: base >= 4.14 && < 5, directory, filepath, mathdraw
++
++executable quickstart-2d-demo
++  hs-source-dirs: .
++  main-is: Quickstart2DDemo.hs
++  default-language: Haskell2010
++  ghc-options: -Wall -Werror
++  build-depends: base >= 4.14 && < 5, directory, filepath, mathdraw

@@ -218,3 +218,17 @@ executable luadraw-spherical-regions-zero-thick-demo
   default-language: Haskell2010
   ghc-options: -Wall -Werror
   build-depends: base >= 4.14 && < 5, containers, directory, filepath, mathdraw
+
+executable chmutov-surface-demo
+  hs-source-dirs: .
+  main-is: ChmutovSurfaceDemo.hs
+  default-language: Haskell2010
+  ghc-options: -Wall -Werror
+  build-depends: base >= 4.14 && < 5, directory, filepath, mathdraw
+
+executable quickstart-2d-demo
+  hs-source-dirs: .
+  main-is: Quickstart2DDemo.hs
+  default-language: Haskell2010
+  ghc-options: -Wall -Werror
+  build-depends: base >= 4.14 && < 5, directory, filepath, mathdraw
