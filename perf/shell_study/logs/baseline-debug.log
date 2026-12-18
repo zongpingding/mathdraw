@@ -1,0 +1,30 @@
+[CAS] "/home/zpd/Code/vector-math-draw/target/shell-study-d993898/baseline/mathdraw-cas-worker" giac 2.1.0 id=2 ssi.singularities 59.382041ms Ok(1)
+mathdraw-daemon listening on /tmp/tmps2efihsd/shell.sock
+profile request_bytes=29 decode_us=3042 dispatch_us=141 session_us=141
+profile frame_bytes=33 eval_encode_us=11 roundtrip_us=3520
+profile request_bytes=103 decode_us=549 dispatch_us=3285 geometry_us=3285
+profile frame_bytes=107 eval_encode_us=23 roundtrip_us=4104
+profile request_bytes=103 decode_us=28 dispatch_us=411 geometry_us=411
+profile frame_bytes=107 eval_encode_us=10 roundtrip_us=549
+profile request_bytes=94 decode_us=209 dispatch_us=337893 geometry_us=337893
+profile frame_bytes=98 eval_encode_us=19 roundtrip_us=338209
+profile request_bytes=7304 decode_us=1059 dispatch_us=3480 geometry_us=3480
+profile frame_bytes=7308 eval_encode_us=7029 roundtrip_us=4732
+profile request_bytes=7304 decode_us=577 dispatch_us=1863 geometry_us=1863
+profile frame_bytes=7308 eval_encode_us=5978 roundtrip_us=2616
+profile request_bytes=7304 decode_us=668 dispatch_us=2520 geometry_us=2520
+profile frame_bytes=7308 eval_encode_us=5097 roundtrip_us=3526
+profile request_bytes=7304 decode_us=592 dispatch_us=1886 geometry_us=1886
+profile frame_bytes=7308 eval_encode_us=6551 roundtrip_us=2586
+profile request_bytes=93 decode_us=20 dispatch_us=1035880 geometry_us=1035880
+profile frame_bytes=97 eval_encode_us=7 roundtrip_us=1036029
+profile request_bytes=93 decode_us=30 dispatch_us=1281448 geometry_us=1281448
+profile frame_bytes=97 eval_encode_us=15 roundtrip_us=1281613
+profile request_bytes=93 decode_us=28 dispatch_us=1166243 geometry_us=1166243
+profile frame_bytes=97 eval_encode_us=7 roundtrip_us=1166426
+profile request_bytes=93 decode_us=28 dispatch_us=1084987 geometry_us=1084987
+profile frame_bytes=97 eval_encode_us=12 roundtrip_us=1085165
+profile outline_index_us=6
+profile projection_outlines_us=21626
+demo: Network.Socket.sendBuf: resource vanished (Broken pipe)
+demo: Network.Socket.connect: <socket: 4>: does not exist (Connection refused)

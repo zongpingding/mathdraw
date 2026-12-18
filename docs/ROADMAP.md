@@ -1,6 +1,6 @@
 # MathDraw 后续规划（Roadmap）
 
-本文档记录 `MathDraw` 在 Core v3、`Region2`、自动取景（`fitView`）与 `MathDraw.Plain` 稳定之后、留待后续阶段实现的能力与工程项。
+本文档记录 `MathDraw` 在 Core v3、`Region2`、自动取景（`fitView`）、`MathDraw.Plain`、Kernel 审计收尾（K01–K05/K11）与 CAS Protocol v2 稳定之后、留待后续阶段实现的能力与工程项。
 
 ## 1. 出版色彩与跨阅读器验证
 
@@ -16,21 +16,17 @@
 - 当前 `Box2D` 已提供定长刚性间距（`strutX` / `strutY`）与基础拼盒（`hcat` / `vcat`）。
 - 后续计划引入类 TeX 的弹性胶水原语（`glueX` / `glueY`、`hfil` / `hfill` / `vfil` / `vfill`），支持自然宽度、伸长量（stretch）与收缩量（shrink）按盒模型自动分配，并补齐多面板基线对齐与页眉/图注自动居中。
 
-## 3. Core v3.x / Protocol v3.x 演进与核心原语 TODO
+## 3. Core / Protocol v4 演进与核心原语 TODO
 
-### 3.1 通用动画与多帧导出接口（复用已构建场景）
+### 3.1 准备场景与多帧导出
 
-- **目标**：避免动画/参数步进时每帧重新编译或重复序列化整棵 `Scene3D`，同时解决长序列下 `DaemonCache` 会话期固定对象导致的内存膨胀问题。
-- **推荐分层**：
-  - **Core 负责场景复用与两层生命周期**：提供 `prepareScene`（固定持久节点 ID、拓扑与局部空间索引）与逐帧增量更新（相机、刚体姿态、材质、可见性、动态曲线/受控几何替换）；帧级临时面板与派生网格在多后端写出后自动释放，支持可恢复写出清单（按内容摘要校验已有帧）。
-  - **上层（`Std` / 用户代码）管理时间轴**：帧率、缓动、相机轨迹与路径命名留在客户端，内核只接收确定性帧增量。
-- **PDF / SVG 动画是否需要另造 `animate` 库**：**无需在 Core 内自建独立 `animate` 库**。
-  - **PDF**：编号矢量帧 PDF 为母版，可合并为多页静态 PDF 页册，或由极薄 LaTeX 包装模板调用现成 CTAN `animate` 宏包（`\animategraphics`）生成可播放 PDF；视频发布则按清单固定 DPI 栅格化后交由外部编码器。
-  - **SVG**：由导出层输出单文件动态 SVG（同 `viewBox` 帧分组 + 原生离散 `<animate>` 切换可见性，重写每帧 ID/clipPath/渐变作用域并保证首帧静态回退）。
+Core 支持 `prepareScene`、持久网格节点 ID、`measurePreparedFrame` 和 `renderPreparedFrame`。逐帧更新相机、刚体姿态和材质。帧作用域回收临时面板和派生数据，按现有预算计量缓存数据。帧率、缓动、相机轨迹与动画封装由上层决定。[实施方案](NEXT_ROUND_PLAN.md)
+
+已验收的动画交付面向离线矢量输出。PDF 动画可由 LaTeX `animate` 封装，SVG 动画由上层组织为离散帧，视频可用外部编码器。维护者接受压测中约 58 ms/帧的 SVG 生成速度，实时渲染不列入路线。局部 BVH 复用、动态曲线和几何替换独立于当前范围。[十二面体 SVG](../assets/animations/dodecahedron-unfolding.svg) · [长序列压测](../perf/ANIMATION_STRESS_REPORT.md)
 
 ### 3.2 任意曲面与多面体的展开（评估现有 `unwrap` 接口）
 
-- **现状评估**：当前 `unwrapUVItems` / `unwrapVisibleUV` 仅覆盖自带解析参数域的 `ParametricHost`（回映其已有 UV 曲线与贴花），**不足以**表达多面体铰链展开或一般非参数曲面的展平：
+- **现状评估**：当前 `unwrapUVItems` / `unwrapVisibleUV` 仅覆盖自带 `ChartDomain` 的 `SurfaceInstance`（回映其已有 UV 曲线与贴花），**不足以**表达多面体铰链展开或一般非参数曲面的展平：
   - `meshPolyhedron` 在三角化后会丢失原始多边形面环与共享铰链拓扑，直接沿渲染三角折叠会把内部剖分线当折痕；
   - 球面等非零高斯曲率曲面无法做全局等距展开，需要显式接缝与低畸变参数化。
 - **规划方向**：
@@ -51,7 +47,7 @@
 ### 3.4 维度提升算子泛化（`sweep` / `extrude` / `loft` / `revolve`）与 `Solid` 实体概念
 
 - **现状评估**：
-  - 当前 `MathDraw.Core` 仅用单一 `Mesh3D` 同时表示开放曲面与封闭壳，缺乏一等的、经拓扑验证的“实体（`Solid`）”契约（`meshBool` 依赖运行时 `is_watertight_mesh` 检查，而“所有边出现两次”不足以保证定向一致、无自交与嵌套空腔语义正确）。
+  - 当前 `MathDraw.Core` 仅用单一 `Mesh3D` 同时表示开放曲面与封闭壳，缺乏一等的、经拓扑验证的“实体（`Solid`）”契约（`meshBool` 已升级为严格有向孪生半边与顶点单连通检查，但仍未覆盖非相邻面自交与嵌套空腔包含层次的完整实体认证）。
   - 现有四类构造算子各自绑定了受限输入：`meshRegion` 仅支持 XY 平面 `Region2` 沿 `+Z` 拉伸；`meshSweep` 仅支持单环/开折线 `Profile2D`；`meshLoft` 缺少通用端盖、孔对应与缝点控制；`meshRevolve` 仅支持 `(r, z)` 轮廓绕 Z 轴旋转且部分旋转缺切口端面。
 - **规划方向**：
   - **显式 `Solid3` 实体契约**：保留网格边界表示，引入不透明 `Solid3` 类型与验证入口（如 `inspectSurface` / `asSolid` / `boundary`），校验流形性、定向、非相邻面自交、壳包含层次与有向体积；布尔、体积、体包含与实体剖切统一面向 `Solid3`，允许合法空体与多连通体；
@@ -59,7 +55,7 @@
 
 ### 3.5 非平面切分与通用 `cutBySurface` 曲面裁切原语（闭流形部分已完成）
 
-- **已完成（闭流形实体切分）**：基于 `Manifold::split` 与 `Manifold::level_set_with_tolerance` 落地 `meshSplitByMesh`（闭实体切分）与 `meshSplitByImplicit`（隐式曲面半空间切分），均返回 `CutResult { cutLower, cutUpper }`，支持对切分两侧独立赋予材质与变换（见 `examples/core/haskell/SurfaceSplitDemo.hs`）。
+- **已完成（统一几何内核与闭流形实体切分）**：统一 `SurfaceGeometry`/`SurfaceInstance`/`FaceSource` 内核与 `meshSplit :: SplitSpec -> Cutter -> Mesh3D -> Draw SplitResult`（支持 `PlaneCutter`、`MeshCutter`、`ImplicitCutter`，返回 `SplitResult { splitNegative, splitPositive }`），配合归一化双曲面交线求解器与成对零裂隙边界事务（见 `examples/core/haskell/SurfaceSplitDemo.hs` 与复杂截口/交线三联示例 `examples/core/haskell/SectionIntersectionDemo.hs`，含径向曲率轮廓判别、解析曲面面积加权全局定向与填充零白缝 $G^1$ 贝塞尔拟合）。
 - **后续延伸（开放曲面裁切）**：
   - 若需用开放参数曲面裁切非闭网格，可复用现有 SSI 与网格交线链路，在裁切面上切分目标三角网并输出交线 `Curve3D`（供高亮描边或进一步沿线扫掠）。
 
@@ -71,3 +67,18 @@
 - **值域校验构造器（Smart Constructors）**：对 `Color`（分量钳位到 `[0, 1]`）与 `Mat4`（保证 16 元有限值与仿射约束）提供安全构造入口，同时保持 `Core` 层数据构造子完全透明。
 - **具名语义封装**：为参数易混淆的组合助手（如 `MathDraw.Plain.extrudeAsset` 中区分 2D 资源缩放高度 `assetWorldHeight` 与 Z 向拉伸深度 `extrudeHeight`）提供高可读性具名接口。
 - **高阶绘图组件**：三维坐标系与刻度、自动标注避让、出版级配色主题与多子图编号排版。
+
+## 5. 几何内核深度演进（范围外遗留项）
+
+**Core Finalization（F01–F13）已冻结。** 维护者接受完整数值与拓扑安全检查的切分成本，并确认约 58 ms/帧的离线 SVG 生成速度满足用途。实时渲染不在验收范围内，纯值求值的性能差异独立跟踪。 逐项证据见[冻结记录](../perf/finalization/README.md#冻结结论)。以下项目独立于已冻结的范围。
+
+- **3D 自适应共享边界精化与只读 Rendering Proxy（K10）**：在现有“低成本 3D 零裂隙回投 + 2D 误差有界贝塞尔拟合”之上，按输出屏幕误差预算在 3D 共享交线上做保守局部边细分（两侧与成对切分双半同步重三角化），并在相机裁剪/BVH/HLR/填充前派生只读 Rendering Proxy，同时保持 GLB 与几何查询的计算语义纯净。
+
+## 6. 统一数学计算与 CAS 后续演进（R38 / R40–R42）
+
+本轮已落地后端无关 `Expr` / `ScalarFunction` / 编译态 `NumericFunction`、域安全一阶 AD、CAS Protocol v2（`ssi.singularities` + `expr.differentiate` 纵向切片）、能力路由、共享总超时预算与守护进程懒启动（R33–R37、R39 核心语义、C01–C10）。以下按需扩展项留待后续真实用例驱动落地：
+
+- **Haskell Core 符号原语与表达式型参数面（R38）**：遵守“不提前扩张 Core Primitives”原则，待出现明确出版绘图用例时，再以单一最小正交原语族（如类型化 `computeSymbolic` 或少量语义明确的 `differentiate` / `solve`）暴露至 `MathDraw.Core`，不引入后端名称进入几何语言。
+- **精确有理数扩展（R39 扩展）**：当前 `Expr::Number` 已区分精确 `Integer` 与 `Approx(f64)`；后续按需补充规范化 `Rational`（任意精度仍由外部库或 CAS 承担）。
+- **高阶自动微分与奇点分析（R40）**：待曲率计算或高阶退化奇点需求明确时，再扩展二阶 AD / Hessian。
+- **更多外部 CAS 适配器与符号算子（R41 / R42）**：基于已验证的 Protocol v2 契约按需补充 SymPy、SageMath、Wolfram 等真实适配器，并按具体场景逐个引入 `expr.simplify`、方程组求解、符号积分等运算，不预建空壳。

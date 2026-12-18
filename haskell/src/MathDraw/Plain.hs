@@ -66,7 +66,9 @@ module MathDraw.Plain
   , defaultExtrude
   , defaultSweep
   , defaultRevolve
-  , defaultCut
+  , defaultSplit
+  , defaultPlaneCut
+  , defaultImplicitCut
   , defaultBool
   , defaultMeshImport
   , defaultFlatten
@@ -110,6 +112,7 @@ module MathDraw.Plain
   , withClip
   , fitView
   , fitViewFrames
+  , fitViewPreparedFrames
 
     -- * Parametric sampling (Dual analytical and numeric)
   , sampleSurface
@@ -412,8 +415,14 @@ defaultSweep = SweepSpec True Nothing Tol.sweepClosureDefault
 defaultRevolve :: RevolveSpec
 defaultRevolve = RevolveSpec True False
 
-defaultCut :: CutSpec
-defaultCut = CutSpec SolverAuto True Tol.cutPlaneDefault Tol.cutWeldDefault
+defaultSplit :: SplitSpec
+defaultSplit = SplitSpec SolverAuto 32.0
+
+defaultPlaneCut :: PlaneCutSpec
+defaultPlaneCut = PlaneCutSpec True Tol.cutPlaneDefault
+
+defaultImplicitCut :: ImplicitCutSpec
+defaultImplicitCut = ImplicitCutSpec Nothing 0.0 Nothing
 
 defaultBool :: BoolSpec
 defaultBool = BoolSpec SolverAuto 35.0
@@ -838,4 +847,12 @@ fitViewFrames marginPt vp view frames = do
   cam <- fitCameraWith marginPt vp (viewCamera view) $ \c -> do
     ms <- mapM (measureScene c vp) frames
     pure (unionSceneMeasures [ m | Just m <- ms ])
+  pure (view { viewCamera = cam })
+
+-- | Fits one camera to independent pose updates of a prepared scene.
+fitViewPreparedFrames :: Double -> Viewport -> ViewSpec -> PreparedScene -> [[NodeUpdate]] -> Draw ViewSpec
+fitViewPreparedFrames marginPt vp view prepared frames = do
+  cam <- fitCameraWith marginPt vp (viewCamera view) $ \c -> do
+    ms <- mapM (measurePreparedFrame prepared c vp) frames
+    pure (unionSceneMeasures [m | Just m <- ms])
   pure (view { viewCamera = cam })

@@ -110,7 +110,7 @@ pub struct ProjectedEdge2D {
 
 #[derive(Clone, Debug)]
 pub struct ProjectedMesh2D {
-    pub host_id: Option<u64>,
+    pub surface_ids: Vec<crate::surface::SurfaceId>,
     pub(crate) source_mesh: usize,
     pub material: MaterialSpec,
     pub back_tris: Vec<ProjectedTri2D>,
@@ -330,23 +330,30 @@ impl Scene3D {
         result
     }
 
-    pub fn render_2d(&self, viewport_pt: (f64, f64)) -> RenderedScene2D {
+    pub fn render_2d(&self, viewport_pt: (f64, f64)) -> Result<RenderedScene2D, crate::surface::TransformError> {
         self.render_with(viewport_pt, RenderSpec::default())
     }
-    pub(crate) fn heads(&self) -> Vec<SceneMesh> {
+    pub(crate) fn heads(&self) -> Result<Vec<SceneMesh>, crate::surface::TransformError> {
+        for obj in &self.meshes {
+            obj.mesh.validate().map_err(crate::surface::TransformError::InvalidMesh)?;
+        }
         let mut cone_meshes = Vec::new();
         for c in &self.curves {
             for mk in &c.markers {
                 let MarkerKind::Cone3D { radius, length, color, align } = mk.kind else { continue };
-                if let Some((base_pos, dir, eff_len)) = eval_cone_marker_pose(&c.points, mk.position, length, align) {
-                    cone_meshes.push(build_curve_cone_mesh_from_base(base_pos, dir, radius, eff_len, color));
-                }
+                let (base_pos, dir, eff_len) = eval_cone_marker_pose(&c.points, mk.position, length, align)
+                    .ok_or(crate::surface::TransformError::SingularOrIllConditioned)?;
+                cone_meshes.push(build_curve_cone_mesh_from_base(base_pos, dir, radius, eff_len, color)?);
             }
         }
-        cone_meshes
+        Ok(cone_meshes)
     }
-    pub fn render_with(&self, viewport_pt: (f64, f64), options: RenderSpec) -> RenderedScene2D {
-        let cone_meshes = self.heads();
+    pub fn render_with(
+        &self,
+        viewport_pt: (f64, f64),
+        options: RenderSpec,
+    ) -> Result<RenderedScene2D, crate::surface::TransformError> {
+        let cone_meshes = self.heads()?;
         let clipped: Vec<_> =
             self.meshes.iter().chain(&cone_meshes).map(|sm| clip::clipped(sm, &self.camera)).collect();
         let all_meshes: Vec<_> = clipped.iter().map(|sm| sm.as_ref()).collect();
@@ -386,7 +393,7 @@ impl Scene3D {
         panel.overlays_2d = self.overlays_2d.clone();
         panel.tuning = self.tuning;
         panel.paint.sort_by_key(|p| p.before);
-        panel
+        Ok(panel)
     }
 }
 
@@ -489,7 +496,7 @@ mod scene_ordering_tests {
             hidden_silhouette_stroke: None,
         });
 
-        let rendered = scene.render_2d((300.0, 240.0));
+        let rendered = scene.render_2d((300.0, 240.0)).unwrap();
         assert_eq!(rendered.meshes.len(), 2);
         // Opaque cube (alpha == 1.0) MUST be drawn before the translucent front wall (alpha < 1.0).
         assert!(rendered.meshes[0].material.base_color.a >= 0.999);
@@ -540,10 +547,7 @@ mod scene_ordering_tests {
             transparency: TransparencyMode::PerSheetGroup,
             shading: ShadingMode::Faceted,
         };
-        let inner_mat = MaterialSpec {
-            base_color: ColorRgba::new(0.9, 0.2, 0.2, 1.0),
-            ..outer_mat.clone()
-        };
+        let inner_mat = MaterialSpec { base_color: ColorRgba::new(0.9, 0.2, 0.2, 1.0), ..outer_mat.clone() };
         let scene = Scene3D {
             meshes: vec![
                 SceneMesh { mesh: outer, material: outer_mat, silhouette_stroke: None, hidden_silhouette_stroke: None },
@@ -558,13 +562,70 @@ mod scene_ordering_tests {
             camera: cam,
             tuning: TuningSpec::default(),
         };
-        let rendered = scene.render_2d((240.0, 240.0));
-        assert_eq!(rendered.meshes.len(), 4, "nested boxes should split into outer_back, inner_back, inner_front, outer_front");
+        let rendered = scene.render_2d((240.0, 240.0)).unwrap();
+        assert_eq!(
+            rendered.meshes.len(),
+            4,
+            "nested boxes should split into outer_back, inner_back, inner_front, outer_front"
+        );
         assert!(rendered.meshes[0].material.base_color.a < 0.999 && rendered.meshes[0].front_tris.is_empty());
         assert!(rendered.meshes[1].material.base_color.a >= 0.999 && rendered.meshes[1].front_tris.is_empty());
         assert!(rendered.meshes[2].material.base_color.a >= 0.999 && rendered.meshes[2].back_tris.is_empty());
         assert!(rendered.meshes[3].material.base_color.a < 0.999 && rendered.meshes[3].back_tris.is_empty());
         let total_tris: usize = rendered.meshes.iter().map(|m| m.front_tris.len() + m.back_tris.len()).sum();
         assert!(total_tris <= 24, "front/back sheet split must avoid 2D retriangulation, got {total_tris}");
+    }
+
+    #[test]
+    fn face_order_preserves_whole_object_group_and_falls_back_on_crossing() {
+        let cam = CameraSpec::orthographic(DVec3::new(0.0, 0.0, 10.0), DVec3::ZERO, 6.0);
+        let quad = |pts: [DVec3; 4]| {
+            let mut m = TriMesh3D::new();
+            m.vertices =
+                pts.into_iter().map(|pos| crate::mesh::MeshVertex { pos, normal: DVec3::Z, uv: DVec2::ZERO }).collect();
+            m.indices = vec![[0, 1, 2], [0, 2, 3]];
+            m
+        };
+        // Two genuinely crossing translucent quads must fall back to 2D splitting.
+        let q1 = quad([
+            DVec3::new(-1.5, -1.0, -1.0),
+            DVec3::new(1.5, -1.0, 1.0),
+            DVec3::new(1.5, 1.0, 1.0),
+            DVec3::new(-1.5, 1.0, -1.0),
+        ]);
+        let q2 = quad([
+            DVec3::new(-1.5, -1.0, 1.0),
+            DVec3::new(1.5, -1.0, -1.0),
+            DVec3::new(1.5, 1.0, -1.0),
+            DVec3::new(-1.5, 1.0, 1.0),
+        ]);
+        let mat = MaterialSpec {
+            base_color: ColorRgba::new(0.2, 0.6, 0.9, 0.6),
+            back_color: None,
+            specular: 0.1,
+            shininess: 16.0,
+            crease_angle_deg: 30.0,
+            cel_bands: None,
+            mesh_edge: None,
+            transparency: TransparencyMode::PerSheetGroup,
+            shading: ShadingMode::Faceted,
+        };
+        let scene = Scene3D {
+            meshes: vec![
+                SceneMesh { mesh: q1, material: mat.clone(), silhouette_stroke: None, hidden_silhouette_stroke: None },
+                SceneMesh { mesh: q2, material: mat, silhouette_stroke: None, hidden_silhouette_stroke: None },
+            ],
+            curves: Vec::new(),
+            decals: Vec::new(),
+            labels: Vec::new(),
+            markers_3d: Vec::new(),
+            overlays_2d: Vec::new(),
+            lighting: LightingSpec::default(),
+            camera: cam,
+            tuning: TuningSpec::default(),
+        };
+        let rendered = scene.render_2d((240.0, 240.0)).unwrap();
+        let total_tris: usize = rendered.meshes.iter().map(|m| m.front_tris.len() + m.back_tris.len()).sum();
+        assert!(total_tris > 4, "crossing quads must fall back to 2D splitting, got {total_tris}");
     }
 }

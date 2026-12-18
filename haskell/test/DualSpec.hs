@@ -3,7 +3,8 @@ module Main (main) where
 import qualified Data.ByteString as BS
 import MathDraw.Core
 import MathDraw.Core.Types (Mesh3D (..), unDraw)
-import MathDraw.Core.Wire (decodeSsiBackend)
+import MathDraw.Core.Session (rpcDraw)
+import MathDraw.Core.Wire (decodeSsiBackend, decodeSsiCompleteness)
 import MathDraw.Core.Dual
   ( Dual (..)
   , constD
@@ -75,6 +76,14 @@ runLiveIntegration sockPath outDir = do
         , viewTuning   = Nothing
         }
       vp = Viewport 180.0 120.0
+  let closeEarly = rpcDraw (MpMap [("op", MpStr "EndScope"), ("transfer", MpArr [])]) (const (Right ()))
+      primary = DrawError "PRIMARY" "intentional action failure"
+  cleanup <- runMathDraw sockPath (withScope ReleaseAll closeEarly)
+  assertTrue "report cleanup underflow after success" (case cleanup of
+    Left (DrawError "INVALID_SCOPE" _) -> True
+    _ -> False)
+  both <- runMathDraw sockPath (withScope ReleaseAll (closeEarly >> drawError primary :: Draw ()))
+  assertTrue "preserve primary error on cleanup underflow" (both == Left primary)
   res <- runMathDraw sockPath $ do
     cyl <- meshCylinder (CylinderSpec (0, 0, 0) 0.7 (-0.8) 0.8 24 4 True)
     cn  <- meshCone (ConeSpec (0, 0, -0.5) 0.6 0.0 1.2 24 6 True 0.0)
@@ -99,14 +108,14 @@ runLiveIntegration sockPath outDir = do
       (P.defaultSsi { ssiGridRes = 16, ssiRequireSymbolic = True })
       (ImplicitEq "x^2 + y^2 + z^2 == 4")
       (ImplicitEq "(x - 1)^2 + y^2 == 1")
-    splitMeshRes <- meshSplitByMesh (BoolSpec SolverManifold 32.0) cn cyl
-    splitImpRes <- meshSplitByImplicit
-      (ImplicitSplitSpec (Just 0.18) 0.0 (Just 1.0e-4) 32.0)
-      (ImplicitEq "z - 0.15*sin(2*x)")
+    splitMeshRes <- meshSplit (SplitSpec SolverManifold 32.0) (MeshCutter cn) cyl
+    splitImpRes <- meshSplit
+      (SplitSpec SolverManifold 32.0)
+      (ImplicitCutter (ImplicitEq "z - 0.15*sin(2*x)") (ImplicitCutSpec (Just 0.18) 0.0 (Just 1.0e-4)))
       cyl
-    splitMeshBounds <- meshBounds (cutUpper splitMeshRes)
-    splitImpBounds <- meshBounds (cutLower splitImpRes)
-    scopedBounds <- withScope $ do
+    splitMeshBounds <- meshBounds (splitPositive splitMeshRes)
+    splitImpBounds <- meshBounds (splitNegative splitImpRes)
+    scopedBounds <- withScope ReleaseAll $ withScope ReleaseAll $ do
       tmp <- meshSphere (SphereSpec (0, 0, 0) 0.5 12 6)
       meshBounds tmp
     hpClasses <- mapM
@@ -201,7 +210,7 @@ testPlainLayer eps = do
   -- Canonical defaults and (|>) + with* modifiers
   assertTrue "defaultCylinder centered at origin" (cylCenter P.defaultCylinder == (0.0, 0.0, 0.0))
   assertTrue "defaultRender uses OpaqueOnly" (outlineVisibility P.defaultRender == OpaqueOnly)
-  assertTrue "defaultCut uses SolverAuto" (cutSolver P.defaultCut == SolverAuto)
+  assertTrue "defaultSplit uses SolverAuto" (splitSolver P.defaultSplit == SolverAuto)
   assertTrue "defaultMeshImport normalizes unit" (importNormalizeUnit P.defaultMeshImport)
   let mat = P.defaultMaterial
         |> P.withBaseColor (P.rgb 0.2 0.3 0.4)
@@ -314,6 +323,16 @@ main = do
   assertTrue "decodeSsiBackend fallback"
     (decodeSsiBackend [("backend", MpNil), ("fallback_reason", MpStr "timed out")]
       == Right (Left "timed out"))
+  assertTrue "decodeSsiCompleteness parses exact"
+    (decodeSsiCompleteness [("completeness", MpStr "exact")] == Right (Just "exact"))
+  assertTrue "decodeSsiCompleteness rejects missing field"
+    (case decodeSsiCompleteness [] of
+       Left _ -> True
+       Right _ -> False)
+  assertTrue "decodeSsiCompleteness rejects non-string"
+    (case decodeSsiCompleteness [("completeness", MpInt 1)] of
+       Left _  -> True
+       Right _ -> False)
   assertTrue "decodeSsiBackend rejects missing fields"
     (case decodeSsiBackend [("backend", MpNil), ("fallback_reason", MpNil)] of
       Left _ -> True
@@ -326,4 +345,4 @@ main = do
     (Just sock, Just outDir) -> runLiveIntegration sock outDir
     _                        -> pure ()
 
-  putStrLn "All MathDraw Haskell2010 Core v3 + Plain tests passed."
+  putStrLn "All MathDraw Haskell2010 Core + Plain tests passed."

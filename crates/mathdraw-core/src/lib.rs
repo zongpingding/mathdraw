@@ -7,9 +7,9 @@ pub mod scene;
 pub mod visibility;
 
 // Re-export module aliases so internal and downstream paths remain 100% compatible.
-pub use geometry::{mesh, mesh_io, tolerance, types};
+pub use geometry::{mesh, mesh_io, surface, tolerance, types};
 pub use mapping::{asset, formula, raster_proj, wrap};
-pub use operations::{boolean, lightcut, project, region2, ssi};
+pub use operations::{boolean, lightcut, project, region2, split, ssi};
 pub use primitives::{expr, markers, path2d, solids, sweep};
 pub use visibility::{camera, clip_contour, context, hlr, newell, silhouette};
 
@@ -17,19 +17,21 @@ pub use asset::{
     extract_pdf_page, group_rings_with_holes, layout_plain_text, layout_plain_text_with, load_asset_auto, load_pdf_doc,
     load_raster_image, load_svg_bytes, load_svg_bytes_with, load_svg_file, PdfDocData,
 };
-pub use boolean::{
-    boolean_meshes, boolean_meshes_with, is_watertight_mesh, split_by_implicit_with, split_by_mesh_with,
-    split_by_plane_manifold, BoolOp, BoolSpec, ImplicitSplitSpec,
-};
+pub use boolean::{boolean_meshes, boolean_meshes_checked, boolean_meshes_with, is_watertight_mesh, BoolOp, BoolSpec};
 pub use camera::{CameraSpec, Projection};
 pub use context::VisibilityContext;
-pub use expr::{Expr, Jet3};
+pub use expr::{
+    BinaryOp, EvalError, Expr, Jet3, MathConstant, Number, NumericFunction, NumericWorkspace, ScalarFunction, UnaryOp,
+};
 pub use formula::{CompiledFormula, DvisvgmProvider, FormulaBackend, FormulaProvider, TypstProvider, VectorLayout2D};
+pub use geometry::edge::{
+    EdgeConstraint, EdgeKey, EdgeReconstruction, EdgeRecord, EdgeRole, EdgeTable, ViewEdgeOrigin,
+};
+pub use geometry::topology::{validate_mesh, MeshValidationError, TopologyMap};
 pub use hlr::{
     clip_curve_hlr, clip_curve_hlr_colored, clip_curve_hlr_colored_with_tuning, clip_curve_hlr_with_ctx,
     CurveSegment2D, HlrCurveResult,
 };
-pub use lightcut::{cut_by_plane, CutResult, CutSpec};
 pub use markers::{
     eval_polyline_point_tangent, project_screen_marker, CurveMarker, Marker3D, MarkerKind, ScreenMarkerSpec,
 };
@@ -60,13 +62,21 @@ pub use solids::{
     build_cone, build_instanced_mesh, build_loft, build_polyhedron, build_revolve, build_revolve_with, eval_colormap,
     Colormap, ConeSpec,
 };
-pub use ssi::{gauss_newton_project, intersect_implicit_surfaces, SsiSpec};
+pub use split::{split_mesh, Cutter, ImplicitCutSpec, PlaneCutSpec, SplitError, SplitResult, SplitSpec};
+pub use ssi::{
+    gauss_newton_project, intersect_implicit_exprs, intersect_implicit_surfaces, validate_ssi_singularity_candidates,
+    SsiSpec,
+};
+pub use surface::{
+    normalize_implicit_eval, AffinePlacement, ChartDomain, ChartError, FaceSource, GridSurface, ImplicitEval,
+    ImplicitSurface, RetainedDomain, SurfaceGeometry, SurfaceId, SurfaceInstance, SurfaceKind, TransformError,
+};
 pub use sweep::{sweep_profile, sweep_profile_with_tangents, Profile2D, SweepSpec};
 pub use tolerance::{ScreenTolerancePt, WorldTolerance};
 pub use types::{
-    Asset2D, AssetFlattenSpec, ColorRgba, GeomHandle, GeomInput, GeometrySolver, HostKind, MaterialSpec, MeshEdge,
-    ParametricHost, PeriodicRange, PrimitiveSpec, RasterImage2D, RevolveSpec, ShadingMode, StrokeStyle,
-    TransparencyMode, TuningSpec, UVRect, VectorShape2D,
+    Asset2D, AssetFlattenSpec, ColorRgba, GeomHandle, GeomInput, GeometrySolver, MaterialSpec, MeshEdge, PeriodicRange,
+    PrimitiveSpec, RasterImage2D, RevolveSpec, ShadingMode, StrokeStyle, TransparencyMode, TuningSpec, UVRect,
+    VectorShape2D,
 };
 pub use visibility::FogSpec;
 pub use visibility::{LineVisibility, Opacity, RenderSpec};

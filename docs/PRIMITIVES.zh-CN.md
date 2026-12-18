@@ -1,14 +1,14 @@
-# MathDraw 核心原语参考（Core v3 / Protocol v3）
+# MathDraw 核心原语参考（Core / Protocol v4）
 
 > English version: [`PRIMITIVES.md`](PRIMITIVES.md)
 
-`MathDraw.Core` 是一个类 TeX 风格的不可约纯矢量三维数学绘图微核，通过 Unix Domain Socket 上的 MessagePack RPC（Protocol v3）与 `mathdraw-daemon` 通信。
+`MathDraw.Core` 是一个类 TeX 风格的不可约纯矢量三维数学绘图微核，通过 Unix Domain Socket 上的 MessagePack RPC（Protocol v4）与 `mathdraw-daemon` 通信。
 
 ## 1. 架构与模块接口
 
 `mathdraw` 库仅暴露四个纯 Haskell2010 模块（零 `LANGUAGE` 扩展）：
 
-- `MathDraw.Core`：完整的不可约原语集合（47 个 `Draw` 原语 + 4 个纯二维盒排版原语，以及核心类型与访问器）。不含任何默认值（`default*`）、预设、语法糖或向上依赖。
+- `MathDraw.Core`：完整的不可约原语集合（50 个 `Draw` 原语 + 4 个纯二维盒排版原语，以及核心类型与访问器）。不含任何默认值（`default*`）、预设、语法糖或向上依赖。
 - `MathDraw.Core.Tuning`：面向专家的数值容差与拟合控制（`TuningSpec`，通过 `ViewSpec.viewTuning` 可选挂载）。
 - `MathDraw.Core.Dual`：独立的一阶前向自动微分对偶数模块（`Dual`、`constD`、`evalWithDeriv`、`evalSurfaceWithNormal`），用于计算精确解析导数与曲面法向。它有意不被 `MathDraw.Core` 重导出；用户可直接导入 `MathDraw.Core.Dual`，或通过 `MathDraw.Plain` 一并引入。
 - `MathDraw.Plain`：直接构建在 `MathDraw.Core` 之上的单文件 `plain.tex` 风格格式库（见 [`PLAIN.zh-CN.md`](PLAIN.zh-CN.md)），独立于未来的 `MathDraw.Std` 格式。
@@ -33,7 +33,7 @@
 | `Mesh3D` | 指向远端有向三角网格（`TriMesh3D`）的不透明句柄 |
 | `Curve3D` | 纯三维折线点列及可选的解析切向量列表 |
 | `Asset2D` / `PdfDoc` | 单个二维矢量/位图资源句柄（含缓存的 `pt` 尺寸）/ 缓存的多页 PDF 句柄 |
-| `Wrapped3D` | 附着在 `ParametricHost` 曲面上的三维贴图句柄 |
+| `Wrapped3D` | 附着在带 `ChartDomain` 的 `SurfaceInstance` 曲面上的三维贴图句柄 |
 | `Scene3D` | 纯结合性节点列表（`Monoid` 即列表拼接），与相机和光照完全解耦 |
 | `ViewSpec` | 相机、光照、渲染可见性/雾效与可选的 `TuningSpec` |
 | `Box2D` | 由已渲染面板与固定间距支柱组成的可组合 `pt` 物理排版树 |
@@ -60,13 +60,16 @@ data Color     = Color Double Double Double Double  -- sRGB RGBA in [0, 1]
 
 ```haskell
 runMathDraw :: FilePath -> Draw a -> IO (Either DrawError a)
-withScope   :: Draw a -> Draw a
+withScope   :: ScopeExit a -> Draw a
 drawError   :: DrawError -> Draw a
+
+data ScopeExit a = ReleaseAll | TransferToParent (a -> [ResourceRef])
+boxResources :: Box2D -> [ResourceRef]
 ```
 
-- `runMathDraw`：连接守护进程 Unix 套接字，执行 Protocol v3 握手，并在正常退出或异常退出时均保证发送 `EndSession`。
-- `withScope`：采用异常安全的 `bracket` 语义，进入时发送 `BeginScope`，退出时（即便发生错误或异常）必定发送 `EndScope`。支持嵌套：每次内层 `EndScope` 仅解除该内层新固定句柄（`Mesh3D`、`Asset2D`、`PdfDoc`、`Wrapped3D`）的固定标记，使其可被 LRU 回收。将非面板句柄带出其作用域属于运行时错误（被回收后触发 `INVALID_HANDLE`），而非编译期错误。
-- **面板提升规则**：在任意层（含嵌套）`withScope` 中由 `renderScene`、`renderOverlay` 或 `unwrapUV` 生成的 `Box2D` 渲染面板会自动提升至根会话作用域，从而保证返回的 `Box2D` 排版树在 `EndSession` 之前始终有效，可供 `shipoutPdf` / `shipoutSvg` 输出。
+- `runMathDraw`：连接守护进程 Unix 套接字，执行 Protocol v4 握手，并在正常退出或异常退出时均保证发送 `EndSession`。
+- `withScope` 创建词法资源作用域。`ReleaseAll` 释放本层引用。`TransferToParent` 从成功结果中选取资源引用，原子交接给直接父作用域。无效或过期引用返回 `INVALID_HANDLE`，对应数据即使仍在 LRU 中也一样。
+- `boxResources` 从排版树提取面板引用。例如 `withScope (TransferToParent boxResources) buildFigure` 将排版盒交给外层导出。`meshResource`、`regionResource`、`assetResource`、`pdfDocResource`、`wrappedResource` 和 `preparedResource` 是纯引用访问器。
 - `drawError`：在本地以结构化 `DrawError` 短路终止 `Draw` 计算。
 
 ### 2.2 三维网格构造器（10）
@@ -85,12 +88,12 @@ meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 ```
 
 - `meshPolyhedron vertices faces`：面顶点索引采用 **0 起始**（`0 .. length vertices - 1`），面绕序采用右手定则下的**逆时针（CCW）朝外**约定。
-- `meshRegion Nothing region` 构建单层平面薄片（非水密，无 `ParametricHost`）；`meshRegion (Just spec) region` 沿 `+Z` 方向拉伸 `extrudeHeight` 形成实体。
+- `meshRegion Nothing region` 构建单层平面薄片（非水密，无 UV `ChartDomain`）；`meshRegion (Just spec) region` 沿 `+Z` 方向拉伸 `extrudeHeight` 形成实体。
 - `meshParamSurface` 在首次注册时会上传完整点阵与法向网格（此后按内容哈希缓存）；极高密度的网格在缓存未命中时会产生相应的 MessagePack IPC 序列化开销。
 
 #### 能力矩阵
 
-| 构造器 | `ParametricHost` | `ParameterGrid` 网格线 | 可用于 `meshBool` 的水密性 |
+| 构造器 | `SurfaceInstance` / `ChartDomain` | `ParameterGrid` 网格线 | 可用于 `meshBool` 的水密性 |
 | --- | --- | --- | --- |
 | `meshCylinder` / `meshCone` | 是（侧面） | 是 | 当 `capped = True` 时 |
 | `meshSphere` | 是 | 是 | 是 |
@@ -108,17 +111,17 @@ meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 meshTransform       :: Mat4 -> Mesh3D -> Draw Mesh3D
 meshInstanced       :: Mesh3D -> [(Mat4, Maybe (Double, Double, Double))] -> Draw Mesh3D
 meshSetVertexColors :: [(Double, Double, Double)] -> Mesh3D -> Draw Mesh3D
-meshCutByPlane      :: CutSpec -> Plane3D -> Mesh3D -> Draw CutResult
-meshSplitByMesh     :: BoolSpec -> Mesh3D -> Mesh3D -> Draw CutResult
-meshSplitByImplicit :: ImplicitSplitSpec -> ImplicitEq -> Mesh3D -> Draw CutResult
+meshSplit           :: SplitSpec -> Cutter -> Mesh3D -> Draw SplitResult
 meshBool            :: BoolSpec -> BoolOp -> Mesh3D -> Mesh3D -> Draw Mesh3D
 meshProject         :: Plane3D -> Maybe Vec3 -> Mesh3D -> Draw Mesh3D
 ```
 
 - `meshTransform` 将 4×4 仿射矩阵烘焙到世界空间顶点中，供后续布尔运算、平面剖切或包围盒查询使用。若仅需渲染期摆放而不想烘焙顶点或重建 BVH，请设置 `MeshNode` 上的 `nodeTransform`（仅影响渲染缓存键）。
 - 逐顶点颜色（`meshSetVertexColors`）与逐实例颜色（`meshInstanced`）采用不含透明通道的 sRGB `(r, g, b)` 三元组；表面透明度由 `MaterialSpec.matBaseColor` 控制。若颜色列表长度与网格顶点数不一致，`meshSetVertexColors` 返回 `VERTEX_COLOR_LENGTH_MISMATCH`。
-- `meshSplitByMesh spec cutter target` 基于 `Manifold::split` 用闭流形实体 `cutter` 切分闭流形 `target`，返回 `CutResult`（`cutUpper = target ∩ cutter` 刀体内部，`cutLower = target \ cutter` 刀体外部）。
-- `meshSplitByImplicit opts eq target` 基于 `Manifold::level_set_with_tolerance`（BCC 四面体 + ITP 精确求根）自动外扩构造闭流形曲面半空间 `{ f(x, y, z) >= level }` 并切分闭流形 `target`，返回 `cutUpper`（`f >= level`）与 `cutLower`（`f <= level`），二者可作为独立 `MeshNode` 赋予不同材质。
+- `meshSplit spec (PlaneCutter plane opts) target` 用 `(a,b,c,d)` 表示平面 `a*x + b*y + c*z + d = 0`，切分结果分别保留非正侧和非负侧。`planeCutEps` 是平面归一化后的世界空间距离，须有限且大于零。LightCut 按网格尺度限制实际使用的容差。开放目标或无盖切分可用 `SolverLightCut`，封盖要求截边形成闭环。`SolverManifold` 要求水密目标，封盖且只接受默认平面容差。`SolverAuto` 对平面切刀使用 LightCut，对网格和隐式切刀使用 Manifold。
+- 截口回投通过双侧验证后才提交。覆盖、定向或接触检查失败时可保留原切分。轮廓拟合仅应用于已验证的光滑交线，锁定边与离散边保持线段。详见[架构契约](ARCHITECTURE.md#kernel-finalization-架构契约f01f13)。
+- `meshSplit spec (MeshCutter cutter) target` 基于 `Manifold::split` 用闭流形实体 `cutter` 切分闭流形 `target`，返回 `SplitResult`（`splitPositive = target ∩ cutter` 刀体内部，`splitNegative = target \ cutter` 刀体外部），并经成对共享边界事务保证零裂隙。
+- `meshSplit spec (ImplicitCutter eq opts) target` 基于 `Manifold::level_set_with_tolerance` 自动外扩构造闭流形曲面半空间 `{ f(x, y, z) >= level }` 并切分闭流形 `target`，返回 `splitPositive`（`f >= level`）与 `splitNegative`（`f <= level`），支持归一化残差截口精确投影与成对零裂隙边界提交。
 - `meshProject plane Nothing m` 执行正交投影；`meshProject plane (Just dir) m` 执行斜投影。
 
 ### 2.4 空间求交与查询（5）
@@ -131,7 +134,8 @@ projectPoint          :: CameraSpec -> Viewport -> Pt3 -> Draw (Maybe Pt2)
 measureScene          :: CameraSpec -> Viewport -> Scene3D -> Draw (Maybe SceneMeasure)
 ```
 
-- `intersectSurfaces` 返回结构化 `SsiResult { ssiBranches, ssiSingularities, ssiBackend }`，调用 CAS 后端锚定奇点。`ssiBackend` 明确报告 `SsiSymbolic <后端标识>` 或降级时的 `SsiNumericalFallback <原因>`；将 `SsiSpec.ssiRequireSymbolic` 设为 `True` 时，若符号求解不可用或超时会直接返回 `SSI_SYMBOLIC_UNAVAILABLE` 而非静默降级。
+- SSI 网格分辨率为 1–128，超时为正整数毫秒。符号成功须返回 exact 或 candidates_only，数值回退须返回 nil，缺字段或组合错误均拒绝。
+- `intersectSurfaces` 返回结构化 `SsiResult { ssiBranches, ssiSingularities, ssiBackend, ssiCompleteness }`，调用 CAS 后端锚定奇点。`ssiBackend` 明确报告 `SsiSymbolic <后端标识>` 或降级时的 `SsiNumericalFallback <原因>`；将 `SsiSpec.ssiRequireSymbolic` 设为 `True` 时，若符号求解不可用或超时会直接返回 `SSI_SYMBOLIC_UNAVAILABLE` 而非静默降级。
 - `measureScene cam viewport scene` 是零策略的几何测量原语（类比 TeX 的 `\wd`/`\ht`/`\dp`）。守护进程在不克隆网格、不执行消隐或着色的前提下，将场景中所有网格顶点（含 `nodeTransform`）、曲线采样点、`Label3D` 固定 `pt` 盒、`Marker3D` 盒及二维叠层点按 `cam` 投影至 `viewport`（不做视口裁剪），空场景返回 `Nothing`，非空返回 `Just (SceneMeasure smInkMin smInkMax smDepthRange smBehindCamera)`：
   - `smInkMin` / `smInkMax`：PostScript `pt` 坐标系下未裁剪的紧凑屏幕墨迹包围盒。
   - `smDepthRange`：沿视线方向的相机空间深度范围 `(zMin, zMax)`（`camEye` 前方为正，`<= 0` 表示位于相机平面及后方）。
@@ -203,14 +207,34 @@ shipoutGlb    :: FilePath -> Scene3D -> Draw ()
 - `Label3D` 将 `Asset2D` 公告牌锚定在三维空间中（直接渲染进 PDF/SVG 几何）：资源的**左下角 `(0, 0)`** 对齐至 `project(labelAnchor) + labelOffsetPt`，偏移采用 PostScript `pt` 坐标系（`+X` 向右、`+Y` 向上）。相比之下，`shipoutPdf` 中的 `TexLabel` 会输出配套的 `.pdf_tex` 叠层文件供外部 LaTeX 编译。
 - `shipoutGlb` 仅导出 `sceneMeshes`，并将每个节点的 `nodeTransform` 烘焙进 glTF 网格节点（二维叠层、曲线与标注不导出至 `.glb`）。
 
-## 3. 守护进程 Protocol v3（`RpcRequest`，46 个变体）
+### 2.9 准备场景与帧（3）
 
-- **会话与作用域（4）**：`RequireProtocol`（`version: 3`）、`BeginScope`、`EndScope`、`EndSession`
+```haskell
+prepareScene :: Scene3D -> Draw PreparedScene
+preparedMeshNodes :: PreparedScene -> [MeshNodeId]
+renderPreparedFrame :: PreparedScene -> ViewSpec -> Viewport -> [NodeUpdate] -> Draw Box2D
+measurePreparedFrame :: PreparedScene -> CameraSpec -> Viewport -> [NodeUpdate] -> Draw (Maybe SceneMeasure)
+
+data NodeUpdate = NodeUpdate
+  { updateNode      :: MeshNodeId
+  , updateTransform :: Maybe Mat4
+  , updateMaterial  :: Maybe MaterialSpec
+  }
+```
+
+`prepareScene` 验证并持有场景与依赖。`preparedMeshNodes` 按输入网格顺序返回不透明节点 ID。每帧每个节点最多更新一次。变换是与 `nodeTransform` 同为列主序的绝对刚体姿态，材质按整条记录替换。省略字段取准备时的值。可以独立测量、渲染和重试各帧。
+
+在 `withScope ReleaseAll` 内渲染并导出，可在帧结束时回收临时面板。同一帧可共用面板输出 PDF 和 SVG。准备场景及帧面板沿用 daemon 缓存预算，回收后仍不足时返回 `CACHE_BUDGET_EXCEEDED`。默认 512 MiB，可用 `mathdraw daemon --max-cache-mb N` 调整。详见[实施方案](NEXT_ROUND_PLAN.md)。
+
+## 3. 守护进程 Protocol v4（`RpcRequest`，49 个变体）
+
+- **会话与作用域（4）**：`RequireProtocol`（`version: 4`）、`BeginScope`、`EndScope`（`transfer`）、`EndSession`
 - **三维网格构造（9）**：`RegisterPrimitive`（`Cylinder` / `Sphere` / `Cone`）、`RegisterParamSurface`、`RegisterPolyhedron`、`RegisterRevolve`、`RegisterLoft`、`RegisterRegion`、`Sweep`、`ImportMesh3D`、`BuildInstancedMesh`
 - **二维正则化区域（6）**：`RegionFromPath`、`RegionFromAsset`、`RegionFromField`、`RegionBool`、`RegionComponents`、`RegionClassify`
-- **三维网格算子与查询（12）**：`TransformMesh`、`SetVertexColors`、`CutByPlane`、`SplitByMesh`、`SplitByImplicit`、`BoolOp`、`ProjectMesh`、`IntersectSurfaces`、`IntersectCurveSurface`、`BoundingBox`、`ProjectPoint`、`MeasureScene`
+- **三维网格算子与查询（10）**：`TransformMesh`、`SetVertexColors`、`Split`、`BoolOp`、`ProjectMesh`、`IntersectSurfaces`、`IntersectCurveSurface`、`BoundingBox`、`ProjectPoint`、`MeasureScene`
 - **二维资源（8）**：`ImportAsset`、`ImportPdfDoc`、`ExtractPdfPage`、`FormulaAsset`、`TextLayout`、`BuildPath2D`、`ParseSvgPath`、`BuildPixelAsset`
 - **UV 映射与渲染（4）**：`WrapWith`、`UnwrapItems`、`Render2DOverlay`、`RenderWith`
+- **准备场景（3）**：`PrepareScene`、`MeasurePreparedFrame`、`RenderPreparedFrame`
 - **导出（3）**：`ExportPdf`、`ExportSvg`、`ExportGlb`
 
 ## 4. 核心数据类型与完整字段附录
@@ -247,9 +271,11 @@ data RevolveSpec    = RevolveSpec { revolveClampFull :: Bool, revolveClosedV :: 
 data GeometrySolver = SolverAuto | SolverLightCut | SolverManifold
 data BoolOp         = BoolUnion | BoolIntersect | BoolDifference
 data BoolSpec       = BoolSpec { boolSolver :: GeometrySolver, boolCreaseAngleDeg :: Double }
-data CutSpec        = CutSpec { cutSolver :: GeometrySolver, cutCap :: Bool, cutPlaneEps :: Double, cutCapWeldEps :: Double }
-data ImplicitSplitSpec = ImplicitSplitSpec { isEdgeLength :: Maybe Double, isLevel :: Double, isTolerance :: Maybe Double, isCreaseAngleDeg :: Double }
-data CutResult      = CutResult { cutLower :: Mesh3D, cutUpper :: Mesh3D }
+data PlaneCutSpec    = PlaneCutSpec { planeCutCap :: Bool, planeCutEps :: Double }
+data ImplicitCutSpec = ImplicitCutSpec { implicitCutEdgeLength :: Maybe Double, implicitCutLevel :: Double, implicitCutTolerance :: Maybe Double }
+data Cutter             = PlaneCutter Plane3D PlaneCutSpec | MeshCutter Mesh3D | ImplicitCutter ImplicitEq ImplicitCutSpec
+data SplitSpec          = SplitSpec { splitSolver :: GeometrySolver, splitCreaseAngleDeg :: Double }
+data SplitResult        = SplitResult { splitNegative :: Mesh3D, splitPositive :: Mesh3D }
 data MeshImportSpec = MeshImportSpec { importCreaseAngleDeg :: Double, importRecomputeNormals :: Bool, importNormalizeUnit :: Bool }
 newtype ImplicitEq  = ImplicitEq String
 data SsiSpec        = SsiSpec

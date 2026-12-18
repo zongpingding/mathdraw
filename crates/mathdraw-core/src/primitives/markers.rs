@@ -1,3 +1,4 @@
+use crate::surface::TransformError;
 use crate::tolerance::{angular, parametric, ScreenTolerancePt, WorldTolerance};
 use glam::{DMat4, DQuat, DVec2, DVec3};
 
@@ -144,8 +145,14 @@ pub fn build_curve_cone_mesh_from_base(
     radius: f64,
     length: f64,
     color: ColorRgba,
-) -> SceneMesh {
-    let dir = dir.normalize_or_zero();
+) -> Result<SceneMesh, TransformError> {
+    if !radius.is_finite() || !length.is_finite() || !dir.is_finite() || !base_pos.is_finite() {
+        return Err(TransformError::NonFinite);
+    }
+    let dir = dir.try_normalize().ok_or(TransformError::SingularOrIllConditioned)?;
+    if radius <= 0. || length <= 0. {
+        return Err(TransformError::SingularOrIllConditioned);
+    }
     let local_cone = build_cone(ConeSpec {
         center: DVec3::ZERO,
         r_bottom: radius,
@@ -162,8 +169,8 @@ pub fn build_curve_cone_mesh_from_base(
         DQuat::from_rotation_arc(DVec3::Z, dir)
     };
     let mat = DMat4::from_translation(base_pos) * DMat4::from_quat(rot);
-    let mesh = local_cone.transform_affine(mat);
-    SceneMesh {
+    let mesh = local_cone.transform_affine(mat)?;
+    Ok(SceneMesh {
         mesh,
         material: MaterialSpec {
             base_color: color,
@@ -182,11 +189,17 @@ pub fn build_curve_cone_mesh_from_base(
             dash_pt: Vec::new(),
         }),
         hidden_silhouette_stroke: None,
-    }
+    })
 }
 
 /// Builds an oriented 3D cone arrowhead mesh with apex at `pos` pointing along `tangent`.
-pub fn build_curve_cone_mesh(pos: DVec3, tangent: DVec3, radius: f64, length: f64, color: ColorRgba) -> SceneMesh {
+pub fn build_curve_cone_mesh(
+    pos: DVec3,
+    tangent: DVec3,
+    radius: f64,
+    length: f64,
+    color: ColorRgba,
+) -> Result<SceneMesh, TransformError> {
     let dir = tangent.normalize_or_zero();
     build_curve_cone_mesh_from_base(pos - dir * length, dir, radius, length, color)
 }

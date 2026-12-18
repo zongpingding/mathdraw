@@ -5,8 +5,11 @@ use mathdraw_core::{
 use mathdraw_core::{GeomHandle, GeomInput};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub const CORE_RPC_VERSION: u32 = 4;
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub enum RpcSolver {
+    #[default]
     Auto,
     LightCut,
     Manifold,
@@ -45,21 +48,42 @@ impl EngineError {
     }
 }
 
-fn default_cut_plane_eps() -> f64 {
-    mathdraw_core::CutSpec::default().plane_eps
-}
-fn default_cut_cap_weld_eps() -> f64 {
-    mathdraw_core::CutSpec::default().cap_weld_eps
+fn default_split_crease_angle() -> f64 {
+    mathdraw_core::SplitSpec::default().crease_angle_deg
 }
 
-/// Wire options for plane cutting.
+/// Wire cutter specification for unified mesh splitting.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum RpcCutter {
+    Plane {
+        plane: [f64; 4],
+        #[serde(default)]
+        spec: mathdraw_core::PlaneCutSpec,
+    },
+    Mesh {
+        cutter: GeomInput,
+    },
+    Implicit {
+        eq: String,
+        #[serde(default)]
+        spec: mathdraw_core::ImplicitCutSpec,
+    },
+}
+
+/// Wire policy for unified mesh splitting.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-pub struct RpcCutSpec {
-    pub cut_cap: bool,
-    #[serde(default = "default_cut_plane_eps")]
-    pub plane_eps: f64,
-    #[serde(default = "default_cut_cap_weld_eps")]
-    pub cap_weld_eps: f64,
+pub struct RpcSplitSpec {
+    #[serde(default)]
+    pub solver: RpcSolver,
+    #[serde(default = "default_split_crease_angle")]
+    pub crease_angle_deg: f64,
+}
+
+impl Default for RpcSplitSpec {
+    fn default() -> Self {
+        Self { solver: RpcSolver::Auto, crease_angle_deg: default_split_crease_angle() }
+    }
 }
 
 /// Wire options for 2D-to-3D surface wrapping.
@@ -232,6 +256,14 @@ pub struct Scene3DRef {
     pub overlays_2d: Vec<Overlay2DLayerRef>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeUpdateRef {
+    pub node: u64,
+    pub transform: Option<[f64; 16]>,
+    pub material: Option<MaterialSpec>,
+}
+
 /// Composable 2D physical-pt layout tree referencing rendered panels in daemon memory.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
@@ -327,7 +359,7 @@ pub struct TexLabel {
     pub latex: String,
 }
 
-/// Immediate Unix Domain Socket RPC request (MessagePack, Protocol v3).
+/// Immediate Unix Domain Socket RPC request (MessagePack, Protocol v4).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op")]
 pub enum RpcRequest {
@@ -335,7 +367,9 @@ pub enum RpcRequest {
         version: u32,
     },
     BeginScope,
-    EndScope,
+    EndScope {
+        transfer: Vec<GeomHandle>,
+    },
     RegisterPrimitive {
         spec: PrimitiveSpec,
     },
@@ -353,11 +387,11 @@ pub enum RpcRequest {
         target: GeomInput,
         matrix: [f64; 16],
     },
-    CutByPlane {
+    Split {
         target: GeomInput,
-        plane: [f64; 4],
-        solver: RpcSolver,
-        opts: RpcCutSpec,
+        cutter: RpcCutter,
+        #[serde(default)]
+        spec: RpcSplitSpec,
     },
     BoolOp {
         bool_op: BoolOp,
@@ -366,19 +400,6 @@ pub enum RpcRequest {
         solver: RpcSolver,
         #[serde(default)]
         crease_angle_deg: Option<f64>,
-    },
-    SplitByMesh {
-        target: GeomInput,
-        cutter: GeomInput,
-        solver: RpcSolver,
-        #[serde(default)]
-        crease_angle_deg: Option<f64>,
-    },
-    SplitByImplicit {
-        target: GeomInput,
-        eq: String,
-        #[serde(default)]
-        opts: mathdraw_core::ImplicitSplitSpec,
     },
     ProjectMesh {
         target: GeomInput,
@@ -527,6 +548,21 @@ pub enum RpcRequest {
         viewport_pt: [f64; 2],
         scene: Scene3DRef,
     },
+    PrepareScene {
+        scene: Scene3DRef,
+    },
+    RenderPreparedFrame {
+        prepared: GeomHandle,
+        view: ViewSpecRef,
+        viewport_pt: [f64; 2],
+        updates: Vec<NodeUpdateRef>,
+    },
+    MeasurePreparedFrame {
+        prepared: GeomHandle,
+        camera: CameraRef,
+        viewport_pt: [f64; 2],
+        updates: Vec<NodeUpdateRef>,
+    },
     Render2DOverlay {
         viewport_pt: [f64; 2],
         layer: Overlay2DLayerRef,
@@ -559,9 +595,13 @@ pub enum RpcResponse {
     Handle {
         handle: GeomHandle,
     },
-    CutHandles {
-        lower: GeomHandle,
-        upper: GeomHandle,
+    Prepared {
+        handle: GeomHandle,
+        nodes: Vec<u64>,
+    },
+    SplitHandles {
+        negative: GeomHandle,
+        positive: GeomHandle,
     },
     CurveBranches {
         branches: Vec<Vec<[f64; 3]>>,
@@ -570,6 +610,8 @@ pub enum RpcResponse {
         backend: Option<String>,
         #[serde(default)]
         fallback_reason: Option<String>,
+        #[serde(default)]
+        completeness: Option<mathdraw_cas_worker::Completeness>,
     },
     Points3D {
         points: Vec<[f64; 3]>,
@@ -699,12 +741,14 @@ mod tests {
                 singularities: vec![[0., 0., 0.]],
                 backend: Some("giac 1.9.0".into()),
                 fallback_reason: None,
+                completeness: Some(mathdraw_cas_worker::Completeness::CandidatesOnly),
             },
             RpcResponse::CurveBranches {
                 branches: vec![],
                 singularities: vec![],
                 backend: None,
                 fallback_reason: Some("CAS response timed out".into()),
+                completeness: None,
             },
         ] {
             let bytes = rmp_serde::to_vec_named(&resp).unwrap();

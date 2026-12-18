@@ -1,13 +1,20 @@
+use crate::geometry::edge::EdgeTable;
+use crate::geometry::topology::{validate_mesh, MeshValidationError, TopologyMap};
+use crate::surface::{
+    AffinePlacement, ChartDomain, ChartError, FaceSource, GridSurface, RetainedDomain, SurfaceId, SurfaceInstance,
+    SurfaceKind, TransformError,
+};
 use crate::tolerance::{angular, parametric, scalar, WorldTolerance};
 use std::f64::consts::PI;
+use std::sync::Arc;
 
-use glam::{DMat3, DMat4, DQuat, DVec2, DVec3};
+use glam::{DMat4, DQuat, DVec2, DVec3};
 use parry3d_f64::bounding_volume::Aabb;
 use parry3d_f64::math::Point;
 use parry3d_f64::query::visitors::BoundingVolumeIntersectionsVisitor;
 use parry3d_f64::shape::TriMesh as ParryTriMesh;
 
-use crate::types::{HostKind, ParametricHost, PeriodicRange};
+use crate::types::PeriodicRange;
 
 #[derive(Clone, Copy, Debug)]
 pub struct MeshVertex {
@@ -23,7 +30,14 @@ pub struct TriMesh3D {
     pub vertices: Vec<MeshVertex>,
     pub indices: Vec<[usize; 3]>,
     pub vertex_colors: Option<Vec<[f32; 3]>>,
-    pub host: Option<ParametricHost>,
+    /// Distinct mathematical surface instances referenced by `face_sources`.
+    pub surfaces: Vec<Arc<SurfaceInstance>>,
+    /// Optional per-face provenance aligned with `indices`, indexing `surfaces`.
+    pub face_sources: Option<Vec<FaceSource>>,
+    /// Explicit mapping from attribute vertices to dense topological vertex IDs.
+    pub topology: TopologyMap,
+    /// Optional sparse table of explicit geometric edge semantics.
+    pub edges: Option<EdgeTable>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -225,41 +239,299 @@ pub(crate) fn reverse_mask(mask: u8) -> u8 {
     mask.reverse_bits() >> 5
 }
 
+fn collapse_pole_row(
+    vertices: &mut [MeshVertex],
+    topo: &mut [u32],
+    u_count: usize,
+    iv: usize,
+    eps_sq: f64,
+    next: &mut u32,
+) {
+    let p0 = vertices[iv * u_count].pos;
+    if !(1..u_count).all(|iu| vertices[iv * u_count + iu].pos.distance_squared(p0) <= eps_sq) {
+        return;
+    }
+    let tid = *next;
+    *next += 1;
+    for iu in 0..u_count {
+        vertices[iv * u_count + iu].pos = p0;
+        topo[iv * u_count + iu] = tid;
+    }
+}
+
+fn collapse_pole_col(
+    vertices: &mut [MeshVertex],
+    topo: &mut [u32],
+    u_count: usize,
+    v_count: usize,
+    iu: usize,
+    eps_sq: f64,
+    next: &mut u32,
+) {
+    let p0 = vertices[iu].pos;
+    if !(1..v_count).all(|iv| vertices[iv * u_count + iu].pos.distance_squared(p0) <= eps_sq) {
+        return;
+    }
+    let tid = *next;
+    *next += 1;
+    for iv in 0..v_count {
+        vertices[iv * u_count + iu].pos = p0;
+        topo[iv * u_count + iu] = tid;
+    }
+}
+
+fn build_param_grid_topology(
+    vertices: &mut [MeshVertex],
+    u_count: usize,
+    v_count: usize,
+    u_periodic: bool,
+    v_periodic: bool,
+) -> TopologyMap {
+    if !u_periodic && !v_periodic {
+        return TopologyMap::Identity;
+    }
+    let scale = vertices.iter().fold((DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)), |(mn, mx), v| {
+        (mn.min(v.pos), mx.max(v.pos))
+    });
+    let eps = WorldTolerance::from_scale(
+        (scale.1 - scale.0).length().max(WorldTolerance::SCALE_FLOOR),
+        &crate::TuningSpec::default(),
+    )
+    .weld_eps;
+    let eps_sq = eps * eps;
+    let u_closed = u_periodic
+        && (0..v_count)
+            .all(|iv| vertices[iv * u_count].pos.distance_squared(vertices[iv * u_count + u_count - 1].pos) <= eps_sq);
+    let v_closed = v_periodic
+        && (0..u_count)
+            .all(|iu| vertices[iu].pos.distance_squared(vertices[(v_count - 1) * u_count + iu].pos) <= eps_sq);
+    if !u_closed && !v_closed {
+        return TopologyMap::Identity;
+    }
+    let mut topo = vec![u32::MAX; vertices.len()];
+    let mut next_id = 0u32;
+    if u_closed && !v_closed {
+        collapse_pole_row(vertices, &mut topo, u_count, 0, eps_sq, &mut next_id);
+        collapse_pole_row(vertices, &mut topo, u_count, v_count - 1, eps_sq, &mut next_id);
+    }
+    if v_closed && !u_closed {
+        collapse_pole_col(vertices, &mut topo, u_count, v_count, 0, eps_sq, &mut next_id);
+        collapse_pole_col(vertices, &mut topo, u_count, v_count, u_count - 1, eps_sq, &mut next_id);
+    }
+    for iv in 0..v_count {
+        let rv = if v_closed && iv + 1 == v_count { 0 } else { iv };
+        for iu in 0..u_count {
+            let idx = iv * u_count + iu;
+            if topo[idx] != u32::MAX {
+                continue;
+            }
+            let ru = if u_closed && iu + 1 == u_count { 0 } else { iu };
+            let canon = rv * u_count + ru;
+            if topo[canon] == u32::MAX {
+                topo[canon] = next_id;
+                next_id += 1;
+            }
+            topo[idx] = topo[canon];
+            vertices[idx].pos = vertices[canon].pos;
+        }
+    }
+    TopologyMap::Indexed(topo)
+}
+
 impl TriMesh3D {
     pub fn new() -> Self {
-        Self { grid_edges: None, vertices: Vec::new(), indices: Vec::new(), vertex_colors: None, host: None }
+        Self {
+            grid_edges: None,
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            vertex_colors: None,
+            surfaces: Vec::new(),
+            face_sources: None,
+            topology: TopologyMap::Identity,
+            edges: None,
+        }
     }
 
-    /// Generates a parametric cylinder with analytic normals, UV coordinates,
-    /// and periodic ParametricHost metadata.
-    pub fn cylinder(spec: CylinderSpec, host_id: u64) -> Self {
-        crate::geometry::rotation::frustum(spec, spec.radius, Some(host_id))
+    /// Returns the topological vertex ID for attribute vertex `vertex`.
+    #[inline]
+    pub fn topo_of(&self, vertex: usize) -> Option<u32> {
+        self.vertices.get(vertex)?;
+        self.topology.topo_of(vertex).filter(|&v| (v as usize) < self.vertices.len())
     }
 
-    /// Generates a parametric sphere with exact outward unit normals and ParametricHost.
+    #[inline]
+    pub(crate) fn topology_id(&self, vertex: usize) -> u32 {
+        self.topology.topo_of(vertex).expect("validated attribute vertex must have a topology ID")
+    }
+
+    /// Validates structural, attribute, and topological invariants of this mesh.
+    pub fn validate(&self) -> Result<usize, MeshValidationError> {
+        validate_mesh(self)
+    }
+
+    /// Resolves the mathematical surface instance backing face `tri_idx`.
+    pub fn face_surface(&self, tri_idx: usize) -> Option<&Arc<SurfaceInstance>> {
+        let fs = self.face_sources.as_ref()?.get(tri_idx)?;
+        self.surfaces.get(fs.surface as usize)
+    }
+
+    pub fn face_surface_id(&self, tri_idx: usize) -> Option<SurfaceId> {
+        self.face_surface(tri_idx).map(|s| s.id)
+    }
+
+    pub fn face_kind(&self, tri_idx: usize) -> SurfaceKind {
+        self.face_surface(tri_idx).map_or(SurfaceKind::Discrete, |s| s.kind())
+    }
+
+    /// Returns the unique chart-capable surface instance referenced by active faces,
+    /// without rejecting unresolved non-planar trim domains.
+    pub fn primary_chart_raw(&self) -> Result<&Arc<SurfaceInstance>, ChartError> {
+        let mut chosen: Option<(usize, &Arc<SurfaceInstance>)> = None;
+        if let Some(provs) = self.face_sources.as_ref() {
+            if provs.len() != self.indices.len() {
+                return Err(ChartError::InvalidMesh("face_sources length mismatch"));
+            }
+            let mut seen = vec![false; self.surfaces.len()];
+            for fs in provs {
+                let idx = fs.surface as usize;
+                if idx >= self.surfaces.len() {
+                    return Err(ChartError::InvalidMesh("face_sources surface index out of bounds"));
+                }
+                if seen[idx] {
+                    continue;
+                }
+                seen[idx] = true;
+                let surf = &self.surfaces[idx];
+                if !surf.has_chart() {
+                    continue;
+                }
+                if chosen.is_some() {
+                    return Err(ChartError::AmbiguousSurfaceChart);
+                }
+                chosen = Some((idx, surf));
+            }
+        } else {
+            for (idx, surf) in self.surfaces.iter().enumerate() {
+                if !surf.has_chart() {
+                    continue;
+                }
+                if chosen.is_some() {
+                    return Err(ChartError::AmbiguousSurfaceChart);
+                }
+                chosen = Some((idx, surf));
+            }
+        }
+        chosen.map(|(_, s)| s).ok_or(ChartError::NoSurfaceChart)
+    }
+
+    /// Returns the unique chart-capable surface instance with a verified retained domain.
+    pub fn primary_chart(&self) -> Result<&Arc<SurfaceInstance>, ChartError> {
+        let surf = self.primary_chart_raw()?;
+        if surf.retained_domain() == RetainedDomain::UnresolvedTrim {
+            return Err(ChartError::UnresolvedTrimDomain);
+        }
+        Ok(surf)
+    }
+
+    pub fn surface_ids(&self) -> Vec<SurfaceId> {
+        self.surfaces.iter().map(|s| s.id).collect()
+    }
+
+    pub fn add_surface(&mut self, surf: Arc<SurfaceInstance>) -> u32 {
+        let idx = self.surfaces.len() as u32;
+        self.surfaces.push(surf);
+        idx
+    }
+
+    pub fn estimated_surface_bytes(&self) -> usize {
+        let mut seen_surf = std::collections::HashSet::new();
+        let mut seen_geom = std::collections::HashSet::new();
+        let mut surf_bytes = 0usize;
+        for s in &self.surfaces {
+            if !seen_surf.insert(Arc::as_ptr(s) as usize) {
+                continue;
+            }
+            let clip_bytes = s.chart.as_ref().map_or(0, |c| c.clip_planes.len() * std::mem::size_of::<[f64; 4]>());
+            surf_bytes += std::mem::size_of::<SurfaceInstance>() + clip_bytes;
+            if seen_geom.insert(Arc::as_ptr(&s.geometry) as usize) {
+                surf_bytes += s.geometry.estimated_bytes();
+            }
+        }
+        surf_bytes + self.estimated_own_metadata_bytes()
+    }
+
+    /// Own non-shared metadata bytes (face sources, topology map, edge table).
+    pub fn estimated_own_metadata_bytes(&self) -> usize {
+        let fs_bytes = self.face_sources.as_ref().map_or(0, |v| v.len() * std::mem::size_of::<FaceSource>());
+        let topo_bytes = self.topology.estimated_bytes();
+        let edge_bytes = self.edges.as_ref().map_or(0, EdgeTable::estimated_bytes);
+        fs_bytes + topo_bytes + edge_bytes
+    }
+
+    /// Deduplicated `(allocation_key, estimated_bytes)` entries for shared `Arc` surface & geometry allocations.
+    /// Keys are valid while `self` (and its `Arc`s) remain alive in the cache.
+    pub fn shared_surface_allocs(&self) -> Vec<(usize, usize)> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for s in &self.surfaces {
+            let s_key = Arc::as_ptr(s) as usize;
+            if seen.insert(s_key) {
+                let clip_bytes = s.chart.as_ref().map_or(0, |c| c.clip_planes.len() * std::mem::size_of::<[f64; 4]>());
+                out.push((s_key, std::mem::size_of::<SurfaceInstance>() + clip_bytes));
+            }
+            let g_key = Arc::as_ptr(&s.geometry) as usize;
+            if seen.insert(g_key) {
+                out.push((g_key, s.geometry.estimated_bytes()));
+            }
+        }
+        out
+    }
+
+    /// Generates a parametric cylinder with analytic lateral Frustum and planar cap sources.
+    pub fn cylinder(spec: CylinderSpec) -> Self {
+        crate::geometry::rotation::frustum(spec, spec.radius)
+    }
+
+    /// Generates a parametric sphere with exact outward unit normals and analytic Sphere source.
     pub fn sphere(spec: SphereSpec) -> Self {
-        Self::sphere_with_host(spec, crate::types::fresh_host_id())
-    }
-
-    /// Generates a parametric sphere with an explicit host_id.
-    pub fn sphere_with_host(spec: SphereSpec, host_id: u64) -> Self {
         let u_segs = spec.u_segs.max(12);
         let v_segs = spec.v_segs.max(8);
         let mut vertices = Vec::new();
         let mut indices = Vec::new();
         append_sphere_grid(&mut vertices, &mut indices, spec, u_segs, v_segs);
-        let host = ParametricHost::sphere(host_id, [spec.center.x, spec.center.y, spec.center.z], spec.radius);
+        let surf = SurfaceInstance::sphere(spec.center, spec.radius);
+        let face_sources = vec![FaceSource { surface: 0, flipped: false }; indices.len()];
+        let stride = u_segs + 1;
+        let mut topo = vec![0u32; vertices.len()];
+        let north_id = 0u32;
+        let mut next_id = 1u32;
+        for iv in 1..v_segs {
+            let row_start = next_id;
+            for iu in 0..u_segs {
+                topo[iv * stride + iu] = next_id;
+                next_id += 1;
+            }
+            topo[iv * stride + u_segs] = row_start;
+        }
+        let south_id = next_id;
+        for iu in 0..=u_segs {
+            topo[iu] = north_id;
+            topo[v_segs * stride + iu] = south_id;
+        }
         Self {
-            grid_edges: Some(grid_masks(&indices, u_segs + 1)),
+            grid_edges: Some(grid_masks(&indices, stride)),
             vertices,
             indices,
             vertex_colors: None,
-            host: Some(host),
+            surfaces: vec![surf],
+            face_sources: Some(face_sources),
+            topology: TopologyMap::Indexed(topo),
+            edges: None,
         }
     }
 
-    /// Builds a parametric surface mesh from a (u_count x v_count) grid with ParametricHost.
-    pub fn from_param_grid(grid: ParamSurfaceGrid, host_id: u64) -> Self {
+    /// Builds a parametric surface mesh from a (u_count x v_count) grid with shared GridSurface.
+    pub fn from_param_grid(grid: ParamSurfaceGrid) -> Self {
         if grid.u_count < 2
             || grid.v_count < 2
             || grid.u_count.checked_mul(grid.v_count) != Some(grid.points.len())
@@ -318,78 +590,106 @@ impl TriMesh3D {
             }
         }
 
-        let host = ParametricHost {
-            host_id,
+        let grid_surf = Arc::new(GridSurface::new(
+            grid.u_count,
+            grid.v_count,
+            grid.u_range,
+            grid.v_range,
+            grid.points,
+            normals,
+            is_planar,
+        ));
+        let chart = ChartDomain {
             ring_axis: None,
-            kind: HostKind::ParamGrid {
-                index: Default::default(),
-                u_count: grid.u_count,
-                v_count: grid.v_count,
-                u_range: grid.u_range,
-                v_range: grid.v_range,
-                points: grid.points,
-                normals,
-                is_planar,
-            },
             u_periodic: grid.u_periodic.then_some(PeriodicRange { min: grid.u_range.0, max: grid.u_range.1 }),
             v_periodic: grid.v_periodic.then_some(PeriodicRange { min: grid.v_range.0, max: grid.v_range.1 }),
             clip_planes: Vec::new(),
-            transform: DMat4::IDENTITY.to_cols_array(),
+            has_nonplanar_cut: false,
         };
+        let surf = SurfaceInstance::sampled_grid(grid_surf, chart);
+        let face_sources = vec![FaceSource { surface: 0, flipped: false }; indices.len()];
 
+        let topology =
+            build_param_grid_topology(&mut vertices, grid.u_count, grid.v_count, grid.u_periodic, grid.v_periodic);
         Self {
             grid_edges: Some(grid_masks(&indices, grid.u_count)),
             vertices,
             indices,
             vertex_colors: None,
-            host: Some(host),
+            surfaces: vec![surf],
+            face_sources: Some(face_sources),
+            topology,
+            edges: None,
         }
     }
 
-    /// Applies an arbitrary 4x4 affine transform, transforming normals by inverse-transpose
+    /// Applies a validated 4x4 affine transform, transforming normals by inverse-transpose
     /// and flipping triangle winding when determinant is negative.
-    pub fn transform_affine(&self, mat: DMat4) -> Self {
-        let lin = DMat3::from_mat4(mat);
-        let det = lin.determinant();
-        let norm_mat = if lin.inverse().is_finite() { lin.inverse().transpose() } else { DMat3::IDENTITY };
+    pub fn transform_affine(&self, mat: DMat4) -> Result<Self, TransformError> {
+        let placement = AffinePlacement::from_mat4(mat)?;
+        self.validate().map_err(TransformError::InvalidMesh)?;
+        let mirrored = placement.is_mirrored();
 
+        let mut support_map = std::collections::HashMap::new();
+        let mut surfaces = Vec::with_capacity(self.surfaces.len());
+        for s in &self.surfaces {
+            let sup = *support_map.entry(s.support_id).or_insert_with(crate::surface::fresh_surface_id);
+            surfaces.push(s.with_transform_with_support(placement.mat, sup)?);
+        }
+
+        if surfaces.is_empty() {
+            surfaces.push(SurfaceInstance::discrete().with_transform(placement.mat)?);
+        }
         let vertices = self
             .vertices
             .iter()
             .map(|v| MeshVertex {
-                pos: mat.transform_point3(v.pos),
-                normal: (norm_mat * v.normal).normalize_or_zero(),
+                pos: placement.to_world_point(v.pos),
+                normal: placement.to_world_normal(v.normal),
                 uv: v.uv,
             })
-            .collect();
+            .collect::<Vec<_>>();
+        if vertices.iter().any(|v| !v.pos.is_finite() || !v.normal.is_finite() || !v.uv.is_finite()) {
+            return Err(TransformError::NonFinite);
+        }
 
         let indices =
-            if det < 0.0 { self.indices.iter().map(|&[a, b, c]| [a, c, b]).collect() } else { self.indices.clone() };
+            if mirrored { self.indices.iter().map(|&[a, b, c]| [a, c, b]).collect() } else { self.indices.clone() };
+        let edges = self.edges.as_ref().and_then(|e| e.remap(0, &support_map));
 
-        Self {
+        Ok(Self {
             vertices,
             indices,
             grid_edges: self.grid_edges.as_ref().map(|masks| {
-                if det < 0. {
+                if mirrored {
                     masks.iter().copied().map(reverse_mask).collect()
                 } else {
                     masks.clone()
                 }
             }),
             vertex_colors: self.vertex_colors.clone(),
-            host: self.host.as_ref().filter(|_| mat.inverse().is_finite()).map(|h| h.with_transform(mat)),
-        }
+            surfaces,
+            face_sources: self.face_sources.clone(),
+            topology: self.topology.clone(),
+            edges,
+        })
     }
 
-    pub fn translate(&self, delta: DVec3) -> Self {
+    pub fn translate(&self, delta: DVec3) -> Result<Self, TransformError> {
         self.transform_affine(DMat4::from_translation(delta))
     }
 
-    pub fn rotate_quat(&self, q: DQuat) -> Self {
+    pub fn rotate_quat(&self, q: DQuat) -> Result<Self, TransformError> {
+        if !q.is_finite() {
+            return Err(TransformError::NonFinite);
+        }
+        if !q.length_squared().is_finite() || q.length_squared() == 0. {
+            return Err(TransformError::SingularOrIllConditioned);
+        }
         self.transform_affine(DMat4::from_quat(q.normalize()))
     }
 
-    pub fn scale(&self, factor: DVec3) -> Self {
+    pub fn scale(&self, factor: DVec3) -> Result<Self, TransformError> {
         self.transform_affine(DMat4::from_scale(factor))
     }
 
@@ -558,7 +858,7 @@ mod tests {
             u_periodic: false,
             v_periodic: false,
         };
-        let mesh = TriMesh3D::from_param_grid(grid, 7);
-        assert!(mesh.host.as_ref().unwrap().is_planar());
+        let mesh = TriMesh3D::from_param_grid(grid);
+        assert!(mesh.primary_chart().unwrap().is_planar());
     }
 }

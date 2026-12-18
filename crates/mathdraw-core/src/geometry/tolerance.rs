@@ -16,6 +16,9 @@ pub struct WorldTolerance {
 impl WorldTolerance {
     // Mesh scale, planarity and surface evaluation.
     pub(crate) const SCALE_FLOOR: f64 = 1e-14;
+    /// Maximum deviation of a rigid frame pose from an orthonormal basis.
+    pub const RIGID_POSE_EPS: f64 = 1e-9;
+    pub(crate) const AFFINE_ROW_EPS: f64 = 1e-12;
     pub(crate) const REL_POSITION_EPS: f64 = 1e-9;
     pub(crate) const REL_WELD_EPS: f64 = 1e-8;
     pub(crate) const PLANE_COPLANAR_EPS: f64 = 1e-6;
@@ -28,11 +31,13 @@ impl WorldTolerance {
 
     // Cutting, construction and curve sampling.
     pub(crate) const LIGHTCUT_PLANE_EPS: f64 = 1e-8;
-    pub(crate) const LIGHTCUT_WELD_EPS: f64 = 1e-5;
     pub(crate) const LIGHTCUT_MIN_RATIO: f64 = 1e-4;
     pub(crate) const LIGHTCUT_MAX_RATIO: f64 = 10.;
     pub(crate) const IMPLICIT_SPLIT_DIAG_MIN: f64 = 1e-6;
     pub(crate) const IMPLICIT_SPLIT_TOL_RATIO: f64 = 1e-4;
+    pub(crate) const IMPLICIT_WALL_EPS_RATIO: f64 = 1e-3;
+    pub(crate) const IMPLICIT_WALL_EPS_MIN: f64 = 1e-6;
+    pub(crate) const IMPLICIT_WALL_ZERO_EPS: f64 = 1e-5;
     pub(crate) const EXTRUDE_HEIGHT_MIN: f64 = 1e-6;
     pub(crate) const SSI_AXIS_STEP_MIN: f64 = 1e-12;
     pub(crate) const ARC_LENGTH_MIN: f64 = 1e-12;
@@ -105,6 +110,7 @@ pub(crate) mod angular {
     pub(crate) const CONTOUR_STRAIGHT_COS: f64 = 0.999994;
     pub(crate) const CONTOUR_MITER_COS_MIN: f64 = 0.45;
     pub(crate) const OPEN_BOUNDARY_GRAZING_COS: f64 = -0.05;
+    pub(crate) const CREASE_TANGENT_COS_MIN: f64 = 0.5;
     pub(crate) const CREASE_NORMAL_COS: f64 = 0.90;
     pub(crate) const PARALLEL_DOT_EPS: f64 = 1e-9;
     pub(crate) const SAFE_UP_COS_MAX: f64 = 0.995;
@@ -126,6 +132,7 @@ pub(crate) mod angular {
 
 /// Curve parameters, barycentric coordinates and UV domains.
 pub(crate) mod parametric {
+    pub(crate) const UV_CELL_SPAN_SQ_MIN: f32 = 1e-18;
     pub(crate) const MARKER_ENDPOINT_EPS: f64 = 0.001;
     pub(crate) const SPAN_EPS: f64 = 1e-12;
     pub(crate) const T_DEDUP_EPS: f64 = 1e-10;
@@ -148,7 +155,6 @@ pub mod scalar {
     pub const CAS_CHECK_RESIDUAL: f64 = 1e-8;
     pub(crate) const COLORMAP_RANGE_MIN: f64 = 1e-12;
     pub(crate) const SSI_GRAM_DET_MIN: f64 = 1e-14;
-    pub(crate) const LOG_ARGUMENT_MIN: f64 = 1e-12;
 }
 
 /// Asset coordinates before normalization and placement in physical points.
@@ -203,24 +209,27 @@ impl ScreenTolerancePt {
     pub(crate) const NORMALIZE_LEN_MIN_PT: f64 = 1e-9;
     pub(crate) const INTERSECTION_DET_MIN_PT2: f64 = 1e-10;
     pub(crate) const NEWELL_SEPARATION_PT: f64 = 1e-4;
+    pub(crate) const CREASE_FIT_ERR_PT: f64 = 0.1;
+    pub(crate) const CREASE_FIT_HANDLE_MIN_RATIO: f64 = 1e-4;
+    pub(crate) const CREASE_FIT_HANDLE_MAX_RATIO: f64 = 0.75;
+    pub(crate) const CREASE_COLLINEAR_DIST_SQ_PT2: f64 = 1e-4;
 }
 
-/// Quantize in a local frame so large world translations do not saturate the keys.
-pub(crate) struct PositionGrid {
-    origin: glam::DVec3,
-    step: f64,
-}
-
-impl PositionGrid {
-    pub(crate) fn new(points: impl Iterator<Item = glam::DVec3>) -> Self {
-        let inf = glam::DVec3::splat(f64::INFINITY);
-        let (lo, hi) = points.fold((inf, -inf), |(lo, hi), p| (lo.min(p), hi.max(p)));
-        let tol = WorldTolerance::from_scale(hi.distance(lo), &TuningSpec::default());
-        Self { origin: lo, step: tol.weld_eps }
-    }
-
-    pub(crate) fn key(&self, p: glam::DVec3) -> (i64, i64, i64) {
-        let q = ((p - self.origin) / self.step).round();
-        (q.x as i64, q.y as i64, q.z as i64)
-    }
+pub(crate) mod seam {
+    pub const DISPLACEMENT_RATIO: f64 = 0.08;
+    pub(crate) const COLOR_SEAM_EPS: f32 = 1e-4;
+    /// Minimum squared area ratio relative to max 1-ring triangle area below which a facet is treated as a sliver.
+    pub const ONE_RING_SLIVER_AREA_SQ_RATIO: f64 = 1.0e-2;
+    /// Absolute floor for 1-ring sliver squared area.
+    pub const ONE_RING_SLIVER_AREA_SQ_FLOOR: f64 = 1.0e-20;
+    /// Minimum retained squared area ratio after seam reprojection.
+    pub const ONE_RING_MIN_AREA_SQ_RATIO: f64 = 1.0e-10;
+    /// Minimum squared radius ratio for non-tangent sphere-plane circle intersection.
+    pub const SPHERE_PLANE_MIN_RADIUS_SQ_RATIO: f64 = 1.0e-8;
+    /// Floor for normalized SSI residual tolerance.
+    pub const SSI_RESIDUAL_TOL_FLOOR: f64 = 1.0e-12;
+    pub(crate) const ANALYTIC_RADIUS_MIN: f64 = 1e-12;
+    pub(crate) const ANALYTIC_CONVERGE_EPS: f64 = 1e-10;
+    pub(crate) const MEDIAN_EDGE_MIN: f64 = 1e-9;
+    pub(crate) const SIL_CROSS_PARAM_PAD: f64 = 1e-4;
 }

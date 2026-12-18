@@ -3,8 +3,11 @@ use std::f64::consts::PI;
 
 use glam::{DMat4, DVec2, DVec3};
 
+use crate::geometry::edge::EdgeTable;
 use crate::geometry::rotation;
+use crate::geometry::topology::TopologyMap;
 use crate::mesh::{MeshVertex, ParamSurfaceGrid, TriMesh3D};
+use crate::surface::{FaceSource, SurfaceInstance, TransformError};
 
 /// Built-in perceptual colormaps for scalar-field per-vertex shading.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -103,7 +106,7 @@ pub fn build_cone(spec: ConeSpec) -> TriMesh3D {
     let effective = |r: f64| if r == 0. { r_bottom.max(r_top) * apex_eps_ratio } else { r };
     let spec =
         crate::CylinderSpec { center, radius: effective(r_bottom), z_min: 0., z_max: height, u_segs, v_segs, capped };
-    rotation::frustum(spec, effective(r_top), None)
+    rotation::frustum(spec, effective(r_top))
 }
 
 fn resample_section(pts: &[DVec3], count: usize, closed: bool) -> Vec<DVec3> {
@@ -146,7 +149,7 @@ fn catmull_rom(p0: DVec3, p1: DVec3, p2: DVec3, p3: DVec3, t: f64) -> DVec3 {
         + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3)
 }
 
-/// Builds a smooth lofted surface across 2+ 3D cross-section curves with ParametricHost.
+/// Builds a smooth lofted surface across 2+ 3D cross-section curves with a ChartDomain SurfaceInstance.
 pub fn build_loft(
     sections: &[Vec<DVec3>],
     u_segs: usize,
@@ -225,21 +228,22 @@ pub fn build_loft(
         }
     }
 
-    let mut mesh = TriMesh3D::from_param_grid(
-        ParamSurfaceGrid {
-            u_count,
-            v_count,
-            u_range: (0.0, 1.0),
-            v_range: (0.0, 1.0),
-            points,
-            normals,
-            u_periodic: closed_u,
-            v_periodic: false,
-        },
-        crate::types::fresh_host_id(),
-    );
+    let mut mesh = TriMesh3D::from_param_grid(ParamSurfaceGrid {
+        u_count,
+        v_count,
+        u_range: (0.0, 1.0),
+        v_range: (0.0, 1.0),
+        points,
+        normals,
+        u_periodic: closed_u,
+        v_periodic: false,
+    });
     if circular {
-        mesh.host.as_mut().ok_or("invalid loft grid")?.ring_axis = Some(crate::types::RingAxis::U);
+        if let Some(surf) = mesh.surfaces.first_mut() {
+            if let Some(chart) = std::sync::Arc::make_mut(surf).chart.as_mut() {
+                chart.ring_axis = Some(crate::types::RingAxis::U);
+            }
+        }
     }
     Ok(mesh)
 }
@@ -296,7 +300,10 @@ pub fn build_polyhedron(vertices: &[DVec3], faces: &[Vec<usize>]) -> Result<TriM
         return Err("polyhedron requires at least 3 vertices and 1 face".to_string());
     }
     let mut out_verts = Vec::new();
+    let mut out_topo = Vec::new();
     let mut out_tris = Vec::new();
+    let mut surfaces = Vec::new();
+    let mut face_sources = Vec::new();
 
     for face in faces {
         if face.len() < 3 {
@@ -309,13 +316,27 @@ pub fn build_polyhedron(vertices: &[DVec3], faces: &[Vec<usize>]) -> Result<TriM
         }
         let norm = newell_face_normal(&fpts);
         let base = out_verts.len();
-        for p in &fpts {
+        for (&idx, p) in face.iter().zip(fpts.iter()) {
             out_verts.push(MeshVertex { pos: *p, normal: norm, uv: DVec2::ZERO });
+            out_topo.push(idx as u32);
         }
-        out_tris.extend(triangulate_face(&fpts, base)?);
+        let tris = triangulate_face(&fpts, base)?;
+        let surf_idx = surfaces.len() as u32;
+        surfaces.push(SurfaceInstance::plane(norm, -norm.dot(fpts[0])));
+        face_sources.extend(std::iter::repeat_n(FaceSource { surface: surf_idx, flipped: false }, tris.len()));
+        out_tris.extend(tris);
     }
 
-    Ok(TriMesh3D { grid_edges: None, vertices: out_verts, indices: out_tris, vertex_colors: None, host: None })
+    Ok(TriMesh3D {
+        grid_edges: None,
+        vertices: out_verts,
+        indices: out_tris,
+        vertex_colors: None,
+        surfaces,
+        face_sources: Some(face_sources),
+        topology: TopologyMap::compact(out_topo),
+        edges: None,
+    })
 }
 
 /// Revolves a 2D (r, z) profile curve around the Z axis with default boundary closure options.
@@ -401,20 +422,21 @@ pub fn build_revolve_with(
         }
     }
 
-    let mut mesh = TriMesh3D::from_param_grid(
-        ParamSurfaceGrid {
-            u_count,
-            v_count,
-            u_range: eff_range,
-            v_range: (0.0, 1.0),
-            points,
-            normals,
-            u_periodic: is_full,
-            v_periodic: closed_v,
-        },
-        crate::types::fresh_host_id(),
-    );
-    mesh.host.as_mut().unwrap().ring_axis = Some(crate::types::RingAxis::U);
+    let mut mesh = TriMesh3D::from_param_grid(ParamSurfaceGrid {
+        u_count,
+        v_count,
+        u_range: eff_range,
+        v_range: (0.0, 1.0),
+        points,
+        normals,
+        u_periodic: is_full,
+        v_periodic: closed_v,
+    });
+    if let Some(surf) = mesh.surfaces.first_mut() {
+        if let Some(chart) = std::sync::Arc::make_mut(surf).chart.as_mut() {
+            chart.ring_axis = Some(crate::types::RingAxis::U);
+        }
+    }
     if raw_span < 0. {
         reverse_grid(&mut mesh);
     }
@@ -430,49 +452,81 @@ fn reverse_grid(mesh: &mut TriMesh3D) {
     }
 }
 
-/// Merges multiple transformed instances of a prototype mesh into a single batched TriMesh3D.
-pub fn build_instanced_mesh(proto: &TriMesh3D, instances: &[([f64; 16], Option<[f32; 3]>)]) -> TriMesh3D {
-    let mut verts = Vec::with_capacity(proto.vertices.len() * instances.len());
-    let mut grid_edges = proto.grid_edges.as_ref().map(|_| Vec::new());
-    let mut tris = Vec::with_capacity(proto.indices.len() * instances.len());
-    let has_colors = proto.vertex_colors.is_some() || instances.iter().any(|(_, c)| c.is_some());
-    let mut vcolors = if has_colors { Vec::with_capacity(proto.vertices.len() * instances.len()) } else { Vec::new() };
+/// Merges multiple validated transformed instances of a prototype mesh into a single batched TriMesh3D.
+pub fn build_instanced_mesh(
+    proto: &TriMesh3D,
+    instances: &[([f64; 16], Option<[f32; 3]>)],
+) -> Result<TriMesh3D, TransformError> {
+    let total_verts = proto.vertices.len().checked_mul(instances.len()).ok_or(TransformError::TopologyOverflow)?;
+    let total_tris = proto.indices.len().checked_mul(instances.len()).ok_or(TransformError::TopologyOverflow)?;
+    let total_surfs = proto.surfaces.len().checked_mul(instances.len()).ok_or(TransformError::TopologyOverflow)?;
+    let mut transformed = Vec::with_capacity(instances.len());
+    for (index, (mat_arr, inst_color)) in instances.iter().enumerate() {
+        let inst = proto
+            .transform_affine(DMat4::from_cols_array(mat_arr))
+            .map_err(|e| TransformError::InstanceFailed { index, reason: Box::new(e) })?;
+        transformed.push((inst, *inst_color));
+    }
 
-    for (mat_arr, inst_color) in instances {
-        let mat = DMat4::from_cols_array(mat_arr);
-        let normal = glam::DMat3::from_mat4(mat).inverse().transpose();
-        let mirrored = mat.determinant() < 0.;
-        if let (Some(bits), Some(src)) = (&mut grid_edges, &proto.grid_edges) {
-            bits.extend(src.iter().map(|&b| if mirrored { crate::mesh::reverse_mask(b) } else { b }));
+    let mut verts = Vec::with_capacity(total_verts);
+    let mut grid_edges = proto.grid_edges.as_ref().map(|_| Vec::with_capacity(total_tris));
+    let mut surfaces = Vec::with_capacity(total_surfs);
+    let mut face_sources = proto.face_sources.as_ref().map(|_| Vec::with_capacity(total_tris));
+    let mut topo_ids = Vec::with_capacity(total_verts);
+    let mut next_topo: u32 = 0;
+    let mut edges = proto.edges.as_ref().map(|_| EdgeTable::new());
+    let mut tris = Vec::with_capacity(total_tris);
+    let has_colors = proto.vertex_colors.is_some() || instances.iter().any(|(_, c)| c.is_some());
+    let mut vcolors = if has_colors { Vec::with_capacity(total_verts) } else { Vec::new() };
+
+    for (inst, inst_color) in transformed {
+        if let (Some(bits), Some(src)) = (&mut grid_edges, &inst.grid_edges) {
+            bits.extend_from_slice(src);
         }
+        if let (Some(dst), Some(src)) = (&mut face_sources, &inst.face_sources) {
+            let surf_offset = u32::try_from(surfaces.len()).map_err(|_| TransformError::TopologyOverflow)?;
+            surfaces.extend(inst.surfaces.iter().cloned());
+            for fs in src {
+                let sidx = fs.surface.checked_add(surf_offset).ok_or(TransformError::TopologyOverflow)?;
+                dst.push(FaceSource { surface: sidx, flipped: fs.flipped });
+            }
+        }
+        let inst_topo_count = u32::try_from(inst.topology.topo_count(inst.vertices.len()))
+            .map_err(|_| TransformError::TopologyOverflow)?;
+        for vi in 0..inst.vertices.len() {
+            let tid = inst.topology_id(vi).checked_add(next_topo).ok_or(TransformError::TopologyOverflow)?;
+            topo_ids.push(tid);
+        }
+        if let (Some(dst_e), Some(src_e)) = (&mut edges, &inst.edges) {
+            let empty_map = std::collections::HashMap::new();
+            let remapped = src_e.remap(next_topo, &empty_map).ok_or(TransformError::TopologyOverflow)?;
+            dst_e.records.extend(remapped.records);
+        }
+        next_topo = next_topo.checked_add(inst_topo_count).ok_or(TransformError::TopologyOverflow)?;
         let offset = verts.len();
-        verts.extend(proto.vertices.iter().map(|v| MeshVertex {
-            pos: mat.transform_point3(v.pos),
-            normal: (normal * v.normal).normalize_or_zero(),
-            uv: v.uv,
-        }));
-        for &[a, b, c] in &proto.indices {
-            let (b, c) = if mirrored { (c, b) } else { (b, c) };
-            tris.push([a + offset, b + offset, c + offset]);
-        }
+        verts.extend_from_slice(&inst.vertices);
+        tris.extend(inst.indices.iter().map(|&[a, b, c]| [a + offset, b + offset, c + offset]));
         if has_colors {
             if let Some(rgb) = inst_color {
-                vcolors.extend(std::iter::repeat_n(*rgb, proto.vertices.len()));
-            } else if let Some(ref pvc) = proto.vertex_colors {
+                vcolors.extend(std::iter::repeat_n(rgb, inst.vertices.len()));
+            } else if let Some(ref pvc) = inst.vertex_colors {
                 vcolors.extend_from_slice(pvc);
             } else {
-                vcolors.extend(std::iter::repeat_n([0.75, 0.78, 0.84], proto.vertices.len()));
+                vcolors.extend(std::iter::repeat_n([0.75, 0.78, 0.84], inst.vertices.len()));
             }
         }
     }
 
-    TriMesh3D {
+    Ok(TriMesh3D {
         grid_edges,
         vertices: verts,
         indices: tris,
         vertex_colors: if has_colors { Some(vcolors) } else { None },
-        host: None,
-    }
+        surfaces,
+        face_sources,
+        topology: if topo_ids.is_empty() { TopologyMap::Identity } else { TopologyMap::Indexed(topo_ids) },
+        edges,
+    })
 }
 
 #[cfg(test)]
@@ -491,7 +545,7 @@ mod tests {
             capped: true,
             apex_eps_ratio: 0.,
         });
-        assert!(c.host.is_some());
+        assert!(c.primary_chart().is_ok());
         assert!(!c.indices.is_empty());
         for v in &c.vertices {
             assert!(v.normal.is_finite());
@@ -537,7 +591,7 @@ mod tests {
             DVec3::new(0.6, -0.6, 1.5),
         ];
         let loft = build_loft(&[sec0, sec1], 16, 4, true, false).unwrap();
-        assert!(loft.host.is_some());
+        assert!(loft.primary_chart().is_ok());
         let (mn, mx) = loft.bounding_box();
         assert!((mx[2] - mn[2] - 1.5).abs() < 1e-6);
 
@@ -558,7 +612,7 @@ mod tests {
         assert_eq!(poly.indices.len(), 4);
 
         let rev = build_revolve(&[(0.5, 0.0), (1.0, 0.5), (0.6, 1.0)], (0.0, std::f64::consts::TAU), 16).unwrap();
-        assert!(rev.host.is_some());
+        assert!(rev.primary_chart().is_ok());
 
         let ext = crate::ProfileRegion { outer: vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]], holes: vec![] }
             .mesh(Some(crate::ExtrudeSpec { height: 1.2, v_segs: 2, capped: true }))

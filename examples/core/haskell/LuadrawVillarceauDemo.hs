@@ -140,8 +140,8 @@ buildVillarceau = do
 
   -- 1. Torus clipped by bitangent plane P = {Origin, -N} (keeps x . N <= 0)
   torusFull <- sampleParamSurface (torusSurf rMaj rMin) (0.0, 2.0 * pi) (0.0, 2.0 * pi) (96, 48) (True, True)
-  cutRes <- meshCutByPlane (CutSpec SolverAuto False 1.0e-8 1.0e-5) (sa, 0.0, ca, 0.0) torusFull
-  let torusClipped = cutLower cutRes
+  cutRes <- meshSplit (SplitSpec SolverAuto 32.0) (PlaneCutter (sa, 0.0, ca, 0.0) (PlaneCutSpec False 1.0e-8)) torusFull
+  let torusClipped = splitNegative cutRes
 
       -- 2. Bitangent plane (SeaGreen, opacity 0.4, edge=true)
       uMin = -4.55

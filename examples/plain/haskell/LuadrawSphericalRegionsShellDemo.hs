@@ -2,6 +2,7 @@ module Main (main, renderPreview) where
 
 import MathDraw.Plain
 import System.Directory (createDirectoryIfMissing)
+import System.Environment (getArgs)
 
 -- Spherical coordinates matching luadraw Ms(r, thetaDeg, phiDeg):
 -- theta = azimuth from +X in XY, phi = colatitude from +Z.
@@ -107,8 +108,8 @@ earClip2D pts = go (zip [0 ..] pts)
 
 -- Watertight star-shaped radial cone from origin through spherical loop,
 -- capped far outside the sphere (radius 4*R) via stereographic ear-clipping.
-buildRadialCone :: Double -> Pt3 -> [Pt3] -> Draw Mesh3D
-buildRadialCone rad oppVert rawLoop =
+buildRadialCone :: Bool -> Double -> Pt3 -> [Pt3] -> Draw Mesh3D
+buildRadialCone useTwoRings rad oppVert rawLoop =
   let pole = vUnit oppVert
       refAxis = if abs (vDot pole (0.0, 0.0, 1.0)) > 0.9 then (0.0, 1.0, 0.0) else (0.0, 0.0, 1.0)
       e1 = vUnit (vCross refAxis pole)
@@ -126,7 +127,6 @@ buildRadialCone rad oppVert rawLoop =
       rOuter = 4.0 * rad
       outerPts = map (toSphere rOuter) loopPts
       capTris0 = earClip2D proj2D
-      verts = (0.0, 0.0, 0.0) : outerPts
       vol3 (a, b, c) = vDot a (vCross b c)
       capVol = sum [vol3 (outerPts !! i, outerPts !! j, outerPts !! k) | (i, j, k) <- capTris0]
       (capFaces, sideFaces) =
@@ -137,10 +137,24 @@ buildRadialCone rad oppVert rawLoop =
           else ( [[i + 1, k + 1, j + 1] | (i, j, k) <- capTris0]
                , [[0, i + 1, ((i + 1) `mod` n) + 1] | i <- [0 .. n - 1]]
                )
-  in meshPolyhedron verts (sideFaces ++ capFaces)
+      -- Split long radial cutter faces in their own planes at 0.875R and 1.125R
+      -- to tighten edge AABBs during boolean intersection while preserving geometry.
+      ring r = map (vScale (r / 4.0)) outerPts
+      band k face = case face of
+        [_, aIdx, bIdx] ->
+          let i = k * n + aIdx
+              j = k * n + bIdx
+          in [[i, i + n, j + n], [i, j + n, j]]
+        _ -> error "unexpected radial cone side face"
+      vertsTwoRing = (0.0, 0.0, 0.0) : (ring 0.875 ++ ring 1.125 ++ outerPts)
+      bands = concat [band k face | k <- [0, 1], face <- sideFaces]
+      facesTwoRing = sideFaces ++ bands ++ map (map (+ (2 * n))) capFaces
+  in if useTwoRings
+       then meshPolyhedron vertsTwoRing facesTwoRing
+       else meshPolyhedron ((0.0, 0.0, 0.0) : outerPts) (sideFaces ++ capFaces)
 
-buildScene :: Pt3 -> Draw Scene3D
-buildScene eye = do
+buildScene :: Bool -> Pt3 -> Draw Scene3D
+buildScene useTwoRings _eye = do
   let rad = 3.0
       shellThick = 0.025
       nEdge = 32
@@ -155,10 +169,10 @@ buildScene eye = do
   innerSph <- meshSphere (SphereSpec (0.0, 0.0, 0.0) (rad - shellThick) 56 28)
   shell <- meshBool boolSpec BoolDifference outerSph innerSph
 
-  coneABD <- buildRadialCone rad c loopABD
-  coneABC <- buildRadialCone rad d loopABC
-  coneADC <- buildRadialCone rad b loopADC
-  coneBCD <- buildRadialCone rad a loopBCD
+  coneABD <- buildRadialCone useTwoRings rad c loopABD
+  coneABC <- buildRadialCone useTwoRings rad d loopABC
+  coneADC <- buildRadialCone useTwoRings rad b loopADC
+  coneBCD <- buildRadialCone useTwoRings rad a loopBCD
 
   patchABD <- meshBool boolSpec BoolIntersect shell coneABD
   patchABC <- meshBool boolSpec BoolIntersect shell coneABC
@@ -171,10 +185,9 @@ buildScene eye = do
         |> withBaseColor (withAlpha 0.62 col)
         |> withShading Gouraud
         |> withSpecular 0.35) { matShininess = 28.0, matCreaseAngleDeg = 40.0 }
-      noSil = SilhouetteSpec Nothing Nothing
-
       seamVis = strokeSolid (rgb 0.08 0.08 0.08) 1.35
       seamHid = Just (strokeSolid (rgb 0.04 0.04 0.04) 0.95)
+      shellSil = SilhouetteSpec (Just seamVis) Nothing
       edgePairs = [(a, b), (a, c), (a, d), (b, c), (b, d), (c, d)]
       seamCurves =
         [ curveNode (Curve3D (sphericalEdgeClosed (rad + 0.004) nEdge p q) []) seamVis Nothing
@@ -184,52 +197,42 @@ buildScene eye = do
         | (p, q) <- edgePairs
         ]
 
-      -- Outer horizon circle shifted slightly toward the orthographic camera
-      -- at exact radius rad so it is never HLR-clipped and leaves zero outer gap.
-      vz = vUnit eye
-      vx = vUnit (vCross (0.0, 0.0, 1.0) vz)
-      vy = vCross vz vx
-      nHoriz = 160 :: Int
-      horizPts =
-        [ let ang = 2.0 * pi * fromIntegral i / fromIntegral nHoriz
-              rim = vScale rad (vAdd (vScale (cos ang) vx) (vScale (sin ang) vy))
-          in vAdd (vScale 0.008 vz) rim
-        | i <- [0 .. nHoriz]
-        ]
-      horizCurve = curveNode (Curve3D horizPts []) seamVis Nothing
-
       redCol    = rgb 0.80 0.28 0.32
       greenCol  = rgb 0.24 0.62 0.30
       blueCol   = rgb 0.36 0.44 0.86
       yellowCol = rgb 0.72 0.72 0.26
 
   pure $ mconcat
-    ( [ meshNode patchABD (patchMat redCol) noSil
-      , meshNode patchABC (patchMat greenCol) noSil
-      , meshNode patchADC (patchMat blueCol) noSil
-      , meshNode patchBCD (patchMat yellowCol) noSil
-      , horizCurve
+    ( [ meshNode patchABD (patchMat redCol) shellSil
+      , meshNode patchABC (patchMat greenCol) shellSil
+      , meshNode patchADC (patchMat blueCol) shellSil
+      , meshNode patchBCD (patchMat yellowCol) shellSil
       ] ++ seamCurves
     )
 
-renderPreview :: Draw ()
-renderPreview = do
+renderPreviewWith :: Bool -> Draw ()
+renderPreviewWith useTwoRings = do
   let eye = msPt 12.0 30.0 65.0
-  scene <- buildScene eye
+  scene <- buildScene useTwoRings eye
   let cam = CameraSpec eye (0.0, 0.0, 0.0) 35.0 (Just 3.4) (Just 0.5) (Just 40.0)
       view = defaultView
         |> withCamera cam
         |> withLighting (LightingSpec (vAdd eye (msPt 6.0 (-25.0) 35.0)) 0.35 0.65)
-        |> withRender (defaultRender |> withBgColor (Just white))
+        |> withRender ((defaultRender |> withBgColor (Just white)) { outlineVisibility = HiddenLine })
       vp = Viewport 320.0 320.0
   panel <- renderScene view vp scene
   shipoutPdf "review/luadraw_spherical_regions_shell_demo.pdf" Nothing panel
   shipoutSvg "review/luadraw_spherical_regions_shell_demo.svg" panel
 
+renderPreview :: Draw ()
+renderPreview = renderPreviewWith True
+
 main :: IO ()
 main = do
+  args <- getArgs
+  let useTwoRings = "--orig-cutter" `notElem` args
   createDirectoryIfMissing True "review"
-  res <- runMathDrawDefault renderPreview
+  res <- runMathDrawDefault (renderPreviewWith useTwoRings)
   case res of
     Left err -> error (show err)
     Right () -> putStrLn "Wrote review/luadraw_spherical_regions_shell_demo.{pdf,svg}"

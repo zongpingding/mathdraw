@@ -7,10 +7,10 @@ use mathdraw_core::{
 };
 use std::collections::HashSet;
 
-fn build_primitive_mesh(spec: &PrimitiveSpec, host_id: u64) -> Result<TriMesh3D, EngineError> {
+fn build_primitive_mesh(spec: &PrimitiveSpec) -> Result<TriMesh3D, EngineError> {
     match spec {
-        PrimitiveSpec::Cylinder { center, radius, z_min, z_max, u_segs, v_segs, capped } => Ok(TriMesh3D::cylinder(
-            CylinderSpec {
+        PrimitiveSpec::Cylinder { center, radius, z_min, z_max, u_segs, v_segs, capped } => {
+            Ok(TriMesh3D::cylinder(CylinderSpec {
                 center: DVec3::from_array(*center),
                 radius: *radius,
                 z_min: *z_min,
@@ -18,13 +18,14 @@ fn build_primitive_mesh(spec: &PrimitiveSpec, host_id: u64) -> Result<TriMesh3D,
                 u_segs: *u_segs,
                 v_segs: *v_segs,
                 capped: *capped,
-            },
-            host_id,
-        )),
-        PrimitiveSpec::Sphere { center, radius, u_segs, v_segs } => Ok(TriMesh3D::sphere_with_host(
-            SphereSpec { center: DVec3::from_array(*center), radius: *radius, u_segs: *u_segs, v_segs: *v_segs },
-            host_id,
-        )),
+            }))
+        }
+        PrimitiveSpec::Sphere { center, radius, u_segs, v_segs } => Ok(TriMesh3D::sphere(SphereSpec {
+            center: DVec3::from_array(*center),
+            radius: *radius,
+            u_segs: *u_segs,
+            v_segs: *v_segs,
+        })),
         PrimitiveSpec::Cone { center, r_bottom, r_top, height, u_segs, v_segs, capped, apex_eps_ratio } => {
             let cone_spec = ConeSpec {
                 center: DVec3::from_array(*center),
@@ -64,7 +65,7 @@ pub(super) fn resolve_geom_input(
             if let Some(cached) = cache.lookup_op(&key, pins) {
                 return Ok((cached[0], p_hash));
             }
-            let mesh = build_primitive_mesh(spec, p_hash)?;
+            let mesh = build_primitive_mesh(spec)?;
             let h = cache.insert_mesh(mesh, p_hash, pins);
             cache.insert_op_result(key, vec![h]);
             Ok((h, p_hash))
@@ -102,7 +103,7 @@ pub(super) fn register_param_surface(
     if let Some(cached) = cache.lookup_op(&key, pins) {
         return RpcResponse::Handle { handle: cached[0] };
     }
-    let mesh = TriMesh3D::from_param_grid(grid, params_hash);
+    let mesh = TriMesh3D::from_param_grid(grid);
     let handle = cache.insert_mesh(mesh, params_hash, pins);
     cache.insert_op_result(key, vec![handle]);
     RpcResponse::Handle { handle }
@@ -131,7 +132,10 @@ pub(super) fn transform_mesh(
             error: EngineError::new("INVALID_TRANSFORM", "expected an invertible affine matrix"),
         };
     }
-    let transformed = base.transform_affine(mat);
+    let transformed = match base.transform_affine(mat) {
+        Ok(m) => m,
+        Err(err) => return RpcResponse::Err { error: EngineError::new("INVALID_TRANSFORM", err.to_string()) },
+    };
     let ch = hash_serde(&(h_hash, matrix));
     let handle = cache.insert_mesh(transformed, ch, pins);
     cache.insert_op_result(key, vec![handle]);
@@ -239,19 +243,28 @@ pub(super) fn build_instanced_mesh(
         Ok(v) => v,
         Err(e) => return RpcResponse::Err { error: e },
     };
+    for (index, (mat_arr, _)) in instances.iter().enumerate() {
+        if let Err(err) = mathdraw_core::AffinePlacement::from_mat4(DMat4::from_cols_array(mat_arr)) {
+            return RpcResponse::Err {
+                error: EngineError::new("INVALID_TRANSFORM", format!("instance {index} transform failed: {err}")),
+            };
+        }
+    }
     let params_hash = hash_serde(&instances);
-    cache_mesh_with_key(
-        "BuildInstancedMesh",
-        vec![hash_in],
-        params_hash,
-        |c| {
-            c.peek_mesh(h_in)
-                .map(|proto| mathdraw_core::build_instanced_mesh(proto, instances))
-                .ok_or_else(|| "invalid mesh handle".into())
-        },
-        cache,
-        pins,
-    )
+    let key = OpCacheKey { op_name: "BuildInstancedMesh", input_hashes: vec![hash_in], params_hash };
+    if let Some(handles) = cache.lookup_op(&key, pins) {
+        return RpcResponse::Handle { handle: handles[0] };
+    }
+    let Some(proto) = cache.peek_mesh(h_in) else {
+        return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "invalid mesh handle") };
+    };
+    let mesh = match mathdraw_core::build_instanced_mesh(proto, instances) {
+        Ok(m) => m,
+        Err(err) => return RpcResponse::Err { error: EngineError::new("INVALID_TRANSFORM", err.to_string()) },
+    };
+    let handle = cache.insert_mesh(mesh, params_hash, pins);
+    cache.insert_op_result(key, vec![handle]);
+    RpcResponse::Handle { handle }
 }
 
 pub(super) fn set_vertex_colors(

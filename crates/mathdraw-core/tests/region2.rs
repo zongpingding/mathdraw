@@ -2,12 +2,12 @@ use std::f64::consts::PI;
 
 use glam::{DVec2, DVec3};
 use mathdraw_core::{
-    boolean_meshes, cut_by_plane, is_watertight_mesh, layout_plain_text, mesh_from_region, project_mesh_onto_plane,
-    region_bool, region_classify, region_from_asset, region_from_field, region_from_path, unwrap_items,
-    wrap_region_onto_host, Asset2D, AssetFlattenSpec, BoolOp, CameraSpec, ColorRgba, CutSpec, CylinderSpec,
-    ExtrudeSpec, Field2Spec, FillRule, MaterialSpec, ParametricHost, PathCmd, PointClass, RasterImage2D, Region2Data,
-    RegionOp, Scene3D, SceneMesh, ShadingMode, SphereSpec, StrokeStyle, TransparencyMode, TriMesh3D, UVItem, UVRect,
-    WrapSpec, WrapStyle, WrappedAsset3D,
+    boolean_meshes, is_watertight_mesh, layout_plain_text, mesh_from_region, project_mesh_onto_plane, region_bool,
+    region_classify, region_from_asset, region_from_field, region_from_path, split_mesh, unwrap_items,
+    wrap_region_onto_host, Asset2D, AssetFlattenSpec, BoolOp, CameraSpec, ColorRgba, Cutter, CylinderSpec, ExtrudeSpec,
+    Field2Spec, FillRule, MaterialSpec, PathCmd, PointClass, RasterImage2D, Region2Data, RegionOp, Scene3D, SceneMesh,
+    ShadingMode, SphereSpec, StrokeStyle, SurfaceInstance, TransparencyMode, TriMesh3D, UVItem, UVRect, WrapSpec,
+    WrapStyle, WrappedAsset3D,
 };
 
 fn rect_cmds(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<PathCmd> {
@@ -226,8 +226,13 @@ fn island_in_hole_concentric_nesting_booleans_and_3d_pipeline() {
     assert!(is_watertight_mesh(&solid));
     assert!((mesh_volume(&solid) - 85.5).abs() < 1e-7);
 
-    let cut = cut_by_plane(&solid, [0.0, 0.0, 1.0, -1.0], CutSpec::default());
-    assert!(!cut.lower.indices.is_empty() && !cut.upper.indices.is_empty());
+    let cut = split_mesh(
+        &solid,
+        Cutter::Plane { plane: [0.0, 0.0, 1.0, -1.0], spec: Default::default() },
+        Default::default(),
+    )
+    .unwrap();
+    assert!(!cut.negative.indices.is_empty() && !cut.positive.indices.is_empty());
 
     let proj = project_mesh_onto_plane(&solid, [0.0, 0.0, 1.0, 0.0], None).unwrap();
     assert!((mesh_xy_area(&proj).abs() - 42.75).abs() < 1e-5);
@@ -364,7 +369,7 @@ fn region_from_asset_glyph_boolean_punchout_and_watertight_extrusion() {
 #[test]
 fn wrap_region_onto_curved_host_handles_empty_multi_island_and_island_in_hole() {
     let fl = AssetFlattenSpec::default();
-    let host = ParametricHost::cylinder(1, [0.0, 0.0, 0.0], 1.5, (-1.0, 1.0));
+    let host = SurfaceInstance::cylinder(DVec3::ZERO, 1.5, (-1.0, 1.0));
     let rect = UVRect { u_min: 0.0, u_max: 2.0 * PI, v_min: -0.8, v_max: 0.8 };
     let opts = WrapSpec { wrap_lift: 0.01, max_subdiv_step: 0.12 };
     let style = WrapStyle::default();
@@ -372,7 +377,7 @@ fn wrap_region_onto_curved_host_handles_empty_multi_island_and_island_in_hole() 
 
     // 1. Empty Region2 wraps to a valid empty Decal without error.
     let empty = Region2Data::empty();
-    let d_empty = wrap_region_onto_host(&host, rect, opts, &empty, blue, style);
+    let d_empty = wrap_region_onto_host(&host, rect, opts, &empty, blue, style).unwrap();
     let WrappedAsset3D::Polys(ref ps_empty) = d_empty.asset else { panic!("expected Polys") };
     assert!(ps_empty.is_empty());
 
@@ -384,7 +389,7 @@ fn wrap_region_onto_curved_host_handles_empty_multi_island_and_island_in_hole() 
     let reg = region_from_path(FillRule::EvenOdd, fl, &cmds).unwrap();
     assert_eq!(reg.components.len(), 3);
 
-    let decal = wrap_region_onto_host(&host, rect, opts, &reg, blue, style);
+    let decal = wrap_region_onto_host(&host, rect, opts, &reg, blue, style).unwrap();
     let WrappedAsset3D::Polys(ref ps) = decal.asset else { panic!("expected Polys") };
     assert_eq!(ps.len(), 3);
     for wp in ps {
@@ -443,18 +448,15 @@ fn island_in_hole_3d_boolean_union_intersect_and_difference() {
     assert!((v_diff - (v_solid - v_inter)).abs() < 1e-3);
 
     // Also test 3D boolean Difference against a cylinder piercing the inner island vertically.
-    let cyl = TriMesh3D::cylinder(
-        CylinderSpec {
-            center: DVec3::new(0.0, 0.0, 0.0),
-            radius: 0.4,
-            z_min: -0.5,
-            z_max: 2.5,
-            u_segs: 24,
-            v_segs: 2,
-            capped: true,
-        },
-        1,
-    );
+    let cyl = TriMesh3D::cylinder(CylinderSpec {
+        center: DVec3::new(0.0, 0.0, 0.0),
+        radius: 0.4,
+        z_min: -0.5,
+        z_max: 2.5,
+        u_segs: 24,
+        v_segs: 2,
+        capped: true,
+    });
     let drilled = boolean_meshes(BoolOp::Difference, &m_union, &cyl).unwrap();
     assert!(is_watertight_mesh(&drilled));
     assert!(mesh_volume(&drilled) < v_union - 0.5);
@@ -599,7 +601,7 @@ fn intra_mesh_overlap_sort_paints_occluding_cap_after_closer_centroid_wall() {
         lighting: Default::default(),
         tuning: Default::default(),
     };
-    let proj = scene.render_2d((220.0, 220.0));
+    let proj = scene.render_2d((220.0, 220.0)).unwrap();
     let tris = &proj.meshes[0].front_tris;
     let mut checked_overlaps = 0usize;
     for i in 0..tris.len() {
@@ -629,7 +631,7 @@ fn hidden_vertical_crease_behind_top_cap_does_not_leak_visible_stub() {
         lighting: Default::default(),
         tuning: Default::default(),
     };
-    let proj = scene.render_2d(vp);
+    let proj = scene.render_2d(vp).unwrap();
 
     // Find the front-most bottom corner(s) of the M glyph (minimum y, closest to camera):
     // their descending vertical crease from z=0.65 down to z=0.0 is 100% hidden behind the top cap.

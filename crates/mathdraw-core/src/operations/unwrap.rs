@@ -31,15 +31,15 @@ struct View {
 }
 
 impl View {
-    fn new(view: UVView<'_>, has_curves: bool) -> Self {
+    fn new(view: UVView<'_>, has_curves: bool) -> Result<Self, &'static str> {
         let UVView { scene, viewport: vp, options } = view;
-        let heads = scene.heads();
+        let heads = scene.heads().map_err(|_| "invalid marker placement")?;
         let clipped: Vec<_> =
             scene.meshes.iter().chain(&heads).map(|m| scene::clip::clipped(m, &scene.camera)).collect();
         let all: Vec<_> = clipped.iter().map(|m| m.as_ref()).collect();
         let surfaces = scene.project_meshes(options, &all, vp);
         let active: Vec<_> = all.iter().filter(|m| m.material.base_color.a > 0.).map(|m| &m.mesh).collect();
-        Self {
+        Ok(Self {
             cover: Cover::new(&surfaces, &all, scene, true),
             // UV curves are supplied independently of the scene's own curves.
             lines: if has_curves {
@@ -47,14 +47,14 @@ impl View {
             } else {
                 VisibilityContext::for_scene(scene, &active, vp)
             },
-        }
+        })
     }
 
     fn visible(&self, t: &ScreenTriUv, decal: &Decal, mut emit: impl FnMut(f32, Vec<V>)) {
         let (width, height) = self.lines.viewport_pt;
         let bounds = [[0., 0.], [width, 0.], [width, height], [0., height]];
         let inside = t.p.iter().all(|p| p.min_element() >= 0. && p.x <= width && p.y <= height);
-        let parts = self.cover.partition(std::iter::once(t), decal, true);
+        let parts = self.cover.partition(std::iter::once(t), decal, None, true);
         for part in parts {
             if inside {
                 for ring in part.rings {
@@ -85,7 +85,7 @@ fn reverse(t: &ScreenTriUv, p: V) -> V {
 }
 
 struct Chart<'a> {
-    host: &'a ParametricHost,
+    host: &'a SurfaceInstance,
     origin: V,
     extent: V,
     view: Option<View>,
@@ -112,8 +112,8 @@ impl Chart<'_> {
             }
         };
         let mut offsets = vec![];
-        for x in shifts(0, self.host.u_periodic.is_some()).take(3) {
-            for y in shifts(1, self.host.v_periodic.is_some()).take(3) {
+        for x in shifts(0, self.host.chart.as_ref().is_some_and(|c| c.u_periodic.is_some())).take(3) {
+            for y in shifts(1, self.host.chart.as_ref().is_some_and(|c| c.v_periodic.is_some())).take(3) {
                 offsets.push(V::new(x as f64, y as f64));
             }
         }
@@ -129,7 +129,9 @@ impl Chart<'_> {
         let view = self.view.as_ref().map(|v| (&v.lines.camera, true));
         let mut path = 0;
         d.patches(|_, tris| {
-            for p in tris.into_iter().flat_map(|t| t.clipped(d, &self.host.clip_planes, view)) {
+            for p in tris.into_iter().flat_map(|t| {
+                t.clipped(d, self.host.chart.as_ref().map_or(&[][..], |c| c.clip_planes.as_slice()), view)
+            }) {
                 let mut add = |alpha: f32, ring: Vec<V>| {
                     if alpha <= 0. {
                         return;
@@ -254,8 +256,8 @@ impl Chart<'_> {
         let to_world = |x| lo + (hi - lo) * hlr::screen_s_to_world_t(x, z, w, cam.is_orthographic());
         let (mut left, mut right) = (to_world(s), to_world(t));
         let facing = |x| {
-            let uv = self.host.inverse_uv(a.lerp(b, x));
-            let (pos, n) = self.host.eval_uv(uv.x, uv.y);
+            let uv = self.host.inverse_uv(a.lerp(b, x)).unwrap_or(V::ZERO);
+            let (pos, n) = self.host.eval_uv(uv.x, uv.y).unwrap_or((P::ZERO, P::Z));
             n.dot(cam.view_dir_from(pos))
         };
         let (fa, fb) = (facing(left), facing(right));
@@ -274,7 +276,9 @@ impl Chart<'_> {
     }
 
     fn intervals(&self, a: P, b: P) -> Vec<(f64, f64, f32)> {
-        let Some((start, end)) = clip::interval(a, b, &self.host.clip_planes) else {
+        let Some((start, end)) =
+            clip::interval(a, b, self.host.chart.as_ref().map_or(&[][..], |c| c.clip_planes.as_slice()))
+        else {
             return vec![];
         };
         let Some(view) = &self.view else {
@@ -290,8 +294,8 @@ impl Chart<'_> {
             }
             let Some((lo, hi)) = self.clip_view(view, a, b, lo, hi) else { continue };
             let mid = a.lerp(b, (lo + hi) * 0.5);
-            let uv = self.host.inverse_uv(mid);
-            let (surface, n) = self.host.eval_uv(uv.x, uv.y);
+            let uv = self.host.inverse_uv(mid).unwrap_or(V::ZERO);
+            let (surface, n) = self.host.eval_uv(uv.x, uv.y).unwrap_or((P::ZERO, P::Z));
             if n.dot(view.lines.camera.view_dir_from(surface)) <= 0. {
                 continue;
             }
@@ -316,10 +320,10 @@ impl Chart<'_> {
             let b = self.host.curve_uv(seg[1], Some(a))?;
             last = b;
             let mut delta = self.unit(b) - self.unit(a);
-            if self.host.u_periodic.is_some() {
+            if self.host.chart.as_ref().is_some_and(|c| c.u_periodic.is_some()) {
                 delta.x -= delta.x.round();
             }
-            if self.host.v_periodic.is_some() {
+            if self.host.chart.as_ref().is_some_and(|c| c.v_periodic.is_some()) {
                 delta.y -= delta.y.round();
             }
             let uv = |t: f64| self.unit(a) + t * delta;
@@ -372,22 +376,25 @@ impl Chart<'_> {
 }
 
 pub fn unwrap_items(
-    host: &ParametricHost,
+    host: &SurfaceInstance,
     items: &[UVItem],
     vp: (f64, f64),
     view: Option<UVView<'_>>,
 ) -> Result<RenderedScene2D, &'static str> {
-    let ((u, v), (s, t)) = host.uv_bounds();
+    let ((u, v), (s, t)) = host.uv_bounds().ok_or("MISSING_UV")?;
     let extent = V::new(v - u, t - s);
     if !extent.is_finite() || extent.abs().min_element() < parametric::CHART_SPAN_MIN {
         return Err("MISSING_UV");
     }
     let padding = 16f64.min(vp.0.min(vp.1) * 0.1);
+    if matches!(host.retained_domain(), crate::surface::RetainedDomain::UnresolvedTrim) {
+        return Err("UNRESOLVED_TRIM_DOMAIN: host surface has an unresolved non-planar trim domain");
+    }
     let chart = Chart {
         host,
         origin: V::new(u, s),
         extent,
-        view: view.map(|v| View::new(v, items.iter().any(|i| matches!(i, UVItem::Curve(_))))),
+        view: view.map(|v| View::new(v, items.iter().any(|i| matches!(i, UVItem::Curve(_))))).transpose()?,
         size: V::new(vp.0, vp.1) - V::splat(2. * padding),
         padding,
     };
@@ -401,7 +408,9 @@ pub fn unwrap_items(
                 chart.curve(&mut panel, c)?;
             }
             UVItem::Decal(d) => {
-                if d.host_id() != Some(host.host_id) || d.transform != host.transform {
+                if (d.surface_id() != Some(host.id) && d.surface_id() != Some(host.support_id))
+                    || d.transform != host.placement.mat.to_cols_array()
+                {
                     return Err("HOST_MISMATCH");
                 }
                 if matches!(&d.asset,WrappedAsset3D::Polys(ps) if ps.iter().any(|p|p.uv_vertices.len()!=p.vertices_3d.len()))

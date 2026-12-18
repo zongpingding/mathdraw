@@ -5,6 +5,7 @@ use std::path::Path;
 use glam::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 
+use crate::geometry::topology::TopologyMap;
 use crate::mesh::{MeshVertex, TriMesh3D};
 
 /// Options controlling external 3D mesh import (.obj / .stl).
@@ -31,12 +32,17 @@ impl Default for MeshImportSpec {
     }
 }
 
-fn compute_crease_normals(positions: &[DVec3], uvs: &[DVec2], tris: &[[usize; 3]], crease_angle_deg: f64) -> TriMesh3D {
-    let grid = crate::tolerance::PositionGrid::new(positions.iter().copied());
+fn compute_crease_normals(
+    positions: &[DVec3],
+    source_ids: &[u32],
+    uvs: &[DVec2],
+    tris: &[[usize; 3]],
+    crease_angle_deg: f64,
+) -> TriMesh3D {
     let cos_thresh = crease_angle_deg.clamp(0.0, 180.0).to_radians().cos();
     let mut face_normals = Vec::with_capacity(tris.len());
     let mut face_areas = Vec::with_capacity(tris.len());
-    let mut buckets: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::new();
+    let mut buckets: HashMap<u32, Vec<usize>> = HashMap::new();
 
     for (fi, &[i0, i1, i2]) in tris.iter().enumerate() {
         let p0 = positions[i0];
@@ -48,19 +54,29 @@ fn compute_crease_normals(positions: &[DVec3], uvs: &[DVec2], tris: &[[usize; 3]
         face_normals.push(fnrm);
         face_areas.push(area.max(WorldTolerance::FACE_DOUBLE_AREA_MIN));
         for &idx in &[i0, i1, i2] {
-            buckets.entry(grid.key(positions[idx])).or_default().push(fi);
+            buckets.entry(source_ids[idx]).or_default().push(fi);
         }
     }
 
+    let mut key_to_topo: HashMap<u32, u32> = HashMap::new();
+    let mut topo_pos: Vec<DVec3> = Vec::new();
     let mut vertices = Vec::with_capacity(tris.len() * 3);
+    let mut topo_ids = Vec::with_capacity(tris.len() * 3);
     let mut indices = Vec::with_capacity(tris.len());
     for (fi, &[i0, i1, i2]) in tris.iter().enumerate() {
         let fnrm = face_normals[fi];
         let base = vertices.len();
         for &idx in &[i0, i1, i2] {
             let pos = positions[idx];
+            let key = source_ids[idx];
+            let tid = *key_to_topo.entry(key).or_insert_with(|| {
+                let id = topo_pos.len() as u32;
+                topo_pos.push(pos);
+                id
+            });
+            let canonical_pos = topo_pos[tid as usize];
             let acc: DVec3 = buckets
-                .get(&grid.key(pos))
+                .get(&key)
                 .into_iter()
                 .flatten()
                 .copied()
@@ -70,12 +86,22 @@ fn compute_crease_normals(positions: &[DVec3], uvs: &[DVec2], tris: &[[usize; 3]
             let n =
                 if acc.length_squared() > WorldTolerance::WEIGHTED_NORMAL_LEN_SQ_MIN { acc.normalize() } else { fnrm };
             let uv = uvs.get(idx).copied().unwrap_or(DVec2::ZERO);
-            vertices.push(MeshVertex { pos, normal: n, uv });
+            vertices.push(MeshVertex { pos: canonical_pos, normal: n, uv });
+            topo_ids.push(tid);
         }
         indices.push([base, base + 1, base + 2]);
     }
 
-    TriMesh3D { grid_edges: None, vertices, indices, vertex_colors: None, host: None }
+    TriMesh3D {
+        grid_edges: None,
+        vertices,
+        indices,
+        vertex_colors: None,
+        surfaces: Vec::new(),
+        face_sources: None,
+        topology: TopologyMap::Indexed(topo_ids),
+        edges: None,
+    }
 }
 
 fn normalize_mesh_unit(mesh: &mut TriMesh3D) {
@@ -126,12 +152,51 @@ fn parse_obj_face_vertex(token: &str) -> Result<(i64, Option<i64>, Option<i64>),
 }
 
 /// Parses Wavefront .obj text bytes into a TriMesh3D.
+fn finish_obj_mesh(
+    out_pos: Vec<DVec3>,
+    out_nrm: Vec<DVec3>,
+    out_uv: Vec<DVec2>,
+    out_topo: Vec<u32>,
+    tris: Vec<[usize; 3]>,
+    all_have_normals: bool,
+    crease_angle_deg: f64,
+) -> TriMesh3D {
+    if !all_have_normals {
+        return compute_crease_normals(&out_pos, &out_topo, &out_uv, &tris, crease_angle_deg);
+    }
+    let mut ids = HashMap::new();
+    let out_topo = out_topo
+        .into_iter()
+        .map(|id| {
+            let next = ids.len() as u32;
+            *ids.entry(id).or_insert(next)
+        })
+        .collect();
+    let vertices = out_pos
+        .into_iter()
+        .zip(out_nrm)
+        .zip(out_uv)
+        .map(|((pos, normal), uv)| MeshVertex { pos, normal, uv })
+        .collect();
+    TriMesh3D {
+        grid_edges: None,
+        vertices,
+        indices: tris,
+        vertex_colors: None,
+        surfaces: Vec::new(),
+        face_sources: None,
+        topology: TopologyMap::Indexed(out_topo),
+        edges: None,
+    }
+}
+
 pub fn parse_obj_bytes(bytes: &[u8], opts: MeshImportSpec) -> Result<TriMesh3D, String> {
     let text = std::str::from_utf8(bytes).map_err(|e| format!("OBJ UTF-8 error: {}", e))?;
     let mut raw_pos: Vec<DVec3> = Vec::new();
     let mut raw_uv: Vec<DVec2> = Vec::new();
     let mut raw_nrm: Vec<DVec3> = Vec::new();
     let mut out_pos: Vec<DVec3> = Vec::new();
+    let mut out_topo: Vec<u32> = Vec::new();
     let mut out_uv: Vec<DVec2> = Vec::new();
     let mut out_nrm: Vec<DVec3> = Vec::new();
     let mut tris: Vec<[usize; 3]> = Vec::new();
@@ -173,7 +238,8 @@ pub fn parse_obj_bytes(bytes: &[u8], opts: MeshImportSpec) -> Result<TriMesh3D, 
                 let base = out_pos.len();
                 for tok in tokens {
                     let (vi, vti, vni) = parse_obj_face_vertex(tok)?;
-                    let p = raw_pos[resolve_obj_index(vi, raw_pos.len())?];
+                    let p_idx = resolve_obj_index(vi, raw_pos.len())?;
+                    let p = raw_pos[p_idx];
                     let uv = vti
                         .map(|idx| resolve_obj_index(idx, raw_uv.len()))
                         .transpose()?
@@ -184,6 +250,7 @@ pub fn parse_obj_bytes(bytes: &[u8], opts: MeshImportSpec) -> Result<TriMesh3D, 
                         .transpose()?
                         .map_or(DVec3::ZERO, |i| raw_nrm[i]);
                     out_pos.push(p);
+                    out_topo.push(p_idx as u32);
                     out_uv.push(uv);
                     out_nrm.extend(all_have_normals.then_some(n));
                 }
@@ -197,25 +264,13 @@ pub fn parse_obj_bytes(bytes: &[u8], opts: MeshImportSpec) -> Result<TriMesh3D, 
         return Err("OBJ contains no triangles".to_string());
     }
 
-    // Face-corner data is complete. Release the OBJ tables before allocating
-    // adjacency buckets and reconstructed normals for the expanded mesh.
     drop((raw_pos, raw_nrm, raw_uv));
-    let mut mesh = if !all_have_normals {
-        drop(out_nrm);
-        compute_crease_normals(&out_pos, &out_uv, &tris, opts.crease_angle_deg)
-    } else {
-        let vertices = out_pos
-            .into_iter()
-            .zip(out_nrm)
-            .zip(out_uv)
-            .map(|((pos, normal), uv)| MeshVertex { pos, normal, uv })
-            .collect();
-        TriMesh3D { grid_edges: None, vertices, indices: tris, vertex_colors: None, host: None }
-    };
+    let mut mesh = finish_obj_mesh(out_pos, out_nrm, out_uv, out_topo, tris, all_have_normals, opts.crease_angle_deg);
 
     if opts.normalize_unit {
         normalize_mesh_unit(&mut mesh);
     }
+    mesh.validate().map_err(|e| e.to_string())?;
     Ok(mesh)
 }
 
@@ -284,10 +339,21 @@ pub fn parse_stl_bytes(bytes: &[u8], opts: MeshImportSpec) -> Result<TriMesh3D, 
     } else {
         parse_ascii_stl(bytes).or_else(|_| parse_binary_stl(bytes))?
     };
-    let mut mesh = compute_crease_normals(&positions, &[], &tris, opts.crease_angle_deg);
+    // STL has no position indices. Only identical coordinates establish connectivity.
+    let mut ids = HashMap::new();
+    let source_ids: Vec<_> = positions
+        .iter()
+        .map(|p| {
+            let key = p.to_array().map(|x| if x == 0.0 { 0 } else { x.to_bits() });
+            let next = ids.len() as u32;
+            *ids.entry(key).or_insert(next)
+        })
+        .collect();
+    let mut mesh = compute_crease_normals(&positions, &source_ids, &[], &tris, opts.crease_angle_deg);
     if opts.normalize_unit {
         normalize_mesh_unit(&mut mesh);
     }
+    mesh.validate().map_err(|e| e.to_string())?;
     Ok(mesh)
 }
 

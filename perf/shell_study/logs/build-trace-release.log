@@ -1,0 +1,5 @@
+   Compiling mathdraw-core v0.1.0 (/home/zpd/Code/vector-math-draw/target/shell-study-d993898/crates/mathdraw-core)
+   Compiling mathdraw-cas-worker v0.1.0 (/home/zpd/Code/vector-math-draw/target/shell-study-d993898/crates/mathdraw-cas-worker)
+   Compiling mathdraw-export v0.1.0 (/home/zpd/Code/vector-math-draw/target/shell-study-d993898/crates/mathdraw-export)
+   Compiling mathdraw-daemon v0.1.0 (/home/zpd/Code/vector-math-draw/target/shell-study-d993898/crates/mathdraw-daemon)
+    Finished `release` profile [optimized] target(s) in 59.77s

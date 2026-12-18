@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Minimal v1 proxy. Replace the worker call with a local CAS binding."""
+"""Minimal MathDraw CAS v2 proxy. Replace the worker call with a local CAS binding."""
 import json
 import os
 import subprocess

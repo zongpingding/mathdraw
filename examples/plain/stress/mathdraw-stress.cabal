@@ -22,3 +22,5 @@ executable mathdraw-stress
     MandelbrotDemo
     DodecaNetDemo
     Region2Demo
+    ChainedBoolDemo
+    ObservatoryBuildDemo

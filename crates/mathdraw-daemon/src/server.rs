@@ -2,7 +2,6 @@ use signal_hook::{
     consts::{SIGINT, SIGTERM},
     iterator::Signals,
 };
-use std::collections::HashSet;
 use std::io::{self, Read, Write};
 use std::os::unix::{
     fs::MetadataExt,
@@ -13,53 +12,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mathdraw_cas_worker::CasWorkerClient;
-use mathdraw_core::GeomHandle;
 
 use crate::cache::DaemonCache;
 use crate::dispatch::dispatch_request;
-use crate::protocol::{Diagram2DRef, EngineError, RpcRequest, RpcResponse};
-
-/// Lexical pin stack supporting `BeginScope` / `EndScope` handle reclamation.
-struct PinStack {
-    scopes: Vec<HashSet<GeomHandle>>,
-}
-
-impl PinStack {
-    fn new() -> Self {
-        Self { scopes: vec![HashSet::new()] }
-    }
-
-    fn push(&mut self) {
-        self.scopes.push(HashSet::new());
-    }
-
-    fn pop(&mut self, cache: &mut DaemonCache) -> Result<(), EngineError> {
-        if self.scopes.len() <= 1 {
-            return Err(EngineError::new("INVALID_SCOPE", "no active lexical scope to end"));
-        }
-        if let Some(mut inner) = self.scopes.pop() {
-            cache.unpin_session(&mut inner);
-        }
-        Ok(())
-    }
-
-    fn top_mut(&mut self) -> &mut HashSet<GeomHandle> {
-        self.scopes.last_mut().expect("root session scope always exists")
-    }
-
-    fn promote_to_root(&mut self, handle: GeomHandle, cache: &mut DaemonCache) {
-        if self.scopes.len() >= 2 {
-            cache.pin_handle(handle, &mut self.scopes[0]);
-        }
-    }
-
-    fn release_all(&mut self, cache: &mut DaemonCache) {
-        while let Some(mut scope) = self.scopes.pop() {
-            cache.unpin_session(&mut scope);
-        }
-        self.scopes.push(HashSet::new());
-    }
-}
+use crate::protocol::{EngineError, RpcRequest, RpcResponse};
+use crate::scopes::PinStack;
 
 /// Reads a single 4-byte big-endian length-prefixed MessagePack frame.
 /// Returns Ok(None) on clean EOF.
@@ -91,7 +48,7 @@ fn write_frame(stream: &mut impl Write, resp: &RpcResponse) -> io::Result<()> {
 fn stage(req: &RpcRequest) -> &'static str {
     use RpcRequest::*;
     match req {
-        RequireProtocol { .. } | BeginScope | EndScope | EndSession => "session",
+        RequireProtocol { .. } | BeginScope | EndScope { .. } | EndSession => "session",
         FormulaAsset { .. } | TextLayout { .. } => "text",
         WrapWith { .. } => "wrap",
         ImportAsset { .. }
@@ -100,7 +57,12 @@ fn stage(req: &RpcRequest) -> &'static str {
         | BuildPath2D { .. }
         | ParseSvgPath { .. }
         | BuildPixelAsset(_) => "asset",
-        MeasureScene { .. } | Render2DOverlay { .. } | RenderWith { .. } | UnwrapItems { .. } => "render",
+        MeasureScene { .. }
+        | MeasurePreparedFrame { .. }
+        | RenderPreparedFrame { .. }
+        | Render2DOverlay { .. }
+        | RenderWith { .. }
+        | UnwrapItems { .. } => "render",
         ExportPdf { .. } | ExportSvg { .. } | ExportGlb { .. } => "export",
         _ => "geometry",
     }
@@ -117,7 +79,7 @@ fn dispatch_scoped(
             pin_stack.push();
             RpcResponse::Ok
         }
-        RpcRequest::EndScope => match pin_stack.pop(cache) {
+        RpcRequest::EndScope { transfer } => match pin_stack.pop(cache, &transfer) {
             Ok(()) => RpcResponse::Ok,
             Err(error) => RpcResponse::Err { error },
         },
@@ -125,10 +87,19 @@ fn dispatch_scoped(
             pin_stack.release_all(cache);
             RpcResponse::Ok
         }
-        other => {
-            let resp = dispatch_request(other, cache, pin_stack.top_mut(), cas_client);
-            if let RpcResponse::Diagram { diagram: Diagram2DRef::Panel { id, .. } } = &resp {
-                pin_stack.promote_to_root(GeomHandle(*id), cache);
+        mut other => {
+            if let Err(error) = crate::dispatch::handles::request(&mut other, &mut |lease| {
+                *lease = pin_stack.resolve(*lease)?;
+                Ok(())
+            }) {
+                return RpcResponse::Err { error };
+            }
+            let mut resp = dispatch_request(other, cache, pin_stack.top_mut(), cas_client);
+            if let Err(error) = crate::dispatch::handles::response(&mut resp, &mut |resource| {
+                *resource = pin_stack.issue(*resource, cache);
+                Ok(())
+            }) {
+                return RpcResponse::Err { error };
             }
             resp
         }
@@ -149,6 +120,8 @@ fn handle_client(mut stream: impl Read + Write, cache: &mut DaemonCache, cas_cli
             Err(e) => RpcResponse::Err { error: EngineError::new("DECODE_ERROR", e.to_string()) },
         };
         if profile {
+            let (root, local) = pin_stack.counts();
+            cache.profile_residency(root, local);
             let elapsed = start.elapsed().as_micros() - decode;
             eprintln!(
                 "profile request_bytes={} decode_us={decode} dispatch_us={elapsed} {stage}_us={elapsed}",
@@ -162,6 +135,9 @@ fn handle_client(mut stream: impl Read + Write, cache: &mut DaemonCache, cas_cli
 
     // Always unpin handles across all scopes when the socket disconnects to prevent cache leaks.
     pin_stack.release_all(cache);
+    if std::env::var_os("MATHDRAW_PROFILE").is_some() {
+        cache.profile_residency(0, 0);
+    }
 }
 
 #[derive(Default)]
@@ -199,14 +175,8 @@ pub fn serve_unix_socket(
 ) -> io::Result<()> {
     let worker = std::env::current_exe()?.with_file_name("mathdraw-cas-worker");
     let mut cas_client = CasWorkerClient::with_timeout(worker, cas_timeout);
-    let giac = cas_client.check(false).map(str::to_owned);
-    let mut custom = adapter.map(|p| CasWorkerClient::with_timeout(p, cas_timeout));
-    let selected = custom.as_mut().map(|client| client.check(false).map(str::to_owned)).transpose();
-    if giac.is_err() || selected.is_err() {
-        return Err(io::Error::other(format!("CAS startup: Giac {giac:?}, adapter {selected:?}")));
-    }
-    if let Some(client) = custom {
-        cas_client.attach(client)
+    if let Some(path) = adapter {
+        cas_client.attach(CasWorkerClient::with_timeout(path, cas_timeout));
     }
     // Binding must never replace a live listener or an unrelated file.
     let shutdown = shutdown_handler(socket_path)?;
@@ -265,72 +235,56 @@ mod tests {
         assert_eq!(cache.total_bytes(), 0);
     }
 
-    #[test]
-    fn lexical_scope_releases_inner_handles_while_keeping_outer_handles() {
-        let mut cache = DaemonCache::new(DaemonCacheConfig { max_bytes: 1 });
-        let mut pins = PinStack::new();
-        let mut cas = CasWorkerClient::new("unused".into());
+    fn sphere() -> RpcRequest {
+        RpcRequest::RegisterPrimitive {
+            spec: PrimitiveSpec::Sphere { center: [0.; 3], radius: 1., u_segs: 8, v_segs: 4 },
+        }
+    }
 
-        let outer_spec = PrimitiveSpec::Sphere { center: [0.; 3], radius: 1., u_segs: 8, v_segs: 4 };
-        let RpcResponse::Handle { handle: outer_h } =
-            dispatch_scoped(RpcRequest::RegisterPrimitive { spec: outer_spec }, &mut cache, &mut pins, &mut cas)
-        else {
-            panic!("expected outer handle");
+    fn register(pins: &mut PinStack, cache: &mut DaemonCache, cas: &mut CasWorkerClient) -> mathdraw_core::GeomHandle {
+        let RpcResponse::Handle { handle } = dispatch_scoped(sphere(), cache, pins, cas) else {
+            panic!("expected a resource lease");
         };
-        assert!(matches!(dispatch_scoped(RpcRequest::BeginScope, &mut cache, &mut pins, &mut cas), RpcResponse::Ok));
-        let inner_spec = PrimitiveSpec::Sphere { center: [2., 0., 0.], radius: 1., u_segs: 8, v_segs: 4 };
-        let RpcResponse::Handle { handle: inner_h } =
-            dispatch_scoped(RpcRequest::RegisterPrimitive { spec: inner_spec }, &mut cache, &mut pins, &mut cas)
-        else {
-            panic!("expected inner handle");
-        };
-        assert!(cache.peek_mesh(outer_h).is_some());
-        assert!(cache.peek_mesh(inner_h).is_some());
-
-        assert!(matches!(dispatch_scoped(RpcRequest::EndScope, &mut cache, &mut pins, &mut cas), RpcResponse::Ok));
-        assert!(cache.peek_mesh(outer_h).is_some());
-        assert!(cache.peek_mesh(inner_h).is_none());
-
-        let underflow = dispatch_scoped(RpcRequest::EndScope, &mut cache, &mut pins, &mut cas);
-        assert!(matches!(underflow, RpcResponse::Err { error } if error.code == "INVALID_SCOPE"));
+        handle
     }
 
     #[test]
-    fn panel_produced_inside_scope_survives_end_scope_while_mesh_evicts() {
-        use crate::protocol::Overlay2DLayerRef;
-
-        let mut cache = DaemonCache::new(DaemonCacheConfig { max_bytes: 1 });
+    fn cached_geometry_cannot_revive_an_expired_lease() {
+        let mut cache = DaemonCache::new(DaemonCacheConfig::default());
         let mut pins = PinStack::new();
         let mut cas = CasWorkerClient::new("unused".into());
+        pins.push();
+        let old = register(&mut pins, &mut cache, &mut cas);
+        let resource = pins.resolve(old).unwrap();
+        pins.pop(&mut cache, &[]).unwrap();
+        let new = register(&mut pins, &mut cache, &mut cas);
+        assert_ne!(old, new);
+        assert_eq!(pins.resolve(new).unwrap(), resource);
+        assert!(pins.resolve(old).is_err());
+        let req = RpcRequest::BoundingBox { target: mathdraw_core::GeomInput::Handle(old) };
+        assert!(matches!(dispatch_scoped(req, &mut cache, &mut pins, &mut cas), RpcResponse::Err { error }
+            if error.code == "INVALID_HANDLE"));
+        pins.release_all(&mut cache);
+        assert!(pins.resolve(new).is_err());
+    }
 
-        assert!(matches!(dispatch_scoped(RpcRequest::BeginScope, &mut cache, &mut pins, &mut cas), RpcResponse::Ok));
-        assert!(matches!(dispatch_scoped(RpcRequest::BeginScope, &mut cache, &mut pins, &mut cas), RpcResponse::Ok));
-
-        let spec = PrimitiveSpec::Sphere { center: [0.; 3], radius: 1., u_segs: 8, v_segs: 4 };
-        let RpcResponse::Handle { handle: mesh_h } =
-            dispatch_scoped(RpcRequest::RegisterPrimitive { spec }, &mut cache, &mut pins, &mut cas)
-        else {
-            panic!("expected mesh handle");
-        };
-        let layer = Overlay2DLayerRef::default();
-        let RpcResponse::Diagram { diagram: Diagram2DRef::Panel { id: panel_id, .. } } = dispatch_scoped(
-            RpcRequest::Render2DOverlay { viewport_pt: [100.0, 80.0], layer },
-            &mut cache,
-            &mut pins,
-            &mut cas,
-        ) else {
-            panic!("expected panel diagram");
-        };
-        let panel_h = GeomHandle(panel_id);
-
-        assert!(matches!(dispatch_scoped(RpcRequest::EndScope, &mut cache, &mut pins, &mut cas), RpcResponse::Ok));
-        assert!(cache.peek_mesh(mesh_h).is_none());
-        assert!(cache.get_panel(panel_h).is_some());
-
-        assert!(matches!(dispatch_scoped(RpcRequest::EndScope, &mut cache, &mut pins, &mut cas), RpcResponse::Ok));
-        assert!(cache.get_panel(panel_h).is_some());
-
-        assert!(matches!(dispatch_scoped(RpcRequest::EndSession, &mut cache, &mut pins, &mut cas), RpcResponse::Ok));
-        assert!(cache.get_panel(panel_h).is_none());
+    #[test]
+    fn transfer_is_atomic_and_goes_only_one_scope_up() {
+        let mut cache = DaemonCache::new(DaemonCacheConfig::default());
+        let mut pins = PinStack::new();
+        let mut cas = CasWorkerClient::new("unused".into());
+        pins.push();
+        pins.push();
+        let valid = register(&mut pins, &mut cache, &mut cas);
+        assert!(pins.pop(&mut cache, &[valid, mathdraw_core::GeomHandle(0)]).is_err());
+        assert!(pins.resolve(valid).is_err());
+        pins.push();
+        let one_level = register(&mut pins, &mut cache, &mut cas);
+        pins.pop(&mut cache, &[one_level]).unwrap();
+        assert!(pins.resolve(one_level).is_ok());
+        assert_eq!(pins.counts(), (0, 1));
+        pins.pop(&mut cache, &[]).unwrap();
+        assert!(pins.resolve(one_level).is_err());
+        assert!(pins.pop(&mut cache, &[]).is_err());
     }
 }

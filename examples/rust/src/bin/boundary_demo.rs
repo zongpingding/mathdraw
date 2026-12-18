@@ -83,13 +83,18 @@ fn cycle() -> Scene3D {
 }
 fn cut() -> Scene3D {
     let mut s = scene(P::new(4., -7., 3.8), 1.96);
-    let cylinder = TriMesh3D::cylinder(
-        CylinderSpec { center: P::ZERO, radius: 1., z_min: -1., z_max: 1., u_segs: 64, v_segs: 8, capped: true },
-        1,
-    );
+    let cylinder = TriMesh3D::cylinder(CylinderSpec {
+        center: P::ZERO,
+        radius: 1.,
+        z_min: -1.,
+        z_max: 1.,
+        u_segs: 64,
+        v_segs: 8,
+        capped: true,
+    });
     let plane = [0.45, 0., 1., 0.];
-    let cut = cut_by_plane(&cylinder, plane, CutSpec::default());
-    for (piece, delta, col) in [(cut.lower, -1., GREEN), (cut.upper, 1., BLUE)] {
+    let cut = split_mesh(&cylinder, Cutter::Plane { plane, spec: Default::default() }, Default::default()).unwrap();
+    for (piece, delta, col) in [(cut.negative, -1., GREEN), (cut.positive, 1., BLUE)] {
         assert!(is_watertight_mesh(&piece));
         let colors = piece
             .vertices
@@ -103,7 +108,7 @@ fn cut() -> Scene3D {
                 [c.r, c.g, c.b]
             })
             .collect();
-        let mesh = piece.with_vertex_colors(colors).translate(P::new(0.52, 0., 0.33) * delta);
+        let mesh = piece.with_vertex_colors(colors).translate(P::new(0.52, 0., 0.33) * delta).unwrap();
         s.meshes.push(object(mesh, col));
     }
     s
@@ -159,11 +164,11 @@ fn headings() -> RenderedScene2D {
         label(&mut layer, note, x + 25., y - 16., 9.5, INK);
     }
     s.overlays_2d.push(layer);
-    s.render_2d((590., 580.))
+    s.render_2d((590., 580.)).unwrap()
 }
 
 fn main() -> std::io::Result<()> {
-    let diagrams = [crossed(), cycle(), cut(), singular()].map(|s| s.render_2d(VP));
+    let diagrams = [crossed(), cycle(), cut(), singular()].map(|s| s.render_2d(VP).unwrap());
     let page = headings();
     let mut panels: Vec<_> = diagrams
         .iter()

@@ -4,9 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use glam::DVec3;
-use mathdraw_cas_worker::{CasRequest, CasResponse, CasWorkerClient};
+use mathdraw_cas_worker::CasWorkerClient;
 use mathdraw_core::{
-    intersect_implicit_surfaces, sweep_profile, CameraSpec, ColorRgba, Curve3D, CylinderSpec, LightingSpec,
+    intersect_implicit_exprs, sweep_profile, CameraSpec, ColorRgba, Curve3D, CylinderSpec, Expr, LightingSpec,
     MaterialSpec, Profile2D, Scene3D, SceneMesh, ShadingMode, SphereSpec, SsiSpec, StrokeStyle, SweepSpec,
     TransparencyMode, TriMesh3D,
 };
@@ -23,35 +23,32 @@ fn locate_cas_worker() -> PathBuf {
 }
 
 fn solve_viviani_ssi() -> (Vec<Vec<DVec3>>, Vec<DVec3>) {
-    let eq1 = "x^2 + y^2 + z^2 == 4";
-    let eq2 = "(x - 1)^2 + y^2 == 1";
+    let f1 = Expr::parse_implicit("x^2 + y^2 + z^2 == 4").expect("valid eq1");
+    let f2 = Expr::parse_implicit("(x - 1)^2 + y^2 == 1").expect("valid eq2");
     let mut client = CasWorkerClient::new(locate_cas_worker());
-    let req = CasRequest::FindSsiSingularities { eq1: eq1.to_string(), eq2: eq2.to_string() };
-
-    let singularities: Vec<DVec3> = match client.query_with_timeout(&req) {
-        Ok(CasResponse::Points { points }) => points.into_iter().map(DVec3::from_array).collect(),
+    let exprs = [f1, f2];
+    let singularities: Vec<DVec3> = match client.solve(&exprs, None, 1e-9) {
+        Ok(out) => out.points.into_iter().map(DVec3::from_array).collect(),
         _ => Vec::new(),
     };
 
     let cfg = SsiSpec { bbox_min: DVec3::splat(-2.5), bbox_max: DVec3::splat(2.5), grid_res: 30, ..SsiSpec::default() };
-    let branches = intersect_implicit_surfaces(eq1, eq2, &singularities, cfg).expect("Viviani SSI solver must succeed");
+    let branches =
+        intersect_implicit_exprs(&exprs[0], &exprs[1], &singularities, cfg).expect("Viviani SSI solver must succeed");
     (branches, singularities)
 }
 
 fn build_ssi_viviani_scene(branches: &[Vec<DVec3>]) -> Scene3D {
     let sphere = TriMesh3D::sphere(SphereSpec { center: DVec3::ZERO, radius: 2.0, u_segs: 48, v_segs: 28 });
-    let cyl = TriMesh3D::cylinder(
-        CylinderSpec {
-            center: DVec3::new(1.0, 0.0, 0.0),
-            radius: 1.0,
-            z_min: -2.4,
-            z_max: 2.4,
-            u_segs: 48,
-            v_segs: 12,
-            capped: false,
-        },
-        1,
-    );
+    let cyl = TriMesh3D::cylinder(CylinderSpec {
+        center: DVec3::new(1.0, 0.0, 0.0),
+        radius: 1.0,
+        z_min: -2.4,
+        z_max: 2.4,
+        u_segs: 48,
+        v_segs: 12,
+        capped: false,
+    });
 
     let sphere_mat = MaterialSpec {
         base_color: ColorRgba::new(0.28, 0.54, 0.88, 0.42),
@@ -214,8 +211,8 @@ fn main() {
     );
 
     let vp = (250.0, 230.0);
-    let left_2d = build_ssi_viviani_scene(&branches).render_2d(vp);
-    let right_2d = build_rmf_sweep_scene().render_2d(vp);
+    let left_2d = build_ssi_viviani_scene(&branches).render_2d(vp).unwrap();
+    let right_2d = build_rmf_sweep_scene().render_2d(vp).unwrap();
 
     let margin = 14.0_f32;
     let gap = 14.0_f32;

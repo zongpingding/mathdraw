@@ -1,4 +1,4 @@
-use super::VERSION;
+use super::{CAS_PROTOCOL_VERSION, CORE_RPC_VERSION, VERSION};
 use mathdraw_core::process::{run_tool, Diagnostics};
 use std::{
     collections::BTreeMap,
@@ -31,31 +31,41 @@ pub fn components(dir: &Path) -> Result<PathBuf, String> {
     let data = fs::read(share.join("manifest.json")).map_err(|e| format!("{}: {e}", share.display()))?;
     let manifest: serde_json::Value = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
     if manifest["version"] != VERSION
-        || manifest["haskell"] != format!("{VERSION}.0")
-        || manifest["core_rpc"] != 2
-        || manifest["cas"] != 1
+        || !manifest["haskell"].as_str().is_some_and(|v| !v.is_empty())
+        || manifest["core_rpc"] != CORE_RPC_VERSION
+        || manifest["cas"] != CAS_PROTOCOL_VERSION
     {
         return Err("incompatible manifest, reinstall matching components".into());
     }
     Ok(share)
 }
 
-fn session(path: &Path) -> io::Result<()> {
-    let mut stream = UnixStream::connect(path)?;
-    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    let msg = rmp_serde::to_vec_named(&BTreeMap::from([("op", "EndSession")])).map_err(io::Error::other)?;
-    stream.write_all(&(msg.len() as u32).to_be_bytes())?;
-    stream.write_all(&msg)?;
+fn rpc_ok(stream: &mut UnixStream, payload: &[u8], label: &str) -> io::Result<()> {
+    stream.write_all(&(payload.len() as u32).to_be_bytes())?;
+    stream.write_all(payload)?;
     let mut size = [0; 4];
     stream.read_exact(&mut size)?;
     let mut reply = vec![0; u32::from_be_bytes(size).min(4096) as usize];
     stream.read_exact(&mut reply)?;
     let response: BTreeMap<String, String> = rmp_serde::from_slice(&reply).map_err(io::Error::other)?;
     if response.get("status").map(String::as_str) != Some("Ok") {
-        return Err(io::Error::other("EndSession failed"));
+        return Err(io::Error::other(format!("{label} failed")));
     }
     Ok(())
+}
+
+fn session(path: &Path) -> io::Result<()> {
+    let mut stream = UnixStream::connect(path)?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    let handshake = rmp_serde::to_vec_named(&serde_json::json!({
+        "op": "RequireProtocol",
+        "version": CORE_RPC_VERSION,
+    }))
+    .map_err(io::Error::other)?;
+    rpc_ok(&mut stream, &handshake, "RequireProtocol")?;
+    let end = rmp_serde::to_vec_named(&BTreeMap::from([("op", "EndSession")])).map_err(io::Error::other)?;
+    rpc_ok(&mut stream, &end, "EndSession")
 }
 
 pub struct Service {

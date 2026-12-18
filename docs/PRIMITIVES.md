@@ -1,14 +1,14 @@
-# MathDraw Core Primitives Reference (Core v3 / Protocol v3)
+# MathDraw Core Primitives Reference (Core / Protocol v4)
 
 > 中文版：[`PRIMITIVES.zh-CN.md`](PRIMITIVES.zh-CN.md)
 
-`MathDraw.Core` is a TeX-style irreducible microkernel for pure-vector 3D mathematical graphics, paired with `mathdraw-daemon` over Unix Domain Socket MessagePack RPC (Protocol v3).
+`MathDraw.Core` is a TeX-style irreducible microkernel for pure-vector 3D mathematical graphics, paired with `mathdraw-daemon` over Unix Domain Socket MessagePack RPC (Protocol v4).
 
 ## 1. Architecture & Module Surface
 
 Four Haskell2010 modules (zero `LANGUAGE` pragmas) are exposed by the `mathdraw` library:
 
-- `MathDraw.Core`: The complete irreducible primitive set (47 `Draw` primitives + 4 pure 2D box layout primitives + core types and accessors). Zero defaults (`default*`), zero presets, zero syntax sugar, and zero upward dependencies.
+- `MathDraw.Core`: The complete irreducible primitive set (50 `Draw` primitives + 4 pure 2D box layout primitives + core types and accessors). Zero defaults (`default*`), zero presets, zero syntax sugar, and zero upward dependencies.
 - `MathDraw.Core.Tuning`: Expert numerical tolerances and fitting controls (`TuningSpec`, attached optionally via `ViewSpec.viewTuning`).
 - `MathDraw.Core.Dual`: Standalone pure first-order forward-mode dual numbers (`Dual`, `constD`, `evalWithDeriv`, `evalSurfaceWithNormal`) for analytic derivatives and surface normals. It is intentionally not re-exported by `MathDraw.Core`; users import `MathDraw.Core.Dual` directly or via `MathDraw.Plain`.
 - `MathDraw.Plain`: Single-file `plain.tex`-style format layer built directly on `MathDraw.Core` (see `docs/PLAIN.md`), independent of any future `MathDraw.Std` format.
@@ -33,7 +33,7 @@ Constructors and operators take configuration records (`*Spec`) first and primar
 | `Mesh3D` | Opaque remote handle to an oriented triangle mesh (`TriMesh3D`) |
 | `Curve3D` | Pure 3D polyline points with optional analytical tangent vectors |
 | `Asset2D` / `PdfDoc` | Single 2D vector/raster asset handle (with cached `pt` size) / cached multi-page PDF handle |
-| `Wrapped3D` | Surface-bound 3D decal handle attached to a `ParametricHost` |
+| `Wrapped3D` | Surface-bound 3D decal handle attached to a `SurfaceInstance` with `ChartDomain` |
 | `Scene3D` | Pure associative node list (`Monoid` = list concatenation), decoupled from camera and lighting |
 | `ViewSpec` | Camera, lighting, render visibility/fog, and optional `TuningSpec` |
 | `Box2D` | Composable physical-`pt` layout tree of rendered panels and fixed struts |
@@ -60,13 +60,16 @@ data Color     = Color Double Double Double Double  -- sRGB RGBA in [0, 1]
 
 ```haskell
 runMathDraw :: FilePath -> Draw a -> IO (Either DrawError a)
-withScope   :: Draw a -> Draw a
+withScope   :: ScopeExit a -> Draw a
 drawError   :: DrawError -> Draw a
+
+data ScopeExit a = ReleaseAll | TransferToParent (a -> [ResourceRef])
+boxResources :: Box2D -> [ResourceRef]
 ```
 
-- `runMathDraw`: Connects to the daemon Unix socket, performs Protocol v3 handshake, and guarantees `EndSession` on normal exit or exception.
-- `withScope`: Uses exception-safe `bracket` semantics to send `BeginScope` on entry and `EndScope` on exit (even if an error or exception occurs). Nesting is supported: each inner `EndScope` unpins only handles newly pinned in that inner scope (`Mesh3D`, `Asset2D`, `PdfDoc`, `Wrapped3D`), making them eligible for LRU eviction. Escaping a non-panel handle out of its scope is a runtime error (`INVALID_HANDLE` if evicted), not a compile-time error.
-- **Panel Promotion Rule**: Rendered `Box2D` panels produced by `renderScene`, `renderOverlay`, or `unwrapUV` inside any (possibly nested) `withScope` are automatically promoted to the root session scope so returned `Box2D` trees remain pinned and valid for `shipoutPdf` / `shipoutSvg` until `EndSession`.
+- `runMathDraw`: Connects to the daemon Unix socket, performs Protocol v4 handshake, and guarantees `EndSession` on normal exit or exception.
+- `withScope` brackets a lexical resource scope. `ReleaseAll` releases its references. `TransferToParent` selects references from the successful result and atomically transfers them one level outward. Invalid or expired references fail with `INVALID_HANDLE` even if the payload still resides in the LRU.
+- `boxResources` extracts panel references from a layout tree. For example, `withScope (TransferToParent boxResources) buildFigure` lets the caller export the resulting box. `meshResource`, `regionResource`, `assetResource`, `pdfDocResource`, `wrappedResource` and `preparedResource` are pure reference accessors.
 - `drawError`: Short-circuits `Draw` locally with a structured `DrawError`.
 
 ### 2.2 3D Mesh Constructors (10)
@@ -91,7 +94,7 @@ meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 
 #### Capability Matrix
 
-| Constructor | `ParametricHost` | `ParameterGrid` Edges | Watertight for `meshBool` |
+| Constructor | `SurfaceInstance` / `ChartDomain` | `ParameterGrid` Edges | Watertight for `meshBool` |
 | --- | --- | --- | --- |
 | `meshCylinder` / `meshCone` | Yes (side wall) | Yes | When `capped = True` |
 | `meshSphere` | Yes | Yes | Yes |
@@ -109,17 +112,17 @@ meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 meshTransform       :: Mat4 -> Mesh3D -> Draw Mesh3D
 meshInstanced       :: Mesh3D -> [(Mat4, Maybe (Double, Double, Double))] -> Draw Mesh3D
 meshSetVertexColors :: [(Double, Double, Double)] -> Mesh3D -> Draw Mesh3D
-meshCutByPlane      :: CutSpec -> Plane3D -> Mesh3D -> Draw CutResult
-meshSplitByMesh     :: BoolSpec -> Mesh3D -> Mesh3D -> Draw CutResult
-meshSplitByImplicit :: ImplicitSplitSpec -> ImplicitEq -> Mesh3D -> Draw CutResult
+meshSplit           :: SplitSpec -> Cutter -> Mesh3D -> Draw SplitResult
 meshBool            :: BoolSpec -> BoolOp -> Mesh3D -> Mesh3D -> Draw Mesh3D
 meshProject         :: Plane3D -> Maybe Vec3 -> Mesh3D -> Draw Mesh3D
 ```
 
 - `meshTransform` bakes a 4x4 affine matrix into world-space vertices for subsequent boolean/cut/bounds queries. For render-time placement without baking or re-building BVHs, set `nodeTransform` on `MeshNode` (which only keys the render cache).
 - Per-vertex colors (`meshSetVertexColors`) and per-instance colors (`meshInstanced`) use sRGB `(r, g, b)` triples without per-vertex alpha; surface opacity is controlled by `MaterialSpec.matBaseColor`. `meshSetVertexColors` returns `VERTEX_COLOR_LENGTH_MISMATCH` if the list length does not equal the mesh vertex count.
-- `meshSplitByMesh spec cutter target` splits a closed watertight `target` by a closed watertight `cutter` via `Manifold::split`, returning `CutResult` with `cutUpper = target ∩ cutter` (inside) and `cutLower = target \ cutter` (outside).
-- `meshSplitByImplicit opts eq target` builds a padded closed half-space `{ f(x, y, z) >= level }` via `Manifold::level_set_with_tolerance` (BCC tetrahedra + ITP root-finding) and splits a watertight `target` into `cutUpper` (`f >= level`) and `cutLower` (`f <= level`). Both halves can be styled independently as separate `MeshNode`s.
+- `meshSplit spec (PlaneCutter plane opts) target` interprets `plane` as `(a,b,c,d)` for `a*x + b*y + c*z + d = 0`. The two results keep the nonpositive and nonnegative sides respectively. `planeCutEps` must be finite and positive and specifies a world-space distance after normalizing the plane. LightCut bounds the effective distance using the mesh scale. Use `SolverLightCut` for open targets or uncapped cuts. Capping requires closed section loops. `SolverManifold` requires a watertight target, caps the section, and accepts the default plane tolerance only. `SolverAuto` uses LightCut for plane cutters and Manifold for mesh or implicit cutters.
+- Seam refinement commits only after paired validation and may retain the original cut if the staged seam fails coverage, orientation, or contact checks. Outline fitting uses verified curved intersections. Locked and discrete edges stay linear. See [architecture](ARCHITECTURE.md#kernel-finalization-架构契约f01f13).
+- `meshSplit spec (MeshCutter cutter) target` splits a closed watertight `target` by a closed watertight `cutter` via `Manifold::split`, returning `SplitResult` with `splitPositive = target ∩ cutter` (inside) and `splitNegative = target \ cutter` (outside), with paired zero-crack shared seam refinement.
+- `meshSplit spec (ImplicitCutter eq opts) target` builds a padded closed half-space `{ f(x, y, z) >= level }` via `Manifold::level_set_with_tolerance` and splits a watertight `target` into `splitPositive` (`f >= level`) and `splitNegative` (`f <= level`), with normalized-residual seam projection and paired zero-crack boundary transactions.
 - `meshProject plane Nothing m` performs orthographic projection; `meshProject plane (Just dir) m` performs oblique projection.
 
 ### 2.4 Spatial Intersections & Queries (5)
@@ -132,7 +135,8 @@ projectPoint          :: CameraSpec -> Viewport -> Pt3 -> Draw (Maybe Pt2)
 measureScene          :: CameraSpec -> Viewport -> Scene3D -> Draw (Maybe SceneMeasure)
 ```
 
-- `intersectSurfaces` returns `SsiResult { ssiBranches, ssiSingularities, ssiBackend }`, invoking the CAS backend to anchor singularities. `ssiBackend` reports either `SsiSymbolic <backendIdentity>` or `SsiNumericalFallback <reason>` when CAS solving fails or times out. Set `SsiSpec.ssiRequireSymbolic = True` to fail immediately with `SSI_SYMBOLIC_UNAVAILABLE` instead of falling back to pure numerical SSI.
+- SSI accepts grid resolution 1–128 and positive millisecond timeouts. Symbolic success requires exact or candidates_only, numerical fallback requires nil. Missing or inconsistent fields fail decoding.
+- `intersectSurfaces` returns `SsiResult { ssiBranches, ssiSingularities, ssiBackend, ssiCompleteness }`, invoking the CAS backend to anchor singularities. `ssiBackend` reports either `SsiSymbolic <backendIdentity>` or `SsiNumericalFallback <reason>` when CAS solving fails or times out. Set `SsiSpec.ssiRequireSymbolic = True` to fail immediately with `SSI_SYMBOLIC_UNAVAILABLE` instead of falling back to pure numerical SSI.
 - `measureScene cam viewport scene` is a zero-policy geometric measurement primitive (analogous to TeX's `\wd`/`\ht`/`\dp`). Without cloning meshes or running HLR/shading, the daemon projects every mesh vertex (with `nodeTransform`), curve point, `Label3D` fixed-`pt` box, `Marker3D` box, and 2D overlay point through `cam` onto `viewport` (without viewport clipping) and returns `Nothing` for an empty scene or `Just (SceneMeasure smInkMin smInkMax smDepthRange smBehindCamera)`:
   - `smInkMin` / `smInkMax`: tight unclipped screen-space ink bounding box in PostScript `pt`.
   - `smDepthRange`: `(zMin, zMax)` camera-space depth extent along the view axis (`+` in front of `camEye`, `<= 0` behind `camEye`).
@@ -205,6 +209,25 @@ shipoutGlb    :: FilePath -> Scene3D -> Draw ()
 - `shipoutGlb` exports `sceneMeshes` only, baking each node's `nodeTransform` into the glTF mesh nodes (2D overlays, curves, and labels are not exported to `.glb`).
 
 
+### 2.9 Prepared scene frames (3)
+
+```haskell
+prepareScene :: Scene3D -> Draw PreparedScene
+preparedMeshNodes :: PreparedScene -> [MeshNodeId]
+renderPreparedFrame :: PreparedScene -> ViewSpec -> Viewport -> [NodeUpdate] -> Draw Box2D
+measurePreparedFrame :: PreparedScene -> CameraSpec -> Viewport -> [NodeUpdate] -> Draw (Maybe SceneMeasure)
+
+data NodeUpdate = NodeUpdate
+  { updateNode      :: MeshNodeId
+  , updateTransform :: Maybe Mat4
+  , updateMaterial  :: Maybe MaterialSpec
+  }
+```
+
+`prepareScene` validates and retains the scene and its dependencies. `preparedMeshNodes` returns opaque IDs in input mesh order. Pass a node at most once per request. A supplied transform is an absolute rigid pose in the same column-major format as `nodeTransform`. A supplied material replaces the base material. Unspecified fields come from the prepared scene, so frames can be measured or rendered independently.
+
+Render and export a frame within `withScope ReleaseAll` to reclaim its temporary panel. The same panel can be exported to PDF and SVG in that scope. Memory admission for prepared scenes and frame panels uses the configured daemon cache budget and reports `CACHE_BUDGET_EXCEEDED` if reclamation cannot make enough room. The default is 512 MiB, adjustable with `mathdraw daemon --max-cache-mb N`. See [implementation plan](NEXT_ROUND_PLAN.md).
+
 ### 2D Regularized Regions (6)
 
 ```haskell
@@ -235,14 +258,15 @@ regionClassify   :: Region2 -> [Pt2] -> Draw [PointClass]
 
 - **Known boundary**: The only uncovered combination is interior continuous `colorFunction` shading on an **arbitrary holed `Region2`** under a strict **"zero `/Subtype /Image` objects in PDF" (mandatory Type 4)** constraint. In practice, `Region2` vector clipping paired with `assetPixels` (`pixelInterpolate = True`) keeps all outer/hole boundaries 100% vector-sharp and renders visually indistinguishable from Type 4 at up to 1600% zoom in viewers such as MuPDF.
 
-## 3. Daemon Protocol v3 (`RpcRequest`, 46 Variants)
+## 3. Daemon Protocol v4 (`RpcRequest`, 49 Variants)
 
-- **Session & Scope (4)**: `RequireProtocol` (`version: 3`), `BeginScope`, `EndScope`, `EndSession`
+- **Session & Scope (4)**: `RequireProtocol` (`version: 4`), `BeginScope`, `EndScope` (`transfer`), `EndSession`
 - **3D Mesh Construction (9)**: `RegisterPrimitive` (`Cylinder` / `Sphere` / `Cone`), `RegisterParamSurface`, `RegisterPolyhedron`, `RegisterRevolve`, `RegisterLoft`, `RegisterRegion`, `Sweep`, `ImportMesh3D`, `BuildInstancedMesh`
 - **2D Regularized Regions (6)**: `RegionFromPath`, `RegionFromAsset`, `RegionFromField`, `RegionBool`, `RegionComponents`, `RegionClassify`
-- **3D Mesh Ops & Queries (12)**: `TransformMesh`, `SetVertexColors`, `CutByPlane`, `SplitByMesh`, `SplitByImplicit`, `BoolOp`, `ProjectMesh`, `IntersectSurfaces`, `IntersectCurveSurface`, `BoundingBox`, `ProjectPoint`, `MeasureScene`
+- **3D Mesh Ops & Queries (10)**: `TransformMesh`, `SetVertexColors`, `Split`, `BoolOp`, `ProjectMesh`, `IntersectSurfaces`, `IntersectCurveSurface`, `BoundingBox`, `ProjectPoint`, `MeasureScene`
 - **2D Assets (8)**: `ImportAsset`, `ImportPdfDoc`, `ExtractPdfPage`, `FormulaAsset`, `TextLayout`, `BuildPath2D`, `ParseSvgPath`, `BuildPixelAsset`
 - **UV Mapping & Rendering (4)**: `WrapWith`, `UnwrapItems`, `Render2DOverlay`, `RenderWith`
+- **Prepared scenes (3)**: `PrepareScene`, `MeasurePreparedFrame`, `RenderPreparedFrame`
 - **Export (3)**: `ExportPdf`, `ExportSvg`, `ExportGlb`
 
 ## 4. Core Data Types & Record Fields Appendix
@@ -283,9 +307,11 @@ data RevolveSpec    = RevolveSpec { revolveClampFull :: Bool, revolveClosedV :: 
 data GeometrySolver = SolverAuto | SolverLightCut | SolverManifold
 data BoolOp         = BoolUnion | BoolIntersect | BoolDifference
 data BoolSpec       = BoolSpec { boolSolver :: GeometrySolver, boolCreaseAngleDeg :: Double }
-data CutSpec        = CutSpec { cutSolver :: GeometrySolver, cutCap :: Bool, cutPlaneEps :: Double, cutCapWeldEps :: Double }
-data ImplicitSplitSpec = ImplicitSplitSpec { isEdgeLength :: Maybe Double, isLevel :: Double, isTolerance :: Maybe Double, isCreaseAngleDeg :: Double }
-data CutResult      = CutResult { cutLower :: Mesh3D, cutUpper :: Mesh3D }
+data PlaneCutSpec    = PlaneCutSpec { planeCutCap :: Bool, planeCutEps :: Double }
+data ImplicitCutSpec = ImplicitCutSpec { implicitCutEdgeLength :: Maybe Double, implicitCutLevel :: Double, implicitCutTolerance :: Maybe Double }
+data Cutter             = PlaneCutter Plane3D PlaneCutSpec | MeshCutter Mesh3D | ImplicitCutter ImplicitEq ImplicitCutSpec
+data SplitSpec          = SplitSpec { splitSolver :: GeometrySolver, splitCreaseAngleDeg :: Double }
+data SplitResult        = SplitResult { splitNegative :: Mesh3D, splitPositive :: Mesh3D }
 data MeshImportSpec = MeshImportSpec { importCreaseAngleDeg :: Double, importRecomputeNormals :: Bool, importNormalizeUnit :: Bool }
 newtype ImplicitEq  = ImplicitEq String
 data SsiSpec        = SsiSpec

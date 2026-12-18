@@ -720,12 +720,22 @@ pub fn mesh_from_region(region: &Region2Data, extrusion: Option<ExtrudeSpec>) ->
         }
     }
     let mut mesh = TriMesh3D::new();
+    let mut topo = Vec::new();
+    let mut next_topo = 0u32;
     for comp in &region.components {
         let part = comp.mesh(extrusion)?;
         let base = mesh.vertices.len();
         check_mesh_budget(base + part.vertices.len())?;
+        let part_tcount = part.topology.topo_count(part.vertices.len()) as u32;
+        for vi in 0..part.vertices.len() {
+            topo.push(part.topology_id(vi) + next_topo);
+        }
+        next_topo += part_tcount;
         mesh.vertices.extend(part.vertices);
         mesh.indices.extend(part.indices.into_iter().map(|f| f.map(|i| i + base)));
+    }
+    if !topo.is_empty() {
+        mesh.topology = crate::geometry::topology::TopologyMap::Indexed(topo);
     }
     Ok(mesh)
 }

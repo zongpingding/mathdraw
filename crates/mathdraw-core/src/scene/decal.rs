@@ -240,7 +240,7 @@ impl<'a> Side<'a> {
     ) {
         let mut groups = BTreeMap::<_, Vec<ProjectedPoly2D>>::new();
         for (color, tris) in &self.paths {
-            let parts = cover.partition(tris.iter(), self.decal, false);
+            let parts = cover.partition(tris.iter(), self.decal, Some(self.front), false);
             let mut rasterized = None;
             let pieces = parts.into_iter().flat_map(|piece| {
                 order::rank(piece.rings, masks).into_iter().map(move |(rank, rings)| (piece.before, rank, rings))
@@ -301,8 +301,8 @@ pub(super) fn render(
             }
             let other = &sides[j];
             if side.front == other.front
-                && side.decal.host_id().is_some()
-                && side.decal.host_id() == other.decal.host_id()
+                && side.decal.surface_id().is_some()
+                && side.decal.surface_id() == other.decal.surface_id()
                 && side.decal.lift == other.decal.lift
                 && side.decal.transform == other.decal.transform
             {

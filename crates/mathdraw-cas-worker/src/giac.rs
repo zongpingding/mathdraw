@@ -2,9 +2,13 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
 
-use crate::protocol::{canonical, expression, LIMIT};
+use crate::protocol::{
+    canonical, expression, BackendInfo, Completeness, SymbolicError, SymbolicErrorCode, SymbolicRequest,
+    SymbolicResult, LIMIT, OP_DIFFERENTIATE, OP_SSI_SINGULARITIES,
+};
 use crate::SymbolicBackend;
 use mathdraw_core::process::Diagnostics;
+use mathdraw_core::Expr;
 
 struct GiacSession {
     child: Child,
@@ -87,6 +91,18 @@ impl GiacCliBackend {
         }
         result
     }
+
+    fn version_string(&self) -> Result<String, SymbolicError> {
+        let text = self
+            .eval(r#"cat("__MD_", "RESULT__",version())"#)
+            .map_err(|e| SymbolicError::new(SymbolicErrorCode::StartFailed, e))?;
+        text.split(',')
+            .next()
+            .and_then(|v| v.strip_prefix("giac "))
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .ok_or_else(|| SymbolicError::new(SymbolicErrorCode::StartFailed, "invalid Giac version"))
+    }
 }
 
 fn parse_points(s: &str) -> Result<Vec<[f64; 3]>, String> {
@@ -94,41 +110,97 @@ fn parse_points(s: &str) -> Result<Vec<[f64; 3]>, String> {
     serde_json::from_str(raw).map_err(|e| format!("invalid Giac point list: {e}"))
 }
 
+fn parse_giac_expr(raw: &str) -> Result<String, String> {
+    // Giac 2.x formats powers with `**` in `string(...)`; normalize to canonical `^`.
+    let normalized = raw.replace("**", "^");
+    Expr::parse(&normalized, None)
+        .and_then(|e| canonical(&e))
+        .map_err(|e| format!("invalid Giac expression '{raw}': {e}"))
+}
+
 impl SymbolicBackend for GiacCliBackend {
-    fn version(&self) -> Result<String, String> {
-        let text = self.eval(r#"cat("__MD_", "RESULT__",version())"#)?;
-        text.split(',')
-            .next()
-            .and_then(|v| v.strip_prefix("giac "))
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .ok_or("invalid Giac version".into())
+    fn info(&self) -> Result<BackendInfo, SymbolicError> {
+        Ok(BackendInfo {
+            backend: "giac".into(),
+            version: self.version_string()?,
+            ops: vec![OP_SSI_SINGULARITIES.into(), OP_DIFFERENTIATE.into()],
+        })
     }
 
-    fn find_ssi_singularities(&self, eq1: &str, eq2: &str) -> Result<Vec<[f64; 3]>, String> {
-        let f1 = canonical(&expression(eq1)?)?;
-        let f2 = canonical(&expression(eq2)?)?;
-        let script = format!(
-            r#"f1:={f1}; f2:={f2}; cr:=cross(grad(f1,[x,y,z]),grad(f2,[x,y,z]));
+    fn execute(&self, req: &SymbolicRequest) -> Result<SymbolicResult, SymbolicError> {
+        match req {
+            SymbolicRequest::SsiSingularities { equations: [eq1, eq2], .. } => {
+                let f1 = expression(eq1)
+                    .and_then(|e| canonical(&e))
+                    .map_err(|e| SymbolicError::new(SymbolicErrorCode::Input, e))?;
+                let f2 = expression(eq2)
+                    .and_then(|e| canonical(&e))
+                    .map_err(|e| SymbolicError::new(SymbolicErrorCode::Input, e))?;
+                let script = format!(
+                    r#"purge(f1,f2,cr):; f1:={f1}:; f2:={f2}:; cr:=cross(grad(f1,[x,y,z]),grad(f2,[x,y,z])):;
 cat("__MD_", "RESULT__",string(evalf(solve([f1=0,f2=0,cr[0]=0,cr[1]=0,cr[2]=0],[x,y,z]))))"#
-        );
-        parse_points(&self.eval(&script)?)
+                );
+                let raw = self.eval(&script).map_err(|e| SymbolicError::new(SymbolicErrorCode::SolveFailed, e))?;
+                let points = parse_points(&raw).map_err(|e| SymbolicError::new(SymbolicErrorCode::SolveFailed, e))?;
+                Ok(SymbolicResult::SsiSingularities { points, completeness: Completeness::CandidatesOnly })
+            }
+            SymbolicRequest::Differentiate { expr, var } => {
+                if !mathdraw_core::expr::valid_variable(var) {
+                    return Err(SymbolicError::new(SymbolicErrorCode::Input, format!("invalid variable name: {var}")));
+                }
+                let parsed = Expr::parse(expr, None).map_err(|e| SymbolicError::new(SymbolicErrorCode::Input, e))?;
+                let canon = canonical(&parsed).map_err(|e| SymbolicError::new(SymbolicErrorCode::Input, e))?;
+                let script = format!(
+                    r#"purge({var}):;
+cat("__MD_", "RESULT__",string(simplify(diff({canon},{var}))))"#
+                );
+                let raw = self.eval(&script).map_err(|e| SymbolicError::new(SymbolicErrorCode::SolveFailed, e))?;
+                let validated =
+                    parse_giac_expr(&raw).map_err(|e| SymbolicError::new(SymbolicErrorCode::SolveFailed, e))?;
+                Ok(SymbolicResult::Expression { expr: validated, completeness: Completeness::Exact })
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn successive_operations_reuse_the_giac_process() {
         let backend = GiacCliBackend::new();
-        backend.version().unwrap();
+        backend.info().unwrap();
         let pid = || backend.session.lock().unwrap().as_ref().unwrap().child.id();
         let original = pid();
         for eq in ["x*y", "(x^2-1)^2-y^2", "x^2+y^2-1", "x*y"] {
-            backend.find_ssi_singularities("z", eq).unwrap();
+            let req = SymbolicRequest::SsiSingularities {
+                variables: ["x".into(), "y".into(), "z".into()],
+                equations: ["z".into(), eq.into()],
+            };
+            let res = backend.execute(&req).unwrap();
+            assert!(matches!(res, SymbolicResult::SsiSingularities { completeness: Completeness::CandidatesOnly, .. }));
             assert_eq!(pid(), original);
         }
+    }
+
+    #[test]
+    fn differentiates_expression_symbolically() {
+        let backend = GiacCliBackend::new();
+        let req = SymbolicRequest::Differentiate { expr: "x^3 + 2*x".into(), var: "x".into() };
+        let SymbolicResult::Expression { expr, completeness } = backend.execute(&req).unwrap() else {
+            panic!("expected expression result");
+        };
+        assert_eq!(completeness, Completeness::Exact);
+        let parsed = Expr::parse(&expr, Some(&["x"])).unwrap();
+        let nf = mathdraw_core::ScalarFunction::new(vec!["x".into()], parsed).unwrap().compile().unwrap();
+        assert!((nf.eval(&[2.0]).unwrap() - 14.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn parses_giac_v1_and_v2_power_syntax() {
+        assert_eq!(parse_giac_expr("3*x^2+2").unwrap(), "((3*(x^2))+2)");
+        assert_eq!(parse_giac_expr("3*x**2+2").unwrap(), "((3*(x^2))+2)");
     }
 
     #[test]

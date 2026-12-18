@@ -52,9 +52,9 @@ fn mesh_uv_concave_lightcut_sweep_and_panics() {
         u_periodic: false,
         v_periodic: false,
     };
-    let m = TriMesh3D::from_param_grid(grid, 7);
-    let host = m.host.unwrap();
-    let uv = host.inverse_uv(host.eval_uv(0.75, 0.75).0);
+    let m = TriMesh3D::from_param_grid(grid);
+    let host = m.primary_chart().unwrap().clone();
+    let uv = host.inverse_uv(host.eval_uv(0.75, 0.75).unwrap().0).unwrap();
     assert!((uv.x - 0.75).abs() < 1e-6 && (uv.y - 0.75).abs() < 1e-6, "got {:?}", uv);
 
     // 2. Concave U-shaped polygon must have area 7.0
@@ -65,19 +65,34 @@ fn mesh_uv_concave_lightcut_sweep_and_panics() {
     assert!((area - 7.0).abs() < 1e-6, "expected area 7, got {}", area);
 
     // 3. LightCut at existing ring z=0 must remain watertight and preserve vertex_colors
-    let cyl = TriMesh3D::cylinder(
-        CylinderSpec { center: P::ZERO, radius: 1.0, z_min: -1.0, z_max: 1.0, u_segs: 16, v_segs: 2, capped: true },
-        9,
-    );
+    let cyl = TriMesh3D::cylinder(CylinderSpec {
+        center: P::ZERO,
+        radius: 1.0,
+        z_min: -1.0,
+        z_max: 1.0,
+        u_segs: 16,
+        v_segs: 2,
+        capped: true,
+    });
     let colored = cyl.with_vertex_colors(vec![[1.0, 0.0, 0.0]; cyl.vertices.len()]);
-    let cut0 = cut_by_plane(&colored, [0.0, 0.0, 1.0, 0.0], CutSpec::default());
-    assert!(is_watertight_mesh(&cut0.lower));
-    assert!(is_watertight_mesh(&cut0.upper));
-    assert!(cut0.lower.vertex_colors.is_some());
-    assert!(cut0.upper.vertex_colors.is_some());
+    let cut0 = split_mesh(
+        &colored,
+        Cutter::Plane { plane: [0.0, 0.0, 1.0, 0.0], spec: Default::default() },
+        Default::default(),
+    )
+    .unwrap();
+    assert!(is_watertight_mesh(&cut0.negative));
+    assert!(is_watertight_mesh(&cut0.positive));
+    assert!(cut0.negative.vertex_colors.is_some());
+    assert!(cut0.positive.vertex_colors.is_some());
 
     // 4. Unwrap must ignore curves in clipped-away region
-    let cut1 = cut_by_plane(&colored, [0.0, 0.0, 1.0, -0.1], CutSpec::default());
+    let cut1 = split_mesh(
+        &colored,
+        Cutter::Plane { plane: [0.0, 0.0, 1.0, -0.1], spec: Default::default() },
+        Default::default(),
+    )
+    .unwrap();
     let removed_curve = Curve3D {
         points: vec![P::X + 0.8 * P::Z, P::Y + 0.8 * P::Z],
         visible_stroke: StrokeStyle::solid(ColorRgba::rgb(1.0, 0.0, 0.0), 1.0),
@@ -87,7 +102,8 @@ fn mesh_uv_concave_lightcut_sweep_and_panics() {
         markers: vec![],
     };
     let unwrapped =
-        unwrap_items(cut1.lower.host.as_ref().unwrap(), &[UVItem::Curve(removed_curve)], (200.0, 200.0), None).unwrap();
+        unwrap_items(cut1.negative.primary_chart().unwrap(), &[UVItem::Curve(removed_curve)], (200.0, 200.0), None)
+            .unwrap();
     assert_eq!(unwrapped.curves.len(), 0);
 
     // 5. Forced-closed sweep of 4 distinct square corners must keep all 4 rings & 0 seam gap
@@ -98,16 +114,16 @@ fn mesh_uv_concave_lightcut_sweep_and_panics() {
         SweepSpec { closed_spine: Some(true), ..Default::default() },
     );
     assert_eq!(s.vertices.len() / 8, 4);
-    let sh = s.host.unwrap();
-    let gap = (sh.eval_uv(0.0, 1.0).0 - sh.eval_uv(0.0, 0.0).0).length();
+    let sh = s.primary_chart().unwrap().clone();
+    let gap = (sh.eval_uv(0.0, 1.0).unwrap().0 - sh.eval_uv(0.0, 0.0).unwrap().0).length();
     assert!(gap < 1e-6, "expected 0 seam gap, got {}", gap);
 
     // 6. Reversed revolve range must not panic and must evaluate midpoint accurately
     let rev = build_revolve(&[(1.0, 0.0), (1.0, 1.0)], (0.0, -std::f64::consts::PI), 16).unwrap();
-    let rh = rev.host.unwrap();
-    let mid = rh.eval_uv(-std::f64::consts::FRAC_PI_2, 0.5).0;
+    let rh = rev.primary_chart().unwrap().clone();
+    let mid = rh.eval_uv(-std::f64::consts::FRAC_PI_2, 0.5).unwrap().0;
     assert!((mid - P::new(0.0, -1.0, 0.5)).length() < 0.05, "got {:?}", mid);
-    let inv = rh.inverse_uv(P::new(0.0, -1.0, 0.5));
+    let inv = rh.inverse_uv(P::new(0.0, -1.0, 0.5)).unwrap();
     assert!(inv.x.is_finite() && inv.y.is_finite());
 
     // 7. Single-point loft section must return Err instead of panicking
@@ -163,7 +179,7 @@ fn ssi_bbox_clamp_and_interior_wrapped_occlusion() {
         triangles: vec![[0, 1, 2], [0, 2, 3]],
         boundary_loop: vec![0, 1, 2, 3],
         fill_visible: ColorRgba::rgb(0.0, 0.0, 1.0),
-        host_id: None,
+        surface_id: None,
     };
     let scene = Scene3D {
         meshes: vec![sm],
@@ -176,6 +192,6 @@ fn ssi_bbox_clamp_and_interior_wrapped_occlusion() {
         camera: CameraSpec::orthographic(P::Z * 5.0, P::ZERO, 2.0),
         tuning: TuningSpec::default(),
     };
-    let r = scene.render_2d((200.0, 200.0));
+    let r = scene.render_2d((200.0, 200.0)).unwrap();
     assert!(r.wrapped_polys[0].contours.len() >= 2, "expected exterior + hole, got {:?}", r.wrapped_polys[0].contours);
 }

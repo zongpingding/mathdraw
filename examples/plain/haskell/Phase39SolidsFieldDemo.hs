@@ -168,7 +168,7 @@ buildDemo = do
     (WrapSpec 0.02 0.05)
     defaultWrapStyle
     (WrapAsset badgeSvg)
-  lbl2 <- panelTitle "loft + ParametricHost wrapWith" 160.0
+  lbl2 <- panelTitle "loft + SurfaceInstance wrapWith" 160.0
   let loftMat = baseMaterial (withAlpha 0.86 (rgb 0.76 0.86 0.84))
         |> withSpecular 0.26
         |> withTransparency PerSheetGroup

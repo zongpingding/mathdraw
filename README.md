@@ -2,13 +2,23 @@
 
 MathDraw 是一套基于 Rust 几何与渲染引擎和 Haskell2010 前端（零 `LANGUAGE` 扩展）的纯矢量三维数学绘图系统，支持参数曲面、解析自动微分、空间隐式交线（SSI）、布尔运算与平面剖切、精确消隐（HLR）及曲面 UV 贴图。PDF 与 SVG 输出保留完整矢量几何，并支持透明位图与公式嵌入；同时可导出 GLB 网格在三维查看器中交互检查。
 
-[示例成品合集 PDF](review/mathdraw_showcase.pdf) · [核心原语](docs/PRIMITIVES.md)（[中文](docs/PRIMITIVES.zh-CN.md)） · [Plain 格式库](docs/PLAIN.md)（[中文](docs/PLAIN.zh-CN.md)） · [接入外部 CAS](docs/CAS_ADAPTER.md) · [架构与开发](docs/ARCHITECTURE.md) · [后续规划](docs/ROADMAP.md)
+[示例与压力测试 PDF](review/all_review.pdf) · [核心原语](docs/PRIMITIVES.md)（[中文](docs/PRIMITIVES.zh-CN.md)） · [Plain 格式库](docs/PLAIN.md)（[中文](docs/PLAIN.zh-CN.md)） · [接入外部 CAS](docs/CAS_ADAPTER.md) · [架构与开发](docs/ARCHITECTURE.md) · [后续规划](docs/ROADMAP.md)
+
+## 十二面体展开
+
+[![十二面体展开为平面网图的矢量动画](assets/animations/dodecahedron-unfolding.svg)](assets/animations/dodecahedron-unfolding.svg)
+
+70 帧在单个 SVG 中以 20 fps 循环播放。可以直接打开图件查看动画，或用以下命令复现。[样例源码](examples/plain/stress/DodecaNetDemo.hs)
+
+```sh
+python3 -B scripts/run_stress.py --figure 10 --format svg
+```
 
 ## 模块分层
 
 `mathdraw` Haskell 库遵循类 TeX 的分层设计，共暴露四个纯 Haskell2010 模块：
 
-- **`MathDraw.Core`**（搭配 `MathDraw.Core.Tuning`、`MathDraw.Core.Dual`）：不可约微核层，提供 47 个 `Draw` 原语与 4 个二维盒排版原语（Protocol v3），零默认参数、零语法糖。详参 [PRIMITIVES.zh-CN.md](docs/PRIMITIVES.zh-CN.md)。
+- **`MathDraw.Core`**（搭配 `MathDraw.Core.Tuning`、`MathDraw.Core.Dual`）：不可约微核层，提供 50 个 `Draw` 原语与 4 个二维盒排版原语（Protocol v4），零默认参数、零语法糖。详参 [PRIMITIVES.zh-CN.md](docs/PRIMITIVES.zh-CN.md)。
 - **`MathDraw.Plain`**：直接构建在 `MathDraw.Core` 之上的单文件日常格式库（类比 `plain.tex`），自动重导出 `Core` / `Tuning` / `Dual`，提供与 Rust 内核对齐的 `default*` 默认记录、管道符 `(|>)`、`with*` 记录修改器、三维向量/平面/矩阵代数、解析采样和二维盒排版组合子。详参 [PLAIN.zh-CN.md](docs/PLAIN.zh-CN.md)。
 
 ## 最小示例
@@ -34,6 +44,12 @@ example = do
 main :: IO ()
 main = runMathDrawDefault example >>= either (die . show) pure
 ```
+
+## 内核验收
+
+**Core Finalization（F01–F13）已冻结。** 维护者接受完整数值与拓扑安全检查的切分成本，并确认约 58 ms/帧的离线 SVG 生成速度满足用途。实时渲染不在验收范围内，纯值求值的性能差异独立跟踪。 [冻结与验收记录](perf/finalization/README.md#冻结结论) · [2400 帧压测](perf/ANIMATION_STRESS_REPORT.md)
+
+准备场景和逐帧资源管理见[实施方案](docs/NEXT_ROUND_PLAN.md)。
 
 ## 安装与启动
 
@@ -73,8 +89,8 @@ cabal run --offline exe:mathdraw-example
 | --- | --- |
 | `crates/` | Rust 核心几何引擎（`mathdraw-core`）、导出器（`mathdraw-export`）、守护进程（`mathdraw-daemon`）与 Giac CAS Worker |
 | `haskell/` | 纯 Haskell2010 前端库（`MathDraw.Core*`、`MathDraw.Plain`）与单元测试 |
-| `examples/plain/` | 基于 `MathDraw.Plain` 的全套 20 个功能示例（`haskell/`）与 11 组综合压测（`stress/`） |
+| `examples/plain/` | 基于 `MathDraw.Plain` 的全套 20 个功能示例（`haskell/`）与 12 组综合压测（`stress/`） |
 | `examples/core/` | 纯 `MathDraw.Core` 实现（含 20 个与 `examples/plain/` 等价的对照示例及纯 Core 示例，如 `SurfaceSplitDemo.hs`） |
 | `examples/rust/`、`examples/cas/` | Rust 引擎示例与外部 CAS 适配器示例 |
-| `review/mathdraw_showcase.pdf` | 全套示例与压测矢量成品合集（含逐样例书签），可直接在线或本地审阅 |
+| `review/` | 保留的合并审阅 PDF，页码见 [审阅索引](perf/finalization/PAGES.md) |
 | `docs/` | 中英文核心原语手册、Plain 格式库手册、外部 CAS 契约与架构文档 |

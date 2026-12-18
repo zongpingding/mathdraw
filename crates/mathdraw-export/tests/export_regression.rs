@@ -32,7 +32,7 @@ fn test_sphere_scene() -> Scene3D {
 fn whole_object_group_and_svg_mesh_edge_distinct() {
     let mut scene = test_sphere_scene();
     let render = |s: &Scene3D| {
-        let panel = s.render_2d((200.0, 200.0));
+        let panel = s.render_2d((200.0, 200.0)).unwrap();
         let ps = [ViewportPanel { offset_x_pt: 0.0, offset_y_pt: 0.0, scene: &panel }];
         (write_vector_svg(200.0, 200.0, &ps), write_vector_pdf(200.0, 200.0, &ps))
     };
@@ -94,7 +94,7 @@ fn crossing_visibility_is_local_and_independent_of_input_order() {
     for alpha in [1., 0.5] {
         let mut s = crossing(alpha);
         for _ in 0..2 {
-            let panel = s.render_2d(VP);
+            let panel = s.render_2d(VP).unwrap();
             let left = colors_at(&panel, 75.);
             let right = colors_at(&panel, 125.);
             assert!(left.last().unwrap().b > 0.99 && right.last().unwrap().r > 0.99);
@@ -112,7 +112,7 @@ fn gouraud_groups_preserve_both_shading_streams() {
     s.meshes[0].material.shading = ShadingMode::Gouraud;
     for mode in [TransparencyMode::WholeObjectGroup, TransparencyMode::PerSheetGroup] {
         s.meshes[0].material.transparency = mode;
-        let panel = s.render_2d(VP);
+        let panel = s.render_2d(VP).unwrap();
         let pdf = write_vector_pdf(200., 200., &[ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene: &panel }]);
         assert_eq!(String::from_utf8_lossy(&pdf).matches("/ShadingType 4").count(), 2);
     }
@@ -125,7 +125,7 @@ fn raster_keeps_alpha_in_both_exports() {
     s.meshes.clear();
     s.decals.push(
         Decal::from(WrappedAsset3D::Raster(WrappedRaster3D {
-            host_id: None,
+            surface_id: None,
             vertices_3d: vec![P::ZERO, P::X, P::X + P::Y, P::Y],
             normals_3d: vec![P::Z; 4],
             uv_norm: vec![V::ZERO, V::X, V::ONE, V::Y],
@@ -134,7 +134,7 @@ fn raster_keeps_alpha_in_both_exports() {
         }))
         .into(),
     );
-    let mut panel = s.render_2d(VP);
+    let mut panel = s.render_2d(VP).unwrap();
     let layer = panel.paint.pop().unwrap();
     panel.wrapped_rasters.push(panel.wrapped_rasters[0].clone());
     let next = Paint { ink: Ink::Raster(1), ..layer.clone() };
@@ -161,7 +161,7 @@ fn partial_near_and_far_faces_are_retriangulated() {
         s.meshes[0].mesh =
             build_polyhedron(&[P::new(-1., -1., -2.), P::new(1., -1., -2.), P::new(0., 1., z)], &[vec![0, 1, 2]])
                 .unwrap();
-        let panel = s.render_2d(VP);
+        let panel = s.render_2d(VP).unwrap();
         let m = &panel.meshes[0];
         assert_eq!(m.front_tris.len() + m.back_tris.len(), 2);
     }
@@ -169,16 +169,19 @@ fn partial_near_and_far_faces_are_retriangulated() {
 #[test]
 fn independent_sphere_occludes_decal_interior() {
     let mut s = test_sphere_scene();
-    let host = TriMesh3D::sphere(SphereSpec { center: P::ZERO, radius: 1., u_segs: 16, v_segs: 8 }).host.unwrap();
+    let host = TriMesh3D::sphere(SphereSpec { center: P::ZERO, radius: 1., u_segs: 16, v_segs: 8 })
+        .primary_chart()
+        .unwrap()
+        .clone();
     let poly = Polygon2D::simple(vec![glam::DVec2::ZERO, glam::DVec2::X, glam::DVec2::ONE, glam::DVec2::Y]);
     let rect = UVRect { u_min: -0.6, u_max: 0.6, v_min: 1., v_max: 2. };
     s.camera = CameraSpec::orthographic(P::X * 5., P::ZERO, 2.);
-    let w = wrap_onto_host(&host, rect, WrapSpec::default(), &poly, ColorRgba::rgb(1., 0., 0.));
+    let w = wrap_onto_host(&host, rect, WrapSpec::default(), &poly, ColorRgba::rgb(1., 0., 0.)).unwrap();
     s.decals.push(Decal::from(w).into());
 
     s.meshes[0].mesh = TriMesh3D::sphere(SphereSpec { center: 2. * P::X, radius: 0.15, u_segs: 24, v_segs: 12 });
     s.meshes[0].material.base_color.a = 1.;
-    let panel = s.render_2d(VP);
+    let panel = s.render_2d(VP).unwrap();
     assert_eq!(panel.wrapped_polys[0].contours.len(), 2);
 }
 
@@ -191,7 +194,7 @@ fn wrapped_square() -> std::sync::Arc<Decal> {
         triangles: vec![[0, 1, 2], [0, 2, 3]],
         boundary_loop: vec![0, 1, 2, 3],
         fill_visible: ColorRgba::new(0., 1., 0., 0.96),
-        host_id: None,
+        surface_id: None,
     })
     .into()
 }
@@ -204,7 +207,7 @@ fn vector_decal_straddling_a_translucent_surface_changes_layer_at_the_intersecti
     scene.decals.push(wrapped_square());
     for cam in [scene.camera, CameraSpec::perspective(P::Z * 5., P::ZERO, 36.)] {
         scene.camera = cam;
-        let panel = scene.render_2d(VP);
+        let panel = scene.render_2d(VP).unwrap();
         assert_eq!(panel.paint.len(), 2);
         assert_eq!(panel.paint[0].before, 1);
         let behind = &panel.wrapped_polys[0].contours;
@@ -230,7 +233,7 @@ fn multiple_translucent_layers_do_not_duplicate_vector_decal_ink() {
         }
     }
     for _ in 0..2 {
-        let panel = scene.render_2d(VP);
+        let panel = scene.render_2d(VP).unwrap();
         assert_eq!(panel.paint.len(), 1);
         // Place the decal before the first pane, after its empty back sheet.
         assert_eq!(panel.paint[0].before, 1);
@@ -290,7 +293,7 @@ fn hidden_dash_phase_survives_glass_layer_changes_and_color_samples() {
     });
     for colored in [false, true] {
         s.curves[0].vertex_colors = colored.then(|| vec![blue, red, blue]);
-        let panel = s.render_2d(VP);
+        let panel = s.render_2d(VP).unwrap();
         let mut offsets =
             panel.curves.iter().flat_map(|c| c.segments.iter().map(|seg| seg.dash_offset_pt)).collect::<Vec<_>>();
         offsets.sort_by(f64::total_cmp);
@@ -328,7 +331,7 @@ fn translucent_color_samples_share_one_stroke_opacity() {
         markers: vec![],
         vertex_colors: Some(vec![red, red, blue]),
     });
-    let panel = s.render_2d(VP);
+    let panel = s.render_2d(VP).unwrap();
     let ps = [ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene: &panel }];
     let svg = write_vector_svg(200., 200., &ps);
     assert_eq!(svg.matches(r#"<g opacity="0.5">"#).count(), 1);
@@ -358,8 +361,9 @@ fn svg_hairlines_are_visible_and_background_precedes_ink() {
     let mut scene = test_sphere_scene();
     let hairline = StrokeStyle::solid(ColorRgba::rgb(0., 0., 0.), 0.);
     scene.meshes[0].material.mesh_edge = Some(MeshEdge::ParameterGrid(hairline));
-    let panel =
-        scene.render_with(VP, RenderSpec { background: Some(ColorRgba::rgb(0., 1., 0.)), ..Default::default() });
+    let panel = scene
+        .render_with(VP, RenderSpec { background: Some(ColorRgba::rgb(0., 1., 0.)), ..Default::default() })
+        .unwrap();
     let panels = [ViewportPanel { scene: &panel, offset_x_pt: 0., offset_y_pt: 0. }];
     let svg = write_vector_svg(200., 200., &panels);
     let bg = svg.find("fill=\"#00ff00\"").unwrap();
@@ -376,7 +380,7 @@ fn svg_hairlines_are_visible_and_background_precedes_ink() {
 fn identical_panels_share_forms_only_for_the_same_drawing() {
     let mut scene = test_sphere_scene();
     scene.meshes[0].material.shading = ShadingMode::Gouraud;
-    let drawing = scene.render_2d((80., 80.));
+    let drawing = scene.render_2d((80., 80.)).unwrap();
     let copy = drawing.clone();
     let panels = [
         ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene: &drawing },
@@ -409,7 +413,7 @@ fn back_facing_wall_is_painted_after_the_floor_behind_it() {
     }
     wall.material.back_color = Some(ColorRgba::rgb(0., 1., 0.));
     for _ in 0..2 {
-        let panel = scene.render_2d(VP);
+        let panel = scene.render_2d(VP).unwrap();
         let ps = [ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene: &panel }];
         let svg = write_vector_svg(200., 200., &ps);
         assert!(svg.find("#ff0000").unwrap() < svg.find("#00ff00").unwrap());

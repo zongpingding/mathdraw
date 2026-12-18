@@ -9,20 +9,30 @@ fn sphere() -> TriMesh3D {
 
 pub fn geometry() -> Result<(), String> {
     let a = sphere();
-    let b = a.transform_affine(DMat4::from_translation(P::X));
+    let b = a.transform_affine(DMat4::from_translation(P::X)).expect("translation");
     let (lo, hi) = b.bounding_box();
     if P::from(lo).distance(P::new(0., -1., -1.)) > WorldTolerance::BOUNDS_CHECK_EPS
         || P::from(hi).distance(P::new(2., 1., 1.)) > WorldTolerance::BOUNDS_CHECK_EPS
     {
         return Err("unexpected sphere bounds".into());
     }
-    let cyl = TriMesh3D::cylinder(
-        CylinderSpec { center: P::ZERO, radius: 1., z_min: -1., z_max: 1., u_segs: 32, v_segs: 4, capped: true },
-        1,
-    );
-    let cut = cut_by_plane(&cyl, [0.45, 0., 1., 0.], Default::default());
+    let cyl = TriMesh3D::cylinder(CylinderSpec {
+        center: P::ZERO,
+        radius: 1.,
+        z_min: -1.,
+        z_max: 1.,
+        u_segs: 32,
+        v_segs: 4,
+        capped: true,
+    });
+    let cut = split_mesh(
+        &cyl,
+        mathdraw_core::Cutter::Plane { plane: [0.45, 0., 1., 0.], spec: Default::default() },
+        Default::default(),
+    )
+    .unwrap();
     let lens = boolean_meshes(BoolOp::Intersect, &a, &b)?;
-    for m in [&cut.lower, &cut.upper, &lens] {
+    for m in [&cut.negative, &cut.positive, &lens] {
         if m.vertices.is_empty() || !is_watertight_mesh(m) {
             return Err("open or empty solid".into());
         }
@@ -59,10 +69,10 @@ fn scene() -> Scene3D {
     }
 }
 
-fn export(s: &Scene3D) -> (Vec<u8>, String) {
-    let panel = s.render_2d((160., 160.));
+fn export(s: &Scene3D) -> Result<(Vec<u8>, String), String> {
+    let panel = s.render_2d((160., 160.)).map_err(|e| e.to_string())?;
     let panels = [ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene: &panel }];
-    (write_vector_pdf(160., 160., &panels), write_vector_svg(160., 160., &panels))
+    Ok((write_vector_pdf(160., 160., &panels), write_vector_svg(160., 160., &panels)))
 }
 
 pub fn render() -> Result<(), String> {
@@ -73,7 +83,7 @@ pub fn render() -> Result<(), String> {
     if spans != [true, false, true] {
         return Err(format!("unexpected visibility {spans:?}"));
     }
-    let (pdf, _) = export(&s);
+    let (pdf, _) = export(&s)?;
     pdf_contains(&pdf, &["/ShadingType 4", "/Transparency"])
 }
 
@@ -100,7 +110,7 @@ pub fn formula(backend: FormulaBackend) -> Result<(), String> {
         asset: item.asset,
         color_override: None,
     });
-    let (pdf, svg) = export(&s);
+    let (pdf, svg) = export(&s)?;
     pdf_contains(&pdf, &["/Contents", "/Resources"])?;
     validate_svg(&svg)
 }

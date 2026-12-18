@@ -58,15 +58,15 @@ upperMaterial = MaterialSpec
 
 lowerOutline :: SilhouetteSpec
 lowerOutline = SilhouetteSpec
-  (Just (StrokeStyle (Color 0.08 0.18 0.34 0.94) 0.78 []))
-  (Just (StrokeStyle (Color 0.95 0.85 0.36 0.80) 0.62 [2.2, 1.6]))
+  (Just (StrokeStyle (Color 0.08 0.18 0.34 0.94) 0.38 []))
+  (Just (StrokeStyle (Color 0.95 0.85 0.36 0.80) 0.32 [1.8, 1.3]))
 
 upperOutline :: SilhouetteSpec
 upperOutline = SilhouetteSpec
-  (Just (StrokeStyle (Color 0.46 0.22 0.06 0.94) 0.78 []))
+  (Just (StrokeStyle (Color 0.46 0.22 0.06 0.94) 0.38 []))
   Nothing
 
-renderSplitPanel :: Vec3 -> CutResult -> Draw Box2D
+renderSplitPanel :: Vec3 -> SplitResult -> Draw Box2D
 renderSplitPanel upperShift cutRes =
   let cam = CameraSpec (5.8, -5.2, 3.8) (0.15, 0.0, 0.20) 34.0 Nothing Nothing Nothing
       lighting = LightingSpec (1.2, 1.4, 2.2) 0.36 0.64
@@ -74,8 +74,8 @@ renderSplitPanel upperShift cutRes =
       view = ViewSpec cam lighting renderSpec Nothing
       scene = mempty
         { sceneMeshes =
-            [ MeshNode (cutLower cutRes) identityMat4               lowerMaterial lowerOutline
-            , MeshNode (cutUpper cutRes) (translateMat4 upperShift) upperMaterial upperOutline
+            [ MeshNode (splitNegative cutRes) identityMat4               lowerMaterial lowerOutline
+            , MeshNode (splitPositive cutRes) (translateMat4 upperShift) upperMaterial upperOutline
             ]
         }
   in renderScene view (Viewport 210.0 210.0) scene
@@ -84,19 +84,19 @@ buildSurfaceSplitDemo :: FilePath -> FilePath -> Draw ()
 buildSurfaceSplitDemo outPdf outSvg = do
   sphere <- meshSphere (SphereSpec (0.0, 0.0, 0.0) 1.45 56 36)
 
-  -- 1. Planar cut (meshCutByPlane): lower = n.x + d <= 0, upper = n.x + d >= 0.
+  -- 1. Planar cut: negative = n.x + d <= 0, positive = n.x + d >= 0.
   let cutPlane = planeFromPointNormal (0.0, 0.0, 0.0) (0.25, 0.15, 1.0)
-  planeRes <- meshCutByPlane (CutSpec SolverManifold True 1.0e-8 1.0e-5) cutPlane sphere
+      splitSpec = SplitSpec SolverManifold 32.0
+  planeRes <- meshSplit splitSpec (PlaneCutter cutPlane (PlaneCutSpec True 1.0e-8)) sphere
 
-  -- 2. Solid cutter split (meshSplitByMesh): lower = outside cutter, upper = inside cutter.
+  -- 2. Solid cutter split: negative = outside cutter, positive = inside cutter.
   cutterCyl <- meshCylinder (CylinderSpec (0.45, 0.0, 0.0) 0.78 (-2.0) 2.0 48 6 True)
-  meshRes <- meshSplitByMesh (BoolSpec SolverManifold 32.0) cutterCyl sphere
+  meshRes <- meshSplit splitSpec (MeshCutter cutterCyl) sphere
 
-  -- 3. Curved implicit half-space split (meshSplitByImplicit):
-  --    lower = { f(x,y,z) <= level }, upper = { f(x,y,z) >= level }.
-  let impSpec = ImplicitSplitSpec (Just 0.14) 0.0 (Just 1.0e-4) 32.0
+  -- 3. Curved implicit half-space split: negative = { f <= level }, positive = { f >= level }.
+  let impOpts = ImplicitCutSpec (Just 0.14) 0.0 (Just 1.0e-4)
       waveEq = ImplicitEq "z - 0.32*sin(2.1*x)*cos(2.1*y)"
-  impRes <- meshSplitByImplicit impSpec waveEq sphere
+  impRes <- meshSplit splitSpec (ImplicitCutter waveEq impOpts) sphere
 
   pPlane    <- renderSplitPanel (0.0, 0.0, 0.48)  planeRes
   pMesh     <- renderSplitPanel (0.58, 0.0, 0.34) meshRes

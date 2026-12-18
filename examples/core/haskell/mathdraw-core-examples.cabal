@@ -211,3 +211,10 @@ executable core-surface-split-demo
   default-language: Haskell2010
   ghc-options: -Wall -Werror
   build-depends: base >= 4.14 && < 5, directory, filepath, mathdraw
+
+executable core-section-intersection-demo
+  hs-source-dirs: .
+  main-is: SectionIntersectionDemo.hs
+  default-language: Haskell2010
+  ghc-options: -Wall -Werror
+  build-depends: base >= 4.14 && < 5, directory, filepath, mathdraw

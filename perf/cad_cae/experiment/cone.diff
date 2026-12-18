@@ -1,0 +1,28 @@
+--- target/audit/mathdraw-geometry-74c3c7d/experiment/LuadrawSphericalRegionsShellDemo.hs	2026-12-17 18:46:53.224029427 +0800
++++ target/audit/mathdraw-geometry-74c3c7d/experiment/RingDemo.hs	2026-12-17 18:46:53.221679528 +0800
+@@ -126,7 +126,15 @@
+       rOuter = 4.0 * rad
+       outerPts = map (toSphere rOuter) loopPts
+       capTris0 = earClip2D proj2D
+-      verts = (0.0, 0.0, 0.0) : outerPts
++      -- Split the long radial faces in their own planes, preserving the original cap.
++      ring r = map (vScale (r / 4.0)) outerPts
++      verts = (0.0, 0.0, 0.0) : (ring 0.875 ++ ring 1.125 ++ outerPts)
++      band k [_,a,b] =
++        let i = k * n + a
++            j = k * n + b
++        in [[i, i+n, j+n], [i, j+n, j]]
++      band _ _ = error "unexpected side"
++      bands = concat [band k face | k <- [0,1], face <- sideFaces]
+       vol3 (a, b, c) = vDot a (vCross b c)
+       capVol = sum [vol3 (outerPts !! i, outerPts !! j, outerPts !! k) | (i, j, k) <- capTris0]
+       (capFaces, sideFaces) =
+@@ -137,7 +145,7 @@
+           else ( [[i + 1, k + 1, j + 1] | (i, j, k) <- capTris0]
+                , [[0, i + 1, ((i + 1) `mod` n) + 1] | i <- [0 .. n - 1]]
+                )
+-  in meshPolyhedron verts (sideFaces ++ capFaces)
++  in meshPolyhedron verts (sideFaces ++ bands ++ map (map (+ (2*n))) capFaces)
+ 
+ buildScene :: Pt3 -> Draw Scene3D
+ buildScene eye = do

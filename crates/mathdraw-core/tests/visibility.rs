@@ -4,20 +4,17 @@ use std::sync::Arc;
 
 const VP: (f64, f64) = (240., 200.);
 const RECT: UVRect = UVRect { u_min: 0., u_max: 1., v_min: 0., v_max: 1. };
-fn sheet(z: f64, alpha: f32, id: u64) -> SceneMesh {
-    let mesh = TriMesh3D::from_param_grid(
-        ParamSurfaceGrid {
-            u_count: 2,
-            v_count: 2,
-            u_range: (0., 1.),
-            v_range: (0., 1.),
-            points: vec![[-1., -1., z], [1., -1., z], [-1., 1., z], [1., 1., z]],
-            normals: vec![[0., 0., 1.]; 4],
-            u_periodic: false,
-            v_periodic: false,
-        },
-        id,
-    );
+fn sheet(z: f64, alpha: f32, _id: u64) -> SceneMesh {
+    let mesh = TriMesh3D::from_param_grid(ParamSurfaceGrid {
+        u_count: 2,
+        v_count: 2,
+        u_range: (0., 1.),
+        v_range: (0., 1.),
+        points: vec![[-1., -1., z], [1., -1., z], [-1., 1., z], [1., 1., z]],
+        normals: vec![[0., 0., 1.]; 4],
+        u_periodic: false,
+        v_periodic: false,
+    });
     let material = MaterialSpec {
         base_color: ColorRgba::new(1., 0., 0., alpha),
         back_color: None,
@@ -47,8 +44,10 @@ fn raster() -> Asset2D {
         image: RasterImage2D { width: 2, height: 1, rgba: vec![0, 0, 255, 0, 255, 0, 0, 128], interpolate: true },
     }
 }
-fn decal(host: &ParametricHost, asset: &Asset2D, rect: UVRect) -> Arc<Decal> {
-    wrap_asset_onto_host(host, rect, Default::default(), asset, WrapStyle { opacity: 0.4, ..Default::default() }).into()
+fn decal(host: &SurfaceInstance, asset: &Asset2D, rect: UVRect) -> Arc<Decal> {
+    wrap_asset_onto_host(host, rect, Default::default(), asset, WrapStyle { opacity: 0.4, ..Default::default() })
+        .unwrap()
+        .into()
 }
 fn scene(meshes: Vec<SceneMesh>, decals: Vec<Arc<Decal>>) -> Scene3D {
     Scene3D {
@@ -82,9 +81,10 @@ fn alpha_endpoints_and_curve_policies() {
     for a in [0., 0.1, 0.5, 0.95, 0.9989, 0.999, 0.9991, 1.] {
         let mut s = scene(vec![sheet(1., a, 1)], vec![]);
         s.curves.push(line(vec![-P::X * 0.5, P::X * 0.5]));
-        let hidden = s.render_2d(VP);
-        let solid =
-            s.render_with(VP, RenderSpec { curve_visibility: LineVisibility::OpaqueOnly, ..Default::default() });
+        let hidden = s.render_2d(VP).unwrap();
+        let solid = s
+            .render_with(VP, RenderSpec { curve_visibility: LineVisibility::OpaqueOnly, ..Default::default() })
+            .unwrap();
         if a == 1. {
             assert!(!hidden.curves[0].segments[0].visible);
             assert!(!solid.curves[0].segments[0].visible);
@@ -99,12 +99,12 @@ fn alpha_endpoints_and_curve_policies() {
 #[test]
 fn two_glass_layers_attenuate_once_per_sheet_and_preserve_source_alpha() {
     let base = sheet(0., 1., 9);
-    let host = base.mesh.host.as_ref().unwrap();
+    let host = base.mesh.primary_chart().unwrap();
     let a = decal(host, &vector(), RECT);
     let b = decal(host, &raster(), RECT);
     let items = [UVItem::Decal(a.clone()), UVItem::Decal(b.clone())];
     let s = scene(vec![sheet(1., 0.5, 9), sheet(2., 0.5, 2)], vec![a, b]);
-    let render = s.render_2d(VP);
+    let render = s.render_2d(VP).unwrap();
     assert_eq!(render.paint.len(), 2);
     assert!(render.paint.iter().all(|p| p.before == 1 && p.opacity == 0.4));
     let image = &render.wrapped_rasters[0];
@@ -133,11 +133,11 @@ fn two_glass_layers_attenuate_once_per_sheet_and_preserve_source_alpha() {
 #[test]
 fn opaque_occlusion_reprojects_to_chart_for_both_cameras() {
     let base = sheet(0., 1., 9);
-    let host = base.mesh.host.as_ref().unwrap();
+    let host = base.mesh.primary_chart().unwrap();
     let d = decal(host, &vector(), RECT);
     let items = [UVItem::Decal(d.clone())];
     let mut wall = sheet(1., 1., 2);
-    wall.mesh = wall.mesh.translate(P::X);
+    wall.mesh = wall.mesh.translate(P::X).unwrap();
     let mut s = scene(vec![wall], vec![d]);
     for camera in [s.camera, CameraSpec::perspective(P::Z * 6., P::ZERO, 38.)] {
         s.camera = camera;
@@ -150,14 +150,14 @@ fn opaque_occlusion_reprojects_to_chart_for_both_cameras() {
     assert!(unwrap_items(host, &items, VP, Some(view(&s))).unwrap().paint.is_empty());
     assert!(!unwrap_items(host, &items, VP, None).unwrap().paint.is_empty());
     let other = sheet(0., 1., 11);
-    assert_eq!(unwrap_items(other.mesh.host.as_ref().unwrap(), &items, VP, None).unwrap_err(), "HOST_MISMATCH");
+    assert_eq!(unwrap_items(other.mesh.primary_chart().unwrap(), &items, VP, None).unwrap_err(), "HOST_MISMATCH");
 }
 
 #[test]
 fn periodic_seam_is_split_for_vector_raster_and_colored_curve() {
-    let host = ParametricHost::cylinder(1, [0.; 3], 1., (-1., 1.));
+    let host = SurfaceInstance::cylinder(P::ZERO, 1., (-1., 1.));
     let rect = UVRect { u_min: 2.8, u_max: 3.4, v_min: -0.6, v_max: 0.6 };
-    let mut c = line(vec![host.eval_uv(2.9, 0.).0, host.eval_uv(-2.9, 0.).0]);
+    let mut c = line(vec![host.eval_uv(2.9, 0.).unwrap().0, host.eval_uv(-2.9, 0.).unwrap().0]);
     c.vertex_colors = Some(vec![ColorRgba::rgb(1., 0., 0.), ColorRgba::rgb(0., 0., 1.)]);
     let items =
         [UVItem::Decal(decal(&host, &vector(), rect)), UVItem::Curve(c), UVItem::Decal(decal(&host, &raster(), rect))];
@@ -173,18 +173,18 @@ fn periodic_seam_is_split_for_vector_raster_and_colored_curve() {
 #[test]
 fn tint_back_and_opacity_are_independent_of_source_alpha() {
     let base = sheet(0., 1., 9);
-    let host = base.mesh.host.as_ref().unwrap();
+    let host = base.mesh.primary_chart().unwrap();
     let style = WrapStyle { opacity: 0.4, back: Some(0.5), tint: Some(ColorRgba::new(0., 1., 0., 0.5)) };
-    let d = wrap_asset_onto_host(host, RECT, Default::default(), &vector(), style);
+    let d = wrap_asset_onto_host(host, RECT, Default::default(), &vector(), style).unwrap();
     let mut s = scene(vec![], vec![d.into()]);
     s.camera = CameraSpec::orthographic(-P::Z * 6., P::ZERO, 2.);
-    let back = s.render_2d(VP);
+    let back = s.render_2d(VP).unwrap();
     assert_eq!(back.paint[0].opacity, 0.1);
     assert_eq!(back.wrapped_polys[0].color.a, 0.5);
     assert_eq!(back.wrapped_polys[0].color.g, 1.);
     assert!(!back.wrapped_polys[0].front_facing);
     s.meshes.push(sheet(-1., 1., 8));
-    assert!(s.render_2d(VP).paint.is_empty());
+    assert!(s.render_2d(VP).unwrap().paint.is_empty());
 }
 
 #[test]
@@ -192,13 +192,13 @@ fn noncoplanar_decals_use_depth_and_coplanar_decals_keep_order() {
     for dz in [0., 1.] {
         let a = sheet(0., 1., 3);
         let b = sheet(dz, 1., 4);
-        let far = decal(a.mesh.host.as_ref().unwrap(), &vector(), RECT);
-        let near = decal(b.mesh.host.as_ref().unwrap(), &raster(), RECT);
+        let far = decal(a.mesh.primary_chart().unwrap(), &vector(), RECT);
+        let near = decal(b.mesh.primary_chart().unwrap(), &raster(), RECT);
         let mut s = scene(vec![], vec![near, far]);
-        let p = s.render_2d(VP);
+        let p = s.render_2d(VP).unwrap();
         assert_eq!(matches!(p.paint[0].ink, Ink::Raster(_)), dz == 0.);
         s.decals.reverse();
-        assert!(matches!(s.render_2d(VP).paint[0].ink, Ink::Polys(_)));
+        assert!(matches!(s.render_2d(VP).unwrap().paint[0].ink, Ink::Polys(_)));
     }
 }
 
@@ -210,15 +210,16 @@ fn outline_policy_is_independent_of_hidden_style_in_both_shading_modes() {
         base.silhouette_stroke = Some(style.clone());
         base.material.shading = shading;
         let mut cover = sheet(1., 0.5, 2);
-        cover.mesh = cover.mesh.scale(P::splat(1.2));
+        cover.mesh = cover.mesh.scale(P::splat(1.2)).expect("scale");
         let mut s = scene(vec![base, cover], vec![]);
         let count = |p: &RenderedScene2D| p.meshes.iter().map(|m| m.smooth_silhouettes.len()).sum::<usize>();
-        let before = count(&s.render_2d(VP));
+        let before = count(&s.render_2d(VP).unwrap());
         assert!(before > 0);
         s.meshes[0].hidden_silhouette_stroke = Some(style);
-        assert_eq!(count(&s.render_2d(VP)), before);
-        let hidden =
-            s.render_with(VP, RenderSpec { outline_visibility: LineVisibility::HiddenLine, ..Default::default() });
+        assert_eq!(count(&s.render_2d(VP).unwrap()), before);
+        let hidden = s
+            .render_with(VP, RenderSpec { outline_visibility: LineVisibility::HiddenLine, ..Default::default() })
+            .unwrap();
         assert_eq!(count(&hidden), 0);
         assert!(hidden.meshes.iter().any(|m| !m.hidden_smooth_silhouettes.is_empty()));
     }
@@ -226,24 +227,22 @@ fn outline_policy_is_independent_of_hidden_style_in_both_shading_modes() {
 
 #[test]
 fn ambiguous_curve_uv_reports_poles_and_folded_cells() {
-    let sphere = ParametricHost::sphere(2, [0.; 3], 1.);
+    let sphere = SurfaceInstance::sphere(P::ZERO, 1.);
     let curve = [UVItem::Curve(line(vec![P::Z, P::X]))];
     assert_eq!(unwrap_items(&sphere, &curve, VP, None).unwrap_err(), "AMBIGUOUS_UV");
-    let host = TriMesh3D::from_param_grid(
-        ParamSurfaceGrid {
-            u_count: 3,
-            v_count: 2,
-            u_range: (0., 2.),
-            v_range: (0., 1.),
-            points: vec![[0., 0., 0.], [1., 0., 0.], [0., 0., 0.], [0., 1., 0.], [1., 1., 0.], [0., 1., 0.]],
-            normals: vec![[0., 0., 1.]; 6],
-            u_periodic: false,
-            v_periodic: false,
-        },
-        9,
-    )
-    .host
-    .unwrap();
+    let host = TriMesh3D::from_param_grid(ParamSurfaceGrid {
+        u_count: 3,
+        v_count: 2,
+        u_range: (0., 2.),
+        v_range: (0., 1.),
+        points: vec![[0., 0., 0.], [1., 0., 0.], [0., 0., 0.], [0., 1., 0.], [1., 1., 0.], [0., 1., 0.]],
+        normals: vec![[0., 0., 1.]; 6],
+        u_periodic: false,
+        v_periodic: false,
+    })
+    .primary_chart()
+    .unwrap()
+    .clone();
     for lift in [0., 0.015] {
         let curve = [UVItem::Curve(line(vec![P::X * 0.8 + P::Z * lift, P::X * 0.9 + P::Z * lift]))];
         assert_eq!(unwrap_items(&host, &curve, VP, None).unwrap_err(), "AMBIGUOUS_UV");
@@ -260,22 +259,22 @@ fn two_periodic_axes_and_lifted_torus_curves() {
             (0..=60).map(move |i| position(-PI + i as f64 / 60. * TAU, -PI + j as f64 / 36. * TAU, 0.58).to_array())
         })
         .collect();
-    let host = TriMesh3D::from_param_grid(
-        ParamSurfaceGrid {
-            u_count: 61,
-            v_count: 37,
-            u_range: (-PI, PI),
-            v_range: (-PI, PI),
-            points,
-            normals: vec![],
-            u_periodic: true,
-            v_periodic: true,
-        },
-        8,
-    )
-    .host
-    .unwrap();
-    assert!(host.eval_uv(PI + 0.17, -PI - 0.2).0.distance(host.eval_uv(-PI + 0.17, PI - 0.2).0) < 1e-8);
+    let host = TriMesh3D::from_param_grid(ParamSurfaceGrid {
+        u_count: 61,
+        v_count: 37,
+        u_range: (-PI, PI),
+        v_range: (-PI, PI),
+        points,
+        normals: vec![],
+        u_periodic: true,
+        v_periodic: true,
+    })
+    .primary_chart()
+    .unwrap()
+    .clone();
+    assert!(
+        host.eval_uv(PI + 0.17, -PI - 0.2).unwrap().0.distance(host.eval_uv(-PI + 0.17, PI - 0.2).unwrap().0) < 1e-8
+    );
     let sample = |n, uv: &dyn Fn(f64) -> (f64, f64)| {
         let points = (0..=n)
             .map(|i| {
@@ -310,7 +309,7 @@ fn two_periodic_axes_and_lifted_torus_curves() {
 #[test]
 fn markers_and_both_decal_types_share_exact_opacity_boundaries() {
     let base = sheet(0., 1., 7);
-    let host = base.mesh.host.as_ref().unwrap();
+    let host = base.mesh.primary_chart().unwrap();
     let assets = [decal(host, &vector(), RECT), decal(host, &raster(), RECT)];
     for a in [0., 0.1, 0.5, 0.95, 0.9989, 0.999, 0.9991, 1.] {
         let mut s = scene(vec![sheet(1., a, 11)], assets.to_vec());
@@ -322,7 +321,7 @@ fn markers_and_both_decal_types_share_exact_opacity_boundaries() {
             color: None,
             depth_test: true,
         });
-        let p = s.render_2d(VP);
+        let p = s.render_2d(VP).unwrap();
         if a == 1. {
             assert!(p.paint.is_empty());
             continue;
@@ -340,9 +339,9 @@ fn markers_and_both_decal_types_share_exact_opacity_boundaries() {
 #[test]
 fn chart_rejects_wrong_transform_and_untraceable_decal() {
     let base = sheet(0., 1., 7);
-    let host = base.mesh.host.as_ref().unwrap();
+    let host = base.mesh.primary_chart().unwrap();
     let mut d = decal(host, &vector(), RECT);
-    let shifted = host.with_transform(glam::DMat4::from_translation(P::X));
+    let shifted = host.with_transform(glam::DMat4::from_translation(P::X)).unwrap();
     let result = unwrap_items(&shifted, &[UVItem::Decal(d.clone())], VP, None);
     assert_eq!(result.unwrap_err(), "HOST_MISMATCH");
     let WrappedAsset3D::Polys(shapes) = &mut Arc::make_mut(&mut d).asset else { panic!() };
@@ -357,7 +356,7 @@ fn assert_pole_outline(m: SceneMesh, tip: P) {
     for cam in [CameraSpec::orthographic(eye, target, 1.5), CameraSpec::perspective(eye, target, 34.)] {
         s.camera = cam;
         let apex = cam.project_point(tip, VP).unwrap().0;
-        let panel = s.render_2d(VP);
+        let panel = s.render_2d(VP).unwrap();
         let outline = &panel.meshes[0].smooth_silhouettes;
         let hits = outline.iter().flat_map(|b| [b.p0, b.p3]).filter(|p| p.distance(apex) < 1e-6).count();
         assert_eq!(hits, 2, "both outline generators must meet at the apex, eye={cam:?}");
@@ -367,7 +366,7 @@ fn assert_pole_outline(m: SceneMesh, tip: P) {
 #[test]
 fn smooth_cone_and_marker_outlines_meet_at_the_true_pole() {
     let tip = P::Z * 2.;
-    let marker = markers::build_curve_cone_mesh(tip, P::Z, 0.1, 0.42, ColorRgba::rgb(1., 0.9, 0.));
+    let marker = markers::build_curve_cone_mesh(tip, P::Z, 0.1, 0.42, ColorRgba::rgb(1., 0.9, 0.)).unwrap();
     for n in [8, 24, 48, 96] {
         let mut obj = marker.clone();
         obj.material.crease_angle_deg = 5.;
@@ -396,7 +395,7 @@ fn smooth_cone_and_marker_outlines_meet_at_the_true_pole() {
         assert_pole_outline(obj, tip);
     }
     for direction in [P::X, P::Y, P::Z] {
-        let head = markers::build_curve_cone_mesh(tip, direction, 0.10, 0.42, marker.material.base_color);
+        let head = markers::build_curve_cone_mesh(tip, direction, 0.10, 0.42, marker.material.base_color).unwrap();
         assert_pole_outline(head, tip);
     }
 }
@@ -407,16 +406,16 @@ fn curve_on_an_intersection_is_not_layered_behind_its_own_support() {
     let mut c = line(vec![-P::X * 0.75, P::X * 0.75]);
     c.hidden_stroke = Some(StrokeStyle::dashed(ColorRgba::rgb(1., 0., 0.), 1., 3., 2.));
     s.curves.push(c);
-    let panel = s.render_2d(VP);
+    let panel = s.render_2d(VP).unwrap();
     assert_eq!(panel.paint.len(), 1);
     assert_eq!(panel.paint[0].before, 3);
 }
 
 #[test]
 fn uv_curve_splits_at_occluder_edges_without_scene_curves() {
-    let host = sheet(0., 1., 1).mesh.host.unwrap();
+    let host = sheet(0., 1., 1).mesh.primary_chart().unwrap().clone();
     let mut blocker = sheet(1., 1., 2);
-    blocker.mesh = blocker.mesh.scale(P::new(0.25, 1., 1.));
+    blocker.mesh = blocker.mesh.scale(P::new(0.25, 1., 1.)).expect("scale");
     let s = scene(vec![blocker], vec![]);
     let items = [UVItem::Curve(line(vec![-P::X, P::X]))];
     let panel = unwrap_items(&host, &items, VP, Some(view(&s))).unwrap();
@@ -433,7 +432,7 @@ fn faceted_lighting_ignores_smooth_corner_normals() {
     for v in &mut base.mesh.vertices {
         v.normal = (P::Z + P::X * v.pos.x).normalize();
     }
-    let panel = scene(vec![base], vec![]).render_2d(VP);
+    let panel = scene(vec![base], vec![]).render_2d(VP).unwrap();
     let tris = &panel.meshes[0].front_tris;
     assert_eq!(tris.len(), 2);
     assert_eq!(tris[0].color.r, tris[1].color.r);
@@ -445,18 +444,19 @@ fn lifted_print_tracks_host_side_but_respects_other_walls() {
     for asset in [vector(), raster()] {
         for lift in [0., 0.015] {
             let decal = wrap_asset_onto_host(
-                base.mesh.host.as_ref().unwrap(),
+                base.mesh.primary_chart().unwrap(),
                 RECT,
                 WrapSpec { wrap_lift: lift, ..Default::default() },
                 &asset,
                 WrapStyle { back: Some(0.7), ..Default::default() },
-            );
+            )
+            .unwrap();
             let mut s = scene(vec![base.clone()], vec![decal.into()]);
-            assert!(!s.render_2d(VP).paint.is_empty());
+            assert!(!s.render_2d(VP).unwrap().paint.is_empty());
             s.camera = CameraSpec::orthographic(-P::Z * 6., P::ZERO, 2.);
-            assert!(!s.render_2d(VP).paint.is_empty());
+            assert!(!s.render_2d(VP).unwrap().paint.is_empty());
             s.meshes.push(sheet(-0.5, 1., 2));
-            assert!(s.render_2d(VP).paint.is_empty());
+            assert!(s.render_2d(VP).unwrap().paint.is_empty());
         }
     }
 }
@@ -475,7 +475,7 @@ fn long_edges_cross_multiple_thin_occluders_without_curves() {
         }
         meshes.push(blocker);
     }
-    let panel = scene(meshes, vec![]).render_2d(VP);
+    let panel = scene(meshes, vec![]).render_2d(VP).unwrap();
     let back = panel.meshes.iter().find(|m| m.silhouette_stroke.is_some()).unwrap();
     let length = |paths: &[CubicBezier2D]| paths.iter().map(|p| p.p0.distance(p.p3)).sum::<f64>();
     assert!((length(&back.hidden_smooth_silhouettes) - 40.).abs() < 1e-6);
@@ -489,7 +489,7 @@ fn engineering_overlay_is_opt_in_and_painted_before_foreground_strokes() {
         let mut axis = line(vec![-P::X * 0.5, P::X * 0.5]);
         axis.engineering_lines = true;
         s.curves = vec![line(vec![P::Z * 2., P::Z * 2. + P::Y]), axis];
-        let panel = s.render_2d(VP);
+        let panel = s.render_2d(VP).unwrap();
         assert_eq!(panel.curves.len(), 2);
         assert!(panel.curves.iter().all(|c| c.segments.iter().all(|seg| seg.visible)));
         if alpha > 0. {
@@ -497,7 +497,7 @@ fn engineering_overlay_is_opt_in_and_painted_before_foreground_strokes() {
             assert_eq!(panel.paint[0].before, if alpha == 1. { 2 } else { 1 });
         }
         s.curves[1].hidden_stroke = None;
-        let panel = s.render_2d(VP);
+        let panel = s.render_2d(VP).unwrap();
         let painted = panel.curves.iter().filter(|c| c.segments.iter().any(|s| s.visible)).count();
         assert_eq!(painted, if alpha == 0. { 2 } else { 1 });
     }
@@ -510,15 +510,15 @@ fn parameter_grid_back_color_and_fog_are_independent() {
     base.material.mesh_edge = Some(MeshEdge::ParameterGrid(pen));
     base.material.back_color = Some(ColorRgba::new(0., 1., 0., 0.5));
     let mut s = scene(vec![base], vec![]);
-    assert_eq!(s.render_2d(VP).meshes[0].front_mesh_edges.len(), 4);
+    assert_eq!(s.render_2d(VP).unwrap().meshes[0].front_mesh_edges.len(), 4);
     s.camera = CameraSpec::orthographic(-P::Z * 6., P::ZERO, 2.);
-    let panel = s.render_2d(VP);
+    let panel = s.render_2d(VP).unwrap();
     let back = panel.meshes[0].back_tris[0].color;
     assert!(back.g > 0. && back.r == 0.);
     let fog = FogSpec::Linear { color: ColorRgba::rgb(1., 1., 1.), start: 1., end: 5. };
     for shading in [ShadingMode::Faceted, ShadingMode::Gouraud] {
         s.meshes[0].material.shading = shading;
-        let panel = s.render_with(VP, RenderSpec { fog: Some(fog), ..Default::default() });
+        let panel = s.render_with(VP, RenderSpec { fog: Some(fog), ..Default::default() }).unwrap();
         let col = panel.meshes[0].back_tris[0].vertex_colors[0];
         assert_eq!([col.r, col.g, col.b, col.a], [1., 1., 1., 0.5]);
     }
@@ -529,28 +529,31 @@ fn grid_provenance_survives_reflection_and_excludes_caps() {
     let mut m = sheet(0., 1., 23);
     let pen = StrokeStyle::solid(ColorRgba::rgb(0., 0., 0.), 1.);
     m.material.mesh_edge = Some(MeshEdge::ParameterGrid(pen));
-    m.mesh = TriMesh3D::from_param_grid(
-        ParamSurfaceGrid {
-            u_count: 3,
-            v_count: 3,
-            u_range: (0., 1.),
-            v_range: (0., 1.),
-            points: (0..9).map(|i| [(i % 3) as f64 - 1., (i / 3) as f64 - 1., 0.]).collect(),
-            normals: vec![[0., 0., 1.]; 9],
-            u_periodic: false,
-            v_periodic: false,
-        },
-        4,
-    )
-    .scale(P::new(-1., 1., 1.));
-    let panel = scene(vec![m], vec![]).render_2d(VP);
+    m.mesh = TriMesh3D::from_param_grid(ParamSurfaceGrid {
+        u_count: 3,
+        v_count: 3,
+        u_range: (0., 1.),
+        v_range: (0., 1.),
+        points: (0..9).map(|i| [(i % 3) as f64 - 1., (i / 3) as f64 - 1., 0.]).collect(),
+        normals: vec![[0., 0., 1.]; 9],
+        u_periodic: false,
+        v_periodic: false,
+    })
+    .scale(P::new(-1., 1., 1.))
+    .expect("scale");
+    let panel = scene(vec![m], vec![]).render_2d(VP).unwrap();
     let edges = &panel.meshes[0].front_mesh_edges;
     assert_eq!(edges.len(), 12);
     assert!(edges.iter().all(|e| e.a.x == e.b.x || e.a.y == e.b.y));
-    let cyl = TriMesh3D::cylinder(
-        CylinderSpec { center: P::ZERO, radius: 1., z_min: -1., z_max: 1., u_segs: 24, v_segs: 2, capped: true },
-        5,
-    );
+    let cyl = TriMesh3D::cylinder(CylinderSpec {
+        center: P::ZERO,
+        radius: 1.,
+        z_min: -1.,
+        z_max: 1.,
+        u_segs: 24,
+        v_segs: 2,
+        capped: true,
+    });
     let masks = cyl.grid_edges.unwrap();
     assert_eq!(masks.len(), cyl.indices.len());
     assert!(masks.iter().rev().take(48).all(|&mask| mask == 0));
@@ -567,7 +570,7 @@ fn sample_ink(panel: &RenderedScene2D, q: V) -> Vec<u64> {
             u >= 0. && v >= 0. && u + v <= 1.
         };
         if mesh.front_tris.iter().any(contains) {
-            hits.push(mesh.host_id.unwrap());
+            hits.push(mesh.surface_ids[0].0);
         }
     }
     hits
@@ -588,6 +591,7 @@ fn verify_planes(perspective: bool, alpha: f32, reverse: bool) {
             m
         })
         .collect();
+    let sheet_ids: Vec<u64> = meshes.iter().map(|m| m.mesh.surface_ids()[0].0).collect();
     if reverse {
         meshes.reverse();
     }
@@ -595,7 +599,7 @@ fn verify_planes(perspective: bool, alpha: f32, reverse: bool) {
     if perspective {
         scene.camera = CameraSpec::perspective(P::Z * 6., P::ZERO, 45.);
     }
-    let panel = scene.render_2d(VP);
+    let panel = scene.render_2d(VP).unwrap();
     let mut seed = 739u32;
     let mut random = || {
         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -604,9 +608,10 @@ fn verify_planes(perspective: bool, alpha: f32, reverse: bool) {
     for _ in 0..128 {
         let xy = V::new(random(), random()) * 1.4;
         let (q, _) = scene.camera.project_point(xy.extend(0.), VP).unwrap();
-        let mut expected: Vec<_> = (0..6u64).collect();
-        let depth = |i: u64| slopes[i as usize].dot(xy);
-        expected.sort_by(|&i, &j| depth(i).total_cmp(&depth(j)));
+        let mut order: Vec<_> = (0..6usize).collect();
+        let depth = |i: usize| slopes[i].dot(xy);
+        order.sort_by(|&i, &j| depth(i).total_cmp(&depth(j)));
+        let expected: Vec<u64> = order.into_iter().map(|i| sheet_ids[i]).collect();
         let hits = sample_ink(&panel, q);
         if alpha == 1. {
             assert_eq!(hits.last(), expected.last(), "{xy:?}");
@@ -641,7 +646,7 @@ fn verify_grid_fragments(alpha: f32) {
     for v in &mut blocker.mesh.vertices {
         v.pos.z = v.pos.x * 0.5;
     }
-    let panel = scene(vec![grid, blocker], vec![]).render_2d(VP);
+    let panel = scene(vec![grid, blocker], vec![]).render_2d(VP).unwrap();
     let mid = VP.0 / 2.;
     let mut groups = Vec::new();
     for mesh in &panel.meshes {
@@ -679,7 +684,7 @@ fn a_small_opaque_cone_occludes_both_solid_and_engineering_ink() {
         axis.engineering_lines = engineering;
         axis.visible_stroke.width_pt = 2.;
         s.curves = vec![axis, arrow.clone()];
-        let panel = s.render_2d(VP);
+        let panel = s.render_2d(VP).unwrap();
         let axis = panel.curves.iter().find(|c| c.visible_stroke.width_pt == 2.).unwrap();
         assert!(axis.segments.iter().any(|seg| seg.visible));
         for seg in panel.curves.iter().flat_map(|c| &c.segments).filter(|s| s.visible) {
@@ -699,20 +704,17 @@ fn saddle_bands_reach_the_front_and_back_boundary_without_lift() {
         })
         .collect::<Vec<_>>();
     let normals = points.iter().map(|&[x, y, _]| P::new(-y, -x, 1.).normalize().to_array()).collect();
-    surf.mesh = TriMesh3D::from_param_grid(
-        ParamSurfaceGrid {
-            u_count: 25,
-            v_count: 25,
-            u_range: (-1., 1.),
-            v_range: (-1., 1.),
-            points,
-            normals,
-            u_periodic: false,
-            v_periodic: false,
-        },
-        9,
-    );
-    let host = surf.mesh.host.as_ref().unwrap();
+    surf.mesh = TriMesh3D::from_param_grid(ParamSurfaceGrid {
+        u_count: 25,
+        v_count: 25,
+        u_range: (-1., 1.),
+        v_range: (-1., 1.),
+        points,
+        normals,
+        u_periodic: false,
+        v_periodic: false,
+    });
+    let host = surf.mesh.primary_chart().unwrap();
     let mut asset = vector();
     if let Asset2D::Vector { shapes, .. } = &mut asset {
         shapes.truncate(1);
@@ -725,6 +727,7 @@ fn saddle_bands_reach_the_front_and_back_boundary_without_lift() {
             &asset,
             WrapStyle { back: Some(1.), ..Default::default() },
         )
+        .unwrap()
         .into()
     };
     let decals =
@@ -732,7 +735,7 @@ fn saddle_bands_reach_the_front_and_back_boundary_without_lift() {
     let mut s = scene(vec![surf], decals.to_vec());
     s.camera = CameraSpec::perspective(P::new(0.88, -4.85, 1.72), P::new(0., 0., -0.05), 32.);
     let vp = (155. * 72. / 25.4, 175. * 72. / 25.4);
-    let panel = s.render_2d(vp);
+    let panel = s.render_2d(vp).unwrap();
     for x in [-1., 1.] {
         let q = s.camera.project_point(P::new(x, 0., 0.), vp).unwrap().0;
         let dist = panel
@@ -777,7 +780,7 @@ fn screen_arrows_stop_at_the_notch_in_physical_units() {
     s.curves.push(shaft);
     for cam in [s.camera, CameraSpec::perspective(P::Z * 6., P::ZERO, 45.)] {
         s.camera = cam;
-        let panel = s.render_2d(VP);
+        let panel = s.render_2d(VP).unwrap();
         let seg = &panel.curves[0].segments[0];
         let first = cam.project_point(-P::X, VP).unwrap().0;
         let last = cam.project_point(P::new(1., 0., 2.), VP).unwrap().0;
@@ -789,7 +792,51 @@ fn screen_arrows_stop_at_the_notch_in_physical_units() {
     s.curves[0].points = vec![P::ZERO, P::X * 0.04];
     s.curves[0].vertex_colors = None;
     s.curves[0].markers = vec![screen_tip(0.2, 1.)];
-    let short = s.render_2d(VP);
+    let short = s.render_2d(VP).unwrap();
     assert!(short.curves.is_empty());
     assert_eq!(short.wrapped_polys.len(), 1);
+}
+
+#[test]
+fn decal_clips_to_surviving_host_surface_after_boolean_cut() {
+    let sphere = TriMesh3D::sphere(SphereSpec { center: P::ZERO, radius: 1.5, u_segs: 32, v_segs: 20 });
+    let cutter = TriMesh3D::sphere(SphereSpec { center: P::new(0.0, 0.0, 1.35), radius: 0.9, u_segs: 24, v_segs: 16 });
+    let cut = boolean_meshes(BoolOp::Difference, &sphere, &cutter).expect("boolean difference");
+    let decal = wrap_asset_onto_host(
+        sphere.primary_chart().unwrap(),
+        UVRect { u_min: -1.5, u_max: 1.5, v_min: 0.1, v_max: 1.4 },
+        WrapSpec { wrap_lift: 0.015, max_subdiv_step: 0.08 },
+        &vector(),
+        WrapStyle { back: None, ..Default::default() },
+    )
+    .unwrap();
+    let mut node = sheet(0., 1., 1);
+    node.mesh = cut;
+    let mut s = scene(vec![node], vec![decal.into()]);
+    s.camera = CameraSpec::perspective(P::new(0.0, 0.0, 6.0), P::ZERO, 35.0);
+    let panel = s.render_2d(VP).unwrap();
+    assert!(!panel.wrapped_polys.is_empty(), "surviving sphere region must still carry its decal");
+    let center = s.camera.project_point(P::new(0.0, 0.0, 1.5), VP).unwrap().0;
+    let probe =
+        region_ring(&[V::new(-10., -10.), V::new(10., -10.), V::new(10., 10.), V::new(-10., 10.)].map(|v| v + center));
+    let mut retained = 0.;
+    for poly in &panel.wrapped_polys {
+        let mut filled = Region2Data::empty();
+        for contour in &poly.contours {
+            filled = region_bool(RegionOp::Xor, &filled, &region_ring(contour));
+        }
+        retained += filled.signed_area().abs();
+        assert!(region_bool(RegionOp::Intersect, &filled, &probe).is_empty());
+    }
+    assert!(retained > 1.);
+    assert!(
+        panel.wrapped_polys.iter().all(|poly| { poly.contours.iter().flatten().all(|pt| pt.distance(center) > 20.0) }),
+        "decal must not float over the cut-away cavity where the host sphere was removed"
+    );
+}
+
+fn region_ring(ring: &[V]) -> Region2Data {
+    Region2Data {
+        components: vec![ProfileRegion { outer: ring.iter().map(|v| v.to_array()).collect(), holes: vec![] }],
+    }
 }

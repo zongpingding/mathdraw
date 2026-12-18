@@ -38,6 +38,19 @@ instance Monad Draw where
 drawError :: DrawError -> Draw a
 drawError e = Draw $ \_ -> pure (Left e)
 
+newtype ResourceRef = ResourceRef Word64 deriving (Show, Eq, Ord)
+
+data ScopeExit a = ReleaseAll | TransferToParent (a -> [ResourceRef])
+
+newtype MeshNodeId = MeshNodeId Word64 deriving (Show, Eq)
+data PreparedScene = PreparedScene Word64 [MeshNodeId] deriving (Show, Eq)
+
+data NodeUpdate = NodeUpdate
+  { updateNode      :: MeshNodeId
+  , updateTransform :: Maybe Mat4
+  , updateMaterial  :: Maybe MaterialSpec
+  } deriving (Show, Eq)
+
 -- sRGB RGBA in [0, 1].
 data Color = Color Double Double Double Double deriving (Show, Eq)
 
@@ -182,18 +195,20 @@ data TextLayoutSpec = TextLayoutSpec
   , textFontPath :: Maybe FilePath
   } deriving (Show, Eq)
 
-data CutSpec = CutSpec
-  { cutSolver     :: GeometrySolver
-  , cutCap        :: Bool
-  , cutPlaneEps   :: Double
-  , cutCapWeldEps :: Double
+data PlaneCutSpec = PlaneCutSpec
+  { planeCutCap        :: Bool
+  , planeCutEps        :: Double
   } deriving (Show, Eq)
 
-data ImplicitSplitSpec = ImplicitSplitSpec
-  { isEdgeLength     :: Maybe Double
-  , isLevel          :: Double
-  , isTolerance      :: Maybe Double
-  , isCreaseAngleDeg :: Double
+data ImplicitCutSpec = ImplicitCutSpec
+  { implicitCutEdgeLength :: Maybe Double
+  , implicitCutLevel      :: Double
+  , implicitCutTolerance  :: Maybe Double
+  } deriving (Show, Eq)
+
+data SplitSpec = SplitSpec
+  { splitSolver         :: GeometrySolver
+  , splitCreaseAngleDeg :: Double
   } deriving (Show, Eq)
 
 data UVRect = UVRect Double Double Double Double deriving (Show, Eq)
@@ -234,10 +249,16 @@ data SsiBackend
   | SsiNumericalFallback String
   deriving (Show, Eq)
 
+data SsiCompleteness
+  = SsiExact
+  | SsiCandidatesOnly
+  deriving (Show, Eq)
+
 data SsiResult = SsiResult
   { ssiBranches      :: [Curve3D]
   , ssiSingularities :: [Pt3]
   , ssiBackend       :: SsiBackend
+  , ssiCompleteness  :: Maybe SsiCompleteness
   } deriving (Show, Eq)
 
 data MeshImportSpec = MeshImportSpec
@@ -292,9 +313,15 @@ data PdfDoc = PdfDoc
 pdfDocPageCount :: PdfDoc -> Int
 pdfDocPageCount = pdfPageCount
 
-data CutResult = CutResult
-  { cutLower :: Mesh3D
-  , cutUpper :: Mesh3D
+data Cutter
+  = PlaneCutter Plane3D PlaneCutSpec
+  | MeshCutter Mesh3D
+  | ImplicitCutter ImplicitEq ImplicitCutSpec
+  deriving (Show, Eq)
+
+data SplitResult = SplitResult
+  { splitNegative :: Mesh3D
+  , splitPositive :: Mesh3D
   } deriving (Show, Eq)
 
 -- Pure 3D polyline data with optional analytical tangents.

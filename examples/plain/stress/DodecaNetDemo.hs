@@ -16,7 +16,7 @@ import Text.Printf (printf)
 -- =========================================================================
 -- Regular Dodecahedron Unfolding Net & 70-Frame Animation Stress Demo
 -- Uses MathDraw.Plain (fitViewFrames, matRotateAxis, meshNodeAt, withScope)
--- with zero microkernel changes.
+-- Uses the prepared-scene path for animation and the static path for the printed net.
 -- =========================================================================
 
 data Hinge = Hinge
@@ -281,14 +281,18 @@ renderAnimFrames tmpDir fmt = do
         |> withCamera baseCam
         |> withLighting (LightingSpec (0.7, -0.6, 1.4) 0.42 0.58)
         |> withTuning (Just defaultTuning { tunPanelBorderWidthPt = 0.0 })
-  fittedView <- fitViewFrames (pt 12.0) vp baseView frames
-  let exportFrame (k, sc) = withScope $ do
-        panel <- renderScene fittedView vp sc
+  prepared <- prepareScene (poseScene meshes hinges 0 0)
+  let updates sc = zipWith (\ident node -> NodeUpdate ident (Just (nodeTransform node)) Nothing)
+                    (preparedMeshNodes prepared) (sceneMeshes sc)
+      changes = map updates frames
+  fittedView <- fitViewPreparedFrames (pt 12.0) vp baseView prepared changes
+  let exportFrame (k, update) = withScope ReleaseAll $ do
+        panel <- renderPreparedFrame prepared fittedView vp update
         let path = tmpDir </> printf "frame-%03d" k <.> fmt
         if fmt == "svg"
           then shipoutSvg path panel
           else shipoutPdf path Nothing panel
-  mapM_ exportFrame (zip [0 :: Int ..] frames)
+  mapM_ exportFrame (zip [0 :: Int ..] changes)
 
 -- =========================================================================
 -- Single-File Packaging (PDF via pdflatex+animate, SVG via discrete SMIL)

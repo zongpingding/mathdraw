@@ -1,0 +1,89 @@
+[CAS] "/home/zpd/Code/vector-math-draw/target/release/mathdraw-cas-worker" giac 2.1.0 id=2 ssi.singularities 61.130217ms Ok(1)
+mathdraw-daemon listening on /tmp/tmpwe6lpe4l/shell.sock
+profile request_bytes=29 decode_us=12 dispatch_us=1 session_us=1
+profile frame_bytes=33 eval_encode_us=8 roundtrip_us=112
+profile request_bytes=103 decode_us=8 dispatch_us=304 geometry_us=304
+profile frame_bytes=107 eval_encode_us=13 roundtrip_us=423
+profile request_bytes=103 decode_us=2 dispatch_us=126 geometry_us=126
+profile frame_bytes=107 eval_encode_us=7 roundtrip_us=176
+  Intersect12 P->Q: 0.016894112 sec
+  Intersect12 Q->P: 0.014626578 sec
+  Winding03 P: 0.000212698 sec
+  Winding03 Q: 0.000123777 sec
+Intersections (total): 0.031908533 sec
+Assembly: 0.000438143 sec
+Triangulation: 0.000596447 sec
+Simplification: 0.002290211 sec
+Sorting: 0.001471035 sec
+profile request_bytes=94 decode_us=7 dispatch_us=46515 geometry_us=46515
+profile frame_bytes=98 eval_encode_us=16 roundtrip_us=46655
+profile request_bytes=25343 decode_us=345 dispatch_us=478 geometry_us=478
+profile frame_bytes=25347 eval_encode_us=7330 roundtrip_us=981
+profile request_bytes=25343 decode_us=377 dispatch_us=474 geometry_us=474
+profile frame_bytes=25347 eval_encode_us=6431 roundtrip_us=987
+profile request_bytes=25343 decode_us=328 dispatch_us=459 geometry_us=459
+profile frame_bytes=25347 eval_encode_us=6123 roundtrip_us=928
+profile request_bytes=25343 decode_us=335 dispatch_us=462 geometry_us=462
+profile frame_bytes=25347 eval_encode_us=5953 roundtrip_us=940
+  Intersect12 P->Q: 0.006602973 sec
+  Intersect12 Q->P: 0.003085183 sec
+  Winding03 P: 0.000460373 sec
+  Winding03 Q: 0.000068361 sec
+Intersections (total): 0.010247188 sec
+Assembly: 0.000462604 sec
+Triangulation: 0.002818423 sec
+Simplification: 0.001974848 sec
+Sorting: 0.000627145 sec
+profile request_bytes=93 decode_us=5 dispatch_us=26170 geometry_us=26170
+profile frame_bytes=97 eval_encode_us=6 roundtrip_us=26288
+  Intersect12 P->Q: 0.02530156 sec
+  Intersect12 Q->P: 0.01264567 sec
+  Winding03 P: 0.000473274 sec
+  Winding03 Q: 0.000067595 sec
+Intersections (total): 0.038545092 sec
+Assembly: 0.000494157 sec
+Triangulation: 0.003006197 sec
+Simplification: 0.002131537 sec
+Sorting: 0.000689305 sec
+profile request_bytes=93 decode_us=5 dispatch_us=55148 geometry_us=55148
+profile frame_bytes=97 eval_encode_us=7 roundtrip_us=55252
+  Intersect12 P->Q: 0.01844514 sec
+  Intersect12 Q->P: 0.008607145 sec
+  Winding03 P: 0.000450957 sec
+  Winding03 Q: 0.000065905 sec
+Intersections (total): 0.027601377 sec
+Assembly: 0.000444112 sec
+Triangulation: 0.002950085 sec
+Simplification: 0.002067967 sec
+Sorting: 0.00065556 sec
+profile request_bytes=93 decode_us=8 dispatch_us=44889 geometry_us=44889
+profile frame_bytes=97 eval_encode_us=25 roundtrip_us=45012
+  Intersect12 P->Q: 0.023177566 sec
+  Intersect12 Q->P: 0.010066648 sec
+  Winding03 P: 0.000479998 sec
+  Winding03 Q: 0.000065564 sec
+Intersections (total): 0.033831635 sec
+Assembly: 0.000443803 sec
+Triangulation: 0.002962918 sec
+Simplification: 0.002086389 sec
+Sorting: 0.000756703 sec
+profile request_bytes=93 decode_us=7 dispatch_us=51148 geometry_us=51148
+profile frame_bytes=97 eval_encode_us=14 roundtrip_us=51231
+profile outline_index_us=0
+profile projection_outlines_us=4686
+profile order_us=1055112
+profile curve_index_us=6820
+profile cover_us=4411
+profile decal_us=0
+profile hlr_us=47501
+profile finish_us=509634
+profile vertices=9843 faces=13838 projected=78351 runs=100
+profile request_bytes=31110 decode_us=227 dispatch_us=1629124 render_us=1629124
+profile frame_bytes=31114 eval_encode_us=1148 roundtrip_us=1629501
+profile request_bytes=212 decode_us=6 dispatch_us=43440 export_us=43440
+profile frame_bytes=216 eval_encode_us=14 roundtrip_us=43547
+profile request_bytes=200 decode_us=7 dispatch_us=81247 export_us=81247
+profile frame_bytes=204 eval_encode_us=15 roundtrip_us=81377
+profile request_bytes=15 decode_us=3 dispatch_us=2 session_us=2
+profile frame_bytes=19 eval_encode_us=5 roundtrip_us=45
+Wrote review/luadraw_spherical_regions_shell_demo.{pdf,svg}

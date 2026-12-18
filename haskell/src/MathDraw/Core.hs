@@ -1,4 +1,4 @@
--- TeX-style irreducible microkernel facade for MathDraw (Core v3 / Protocol v3).
+-- TeX-style irreducible microkernel facade for MathDraw (Core / Protocol v4).
 -- Zero presets, zero defaults, zero syntax sugar, zero Std dependencies.
 module MathDraw.Core
   ( -- * Fundamental value types
@@ -24,6 +24,15 @@ module MathDraw.Core
     -- * Runtime session and lexical scope (3)
   , runMathDraw
   , withScope
+  , ScopeExit (..)
+  , ResourceRef
+  , boxResources
+  , meshResource
+  , regionResource
+  , wrappedResource
+  , assetResource
+  , pdfDocResource
+  , preparedResource
   , drawError
 
     -- * 3D mesh constructors (10)
@@ -65,16 +74,16 @@ module MathDraw.Core
   , GeometrySolver (..)
   , BoolOp (..)
   , BoolSpec (..)
-  , CutSpec (..)
-  , ImplicitSplitSpec (..)
-  , CutResult (..)
+  , PlaneCutSpec (..)
+  , ImplicitCutSpec (..)
+  , Cutter (..)
+  , SplitSpec (..)
+  , SplitResult (..)
   , SceneMeasure (..)
   , meshTransform
   , meshInstanced
   , meshSetVertexColors
-  , meshCutByPlane
-  , meshSplitByMesh
-  , meshSplitByImplicit
+  , meshSplit
   , meshBool
   , meshProject
 
@@ -83,6 +92,7 @@ module MathDraw.Core
   , ImplicitEq (..)
   , SsiSpec (..)
   , SsiBackend (..)
+  , SsiCompleteness (..)
   , SsiResult (..)
   , intersectSurfaces
   , intersectCurveSurface
@@ -148,6 +158,15 @@ module MathDraw.Core
   , strutX
   , strutY
 
+    -- * Prepared frames
+  , PreparedScene
+  , MeshNodeId
+  , NodeUpdate (..)
+  , preparedMeshNodes
+  , prepareScene
+  , renderPreparedFrame
+  , measurePreparedFrame
+
     -- * Rendering and shipout (5)
   , TexLabel (..)
   , measureScene
@@ -161,5 +180,5 @@ module MathDraw.Core
 import MathDraw.Core.Layout
 import MathDraw.Core.Ops
 import MathDraw.Core.Scene
-import MathDraw.Core.Session (runMathDraw, withScope)
+import MathDraw.Core.Session
 import MathDraw.Core.Types

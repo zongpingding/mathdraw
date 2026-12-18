@@ -1,11 +1,46 @@
-use crate::tolerance::{angular, WorldTolerance};
+use crate::geometry::edge::{EdgeConstraint, EdgeKey, EdgeReconstruction, EdgeRecord, EdgeRole, EdgeTable};
+use crate::geometry::topology::TopologyMap;
+use crate::surface::{FaceSource, SurfaceGeometry, SurfaceInstance};
+use crate::tolerance::WorldTolerance;
 use crate::types::RingAxis;
-use crate::{CylinderSpec, MeshVertex, ParamSurfaceGrid, ParametricHost, TriMesh3D};
+use crate::{CylinderSpec, MeshVertex, TriMesh3D};
 use glam::{DVec2, DVec3};
 use std::f64::consts::{PI, TAU};
+use std::sync::Arc;
+
+fn build_frustum_topo(n: usize, m: usize, r_bot: f64, r_top: f64) -> (Vec<u32>, u32, Vec<u32>, Vec<u32>) {
+    let mut topo = vec![0u32; (n + 1) * (m + 1)];
+    let mut next_id = 0u32;
+    let mut bottom_ring_ids = Vec::with_capacity(n);
+    let mut top_ring_ids = Vec::with_capacity(n);
+    for j in 0..=m {
+        let t = j as f64 / m as f64;
+        let r = r_bot * (1. - t) + r_top * t;
+        let row_off = j * (n + 1);
+        if r <= WorldTolerance::SCALE_FLOOR {
+            let pole_id = next_id;
+            next_id += 1;
+            topo[row_off..=row_off + n].fill(pole_id);
+            continue;
+        }
+        let row_start = next_id;
+        for i in 0..n {
+            topo[row_off + i] = next_id;
+            next_id += 1;
+        }
+        topo[row_off + n] = row_start;
+        if j == 0 {
+            bottom_ring_ids.extend_from_slice(&topo[row_off..row_off + n]);
+        }
+        if j == m {
+            top_ring_ids.extend_from_slice(&topo[row_off..row_off + n]);
+        }
+    }
+    (topo, next_id, bottom_ring_ids, top_ring_ids)
+}
 
 /// One angular grid per wall, with coincident pole positions but distinct limiting normals.
-pub(crate) fn frustum(spec: CylinderSpec, top: f64, cylinder_id: Option<u64>) -> TriMesh3D {
+pub(crate) fn frustum(spec: CylinderSpec, top: f64) -> TriMesh3D {
     let n = spec.u_segs.max(8);
     let m = spec.v_segs.max(1);
     let h = spec.z_max - spec.z_min;
@@ -25,70 +60,78 @@ pub(crate) fn frustum(spec: CylinderSpec, top: f64, cylinder_id: Option<u64>) ->
             });
         }
     }
-    let mut mesh = if let Some(id) = cylinder_id {
-        let host = ParametricHost::cylinder(id, spec.center.to_array(), spec.radius, (spec.z_min, spec.z_max));
-        let indices = super::mesh::triangulate_param_grid(n + 1, m + 1, &vertices);
-        TriMesh3D {
-            grid_edges: Some(super::mesh::grid_masks(&indices, n + 1)),
-            vertices,
-            indices,
-            host: Some(host),
-            vertex_colors: None,
-        }
-    } else {
-        let grid = ParamSurfaceGrid {
-            u_count: n + 1,
-            v_count: m + 1,
-            u_range: (-PI, PI),
-            v_range: (spec.z_min, spec.z_max),
-            points: vertices.iter().map(|v| v.pos.to_array()).collect(),
-            normals: vertices.iter().map(|v| v.normal.to_array()).collect(),
-            u_periodic: true,
-            v_periodic: false,
-        };
-        let mut mesh = TriMesh3D::from_param_grid(grid, crate::types::fresh_host_id());
-        mesh.host.as_mut().unwrap().ring_axis = Some(RingAxis::U);
-        mesh
+    let indices = super::mesh::triangulate_param_grid(n + 1, m + 1, &vertices);
+    let wall = SurfaceInstance::frustum(spec.center, spec.radius, top, (spec.z_min, spec.z_max));
+    let mut surfaces: Vec<Arc<SurfaceInstance>> = vec![wall];
+    let mut face_sources = vec![FaceSource { surface: 0, flipped: false }; indices.len()];
+    let mut grid_edges = super::mesh::grid_masks(&indices, n + 1);
+    let (mut topo, mut next_id, bottom_ring_ids, top_ring_ids) = build_frustum_topo(n, m, spec.radius, top);
+    let mut mesh = TriMesh3D {
+        grid_edges: Some(grid_edges.clone()),
+        vertices,
+        indices,
+        vertex_colors: None,
+        surfaces: Vec::new(),
+        face_sources: None,
+        topology: TopologyMap::Identity,
+        edges: None,
     };
     if spec.capped {
-        for (r, z, is_top) in [(spec.radius, spec.z_min, false), (top, spec.z_max, true)] {
-            if r > 0. {
-                super::mesh::append_cap(
-                    &mut mesh.vertices,
-                    &mut mesh.indices,
-                    CylinderSpec { radius: r, ..spec },
-                    n,
-                    z,
-                    is_top,
+        for (r, z, is_top, ring_ids) in
+            [(spec.radius, spec.z_min, false, &bottom_ring_ids), (top, spec.z_max, true, &top_ring_ids)]
+        {
+            if r <= 0. || ring_ids.len() != n {
+                continue;
+            }
+            super::mesh::append_cap(
+                &mut mesh.vertices,
+                &mut mesh.indices,
+                CylinderSpec { radius: r, ..spec },
+                n,
+                z,
+                is_top,
+            );
+            topo.push(next_id);
+            next_id += 1;
+            topo.extend_from_slice(ring_ids);
+            let normal = if is_top { DVec3::Z } else { -DVec3::Z };
+            let z_world = spec.center.z + z;
+            let d = if is_top { -z_world } else { z_world };
+            let cap_idx = surfaces.len() as u32;
+            surfaces.push(SurfaceInstance::plane(normal, d));
+            let table = mesh.edges.get_or_insert_with(EdgeTable::new);
+            let supports = [surfaces[0].support_id, surfaces[cap_idx as usize].support_id];
+            for i in 0..n {
+                table.insert(
+                    EdgeKey::new(ring_ids[i], ring_ids[(i + 1) % n]),
+                    EdgeRecord {
+                        role: EdgeRole::Intersection,
+                        constraint: EdgeConstraint::SurfacePair { supports, interface_id: None },
+                        reconstruction: EdgeReconstruction::Verified,
+                    },
                 );
             }
+            face_sources.resize(mesh.indices.len(), FaceSource { surface: cap_idx, flipped: false });
         }
     }
-    if let Some(bits) = &mut mesh.grid_edges {
-        bits.resize(mesh.indices.len(), 0);
-    }
+    grid_edges.resize(mesh.indices.len(), 0);
+    mesh.grid_edges = Some(grid_edges);
+    mesh.surfaces = surfaces;
+    mesh.face_sources = Some(face_sources);
+    mesh.topology = TopologyMap::Indexed(topo);
     mesh
 }
 
 /// A ring surface with constant normals along its generators has a straight
 /// horizon. At a pole there is no single vertex normal to interpolate.
 pub(crate) fn straight_generators(mesh: &TriMesh3D) -> bool {
-    let Some(host) = &mesh.host else { return false };
-    let crate::HostKind::ParamGrid { u_count, v_count, normals, .. } = &host.kind else { return false };
-    let (n, m) = (*u_count, *v_count);
-    if n < 2 || m < 2 || n.checked_mul(m) != Some(normals.len()) {
-        return false;
+    let Ok(surf) = mesh.primary_chart_raw() else { return false };
+    // Cylinders already have exact analytical smooth normals; frustums with a pole/cone
+    // or straight-generator grids need the constant-generator path.
+    if let SurfaceGeometry::Frustum { r_bottom, r_top, .. } = surf.geometry.as_ref() {
+        return (r_bottom - r_top).abs() > WorldTolerance::SCALE_FLOOR;
     }
-    let stride = match host.ring_axis {
-        Some(RingAxis::U) => n,
-        Some(RingAxis::V) => 1,
-        None => return false,
-    };
-    (stride..normals.len()).all(|i| {
-        (stride == 1 && i % n == 0)
-            || DVec3::from_array(normals[i]).distance_squared(DVec3::from_array(normals[i - stride]))
-                < angular::NORMAL_DIFF_SQ_EPS
-    })
+    surf.straight_generators()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -101,11 +144,12 @@ pub(crate) enum EdgeKind {
 
 /// Profile turns run along a ring. Sector joins and diagonals are smooth,
 /// including the two copies of a periodic seam and pole corner attributes.
-pub(crate) fn edge_kind(mesh: &TriMesh3D, a: MeshVertex, b: MeshVertex) -> EdgeKind {
-    if mesh.host.as_ref().is_some_and(|h| matches!(h.kind, crate::HostKind::Sphere { .. })) {
+pub(crate) fn edge_kind_for_surface(surf: Option<&SurfaceInstance>, a: MeshVertex, b: MeshVertex) -> EdgeKind {
+    let Some(surf) = surf else { return EdgeKind::Unknown };
+    if matches!(surf.geometry.as_ref(), SurfaceGeometry::Sphere { .. }) {
         return EdgeKind::Smooth;
     }
-    let longitudinal = match mesh.host.as_ref().and_then(|h| h.ring_axis) {
+    let longitudinal = match surf.chart.as_ref().and_then(|c| c.ring_axis) {
         Some(RingAxis::U) => a.uv.y != b.uv.y,
         Some(RingAxis::V) => a.uv.x != b.uv.x,
         None => return EdgeKind::Unknown,

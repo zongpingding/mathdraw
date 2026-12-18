@@ -2,6 +2,7 @@ mod cache;
 mod dispatch;
 mod layout;
 mod protocol;
+mod scopes;
 mod server;
 
 use std::path::PathBuf;
