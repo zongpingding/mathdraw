@@ -196,3 +196,24 @@ fn f12_atomic_handshake_recovers_after_malformed_first_attempt() {
     let ok = client.solve(&expr, None, 1e-8).expect("second attempt must respawn cleanly");
     assert_eq!(ok.points.len(), 1);
 }
+
+#[test]
+fn malformed_derivative_restarts_before_next_request() {
+    use std::os::unix::fs::PermissionsExt;
+    for bad in ["y", "("] {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("differentiate");
+        let hello = r#"{"v":2,"id":"1","ok":true,"result":{"backend":"mock","version":"1","ops":["expr.differentiate"],"expression_schema":1}}"#;
+        let reply = format!(r#"{{"v":2,"id":"2","ok":true,"result":{{"expr":"{bad}","completeness":"exact"}}}}"#);
+        let flag = dir.path().join("used");
+        let body=format!("#!/bin/sh\nif [ -f '{0}' ]; then exec '{1}'; fi\ntouch '{0}'\nread -r _\necho '{hello}'\nread -r _\necho '{reply}'\n",flag.display(),env!("CARGO_BIN_EXE_mathdraw-cas-worker"));
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut client = CasWorkerClient::new(script);
+        let expr = expression("x*x").unwrap();
+        let error = client.differentiate(&expr, "x", None).unwrap_err();
+        assert!(error.contains("invalid derivative"), "{error}");
+        let good = client.differentiate(&expr, "x", None).unwrap();
+        assert!(good.backend.starts_with("giac "));
+    }
+}

@@ -41,7 +41,7 @@ fn bench() {
     let mut s = sphere_scene();
     let time = |s: &Scene3D| {
         timing(|| {
-            std::hint::black_box(s.render_2d(VP));
+            std::hint::black_box(s.render_2d(VP).unwrap());
         })
     };
     println!("{} triangles base {:.3} ms", s.meshes[0].mesh.indices.len(), time(&s));
@@ -122,6 +122,7 @@ fn timings() {
 fn main() {
     timings();
     bench();
+    clipped_hlr();
     if !std::env::args().any(|a| a == "--base-only") {
         mapping();
     }
@@ -136,18 +137,15 @@ fn mapping() {
     let png = asset::load_raster_image(&path).unwrap();
     let rect = UVRect { u_min: -1., u_max: 1., v_min: 0.2, v_max: 1.2 };
     let layer = |a: &Asset2D| {
-        std::sync::Arc::new(wrap_asset_onto_host(
-            &host,
-            rect,
-            Default::default(),
-            a,
-            WrapStyle { opacity: 0.4, ..Default::default() },
-        ))
+        std::sync::Arc::new(
+            wrap_asset_onto_host(&host, rect, Default::default(), a, WrapStyle { opacity: 0.4, ..Default::default() })
+                .unwrap(),
+        )
     };
     let now = std::time::Instant::now();
     let badge = layer(&svg);
     let panel = |scene: &Scene3D| {
-        black_box(scene.render_2d(VP));
+        black_box(scene.render_2d(VP).unwrap());
     };
     s.decals.push(badge.clone());
     panel(&s);
@@ -174,7 +172,7 @@ fn mapping() {
         wall.material.base_color.a = 0.5;
         s.meshes.push(wall);
     }
-    let p = s.render_2d(VP);
+    let p = s.render_2d(VP).unwrap();
     let images = p.wrapped_rasters.iter().map(|im| im.rgb.as_ptr()).collect::<std::collections::HashSet<_>>();
     println!(
         "{} projected triangles, {} paint entries, {} image masks, {} RGB buffers",
@@ -191,4 +189,35 @@ fn mapping() {
         });
         println!("UV visible={seen} {t:.3} ms");
     }
+}
+
+fn clipped_hlr() {
+    let mut scene = sphere_scene();
+    let stroke = StrokeStyle::solid(ColorRgba::rgb(0., 0., 0.), 0.5);
+    let mesh = &mut scene.meshes[0];
+    mesh.mesh = TriMesh3D::sphere(SphereSpec { center: P::ZERO, radius: 1., u_segs: 96, v_segs: 48 });
+    mesh.silhouette_stroke = Some(stroke.clone());
+    mesh.hidden_silhouette_stroke = Some(stroke);
+    scene.camera = CameraSpec::perspective_with_clip(P::new(3., 4., 5.), P::ZERO, 22., 6.6, 20.);
+    let now = std::time::Instant::now();
+    let panel = scene.render_2d(VP).unwrap();
+    println!("clip HLR first {:.3} ms", now.elapsed().as_secs_f64() * 1000.);
+    let hot = timing(|| {
+        std::hint::black_box(scene.render_2d(VP).unwrap());
+    });
+    println!("clip HLR hot {hot:.3} ms");
+    let mesh = &panel.meshes[0];
+    let curves = mesh.smooth_silhouettes.iter().chain(&mesh.hidden_smooth_silhouettes);
+    let mut lines = 0;
+    let mut curved = 0;
+    for c in curves {
+        let d = c.p3 - c.p0;
+        let area = d.perp_dot(c.p1 - c.p0).abs().max(d.perp_dot(c.p2 - c.p0).abs());
+        if area <= 64. * f64::EPSILON * VP.0 * VP.1 {
+            lines += 1;
+        } else {
+            curved += 1;
+        }
+    }
+    println!("clip HLR projected={} linear={lines} curved={curved}", mesh.front_tris.len() + mesh.back_tris.len());
 }

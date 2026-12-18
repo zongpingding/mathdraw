@@ -377,7 +377,7 @@ fn wrap_region_onto_curved_host_handles_empty_multi_island_and_island_in_hole() 
 
     // 1. Empty Region2 wraps to a valid empty Decal without error.
     let empty = Region2Data::empty();
-    let d_empty = wrap_region_onto_host(&host, rect, opts, &empty, blue, style);
+    let d_empty = wrap_region_onto_host(&host, rect, opts, &empty, blue, style).unwrap();
     let WrappedAsset3D::Polys(ref ps_empty) = d_empty.asset else { panic!("expected Polys") };
     assert!(ps_empty.is_empty());
 
@@ -389,7 +389,7 @@ fn wrap_region_onto_curved_host_handles_empty_multi_island_and_island_in_hole() 
     let reg = region_from_path(FillRule::EvenOdd, fl, &cmds).unwrap();
     assert_eq!(reg.components.len(), 3);
 
-    let decal = wrap_region_onto_host(&host, rect, opts, &reg, blue, style);
+    let decal = wrap_region_onto_host(&host, rect, opts, &reg, blue, style).unwrap();
     let WrappedAsset3D::Polys(ref ps) = decal.asset else { panic!("expected Polys") };
     assert_eq!(ps.len(), 3);
     for wp in ps {
@@ -601,7 +601,7 @@ fn intra_mesh_overlap_sort_paints_occluding_cap_after_closer_centroid_wall() {
         lighting: Default::default(),
         tuning: Default::default(),
     };
-    let proj = scene.render_2d((220.0, 220.0));
+    let proj = scene.render_2d((220.0, 220.0)).unwrap();
     let tris = &proj.meshes[0].front_tris;
     let mut checked_overlaps = 0usize;
     for i in 0..tris.len() {
@@ -631,7 +631,7 @@ fn hidden_vertical_crease_behind_top_cap_does_not_leak_visible_stub() {
         lighting: Default::default(),
         tuning: Default::default(),
     };
-    let proj = scene.render_2d(vp);
+    let proj = scene.render_2d(vp).unwrap();
 
     // Find the front-most bottom corner(s) of the M glyph (minimum y, closest to camera):
     // their descending vertical crease from z=0.65 down to z=0.0 is 100% hidden behind the top cap.

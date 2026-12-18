@@ -211,8 +211,8 @@ fn main() {
     );
 
     let vp = (250.0, 230.0);
-    let left_2d = build_ssi_viviani_scene(&branches).render_2d(vp);
-    let right_2d = build_rmf_sweep_scene().render_2d(vp);
+    let left_2d = build_ssi_viviani_scene(&branches).render_2d(vp).unwrap();
+    let right_2d = build_rmf_sweep_scene().render_2d(vp).unwrap();
 
     let margin = 14.0_f32;
     let gap = 14.0_f32;

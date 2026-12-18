@@ -29,6 +29,7 @@ pub struct CasSolveOutcome {
     pub completeness: Completeness,
     pub backend: String,
     pub cacheable: bool,
+    pub fallback_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -37,11 +38,24 @@ pub struct CasDiffOutcome {
     pub completeness: Completeness,
     pub backend: String,
     pub cacheable: bool,
+    pub fallback_reason: Option<String>,
+}
+
+fn collect_variables<'a>(expr: &'a Expr, out: &mut Vec<&'a str>) {
+    match expr {
+        Expr::Var(name) => out.push(name),
+        Expr::Unary(_, a) => collect_variables(a, out),
+        Expr::Binary(_, a, b) => {
+            collect_variables(a, out);
+            collect_variables(b, out);
+        }
+        _ => {}
+    }
 }
 
 struct Worker {
     child: Child,
-    tx: Option<mpsc::Sender<String>>,
+    tx: Option<mpsc::Sender<(String, Instant)>>,
     rx: mpsc::Receiver<Result<Response, String>>,
     diagnostics: Diagnostics,
 }
@@ -58,12 +72,14 @@ impl Worker {
         let mut input = child.stdin.take().unwrap();
         let mut output = BufReader::new(child.stdout.take().unwrap());
         let diagnostics = Diagnostics::drain(child.stderr.take().unwrap());
-        let (tx, requests) = mpsc::channel::<String>();
+        let (tx, requests) = mpsc::channel::<(String, Instant)>();
         let (responses, rx) = mpsc::channel();
         // The coordinator bounds both a blocked write and a stalled response.
         thread::spawn(move || {
-            for request in requests {
-                let result = exchange(&mut input, &mut output, &request);
+            for (request, deadline) in requests {
+                let result = remaining_budget(deadline)
+                    .map_err(|e| e.to_string())
+                    .and_then(|_| exchange(&mut input, &mut output, &request));
                 let failed = result.is_err();
                 if responses.send(result).is_err() || failed {
                     break;
@@ -74,20 +90,20 @@ impl Worker {
     }
 
     fn call(&self, request: &Request, deadline: Instant) -> Result<Value, SymbolicError> {
-        let remaining = remaining_budget(deadline)?;
         let line =
             serde_json::to_string(request).map_err(|e| SymbolicError::new(SymbolicErrorCode::Input, e.to_string()))?;
         if line.len() + 1 > LIMIT {
             return Err(SymbolicError::new(SymbolicErrorCode::Input, "CAS request exceeds 1 MiB frame limit"));
         }
+        remaining_budget(deadline)?;
         self.tx
             .as_ref()
             .unwrap()
-            .send(line)
+            .send((line, deadline))
             .map_err(|_| SymbolicError::new(SymbolicErrorCode::Transport, "worker disconnected"))?;
         let reply = self
             .rx
-            .recv_timeout(remaining)
+            .recv_timeout(remaining_budget(deadline)?)
             .map_err(|e| {
                 SymbolicError::new(
                     SymbolicErrorCode::Timeout,
@@ -118,7 +134,7 @@ impl Worker {
 fn remaining_budget(deadline: Instant) -> Result<Duration, SymbolicError> {
     let rem = deadline
         .checked_duration_since(Instant::now())
-        .filter(|d| !d.is_zero())
+        .filter(|d| d.as_millis() > 0)
         .ok_or_else(|| SymbolicError::new(SymbolicErrorCode::Timeout, "CAS deadline expired"))?;
     Ok(rem)
 }
@@ -190,7 +206,7 @@ impl CasWorkerClient {
     fn next_request(&mut self, op: &str, args: Option<Value>, deadline: Instant) -> Result<Request, SymbolicError> {
         let remaining = remaining_budget(deadline)?;
         self.next_id += 1;
-        let timeout_ms = args.as_ref().map(|_| remaining.as_millis().max(1) as u64);
+        let timeout_ms = args.as_ref().map(|_| remaining.as_millis() as u64);
         Ok(Request { v: VERSION, id: self.next_id.to_string(), op: op.into(), args, timeout_ms })
     }
 
@@ -289,14 +305,20 @@ impl CasWorkerClient {
         if payload.completeness == Completeness::Incomplete {
             return Err(SymbolicError::new(SymbolicErrorCode::SolveFailed, "CAS returned incomplete derivative"));
         }
-        let parsed =
-            Expr::parse(&payload.expr, None).map_err(|e| SymbolicError::new(SymbolicErrorCode::SolveFailed, e))?;
+        let input = Expr::parse(canon, None).map_err(|e| SymbolicError::new(SymbolicErrorCode::Input, e))?;
+        let mut vars = Vec::new();
+        collect_variables(&input, &mut vars);
+        let parsed = Expr::parse(&payload.expr, Some(&vars)).map_err(|e| {
+            self.reset_worker();
+            SymbolicError::new(SymbolicErrorCode::Transport, format!("invalid derivative payload: {e}"))
+        })?;
         Ok((parsed, payload.completeness))
     }
 
     pub fn solve(&mut self, expr: &[Expr; 2], timeout: Option<Duration>, tol: f64) -> Result<CasSolveOutcome, String> {
         let budget = timeout.unwrap_or(self.timeout);
         let deadline = Instant::now().checked_add(budget).ok_or("CAS timeout out of range")?;
+        let mut fallback_reason = None;
         if let Some(custom) = self.custom.as_mut() {
             match custom.query_ssi(expr, deadline, tol) {
                 Ok((points, completeness)) => {
@@ -305,13 +327,21 @@ impl CasWorkerClient {
                         completeness,
                         backend: custom.identity.clone(),
                         cacheable: true,
+                        fallback_reason: None,
                     });
                 }
-                Err(e) => eprintln!("[CAS] adapter failed ({e}), retrying with Giac"),
+                Err(e) if e.code == SymbolicErrorCode::Unsupported => {}
+                Err(e) => fallback_reason = Some(e.to_string()),
             }
         }
         let (points, completeness) = self.query_ssi(expr, deadline, tol).map_err(|e| e.to_string())?;
-        Ok(CasSolveOutcome { points, completeness, backend: self.identity.clone(), cacheable: self.custom.is_none() })
+        Ok(CasSolveOutcome {
+            points,
+            completeness,
+            backend: self.identity.clone(),
+            cacheable: fallback_reason.is_none(),
+            fallback_reason,
+        })
     }
 
     pub fn differentiate(
@@ -322,7 +352,11 @@ impl CasWorkerClient {
     ) -> Result<CasDiffOutcome, String> {
         let budget = timeout.unwrap_or(self.timeout);
         let deadline = Instant::now().checked_add(budget).ok_or("CAS timeout out of range")?;
+        if !mathdraw_core::expr::valid_variable(var) {
+            return Err("invalid differentiation variable".into());
+        }
         let canon = protocol::canonical(expr)?;
+        let mut fallback_reason = None;
         if let Some(custom) = self.custom.as_mut() {
             match custom.query_diff(&canon, var, deadline) {
                 Ok((parsed, completeness)) => {
@@ -331,10 +365,11 @@ impl CasWorkerClient {
                         completeness,
                         backend: custom.identity.clone(),
                         cacheable: true,
+                        fallback_reason: None,
                     });
                 }
                 Err(e) if e.code == SymbolicErrorCode::Unsupported => {}
-                Err(e) => eprintln!("[CAS] adapter diff failed ({e}), retrying with Giac"),
+                Err(e) => fallback_reason = Some(e.to_string()),
             }
         }
         let (parsed, completeness) = self.query_diff(&canon, var, deadline).map_err(|e| e.to_string())?;
@@ -342,7 +377,8 @@ impl CasWorkerClient {
             expr: parsed,
             completeness,
             backend: self.identity.clone(),
-            cacheable: self.custom.is_none(),
+            cacheable: fallback_reason.is_none(),
+            fallback_reason,
         })
     }
 

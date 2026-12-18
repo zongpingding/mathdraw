@@ -55,7 +55,7 @@ fn instances(n: usize) {
         repeated_panels(&scene);
     }
     let t = Instant::now();
-    let rendered = scene.render_2d((400., 400.));
+    let rendered = scene.render_2d((400., 400.)).unwrap();
     let project = t.elapsed();
     let panels = [ViewportPanel { scene: &rendered, offset_x_pt: 0., offset_y_pt: 0. }];
     let pdf = write_vector_pdf(400., 400., &panels);
@@ -78,7 +78,7 @@ fn repeated_panels(scene: &Scene3D) {
     std::fs::create_dir_all(dir).unwrap();
     let mut scene = scene.clone();
     scene.meshes[0].material.shading = ShadingMode::Gouraud;
-    let drawing = scene.render_2d((80., 80.));
+    let drawing = scene.render_2d((80., 80.)).unwrap();
     let panels = vec![drawing; 100];
     for unique in [true, false] {
         let placed: Vec<_> = panels

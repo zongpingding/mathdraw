@@ -73,7 +73,7 @@ decodeSsiBackend kvs =
 decodeSsiCompleteness :: [(String, MpVal)] -> Either String (Maybe String)
 decodeSsiCompleteness kvs =
   case lookupKey "completeness" kvs of
-    Left _            -> Right Nothing
+    Left err          -> Left err
     Right MpNil       -> Right Nothing
     Right (MpStr tag) -> Right (Just tag)
     Right _           -> Left "expected string or nil completeness in CurveBranches"

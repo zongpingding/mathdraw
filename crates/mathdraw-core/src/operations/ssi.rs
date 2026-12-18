@@ -332,7 +332,7 @@ fn point_satisfies_surface(func: &NumericFunction, p: DVec3, tol: f64, ws: &mut 
     if let Some(ev) = normalize_implicit_eval(j.val, j.grad) {
         ev.f_world.abs() <= tol
     } else {
-        j.grad == DVec3::ZERO && j.val.is_finite() && j.val.abs() <= tol
+        j.grad == DVec3::ZERO && j.val == 0.0
     }
 }
 
@@ -359,7 +359,7 @@ fn validate_single_singularity(
                 return Err("invalid singularity candidate: surface residual exceeds tolerance".into());
             }
             let sin2 = a.grad_world.cross(b.grad_world).length_squared();
-            let rank_tol_sq = (tol * tol).max(scalar::SSI_GRAM_DET_MIN);
+            let rank_tol_sq = scalar::SSI_GRAM_DET_MIN;
             if !sin2.is_finite() || sin2 > rank_tol_sq {
                 return Err("invalid singularity candidate: regular transverse intersection point".into());
             }
@@ -368,11 +368,11 @@ fn validate_single_singularity(
         (a_opt, b_opt) => {
             let a_ok = match a_opt {
                 Some(a) => a.f_world.abs() <= tol,
-                None => j1.grad == DVec3::ZERO && j1.val.is_finite() && j1.val.abs() <= tol,
+                None => j1.grad == DVec3::ZERO && j1.val == 0.0,
             };
             let b_ok = match b_opt {
                 Some(b) => b.f_world.abs() <= tol,
-                None => j2.grad == DVec3::ZERO && j2.val.is_finite() && j2.val.abs() <= tol,
+                None => j2.grad == DVec3::ZERO && j2.val == 0.0,
             };
             if a_ok && b_ok {
                 Ok(())
@@ -385,7 +385,7 @@ fn validate_single_singularity(
 
 /// Validates and deduplicates symbolic SSI singularity candidates against parsed implicit equations.
 /// Regular points are checked via scale-invariant normalized world residual and rank deficiency
-/// `||n1 x n2||^2 <= max(tol^2, SSI_GRAM_DET_MIN)`. Exact zero-gradient points are handled in a
+/// `||n1 x n2||^2 <= SSI_GRAM_DET_MIN`. Exact zero-gradient points are handled in a
 /// separate degenerate branch verifying zero value without fabricating a unit normal.
 pub fn validate_ssi_singularity_candidates(
     points: Vec<[f64; 3]>,
@@ -432,15 +432,7 @@ pub fn intersect_implicit_exprs(
     singularities: &[DVec3],
     cfg: SsiSpec,
 ) -> Result<Vec<Vec<DVec3>>, String> {
-    if !(1..=128).contains(&cfg.grid_res)
-        || !cfg.bbox_min.is_finite()
-        || !cfg.bbox_max.is_finite()
-        || !cfg.bbox_min.cmplt(cfg.bbox_max).all()
-        || cfg.tol <= 0.0
-        || !cfg.tol.is_finite()
-    {
-        return Err("invalid SSI bounds, resolution or tolerance".into());
-    }
+    cfg.validate()?;
     let c1 = compile_xyz_expr(f1)?;
     let c2 = compile_xyz_expr(f2)?;
     let mut ws1 = NumericWorkspace::for_function(&c1);
@@ -499,6 +491,23 @@ pub fn intersect_implicit_exprs(
     }
 
     Ok(branches)
+}
+
+impl SsiSpec {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(1..=128).contains(&self.grid_res)
+            || self.max_newton_iters == 0
+            || self.max_trace_steps == 0
+            || !self.bbox_min.is_finite()
+            || !self.bbox_max.is_finite()
+            || !self.bbox_min.cmplt(self.bbox_max).all()
+            || self.tol <= 0.0
+            || !self.tol.is_finite()
+        {
+            return Err("invalid SSI bounds, resolution or tolerance".into());
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

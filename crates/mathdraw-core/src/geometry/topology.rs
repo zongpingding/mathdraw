@@ -16,6 +16,16 @@ pub enum TopologyMap {
 }
 
 impl TopologyMap {
+    /// Compact generator IDs after pole collapse or omission of unused input vertices.
+    pub(crate) fn compact(mut ids: Vec<u32>) -> Self {
+        let mut dense = std::collections::HashMap::new();
+        for id in &mut ids {
+            let next = dense.len() as u32;
+            *id = *dense.entry(*id).or_insert(next);
+        }
+        Self::Indexed(ids)
+    }
+
     pub fn topo_of(&self, vertex: usize) -> Option<u32> {
         match self {
             Self::Identity => u32::try_from(vertex).ok(),
@@ -66,6 +76,8 @@ pub enum MeshValidationError {
     VertexIndexOutOfBounds { face: usize, vertex: usize, len: usize },
     DuplicateTriangleVertex { face: usize },
     AttributeLengthMismatch { field: &'static str, expected: usize, actual: usize },
+    DegenerateTriangle(usize),
+    SparseTopology,
     TopologyOverflow(usize),
     TopologyPositionMismatch { topo_id: u32, vertex: usize },
     InvalidFaceSource { face: usize, surface: u32, len: usize },
@@ -82,6 +94,8 @@ impl fmt::Display for MeshValidationError {
             Self::AttributeLengthMismatch { field, expected, actual } => {
                 write!(f, "{field} length {actual} does not match expected {expected}")
             }
+            Self::DegenerateTriangle(face) => write!(f, "face {face} has zero or invalid area"),
+            Self::SparseTopology => write!(f, "topological IDs must be dense and start at zero"),
             Self::TopologyOverflow(n) => write!(f, "topological vertex count {n} exceeds u32::MAX"),
             Self::TopologyPositionMismatch { topo_id, vertex } => {
                 write!(f, "vertex {vertex} position disagrees with topological vertex {topo_id}")
@@ -152,6 +166,9 @@ fn validate_topology(mesh: &TriMesh3D) -> Result<usize, MeshValidationError> {
             actual: ids.len(),
         });
     }
+    if ids.iter().any(|&tid| tid as usize >= vlen) {
+        return Err(MeshValidationError::SparseTopology);
+    }
     let topo_count = mesh.topology.topo_count(vlen);
     let mut ref_pos: Vec<Option<DVec3>> = vec![None; topo_count];
     let scale = mesh_extent(&mesh.vertices);
@@ -166,6 +183,9 @@ fn validate_topology(mesh: &TriMesh3D) -> Result<usize, MeshValidationError> {
         } else {
             *slot = Some(v.pos);
         }
+    }
+    if ref_pos.iter().any(Option::is_none) {
+        return Err(MeshValidationError::SparseTopology);
     }
     Ok(topo_count)
 }
@@ -200,25 +220,32 @@ pub fn validate_mesh(mesh: &TriMesh3D) -> Result<usize, MeshValidationError> {
                 return Err(MeshValidationError::VertexIndexOutOfBounds { face: fi, vertex: v, len: vlen });
             }
         }
-        let (ta, tb, tc) = (mesh.topo_of(a), mesh.topo_of(b), mesh.topo_of(c));
+        let (ta, tb, tc) = (mesh.topology_id(a), mesh.topology_id(b), mesh.topology_id(c));
         if ta == tb || tb == tc || tc == ta {
             return Err(MeshValidationError::DuplicateTriangleVertex { face: fi });
+        }
+        let [p, q, r] = [a, b, c].map(|i| mesh.vertices[i].pos);
+        let u = q - p;
+        let v = r - p;
+        let normal = (u / u.abs().max_element()).cross(v / v.abs().max_element());
+        if !normal.is_finite() || normal == DVec3::ZERO {
+            return Err(MeshValidationError::DegenerateTriangle(fi));
         }
     }
     Ok(topo_count)
 }
 
 /// Resolves dense topological positions (one canonical position per topological vertex ID).
-pub fn topo_positions(mesh: &TriMesh3D) -> Vec<DVec3> {
-    let count = mesh.topology.topo_count(mesh.vertices.len());
+pub fn topo_positions(mesh: &TriMesh3D) -> Result<Vec<DVec3>, MeshValidationError> {
+    let count = mesh.validate()?;
     let mut out = vec![DVec3::ZERO; count];
     let mut seen = vec![false; count];
     for (vi, v) in mesh.vertices.iter().enumerate() {
-        let tid = mesh.topo_of(vi) as usize;
+        let tid = mesh.topology_id(vi) as usize;
         if tid < count && !seen[tid] {
             out[tid] = v.pos;
             seen[tid] = true;
         }
     }
-    out
+    Ok(out)
 }

@@ -1,10 +1,9 @@
 module MathDraw.Core.Tolerance where
 
 -- World lengths and shared RPC defaults.
-arcLengthMin, cutPlaneDefault, cutWeldDefault, sweepClosureDefault, hlrPierceDefault :: Double
+arcLengthMin, cutPlaneDefault, sweepClosureDefault, hlrPierceDefault :: Double
 arcLengthMin = 1.0e-12
 cutPlaneDefault = 1.0e-8
-cutWeldDefault = 1.0e-5
 sweepClosureDefault = 1.0e-4
 hlrPierceDefault = 1.0e-4
 

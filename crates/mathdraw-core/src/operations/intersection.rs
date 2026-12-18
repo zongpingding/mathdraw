@@ -156,6 +156,68 @@ fn try_analytic_fast_path(p0: DVec3, a: &SurfaceInstance, b: &SurfaceInstance, m
     }
 }
 
+pub(super) fn grid_plane_pair<'a>(
+    a: &'a SurfaceInstance,
+    b: &'a SurfaceInstance,
+) -> Option<(&'a SurfaceInstance, &'a SurfaceInstance)> {
+    match (a.geometry.as_ref(), b.geometry.as_ref()) {
+        (SurfaceGeometry::SampledGrid(_), SurfaceGeometry::Plane { .. }) => Some((a, b)),
+        (SurfaceGeometry::Plane { .. }, SurfaceGeometry::SampledGrid(_)) => Some((b, a)),
+        _ => None,
+    }
+}
+
+fn incident_cells(x: f64, range: (f64, f64), count: usize, periodic: bool) -> Vec<(usize, f64)> {
+    let last = count - 1;
+    let t = (x - range.0) / (range.1 - range.0) * last as f64;
+    if !t.is_finite() || !(0.0..=last as f64).contains(&t) {
+        return Vec::new();
+    }
+    if (t - t.round()).abs() > crate::tolerance::parametric::UV_SEAM_EPS {
+        return vec![(t.floor() as usize, t.fract())];
+    }
+    let i = t.round() as usize;
+    let left = (periodic || i > 0).then(|| ((i + last - 1) % last, 1.));
+    let right = (periodic || i < last).then(|| (i % last, 0.));
+    left.into_iter().chain(right).collect()
+}
+
+// An exact hit needs no Newton step. Check every incident cell, including
+// periodic copies, so a fold or a tangent contact cannot authorize fitting.
+fn regular_grid_hit(
+    surface: &SurfaceInstance,
+    uv: glam::DVec2,
+    point: DVec3,
+    normal: DVec3,
+    cut: DVec3,
+    cfg: LocalSolveConfig,
+) -> bool {
+    let SurfaceGeometry::SampledGrid(grid) = surface.geometry.as_ref() else { return false };
+    let Some(chart) = &surface.chart else { return false };
+    let us = incident_cells(uv.x, grid.u_range, grid.u_count, chart.u_periodic.is_some());
+    let vs = incident_cells(uv.y, grid.v_range, grid.v_count, chart.v_periodic.is_some());
+    let tangent = normal.cross(cut);
+    if us.is_empty() || vs.is_empty() || tangent.length_squared() < cfg.min_sin2 {
+        return false;
+    }
+    let mut reference = None;
+    for &u in &us {
+        for &v in &vs {
+            let Some((p, du, dv)) = grid.cell_partials(u, v) else { return false };
+            let Some(n) = surface.placement.to_world_normal(du.cross(dv)).try_normalize() else { return false };
+            let direction = n.cross(cut);
+            if !(surface.placement.to_world_point(p).distance(point) <= cfg.residual_tol
+                && direction.length_squared() >= cfg.min_sin2
+                && direction.dot(tangent) * n.dot(normal) > 0.
+                && n.dot(*reference.get_or_insert(n)) >= crate::tolerance::angular::CREASE_NORMAL_COS)
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Projects `p0` onto the local intersection curve of two evaluable `SurfaceInstance`s.
 pub(crate) fn project_to_surface_pair(
     p0: DVec3,
@@ -164,6 +226,18 @@ pub(crate) fn project_to_surface_pair(
     max_disp: f64,
 ) -> Option<DVec3> {
     let cfg = LocalSolveConfig::for_seam(max_disp);
+    if let Some((grid, plane)) = grid_plane_pair(a, b) {
+        let uv = grid.curve_uv(p0, None).ok()?;
+        let (q, n) = grid.eval_uv(uv.x, uv.y)?;
+        let cut = plane.eval_implicit_world(p0)?;
+        if q.distance(p0) <= seam::ANALYTIC_CONVERGE_EPS && cut.f_world.abs() <= seam::ANALYTIC_CONVERGE_EPS {
+            return (regular_grid_hit(grid, uv, p0, n, cut.grad_world, cfg)
+                && on_support(grid, p0, cfg.residual_tol)
+                && on_support(plane, p0, cfg.residual_tol))
+            .then_some(p0);
+        }
+        return grid_plane_hit(grid, plane, uv, p0, max_disp).filter(|&p| on_support(plane, p, cfg.residual_tol));
+    }
     if let Some(hit) = try_analytic_fast_path(p0, a, b, max_disp) {
         if let Some(ok) = verify_intersection_point(
             hit,
@@ -172,8 +246,128 @@ pub(crate) fn project_to_surface_pair(
             &mut |p| b.eval_implicit_world(p),
             cfg,
         ) {
-            return Some(ok);
+            return (on_support(a, ok, cfg.residual_tol) && on_support(b, ok, cfg.residual_tol)).then_some(ok);
         }
     }
     solve_normalized_pair(p0, |p| a.eval_implicit_world(p), |p| b.eval_implicit_world(p), cfg)
+        .filter(|&p| on_support(a, p, cfg.residual_tol) && on_support(b, p, cfg.residual_tol))
+}
+
+pub(super) fn on_support(surface: &SurfaceInstance, p: DVec3, tol: f64) -> bool {
+    if let SurfaceGeometry::Frustum { center, z_range, .. } = surface.geometry.as_ref() {
+        let local = surface.placement.to_local_point(p) - *center;
+        let z_tol = tol * surface.placement.inv.transpose().transform_vector3(DVec3::Z).length();
+        if !local.is_finite() || local.z < z_range.0 - z_tol || local.z > z_range.1 + z_tol {
+            return false;
+        }
+    }
+    surface
+        .chart
+        .as_ref()
+        .is_none_or(|chart| chart.clip_planes.iter().all(|&plane| crate::geometry::clip::distance(plane, p) >= -tol))
+}
+
+/// A triangulated grid can seed a bilinear solve only in the source cell.
+/// Grid lines and periodic seams do not uniquely identify a derivative.
+pub(super) fn grid_plane_hit(
+    surface: &SurfaceInstance,
+    plane: &SurfaceInstance,
+    seed: glam::DVec2,
+    start: DVec3,
+    budget: f64,
+) -> Option<DVec3> {
+    use glam::DVec2;
+    let SurfaceGeometry::SampledGrid(grid) = surface.geometry.as_ref() else { return None };
+    let origin = DVec2::new(grid.u_range.0, grid.v_range.0);
+    let range = DVec2::new(grid.u_range.1, grid.v_range.1) - origin;
+    if grid.u_count < 2 || grid.v_count < 2 || grid.u_count.checked_mul(grid.v_count) != Some(grid.points.len()) {
+        return None;
+    }
+    let size = DVec2::new((grid.u_count - 1) as f64, (grid.v_count - 1) as f64);
+    let cell = |uv: DVec2| (uv - origin) * size / range;
+    let base = cell(seed).floor();
+    let guard = crate::tolerance::parametric::UV_SEAM_EPS;
+    let cfg = LocalSolveConfig::for_seam(budget);
+    let mut uv = seed;
+    for _ in 0..cfg.max_iters {
+        let tile = cell(uv);
+        let delta = tile - base;
+        if !tile.is_finite()
+            || tile.min_element() < 0.
+            || tile.cmpge(size).any()
+            || delta.min_element() <= guard
+            || delta.max_element() >= 1. - guard
+        {
+            return None;
+        }
+        let (q, du, dv) = grid.eval_bilinear_partials(uv.x, uv.y)?;
+        let p = surface.placement.to_world_point(q);
+        let a = surface.placement.mat.transform_vector3(du);
+        let b = surface.placement.mat.transform_vector3(dv);
+        let n = a.cross(b).try_normalize()?;
+        let e = plane.eval_implicit_world(p)?;
+        if n.cross(e.grad_world).length_squared() < cfg.min_sin2 {
+            return None;
+        }
+        if e.f_world.abs() <= seam::ANALYTIC_CONVERGE_EPS {
+            let recovered = surface.curve_uv(p, Some(seed)).ok()?;
+            let offset = (cell(recovered) - tile).abs().max_element();
+            let residual = surface.eval_uv(recovered.x, recovered.y)?.0.distance(p);
+            return (offset <= guard
+                && residual <= cfg.residual_tol
+                && start.distance(p) <= budget
+                && on_support(surface, p, cfg.residual_tol))
+            .then_some(p);
+        }
+        let gradient = DVec2::new(a.dot(e.grad_world), b.dot(e.grad_world));
+        uv -= gradient * (e.f_world / gradient.length_squared());
+    }
+    None
+}
+
+#[test]
+fn bilinear_plane_respects_seed_cell_and_placement() {
+    let m = crate::TriMesh3D::from_param_grid(crate::ParamSurfaceGrid {
+        points: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [1., 1., 1.]],
+        normals: vec![],
+        u_count: 2,
+        v_count: 2,
+        u_range: (0., 1.),
+        v_range: (0., 1.),
+        u_periodic: false,
+        v_periodic: false,
+    })
+    .translate(DVec3::Z)
+    .unwrap();
+    let surface = m.primary_chart().unwrap();
+    let plane = SurfaceInstance::plane(DVec3::X, -0.5);
+    let p = DVec3::new(0.5, 0.5, 1.5);
+    let solve = |uv| grid_plane_hit(surface, &plane, uv, p, 0.4);
+    assert_eq!(solve(glam::DVec2::splat(0.5)), Some(DVec3::new(0.5, 0.5, 1.25)));
+    assert_eq!(solve(glam::DVec2::ZERO), None);
+}
+
+#[test]
+fn grid_line_needs_a_regular_transverse_hit_on_both_sides() {
+    let mesh = |z| {
+        crate::TriMesh3D::from_param_grid(crate::ParamSurfaceGrid {
+            points: vec![[0., 0., 0.], [1., 0., 0.], [2., 0., z], [0., 1., 0.], [1., 1., 0.], [2., 1., z]],
+            normals: vec![[0., 0., 1.]; 6],
+            u_count: 3,
+            v_count: 2,
+            u_range: (0., 2.),
+            v_range: (0., 1.),
+            u_periodic: false,
+            v_periodic: false,
+        })
+    };
+    let p = DVec3::new(1., 0.5, 0.);
+    let plane = SurfaceInstance::plane(DVec3::Y, -0.5);
+    let gentle = mesh(0.1);
+    let grid = gentle.primary_chart().unwrap();
+    assert_eq!(project_to_surface_pair(p, grid, &plane, 0.1), Some(p));
+    let fold = mesh(2.);
+    assert!(project_to_surface_pair(p, &plane, fold.primary_chart().unwrap(), 0.1).is_none());
+    let tangent = SurfaceInstance::plane(DVec3::Z, 0.);
+    assert!(project_to_surface_pair(p, grid, &tangent, 0.1).is_none());
 }

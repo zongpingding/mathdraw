@@ -57,7 +57,7 @@ fn build_benchmark_scene(material: MaterialSpec) -> Scene3D {
     )
     .unwrap();
     let cyl_lower = cut.negative;
-    let cyl_upper = cut.positive.translate(DVec3::new(0.0, 0.0, 0.65));
+    let cyl_upper = cut.positive.translate(DVec3::new(0.0, 0.0, 0.65)).unwrap();
 
     // 3. wrapWith: map 2D vector polygon onto the front UV patch of cyl_lower.
     let wrapped = wrap_onto_host(
@@ -66,7 +66,8 @@ fn build_benchmark_scene(material: MaterialSpec) -> Scene3D {
         WrapSpec { wrap_lift: 0.015, max_subdiv_step: 0.04 },
         &sample_badge_polygon_2d(),
         ColorRgba::rgb(0.11, 0.14, 0.19),
-    );
+    )
+    .unwrap();
 
     // 4. Viviani curve with HLR solid-visible and dashed-hidden styles.
     let viviani = Curve3D {
@@ -134,8 +135,8 @@ fn main() {
     };
 
     let viewport_pt = (200.0, 220.0);
-    let rendered_left = build_benchmark_scene(mat_faceted).render_2d(viewport_pt);
-    let rendered_right = build_benchmark_scene(mat_sheet_group).render_2d(viewport_pt);
+    let rendered_left = build_benchmark_scene(mat_faceted).render_2d(viewport_pt).unwrap();
+    let rendered_right = build_benchmark_scene(mat_sheet_group).render_2d(viewport_pt).unwrap();
 
     let margin = 14.0_f32;
     let gap = 14.0_f32;

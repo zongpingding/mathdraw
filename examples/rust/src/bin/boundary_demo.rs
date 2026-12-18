@@ -108,7 +108,7 @@ fn cut() -> Scene3D {
                 [c.r, c.g, c.b]
             })
             .collect();
-        let mesh = piece.with_vertex_colors(colors).translate(P::new(0.52, 0., 0.33) * delta);
+        let mesh = piece.with_vertex_colors(colors).translate(P::new(0.52, 0., 0.33) * delta).unwrap();
         s.meshes.push(object(mesh, col));
     }
     s
@@ -164,11 +164,11 @@ fn headings() -> RenderedScene2D {
         label(&mut layer, note, x + 25., y - 16., 9.5, INK);
     }
     s.overlays_2d.push(layer);
-    s.render_2d((590., 580.))
+    s.render_2d((590., 580.)).unwrap()
 }
 
 fn main() -> std::io::Result<()> {
-    let diagrams = [crossed(), cycle(), cut(), singular()].map(|s| s.render_2d(VP));
+    let diagrams = [crossed(), cycle(), cut(), singular()].map(|s| s.render_2d(VP).unwrap());
     let page = headings();
     let mut panels: Vec<_> = diagrams
         .iter()

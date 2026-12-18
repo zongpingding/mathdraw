@@ -200,7 +200,7 @@ fn decode_request(op: &str, args: &Value) -> Result<SymbolicRequest, (&'static s
         OP_DIFFERENTIATE => {
             let parsed: DiffArguments =
                 serde_json::from_value(args.clone()).map_err(|e| ("INPUT", format!("invalid diff args: {e}")))?;
-            if parsed.var.is_empty() || !parsed.var.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            if !mathdraw_core::expr::valid_variable(&parsed.var) {
                 return Err(("INPUT", "invalid differentiation variable".into()));
             }
             Ok(SymbolicRequest::Differentiate { expr: parsed.expr, var: parsed.var })

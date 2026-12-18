@@ -199,6 +199,8 @@
 
 ## 第四轮：Kernel Finalization（F01–F13）架构收口与验收
 
+本节记录当时的实现和运行结果。截至最新验收的状态见[维护者验收](finalization/README.md#维护者验收)。
+
 本轮严格按 `MATHDRAW_KERNEL_FINALIZATION.md` 执行 F01–F13，零向后兼容，移除所有遗留启发式/兼容分支（`MISSING_HOST`、`smooth_surface_seam_pair`、`is_diff_surface_seam`、sliver 豁免、世界坐标边猜测等），并在 `crates/mathdraw-core/tests/kernel_finalization_batch_{a,b,c}.rs`、`crates/mathdraw-cas-worker/tests/adapter.rs`、`crates/mathdraw-daemon/src/cache.rs` 中建立全路径自动化回归。
 
 ### 1. F01–F13 状态与证据表
@@ -243,3 +245,21 @@
     - `cabal test mathdraw-test`
     - `python3 scripts/build_all_demos.py --test`
     - `python3 scripts/test_release.py`
+
+## 复核更正
+
+基线 `38b75912` 的架构及路线图错误地宣称已经全面闭环。上方历史运行仅代表当时的代码和断言，`--strict` 的局部成功不能替代命令退出码。撤回冻结结论。F01–F12 为 IN_PROGRESS，F13 为 BLOCKED。维护者要求保留逐点门槛，无法安全满足时阻塞对应项。视觉签核单独登记。
+
+同机旧版 `5ebad7eb` 的 release 单测 53/53 和 probes 3/3 通过。对 `38b75912` 恢复球柱、Panel 3、倍率方程逐点门槛后三组均失败。球柱负半拓扑点 214 配正半 44，回投将残差从 2.96e-5、1.52e-3 降至 1.49e-14、4.44e-15，但邻面 419 新旧法向点积为 -1.31e-9。此点由事务追踪确认双侧回滚。
+
+### 2026-12-18 复核后实测
+
+[逐项证据与恢复条件](finalization/README.md) · [运行命令与目标计数](finalization/COMMANDS.md) · [性能表](finalization/PERFORMANCE.md) · [压力测试与示例页码](finalization/PAGES.md) · [原始日志](finalization/evidence.zip)
+
+F01–F12 的功能复核结果见逐项证据表。保留三组原精度门槛，球柱 240 对、Panel 3 波面 208 对、两种倍率各 164 对实际移动并通过回归。工作区 Debug、Release 各 216 项，忽略数均为 0。Haskell 套件、实时联调、31 项示例流程、27 项轻量和 31 项全尺寸压力测试通过。严格自检 10 项通过，无警告、失败和跳过。安装包实测含四种后端环境及 socket RPC。
+
+这次基准保留了来源、覆盖及接触检测。近面裁剪 HLR 热渲染中位数减少 85.9%，LightCut 由 1.091 增至 3.543 ms，Manifold 切分和百万次纯值计算也有额外耗时。
+
+### 维护者验收
+
+F01–F12 的功能证据已归档。维护者确认 Rust 测试、构建与 Clippy、Cabal 测试、打包与安装验收，以及生成的 PDF、SVG、GLB 全部通过。F13 的验证与目视签核已完成，切分与纯值计算的性能取舍仍待裁定。 [验收明细](finalization/README.md#维护者验收)

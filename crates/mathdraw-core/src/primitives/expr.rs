@@ -116,8 +116,8 @@ impl std::error::Error for EvalError {}
 /// Bound scalar function `f(vars...) = expr`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScalarFunction {
-    pub vars: Vec<String>,
-    pub expr: Expr,
+    vars: Vec<String>,
+    expr: Expr,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -172,10 +172,20 @@ pub struct NumericFunction {
     nodes: Vec<CompiledNode>,
 }
 
+pub fn valid_variable(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !matches!(name, "pi" | "e" | "sin" | "cos" | "sqrt" | "exp" | "ln")
+}
+
 impl ScalarFunction {
     pub fn new(vars: Vec<String>, expr: Expr) -> Result<Self, EvalError> {
         let mut seen = std::collections::HashSet::with_capacity(vars.len());
         for v in &vars {
+            if !valid_variable(v) {
+                return Err(EvalError::DomainError("invalid or reserved variable name"));
+            }
             if !seen.insert(v.as_str()) {
                 return Err(EvalError::DuplicateBinding(v.clone()));
             }
@@ -189,12 +199,6 @@ impl ScalarFunction {
     }
 
     pub fn compile(&self) -> Result<NumericFunction, EvalError> {
-        let mut seen = std::collections::HashSet::with_capacity(self.vars.len());
-        for v in &self.vars {
-            if !seen.insert(v.as_str()) {
-                return Err(EvalError::DuplicateBinding(v.clone()));
-            }
-        }
         let mut nodes = Vec::new();
         compile_node(&self.expr, &self.vars, &mut nodes)?;
         Ok(NumericFunction { arity: self.vars.len(), nodes })
@@ -227,6 +231,10 @@ fn compile_node(expr: &Expr, vars: &[String], out: &mut Vec<CompiledNode>) -> Re
 impl NumericFunction {
     pub fn arity(&self) -> usize {
         self.arity
+    }
+
+    pub fn estimated_bytes(&self) -> usize {
+        std::mem::size_of::<Self>() + self.nodes.capacity() * std::mem::size_of::<CompiledNode>()
     }
 
     pub fn node_count(&self) -> usize {
@@ -431,46 +439,23 @@ impl Expr {
         Ok(out)
     }
 
-    /// Evaluates the scalar expression value at `(x, y, z)` without partial derivatives.
+    fn compile_xyz(&self) -> Result<NumericFunction, EvalError> {
+        let vars = ["x".to_owned(), "y".to_owned(), "z".to_owned()];
+        let mut nodes = Vec::new();
+        compile_node(self, &vars, &mut nodes)?;
+        Ok(NumericFunction { arity: 3, nodes })
+    }
+
     pub fn eval_val(&self, p: DVec3) -> f64 {
-        match self {
-            Self::Number(n) => n.as_f64(),
-            Self::Constant(c) => c.as_f64(),
-            Self::Var(name) => match name.as_str() {
-                "x" => p.x,
-                "y" => p.y,
-                "z" => p.z,
-                _ => f64::NAN,
-            },
-            Self::Unary(op, a) => eval_unary_val(*op, a.eval_val(p)),
-            Self::Binary(op, a, b) => eval_binary_val(*op, a.eval_val(p), b.eval_val(p)),
-        }
+        self.compile_xyz().and_then(|f| f.eval(&p.to_array())).unwrap_or(f64::NAN)
     }
 
-    /// Evaluates value and exact forward-mode gradient `(dx, dy, dz)` with strict real-domain checks.
     pub fn eval_jet(&self, p: DVec3) -> Jet3 {
-        match self {
-            Self::Number(n) => Jet3 { val: n.as_f64(), grad: DVec3::ZERO },
-            Self::Constant(c) => Jet3 { val: c.as_f64(), grad: DVec3::ZERO },
-            Self::Var(name) => match name.as_str() {
-                "x" => Jet3 { val: p.x, grad: DVec3::X },
-                "y" => Jet3 { val: p.y, grad: DVec3::Y },
-                "z" => Jet3 { val: p.z, grad: DVec3::Z },
-                _ => Jet3 { val: f64::NAN, grad: DVec3::NAN },
-            },
-            Self::Unary(op, a) => eval_unary_jet(*op, a.eval_jet(p)),
-            Self::Binary(op, a, b) => eval_binary_jet(*op, a.eval_jet(p), b.eval_jet(p), b.is_constant()),
-        }
+        self.try_eval_jet(p).unwrap_or(Jet3 { val: f64::NAN, grad: DVec3::NAN })
     }
 
-    /// Domain-checked jet evaluation returning `Err` on NaN/Inf or real-domain violations.
     pub fn try_eval_jet(&self, p: DVec3) -> Result<Jet3, EvalError> {
-        let j = self.eval_jet(p);
-        if j.val.is_finite() && j.grad.is_finite() {
-            Ok(j)
-        } else {
-            Err(EvalError::NonFinite)
-        }
+        self.compile_xyz()?.eval_jet3(p)
     }
 }
 
@@ -991,6 +976,16 @@ fn parse_single(input: &str, allowed_vars: Option<&[&str]>) -> Result<Expr, Stri
         return Err("trailing tokens in expression".to_string());
     }
     Ok(expr)
+}
+
+#[test]
+fn checked_binding_and_legacy_evaluation_share_domain() {
+    let e = Expr::parse_implicit("(-2)^(x*x)").unwrap();
+    assert!(e.eval_val(DVec3::ZERO).is_nan());
+    assert!(e.try_eval_jet(DVec3::ZERO).is_err());
+    for name in ["", "e", "pi", "sin", "1x", "a b"] {
+        assert!(ScalarFunction::new(vec![name.to_string()], e.clone()).is_err());
+    }
 }
 
 #[cfg(test)]

@@ -1,9 +1,12 @@
 pub mod boolean;
 pub(crate) mod boundary;
+mod contact;
+mod coverage;
 pub(crate) mod intersection;
 pub mod lightcut;
 pub mod project;
 pub mod region2;
+mod source_edges;
 pub mod split;
 pub mod ssi;
 pub(crate) mod subdivision;

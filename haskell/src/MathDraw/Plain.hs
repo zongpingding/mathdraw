@@ -418,7 +418,7 @@ defaultSplit :: SplitSpec
 defaultSplit = SplitSpec SolverAuto 32.0
 
 defaultPlaneCut :: PlaneCutSpec
-defaultPlaneCut = PlaneCutSpec True Tol.cutPlaneDefault Tol.cutWeldDefault
+defaultPlaneCut = PlaneCutSpec True Tol.cutPlaneDefault
 
 defaultImplicitCut :: ImplicitCutSpec
 defaultImplicitCut = ImplicitCutSpec Nothing 0.0 Nothing

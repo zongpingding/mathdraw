@@ -79,7 +79,8 @@ fn closed_generators() -> Vec<(&'static str, TriMesh3D)> {
     }
     .mesh(Some(ExtrudeSpec { height: 1.0, v_segs: 2, capped: true }))
     .expect("extrude")
-    .translate(DVec3::new(0.0, 0.0, -0.5));
+    .translate(DVec3::new(0.0, 0.0, -0.5))
+    .unwrap();
     let spine: Vec<DVec3> = (0..=12).map(|i| DVec3::new(0.0, 0.0, -0.6 + 0.1 * i as f64)).collect();
     let circle: Vec<[f64; 2]> = (0..16)
         .map(|i| {
@@ -198,7 +199,7 @@ fn parametric_generators_round_trip_wrap_and_unwrap() {
     ];
     for (label, mesh, rect) in cases {
         let host = mesh.primary_chart().expect(label);
-        let decal = wrap_asset_onto_host(host, rect, WrapSpec::default(), &asset, WrapStyle::default());
+        let decal = wrap_asset_onto_host(host, rect, WrapSpec::default(), &asset, WrapStyle::default()).unwrap();
         let panel = unwrap_items(host, &[UVItem::Decal(decal.into())], (120.0, 90.0), None);
         assert!(panel.is_ok(), "{label}: unwrap failed: {panel:?}");
     }

@@ -1,3 +1,4 @@
+use super::crease_fit::Knot;
 use crate::tolerance::{angular, ScreenTolerancePt, WorldTolerance};
 use crate::VisibilityContext;
 use glam::{DVec2, DVec3};
@@ -32,6 +33,7 @@ struct IsoSample3D {
     normal: DVec3,
     kind: SampleKind,
     smooth_normals: [Option<DVec3>; 2],
+    tangent: Option<DVec3>,
 }
 
 fn lerp_opt_normal(a: Option<DVec3>, b: Option<DVec3>, t: f64) -> Option<DVec3> {
@@ -56,6 +58,7 @@ impl IsoSample3D {
             pos: self.pos.lerp(other.pos, t),
             normal: self.normal.lerp(other.normal, t).normalize_or_zero(),
             kind,
+            tangent: lerp_opt_normal(self.tangent, other.tangent, t),
             smooth_normals: [
                 lerp_opt_normal(self.smooth_normals[0], other.smooth_normals[0], t),
                 lerp_opt_normal(self.smooth_normals[1], other.smooth_normals[1], t),
@@ -91,6 +94,7 @@ fn find_zero_crossing(p: [DVec3; 2], n: [DVec3; 2], g: [f64; 2], kind: SampleKin
         normal: n[0].lerp(n[1], t).normalize_or_zero(),
         kind,
         smooth_normals: [None, None],
+        tangent: None,
     })
 }
 
@@ -296,7 +300,26 @@ fn is_sample_visible_against(
     true
 }
 
-fn flush_run(runs: &mut Vec<Vec<DVec2>>, current: &mut Vec<DVec2>) {
+fn silhouette_value(n: DVec3, p: DVec3, camera: &CameraSpec) -> f64 {
+    let val = n.dot(camera.view_dir_from(p)) - angular::SIL_VIEW_BIAS;
+    if val.abs() < angular::SIL_ZERO_CLAMP {
+        angular::SIL_ZERO_CLAMP
+    } else {
+        val
+    }
+}
+
+// Differentiate the perspective divide at the actual HLR event.
+fn screen_knot(sample: IsoSample3D, point: DVec2, camera: &CameraSpec) -> Knot {
+    let Some(t) = sample.tangent else { return Knot { point, tangent: DVec2::ZERO } };
+    let view = camera.view_matrix();
+    let p = view.transform_point3(sample.pos);
+    let d = view.transform_vector3(t);
+    let tangent = if camera.is_orthographic() { d.truncate() } else { (p * d.z - d * p.z).truncate() };
+    Knot { point, tangent: tangent.normalize_or_zero() }
+}
+
+fn flush_run(runs: &mut Vec<Vec<Knot>>, current: &mut Vec<Knot>) {
     if current.len() >= 2 {
         runs.push(std::mem::take(current));
     } else {
@@ -315,8 +338,8 @@ fn push_smooth_sil_crossing(
     let pad = crate::tolerance::seam::SIL_CROSS_PARAM_PAD;
     for (opt_a, opt_b) in a.smooth_normals.into_iter().zip(b.smooth_normals) {
         let (Some(sna), Some(snb)) = (opt_a, opt_b) else { continue };
-        let ga = sna.dot(camera.view_dir_from(q0));
-        let gb = snb.dot(camera.view_dir_from(q1));
+        let ga = silhouette_value(sna, q0, camera);
+        let gb = silhouette_value(snb, q1, camera);
         if (ga > 0.0) != (gb > 0.0) && (ga - gb).abs() > angular::SIL_DOT_DELTA_MIN {
             let t_sil = (ga / (ga - gb)).clamp(0.0, 1.0);
             if t_sil > pad && t_sil < 1.0 - pad {
@@ -332,11 +355,12 @@ fn split_vis_hid_subchains(
     camera: &CameraSpec,
     viewport_pt: (f64, f64),
     tuning: &TuningSpec,
-) -> (Vec<Vec<DVec2>>, Vec<Vec<DVec2>>) {
+) -> (Vec<Vec<Knot>>, Vec<Vec<Knot>>) {
     let mut runs = [Vec::new(), Vec::new()];
-    let mut current = Vec::<DVec2>::new();
+    let mut current = Vec::<Knot>::new();
     let mut last = 0;
     let mut ts = Vec::new();
+    let mut crossings = Vec::new();
     for pair in chain.windows(2) {
         let (a, b) = (pair[0], pair[1]);
         let Some((q0, q1, lo, hi)) = camera.clip_segment_near_far(a.pos, b.pos) else { continue };
@@ -349,15 +373,23 @@ fn split_vis_hid_subchains(
         for (ctx, _) in bvhs {
             crate::hlr::collect_events(ctx, [q0, q1], [s0, s1], &mut ts);
         }
-        push_smooth_sil_crossing(a, b, q0, q1, camera, &mut ts);
+        crossings.clear();
+        push_smooth_sil_crossing(a.lerp(b, lo), b.lerp(a, 1. - hi), q0, q1, camera, &mut crossings);
+        ts.extend_from_slice(&crossings);
         crate::hlr::sort_events(&mut ts);
-        let screen = |t| s0.0.lerp(s1.0, crate::hlr::world_t_to_screen_s(t, s0.1, s1.1, camera.is_orthographic()));
+        let screen = |t| {
+            let point = s0.0.lerp(s1.0, crate::hlr::world_t_to_screen_s(t, s0.1, s1.1, camera.is_orthographic()));
+            screen_knot(a.lerp(b, lo + (hi - lo) * t), point, camera)
+        };
         for interval in ts.windows(2) {
             let (u, v) = (interval[0], interval[1]);
             let mid = a.lerp(b, lo + (hi - lo) * (u + v) * 0.5);
             let kind = usize::from(!is_sample_visible_against(mid, bvhs, camera, tuning));
             let start = screen(u);
-            if kind != last || current.last().is_some_and(|p| p.distance(start) > ScreenTolerancePt::CONTOUR_SNAP_PT) {
+            if crossings.contains(&u)
+                || kind != last
+                || current.last().is_some_and(|p| p.point.distance(start.point) > ScreenTolerancePt::CONTOUR_SNAP_PT)
+            {
                 flush_run(&mut runs[last], &mut current);
             }
             if current.is_empty() {
@@ -506,17 +538,7 @@ pub(crate) fn extract_smooth_silhouettes_hlr_with_tuning_cached(
         let v = [mesh.vertices[i0], mesh.vertices[i1], mesh.vertices[i2]];
         let p = [v[0].pos, v[1].pos, v[2].pos];
         let n = [v[0].normal, v[1].normal, v[2].normal];
-        let eval_g = |ni: DVec3, pi: DVec3| {
-            // Simulation of Simplicity: tiny positive bias avoids exact g == 0 degeneracies
-            // when a mesh ring (e.g. sphere equator) is orthogonal to an orthographic view ray.
-            let val = ni.dot(camera.view_dir_from(pi)) - angular::SIL_VIEW_BIAS;
-            if val.abs() < angular::SIL_ZERO_CLAMP {
-                angular::SIL_ZERO_CLAMP
-            } else {
-                val
-            }
-        };
-        let g = [eval_g(n[0], p[0]), eval_g(n[1], p[1]), eval_g(n[2], p[2])];
+        let g = std::array::from_fn(|i| silhouette_value(n[i], p[i], camera));
         let view_dir = camera.view_dir_from((p[0] + p[1] + p[2]) * (1.0 / 3.0));
         if let Some(seg) = extract_tri_isocontour(p, n, g, view_dir) {
             segs_3d.push(seg);
@@ -530,11 +552,13 @@ pub(crate) fn extract_smooth_silhouettes_hlr_with_tuning_cached(
     let step_pt = tuning.sil_simplify_pt.max(0.0);
     for chain in &chains_3d {
         let (vis_runs, hid_runs) = split_vis_hid_subchains(chain, bvhs, camera, viewport_pt, tuning);
-        for run_2d in vis_runs {
+        for run in vis_runs {
+            let run_2d: Vec<_> = run.iter().map(|k| k.point).collect();
             let cleaned = trim_cusp_hairpins(&run_2d, step_pt);
             fit_catmull_rom_beziers(&cleaned, corner_cos, &mut vis_beziers);
         }
-        for run_2d in hid_runs {
+        for run in hid_runs {
+            let run_2d: Vec<_> = run.iter().map(|k| k.point).collect();
             let cleaned = simplify_micro_steps(&run_2d, step_pt);
             fit_catmull_rom_beziers(&cleaned, corner_cos, &mut hid_beziers);
         }
@@ -552,10 +576,10 @@ pub fn extract_smooth_silhouettes(
     extract_smooth_silhouettes_hlr(mesh, &[mesh], camera, viewport_pt).0
 }
 
-fn polyline_to_linear_beziers(pts: &[DVec2]) -> Vec<CubicBezier2D> {
+fn polyline_to_linear_beziers(pts: &[Knot]) -> Vec<CubicBezier2D> {
     let mut out = Vec::with_capacity(pts.len().saturating_sub(1));
     for w in pts.windows(2) {
-        let (a, b) = (w[0], w[1]);
+        let (a, b) = (w[0].point, w[1].point);
         out.push(CubicBezier2D { p0: a, p1: a.lerp(b, 1.0 / 3.0), p2: a.lerp(b, 2.0 / 3.0), p3: b });
     }
     out
@@ -563,6 +587,7 @@ fn polyline_to_linear_beziers(pts: &[DVec2]) -> Vec<CubicBezier2D> {
 
 #[derive(Clone, Copy, Debug)]
 struct CreaseSeg3D {
+    key: crate::EdgeKey,
     a: IsoSample3D,
     b: IsoSample3D,
     smooth_pair: Option<(u64, u64)>,
@@ -595,11 +620,11 @@ fn verified_fit_pair(
             return None;
         }
         if let EdgeConstraint::SurfacePair { supports: [s0, s1], .. } = rec.constraint {
-            return Some((s0.0.min(s1.0), s0.0.max(s1.0)));
+            return ((id0 == s0 && id1 == s1) || (id0 == s1 && id1 == s0)).then_some((s0.0.min(s1.0), s0.0.max(s1.0)));
         }
         return None;
     }
-    Some((id0.0.min(id1.0), id0.0.max(id1.0)))
+    None
 }
 
 fn build_crease_edge_map(
@@ -620,9 +645,9 @@ fn build_crease_edge_map(
             continue;
         }
         let surf = has_sources.then(|| mesh.face_surface(tri_idx)).flatten();
-        let prov = surf.map(|s| (s.id, s.kind(), s.has_implicit_eval()));
+        let prov = surf.map(|s| (s.support_id, s.kind(), s.has_implicit_eval()));
         for (a, b) in [(0, 1), (1, 2), (2, 0)] {
-            let (ta, tb) = (mesh.topo_of(idxs[a]), mesh.topo_of(idxs[b]));
+            let (ta, tb) = (mesh.topology_id(idxs[a]), mesh.topology_id(idxs[b]));
             let (key, pa, pb, na, nb) = if ta <= tb {
                 (EdgeKey(ta, tb), p[a], p[b], v[a].normal, v[b].normal)
             } else {
@@ -672,14 +697,13 @@ fn collect_crease_segments_3d(
                 (faces[0].4, faces[1].4),
                 (Some((id0, SurfaceKind::SmoothCurved, true)), Some((id1, SurfaceKind::SmoothCurved, true))) if id0 == id1
             );
-        let diff_analytic = faces.len() == 2
-            && face_dot < 0.999
-            && matches!(
-                (faces[0].4, faces[1].4),
-                (Some((i0, k0, _)), Some((i1, k1, _))) if i0 != i1 && k0 != SurfaceKind::Discrete && k1 != SurfaceKind::Discrete
-            );
-        let is_crease = !same_smooth
-            && (diff_analytic || classify(kind, faces.len(), face_dot, crease_cos, jump) == EdgeKind::Crease);
+        let explicit = mesh
+            .edges
+            .as_ref()
+            .and_then(|table| table.get(edge_key))
+            .is_some_and(|rec| matches!(rec.role, crate::EdgeRole::Intersection | crate::EdgeRole::HardCrease));
+        let is_crease =
+            explicit || (!same_smooth && classify(kind, faces.len(), face_dot, crease_cos, jump) == EdgeKind::Crease);
         let horizon = faceted.is_some_and(|cam| {
             let v = cam.view_dir_from(pa);
             faces.iter().any(|f| f.0.dot(v) >= 0.) && faces.iter().any(|f| f.0.dot(v) < 0.)
@@ -697,19 +721,25 @@ fn collect_crease_segments_3d(
         };
         let skind = if is_boundary { SampleKind::OpenBoundary } else { SampleKind::Crease };
         let smooth_pair = verified_fit_pair(mesh, edge_key, &faces, !horizon_only && !is_boundary && is_crease);
-        let (sn_a, sn_b) = if !is_boundary && faces.len() == 2 && smooth_pair.is_some() {
-            let s0 = matches!(faces[0].4.map(|p| p.1), Some(SurfaceKind::SmoothCurved));
-            let s1 = matches!(faces[1].4.map(|p| p.1), Some(SurfaceKind::SmoothCurved));
-            (
-                [s0.then(|| faces[0].1.normalize_or_zero()), s1.then(|| faces[1].1.normalize_or_zero())],
-                [s0.then(|| faces[0].2.normalize_or_zero()), s1.then(|| faces[1].2.normalize_or_zero())],
-            )
-        } else {
-            ([None, None], [None, None])
+        let sample = |pos, normal, first| {
+            let mut result = IsoSample3D { pos, normal, kind: skind, smooth_normals: [None; 2], tangent: None };
+            let [a, b] = faces.as_slice() else { return result };
+            let (Some(sa), Some(sb)) = (a.4, b.4) else { return result };
+            if !explicit || sa.0 == sb.0 {
+                return result;
+            }
+            // Face iteration order can change on every edge of the chain.
+            let ordered = if sa.0 < sb.0 { [(a, sa.1), (b, sb.1)] } else { [(b, sb.1), (a, sa.1)] };
+            let normals = ordered.map(|(f, _)| if first { f.1 } else { f.2 }.normalize_or_zero());
+            result.smooth_normals =
+                std::array::from_fn(|i| (ordered[i].1 == SurfaceKind::SmoothCurved).then_some(normals[i]));
+            result.tangent = smooth_pair.and_then(|_| normals[0].cross(normals[1]).try_normalize());
+            result
         };
         segs.push(CreaseSeg3D {
-            a: IsoSample3D { pos: pa, normal: na_out, kind: skind, smooth_normals: sn_a },
-            b: IsoSample3D { pos: pb, normal: nb_out, kind: skind, smooth_normals: sn_b },
+            key: edge_key,
+            a: sample(pa, na_out, true),
+            b: sample(pb, nb_out, false),
             smooth_pair,
         });
     }
@@ -717,7 +747,7 @@ fn collect_crease_segments_3d(
 }
 
 /// Extracts sharp crease and open-boundary edges with full BVH visibility splitting
-/// into (visible, hidden) 2D linear Bezier segments, eliminating corner gaps.
+/// into visible and hidden runs. Only verified intersections may be fitted.
 pub fn extract_crease_edges_hlr(
     mesh: &TriMesh3D,
     occluders: &[&TriMesh3D],
@@ -756,62 +786,51 @@ pub(crate) fn extract_crease_edges_hlr_with_tuning_cached(
     project_edges(mesh, &segs, bvhs, camera, viewport_pt, tuning)
 }
 
-fn find_connected_crease_3d(
-    remaining: &[CreaseSeg3D],
-    end_pos: DVec3,
-    target_pair: Option<(u64, u64)>,
-    eps: f64,
-) -> Option<(usize, bool)> {
-    let mut best: Option<(usize, bool, f64)> = None;
-    for (idx, seg) in remaining.iter().enumerate() {
-        if seg.smooth_pair != target_pair {
-            continue;
+/// Traverse physical edges, stopping at junctions and constraint transitions.
+fn extend_crease_chain(
+    seed: &CreaseSeg3D,
+    segs: &[CreaseSeg3D],
+    adjacency: &std::collections::HashMap<u32, Vec<usize>>,
+    used: &mut [bool],
+    chain: &mut Vec<IsoSample3D>,
+) {
+    for mut end in [seed.key.1, seed.key.0] {
+        while let [a, b] = adjacency[&end].as_slice() {
+            let j = if used[*a] { *b } else { *a };
+            let next = &segs[j];
+            if used[j] || next.smooth_pair != seed.smooth_pair {
+                break;
+            }
+            used[j] = true;
+            let (v, sample) = if next.key.0 == end { (next.key.1, next.b) } else { (next.key.0, next.a) };
+            end = v;
+            chain.push(sample);
         }
-        let da = end_pos.distance(seg.a.pos);
-        if da <= eps && best.is_none_or(|(_, _, d)| da < d) {
-            best = Some((idx, false, da));
-        }
-        let db = end_pos.distance(seg.b.pos);
-        if db <= eps && best.is_none_or(|(_, _, d)| db < d) {
-            best = Some((idx, true, db));
-        }
+        chain.reverse();
     }
-    best.map(|(i, rev, _)| (i, rev))
 }
 
-/// Chains crease segments in 3D while locking branch/T-junction vertices (degree != 2)
-/// and provenance transitions (`smooth_pair` changes).
 fn chain_crease_segments_3d(segs: &[CreaseSeg3D], mesh: &TriMesh3D) -> Vec<(Vec<IsoSample3D>, bool)> {
-    use std::collections::HashMap;
-    let eps = crate::WorldTolerance::for_mesh(mesh).weld_eps;
-    let min_len_sq = eps * eps * WorldTolerance::SIL_SEG_RATIO_SQ;
-    let mut remaining: Vec<CreaseSeg3D> =
-        segs.iter().copied().filter(|s| s.a.pos.distance_squared(s.b.pos) > min_len_sq).collect();
-    let grid = crate::tolerance::PositionGrid::new(mesh.vertices.iter().map(|v| v.pos));
-    let mut degree: HashMap<(i64, i64, i64), usize> = HashMap::new();
-    for s in &remaining {
-        *degree.entry(grid.key(s.a.pos)).or_insert(0) += 1;
-        *degree.entry(grid.key(s.b.pos)).or_insert(0) += 1;
-    }
-
-    let extend_end = |chain: &mut Vec<IsoSample3D>, remaining: &mut Vec<CreaseSeg3D>, target| {
-        while degree.get(&grid.key(chain.last().unwrap().pos)).copied().unwrap_or(0) == 2 {
-            let end_pos = chain.last().unwrap().pos;
-            let Some((idx, rev)) = find_connected_crease_3d(remaining, end_pos, target, eps) else {
-                break;
-            };
-            let next = remaining.swap_remove(idx);
-            chain.push(if rev { next.a } else { next.b });
+    let mut adjacency = std::collections::HashMap::<u32, Vec<usize>>::new();
+    let mut used = vec![false; segs.len()];
+    let min_len_sq = crate::WorldTolerance::for_mesh(mesh).weld_eps.powi(2) * WorldTolerance::SIL_SEG_RATIO_SQ;
+    for (i, s) in segs.iter().enumerate() {
+        if s.a.pos.distance_squared(s.b.pos) <= min_len_sq {
+            used[i] = true;
+            continue;
         }
-    };
+        adjacency.entry(s.key.0).or_default().push(i);
+        adjacency.entry(s.key.1).or_default().push(i);
+    }
     let mut chains = Vec::new();
-    while let Some(seed) = remaining.pop() {
-        let target = seed.smooth_pair;
+    for (i, seed) in segs.iter().enumerate() {
+        if used[i] {
+            continue;
+        }
+        used[i] = true;
         let mut chain = vec![seed.a, seed.b];
-        extend_end(&mut chain, &mut remaining, target);
-        chain.reverse();
-        extend_end(&mut chain, &mut remaining, target);
-        chains.push((chain, target.is_some()));
+        extend_crease_chain(seed, segs, &adjacency, &mut used, &mut chain);
+        chains.push((chain, seed.smooth_pair.is_some()));
     }
     chains
 }
@@ -865,6 +884,110 @@ fn project_edges(
 mod tests {
     use super::*;
     use crate::mesh::{CylinderSpec, TriMesh3D};
+    fn periodic_torus() -> TriMesh3D {
+        use std::f64::consts::TAU;
+        let (mut points, mut normals) = (Vec::new(), Vec::new());
+        for j in 0..=40 {
+            let (sv, cv) = (TAU * j as f64 / 40.).sin_cos();
+            for i in 0..=72 {
+                let (su, cu) = (TAU * i as f64 / 72.).sin_cos();
+                let r = 1.32 + 0.54 * cv;
+                points.push([r * cu, r * su, 0.54 * sv]);
+                normals.push([cv * cu, cv * su, sv]);
+            }
+        }
+        TriMesh3D::from_param_grid(crate::ParamSurfaceGrid {
+            u_count: 73,
+            v_count: 41,
+            u_periodic: true,
+            v_periodic: true,
+            u_range: (0., TAU),
+            v_range: (0., TAU),
+            points,
+            normals,
+        })
+    }
+
+    fn check_rim_deviation(edges: &[CreaseSeg3D], rim: &[CubicBezier2D], cam: &CameraSpec, vp: (f64, f64)) {
+        let chords: Vec<_> =
+            edges.iter().map(|e| [e.a.pos, e.b.pos].map(|p| cam.project_point(p, vp).unwrap().0)).collect();
+        let mut max_error = 0.0_f64;
+        for b in rim {
+            for i in 0..=128 {
+                let t = i as f64 / 128.;
+                let u = 1. - t;
+                let p = b.p0 * u.powi(3) + 3. * b.p1 * t * u * u + 3. * b.p2 * t * t * u + b.p3 * t.powi(3);
+                let nearest = chords
+                    .iter()
+                    .map(|&[a, b]| {
+                        let ab = b - a;
+                        let s = ((p - a).dot(ab) / ab.length_squared()).clamp(0., 1.);
+                        p.distance(a + ab * s)
+                    })
+                    .fold(f64::INFINITY, f64::min);
+                max_error = max_error.max(nearest);
+            }
+        }
+        assert!(max_error <= ScreenTolerancePt::CREASE_FIT_ERR_PT, "rim deviation {max_error} pt");
+    }
+
+    fn check_rim_turn(rim: &[CubicBezier2D]) {
+        // The foreshortened upper turn must keep a common tangent across
+        // adjacent cubics, with no change of curvature sign at the nose.
+        let mut joins = 0;
+        for pair in rim.windows(2) {
+            let [a, b] = [pair[0], pair[1]];
+            if a.p3.x >= 94. || a.p3.y <= 147. || a.p3 != b.p0 {
+                continue;
+            }
+            let incoming = (a.p3 - a.p2).normalize();
+            let outgoing = (b.p1 - b.p0).normalize();
+            assert!(incoming.distance(outgoing) < 1e-8);
+            let before = (a.p2 - a.p1).perp_dot(incoming);
+            let after = outgoing.perp_dot(b.p2 - b.p1);
+            assert!(before * after >= 0., "inflection at {:?} {before} {after}", a.p3);
+            joins += 1;
+        }
+        assert!(joins >= 2);
+    }
+
+    #[test]
+    fn oblique_torus_section_joins_the_grazing_silhouette() {
+        let n = DVec3::new(0.36, 0.20, 0.91).normalize();
+        let cut =
+            crate::boolean::split_by_plane_manifold(&periodic_torus(), [n.x, n.y, n.z, -0.12 * n.z], 32.).unwrap();
+        let top = cut.positive.translate(DVec3::new(0.20, 0.12, 0.58)).unwrap();
+        let cam = CameraSpec::perspective(DVec3::new(6.4, -5.6, 4.4), DVec3::new(0., 0., 0.18), 34.);
+        let vp = (210., 210.);
+        let meshes = [&cut.negative, &top];
+        for mesh in meshes {
+            let edges = collect_crease_segments_3d(mesh, 32., None, false);
+            let (visible, hidden) = extract_crease_edges_hlr(mesh, &meshes, &cam, vp);
+            check_rim_deviation(&edges, &[visible, hidden].concat(), &cam, vp);
+            assert!(!edges.is_empty());
+            assert!(edges.iter().all(|e| e.smooth_pair.is_some()));
+            let chains = chain_crease_segments_3d(&edges, mesh);
+            assert!(chains.iter().all(|(c, _)| c[0].pos == c.last().unwrap().pos));
+        }
+        let (rim, _) = extract_crease_edges_hlr(&top, &meshes, &cam, vp);
+        let (outline, _) = extract_smooth_silhouettes_hlr(&top, &meshes, &cam, vp);
+        let end = outline
+            .iter()
+            .flat_map(|b| [b.p0, b.p3])
+            .filter(|p| p.x < 100.)
+            .max_by(|a, b| a.y.total_cmp(&b.y))
+            .unwrap();
+        let gap = rim.iter().flat_map(|b| [b.p0, b.p3]).map(|p| p.distance(end)).fold(f64::INFINITY, f64::min);
+        check_rim_turn(&rim);
+        assert!(gap < 1e-8, "grazing contour gap {gap} pt");
+        let mut locked = top.clone();
+        for rec in locked.edges.as_mut().unwrap().records.values_mut() {
+            rec.reconstruction = crate::EdgeReconstruction::Locked("test");
+        }
+        let (linear, _) = extract_crease_edges_hlr(&locked, &[&cut.negative, &locked], &cam, vp);
+        assert!(linear.iter().all(|b| bezier_max_chord_dev(*b) < 1e-8));
+        assert!(linear.iter().any(|b| b.p0.distance(end) < 1e-8 || b.p3.distance(end) < 1e-8));
+    }
 
     #[test]
     fn cylinder_bottom_rim_closes_with_smooth_silhouette() {
@@ -1087,7 +1210,7 @@ mod tests {
             Default::default(),
         )
         .unwrap();
-        let upper = cut.positive.translate(DVec3::new(0.0, 0.0, 0.45));
+        let upper = cut.positive.translate(DVec3::new(0.0, 0.0, 0.45)).unwrap();
         let cam = CameraSpec::perspective(DVec3::new(5.8, -5.2, 3.8), DVec3::new(0.0, 0.0, 0.15), 34.0);
         let vp = (210.0, 210.0);
 
@@ -1155,7 +1278,7 @@ mod tests {
             "smooth-smooth seam must close at silhouette crossing: cv={min_cv:.4} ch={min_ch:.4}"
         );
 
-        let upper = res.positive.translate(DVec3::new(0.58, 0.0, 0.34));
+        let upper = res.positive.translate(DVec3::new(0.58, 0.0, 0.34)).unwrap();
         let (u_sv, u_sh) = extract_smooth_silhouettes_hlr(&upper, &[&upper], &cam, vp);
         let (u_cv, _) = extract_crease_edges_hlr(&upper, &[&upper], &cam, vp);
         let u_right_hid = u_sh.iter().filter(|b| b.p0.x > 165.0 && b.p0.y > 120.0).count();
@@ -1294,4 +1417,26 @@ mod tests {
         let left_hid = i_sh.iter().filter(|b| b.p0.x.min(b.p3.x) < min_x + 3.0 && b.p0.y.max(b.p3.y) > 145.0).count();
         assert_eq!(left_hid, 0, "BoolIntersect left cylinder silhouette must not have hidden yellow stub");
     }
+}
+
+#[test]
+fn rim_fitting_requires_explicit_evidence_per_edge() {
+    let mut m = TriMesh3D::cylinder(crate::CylinderSpec {
+        center: DVec3::ZERO,
+        radius: 1.,
+        z_min: -1.,
+        z_max: 1.,
+        u_segs: 20,
+        v_segs: 2,
+        capped: true,
+    });
+    let edges = build_crease_edge_map(&m);
+    let (key, (_, _, faces)) = edges.iter().find(|(_, (_, _, f))| f.len() == 2 && f[0].4 != f[1].4).unwrap();
+    assert!(verified_fit_pair(&m, *key, faces, true).is_some());
+    if let Some(table) = &mut m.edges {
+        table.records.remove(key);
+    }
+    assert!(verified_fit_pair(&m, *key, faces, true).is_none());
+    m.edges = None;
+    assert!(verified_fit_pair(&m, *key, faces, true).is_none());
 }

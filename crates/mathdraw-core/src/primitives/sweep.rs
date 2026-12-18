@@ -359,7 +359,7 @@ fn build_sweep_surface(
     mesh.grid_edges = Some(masks);
     mesh.surfaces = surfaces;
     mesh.face_sources = Some(face_sources);
-    mesh.topology = TopologyMap::Indexed(topo);
+    mesh.topology = TopologyMap::compact(topo);
     mesh
 }
 

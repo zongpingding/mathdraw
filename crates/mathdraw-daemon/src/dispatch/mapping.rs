@@ -91,7 +91,8 @@ pub(super) fn wrap(
             let src = cache.get_region2(region).ok_or_else(missing)?;
             wrap_region_onto_host(&host, rect, opts, src, color, style)
         }
-    };
+    }
+    .map_err(|e| EngineError::new(e.code(), e.to_string()))?;
     let handle = cache.insert_wrapped_asset(decal, params_hash, pins);
     cache.insert_op_result(key, vec![handle]);
     Ok(RpcResponse::Handle { handle })

@@ -2,7 +2,7 @@
 
 MathDraw 是一套基于 Rust 几何与渲染引擎和 Haskell2010 前端（零 `LANGUAGE` 扩展）的纯矢量三维数学绘图系统，支持参数曲面、解析自动微分、空间隐式交线（SSI）、布尔运算与平面剖切、精确消隐（HLR）及曲面 UV 贴图。PDF 与 SVG 输出保留完整矢量几何，并支持透明位图与公式嵌入；同时可导出 GLB 网格在三维查看器中交互检查。
 
-[示例成品合集 PDF](review/mathdraw_showcase.pdf) · [核心原语](docs/PRIMITIVES.md)（[中文](docs/PRIMITIVES.zh-CN.md)） · [Plain 格式库](docs/PLAIN.md)（[中文](docs/PLAIN.zh-CN.md)） · [接入外部 CAS](docs/CAS_ADAPTER.md) · [架构与开发](docs/ARCHITECTURE.md) · [后续规划](docs/ROADMAP.md)
+[示例与压力测试 PDF](review/all_review.pdf) · [核心原语](docs/PRIMITIVES.md)（[中文](docs/PRIMITIVES.zh-CN.md)） · [Plain 格式库](docs/PLAIN.md)（[中文](docs/PLAIN.zh-CN.md)） · [接入外部 CAS](docs/CAS_ADAPTER.md) · [架构与开发](docs/ARCHITECTURE.md) · [后续规划](docs/ROADMAP.md)
 
 ## 模块分层
 
@@ -34,6 +34,10 @@ example = do
 main :: IO ()
 main = runMathDrawDefault example >>= either (die . show) pure
 ```
+
+## 内核验收
+
+维护者已确认 Rust 测试、构建与 Clippy、Cabal 测试、打包和安装验收通过，生成的 PDF、SVG 与 GLB 也已完成目视审核。逐项证据和性能基准见[内核复核记录](perf/finalization/README.md)。
 
 ## 安装与启动
 
@@ -76,5 +80,5 @@ cabal run --offline exe:mathdraw-example
 | `examples/plain/` | 基于 `MathDraw.Plain` 的全套 20 个功能示例（`haskell/`）与 12 组综合压测（`stress/`） |
 | `examples/core/` | 纯 `MathDraw.Core` 实现（含 20 个与 `examples/plain/` 等价的对照示例及纯 Core 示例，如 `SurfaceSplitDemo.hs`） |
 | `examples/rust/`、`examples/cas/` | Rust 引擎示例与外部 CAS 适配器示例 |
-| `review/mathdraw_showcase.pdf` | 全套示例与压测矢量成品合集（含逐样例书签），可直接在线或本地审阅 |
+| `review/` | 保留的合并审阅 PDF，页码见 [审阅索引](perf/finalization/PAGES.md) |
 | `docs/` | 中英文核心原语手册、Plain 格式库手册、外部 CAS 契约与架构文档 |

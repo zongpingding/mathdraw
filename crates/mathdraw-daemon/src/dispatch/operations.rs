@@ -3,8 +3,9 @@ use crate::protocol::{EngineError, RpcCutter, RpcResponse, RpcSplitSpec, Surface
 use glam::DVec3;
 use mathdraw_cas_worker::{protocol::expression, CasWorkerClient};
 use mathdraw_core::{
-    boolean_meshes_checked, intersect_implicit_exprs, project_mesh_onto_plane, split_mesh, sweep_profile_with_tangents,
-    BoolOp, BoolSpec, Cutter, GeomHandle, GeomInput, GeometrySolver, Profile2D, SplitSpec, SsiSpec, SweepSpec,
+    boolean_meshes_checked, intersect_implicit_exprs, project_mesh_onto_plane, split::prepare_split,
+    sweep_profile_with_tangents, BoolOp, BoolSpec, Cutter, GeomHandle, GeomInput, GeometrySolver, Profile2D, SplitSpec,
+    SsiSpec, SweepSpec,
 };
 use std::collections::HashSet;
 use std::time::Duration;
@@ -28,45 +29,42 @@ pub(super) fn split(
         Err(error) => return RpcResponse::Err { error },
     };
 
-    let (cutter_handle, input_hashes, params_hash) = match cutter {
-        RpcCutter::Plane { plane, spec: options } => {
-            let Some(norm_plane) = mathdraw_core::geometry::clip::normalized_plane(*plane) else {
-                return RpcResponse::Err {
-                    error: EngineError::new("INVALID_PLANE", "expected finite nonzero plane normal"),
-                };
-            };
-            (None, vec![hash_t], hash_serde(&("plane", norm_plane, options, spec)))
-        }
-        RpcCutter::Mesh { cutter: cutter_in } => {
-            let (hc, hash_c) = match resolve_geom_input(cutter_in, cache, pins) {
-                Ok(v) => v,
+    let mut input_hashes = vec![hash_t];
+    let Some(mesh_t) = cache.mesh_arc(ht) else {
+        return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "invalid split target") };
+    };
+    let mesh_c;
+    let core = match cutter {
+        RpcCutter::Plane { plane, spec } => Cutter::Plane { plane: *plane, spec: *spec },
+        RpcCutter::Implicit { eq, spec } => Cutter::Implicit { eq, spec: *spec },
+        RpcCutter::Mesh { cutter } => {
+            let (h, hash) = match resolve_geom_input(cutter, cache, pins) {
+                Ok(pair) => pair,
                 Err(error) => return RpcResponse::Err { error },
             };
-            (Some(hc), vec![hash_t, hash_c], hash_serde(&("mesh", spec)))
+            input_hashes.push(hash);
+            let Some(m) = cache.mesh_arc(h) else {
+                return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "invalid split cutter") };
+            };
+            mesh_c = m;
+            Cutter::Mesh(&mesh_c)
         }
-        RpcCutter::Implicit { eq, spec: options } => (None, vec![hash_t], hash_serde(&("implicit", eq, options, spec))),
     };
-
+    let plan = match prepare_split(&mesh_t, core, spec) {
+        Ok(p) => p,
+        Err(e) => return RpcResponse::Err { error: EngineError::new(e.code, e.message) },
+    };
+    let (cutter, options) = plan.parameters();
+    let params_hash = match cutter {
+        Cutter::Plane { plane, spec } => hash_serde(&("plane", plane, spec, options)),
+        Cutter::Implicit { eq, spec } => hash_serde(&("implicit", eq, spec, options)),
+        Cutter::Mesh(_) => hash_serde(&("mesh", options)),
+    };
     let key = OpCacheKey { op_name: "split", input_hashes: input_hashes.clone(), params_hash };
     if let Some(cached) = cache.lookup_op(&key, pins) {
         return RpcResponse::SplitHandles { negative: cached[0], positive: cached[1] };
     }
-
-    let Some(mesh_t) = cache.peek_mesh(ht) else {
-        return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "target handle is not a mesh") };
-    };
-    let core_cutter = match cutter {
-        RpcCutter::Plane { plane, spec } => Cutter::Plane { plane: *plane, spec: *spec },
-        RpcCutter::Mesh { .. } => {
-            let Some(mesh_c) = cutter_handle.and_then(|h| cache.peek_mesh(h)) else {
-                return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "cutter handle is not a mesh") };
-            };
-            Cutter::Mesh(mesh_c)
-        }
-        RpcCutter::Implicit { eq, spec } => Cutter::Implicit { eq, spec: *spec },
-    };
-
-    let res = match split_mesh(mesh_t, core_cutter, spec) {
+    let res = match plan.execute() {
         Ok(r) => r,
         Err(err) => return RpcResponse::Err { error: EngineError::new(err.code, err.message) },
     };
@@ -212,18 +210,14 @@ fn build_ssi_cfg(params: &SurfaceIntersection) -> Result<SsiSpec, EngineError> {
     let cfg = SsiSpec {
         bbox_min: DVec3::from_array(params.bbox_min),
         bbox_max: DVec3::from_array(params.bbox_max),
-        grid_res: params.grid_res.clamp(8, 64),
+        grid_res: params.grid_res,
         max_newton_iters: params.max_newton_iters.unwrap_or(def.max_newton_iters),
         tol: params.tol.unwrap_or(def.tol),
         max_trace_steps: params.max_trace_steps.unwrap_or(def.max_trace_steps),
     };
-    if !cfg.bbox_min.is_finite()
-        || !cfg.bbox_max.is_finite()
-        || !cfg.bbox_min.cmplt(cfg.bbox_max).all()
-        || !cfg.tol.is_finite()
-        || cfg.tol <= 0.
-    {
-        return Err(EngineError::new("SSI_ERROR", "invalid bounds or tolerance"));
+    cfg.validate().map_err(|e| EngineError::new("SSI_ERROR", e))?;
+    if params.timeout_ms == Some(0) {
+        return Err(EngineError::new("SSI_ERROR", "timeout must be positive"));
     }
     Ok(cfg)
 }
@@ -274,10 +268,10 @@ pub(super) fn intersect_surfaces(
         }
     }
 
-    let custom_timeout = params.timeout_ms.map(|ms| Duration::from_millis(ms.max(100)));
+    let custom_timeout = params.timeout_ms.map(Duration::from_millis);
     let (mut singularities, backend, fallback_reason, completeness, cacheable) =
         match cas_client.solve(&expr, custom_timeout, cfg.tol) {
-            Ok(out) => (out.points, Some(out.backend), None, Some(out.completeness), out.cacheable),
+            Ok(out) => (out.points, Some(out.backend), out.fallback_reason, Some(out.completeness), out.cacheable),
             Err(e) if params.require_symbolic => {
                 return RpcResponse::Err { error: EngineError::new("SSI_SYMBOLIC_UNAVAILABLE", e) };
             }
@@ -434,7 +428,7 @@ mod tests {
         };
         assert_eq!(singularities, vec![[0.; 3]]);
         assert_eq!(backend.as_deref(), Some("fixture 1"));
-        assert_eq!(fallback_reason, None);
+        assert!(fallback_reason.is_some_and(|r| !r.is_empty()));
 
         // Because custom adapter failed, result must not be cached.
         let strict_short = intersect_surfaces(ssi_req(Some(100), true), &mut cache, &mut pins, &mut cas);

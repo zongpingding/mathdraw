@@ -3,6 +3,7 @@ module Main (main) where
 import qualified Data.ByteString as BS
 import MathDraw.Core
 import MathDraw.Core.Types (Mesh3D (..), unDraw)
+import MathDraw.Core.Session (rpcDraw)
 import MathDraw.Core.Wire (decodeSsiBackend, decodeSsiCompleteness)
 import MathDraw.Core.Dual
   ( Dual (..)
@@ -75,6 +76,14 @@ runLiveIntegration sockPath outDir = do
         , viewTuning   = Nothing
         }
       vp = Viewport 180.0 120.0
+  let closeEarly = rpcDraw (MpMap [("op", MpStr "EndScope")]) (const (Right ()))
+      primary = DrawError "PRIMARY" "intentional action failure"
+  cleanup <- runMathDraw sockPath (withScope closeEarly)
+  assertTrue "report cleanup underflow after success" (case cleanup of
+    Left (DrawError "INVALID_SCOPE" _) -> True
+    _ -> False)
+  both <- runMathDraw sockPath (withScope (closeEarly >> drawError primary :: Draw ()))
+  assertTrue "preserve primary error on cleanup underflow" (both == Left primary)
   res <- runMathDraw sockPath $ do
     cyl <- meshCylinder (CylinderSpec (0, 0, 0) 0.7 (-0.8) 0.8 24 4 True)
     cn  <- meshCone (ConeSpec (0, 0, -0.5) 0.6 0.0 1.2 24 6 True 0.0)
@@ -106,7 +115,7 @@ runLiveIntegration sockPath outDir = do
       cyl
     splitMeshBounds <- meshBounds (splitPositive splitMeshRes)
     splitImpBounds <- meshBounds (splitNegative splitImpRes)
-    scopedBounds <- withScope $ do
+    scopedBounds <- withScope $ withScope $ do
       tmp <- meshSphere (SphereSpec (0, 0, 0) 0.5 12 6)
       meshBounds tmp
     hpClasses <- mapM
@@ -316,6 +325,10 @@ main = do
       == Right (Left "timed out"))
   assertTrue "decodeSsiCompleteness parses exact"
     (decodeSsiCompleteness [("completeness", MpStr "exact")] == Right (Just "exact"))
+  assertTrue "decodeSsiCompleteness rejects missing field"
+    (case decodeSsiCompleteness [] of
+       Left _ -> True
+       Right _ -> False)
   assertTrue "decodeSsiCompleteness rejects non-string"
     (case decodeSsiCompleteness [("completeness", MpInt 1)] of
        Left _  -> True

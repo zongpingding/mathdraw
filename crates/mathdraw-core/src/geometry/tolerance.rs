@@ -29,7 +29,6 @@ impl WorldTolerance {
 
     // Cutting, construction and curve sampling.
     pub(crate) const LIGHTCUT_PLANE_EPS: f64 = 1e-8;
-    pub(crate) const LIGHTCUT_WELD_EPS: f64 = 1e-5;
     pub(crate) const LIGHTCUT_MIN_RATIO: f64 = 1e-4;
     pub(crate) const LIGHTCUT_MAX_RATIO: f64 = 10.;
     pub(crate) const IMPLICIT_SPLIT_DIAG_MIN: f64 = 1e-6;
@@ -109,6 +108,7 @@ pub(crate) mod angular {
     pub(crate) const CONTOUR_STRAIGHT_COS: f64 = 0.999994;
     pub(crate) const CONTOUR_MITER_COS_MIN: f64 = 0.45;
     pub(crate) const OPEN_BOUNDARY_GRAZING_COS: f64 = -0.05;
+    pub(crate) const CREASE_TANGENT_COS_MIN: f64 = 0.5;
     pub(crate) const CREASE_NORMAL_COS: f64 = 0.90;
     pub(crate) const PARALLEL_DOT_EPS: f64 = 1e-9;
     pub(crate) const SAFE_UP_COS_MAX: f64 = 0.995;
@@ -213,27 +213,8 @@ impl ScreenTolerancePt {
     pub(crate) const CREASE_COLLINEAR_DIST_SQ_PT2: f64 = 1e-4;
 }
 
-/// Quantize in a local frame so large world translations do not saturate the keys.
-pub(crate) struct PositionGrid {
-    origin: glam::DVec3,
-    step: f64,
-}
-
-impl PositionGrid {
-    pub(crate) fn new(points: impl Iterator<Item = glam::DVec3>) -> Self {
-        let inf = glam::DVec3::splat(f64::INFINITY);
-        let (lo, hi) = points.fold((inf, -inf), |(lo, hi), p| (lo.min(p), hi.max(p)));
-        let tol = WorldTolerance::from_scale(hi.distance(lo), &TuningSpec::default());
-        Self { origin: lo, step: tol.weld_eps }
-    }
-
-    pub(crate) fn key(&self, p: glam::DVec3) -> (i64, i64, i64) {
-        let q = ((p - self.origin) / self.step).round();
-        (q.x as i64, q.y as i64, q.z as i64)
-    }
-}
-
 pub(crate) mod seam {
+    pub const DISPLACEMENT_RATIO: f64 = 0.08;
     pub(crate) const COLOR_SEAM_EPS: f32 = 1e-4;
     /// Minimum squared area ratio relative to max 1-ring triangle area below which a facet is treated as a sliver.
     pub const ONE_RING_SLIVER_AREA_SQ_RATIO: f64 = 1.0e-2;

@@ -87,7 +87,7 @@ buildSurfaceSplitDemo outPdf outSvg = do
   -- 1. Planar cut: negative = n.x + d <= 0, positive = n.x + d >= 0.
   let cutPlane = planeFromPointNormal (0.0, 0.0, 0.0) (0.25, 0.15, 1.0)
       splitSpec = SplitSpec SolverManifold 32.0
-  planeRes <- meshSplit splitSpec (PlaneCutter cutPlane (PlaneCutSpec True 1.0e-8 1.0e-5)) sphere
+  planeRes <- meshSplit splitSpec (PlaneCutter cutPlane (PlaneCutSpec True 1.0e-8)) sphere
 
   -- 2. Solid cutter split: negative = outside cutter, positive = inside cutter.
   cutterCyl <- meshCylinder (CylinderSpec (0.45, 0.0, 0.0) 0.78 (-2.0) 2.0 48 6 True)

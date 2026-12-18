@@ -69,10 +69,10 @@ fn scene() -> Scene3D {
     }
 }
 
-fn export(s: &Scene3D) -> (Vec<u8>, String) {
-    let panel = s.render_2d((160., 160.));
+fn export(s: &Scene3D) -> Result<(Vec<u8>, String), String> {
+    let panel = s.render_2d((160., 160.)).map_err(|e| e.to_string())?;
     let panels = [ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene: &panel }];
-    (write_vector_pdf(160., 160., &panels), write_vector_svg(160., 160., &panels))
+    Ok((write_vector_pdf(160., 160., &panels), write_vector_svg(160., 160., &panels)))
 }
 
 pub fn render() -> Result<(), String> {
@@ -83,7 +83,7 @@ pub fn render() -> Result<(), String> {
     if spans != [true, false, true] {
         return Err(format!("unexpected visibility {spans:?}"));
     }
-    let (pdf, _) = export(&s);
+    let (pdf, _) = export(&s)?;
     pdf_contains(&pdf, &["/ShadingType 4", "/Transparency"])
 }
 
@@ -110,7 +110,7 @@ pub fn formula(backend: FormulaBackend) -> Result<(), String> {
         asset: item.asset,
         color_override: None,
     });
-    let (pdf, svg) = export(&s);
+    let (pdf, svg) = export(&s)?;
     pdf_contains(&pdf, &["/Contents", "/Resources"])?;
     validate_svg(&svg)
 }

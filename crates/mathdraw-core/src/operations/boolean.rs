@@ -28,7 +28,7 @@ fn weld_vertices(mesh: &TriMesh3D) -> (Vec<DVec3>, Vec<[usize; 3]>, Vec<usize>, 
     let mut map: HashMap<u32, usize> = HashMap::new();
 
     for (i, v) in mesh.vertices.iter().enumerate() {
-        let tid = mesh.topo_of(i);
+        let tid = mesh.topology_id(i);
         let idx = *map.entry(tid).or_insert_with(|| {
             let id = positions.len();
             positions.push(v.pos);
@@ -50,68 +50,52 @@ fn weld_vertices(mesh: &TriMesh3D) -> (Vec<DVec3>, Vec<[usize; 3]>, Vec<usize>, 
     (positions, tris, sources, tri_sources)
 }
 
-// Every welded vertex needs one connected link, even when all edge counts are two.
-fn connected_link(pairs: &[(usize, usize)]) -> bool {
-    let Some(&(start, mut next)) = pairs.first() else { return true };
-    // Index large fans such as the pole of a high-resolution cone.
-    let mut links = HashMap::new();
-    if pairs.len() > 16 {
-        for &(a, b) in pairs {
-            links.entry(a).or_insert_with(Vec::new).push(b);
-            links.entry(b).or_insert_with(Vec::new).push(a);
-        }
-    }
-    let mut prev = start;
-    for length in 1..=pairs.len() {
-        if next == start {
-            return length == pairs.len();
-        }
-        let step = if let Some(neighbors) = links.get(&next) {
-            neighbors.iter().copied().find(|&v| v != prev)
-        } else {
-            pairs.iter().find_map(|&(a, b)| {
-                if a == next && b != prev {
-                    Some(b)
-                } else if b == next && a != prev {
-                    Some(a)
-                } else {
-                    None
-                }
-            })
-        };
-        let Some(end) = step else {
-            return false;
-        };
-        prev = next;
-        next = end;
-    }
-    false
-}
-
 /// Require consistently oriented twin half-edges and one incident fan per welded vertex.
 pub fn is_watertight_mesh(mesh: &TriMesh3D) -> bool {
-    if mesh.validate().is_err() {
+    mesh.validate().is_ok_and(|count| closed_links(mesh, count))
+}
+
+// At v, an oriented triangle (v,a,b) contributes the directed link a -> b.
+// One cycle using every arc exactly once also proves twin-edge orientation.
+// Dense IDs allow one scratch successor array reused across all fans.
+pub(super) fn closed_links(mesh: &TriMesh3D, count: usize) -> bool {
+    if mesh.indices.len() < 4 {
         return false;
     }
-    let (positions, tris, _, _) = weld_vertices(mesh);
-    let mut links = vec![Vec::new(); positions.len()];
-    if tris.len() < 4 {
-        return false;
+    let mut heads = vec![usize::MAX; count];
+    let mut links = Vec::with_capacity(3 * mesh.indices.len());
+    for face in &mesh.indices {
+        let [a, b, c] = face.map(|i| mesh.topology_id(i) as usize);
+        for (v, u, w) in [(a, b, c), (b, c, a), (c, a, b)] {
+            let next = std::mem::replace(&mut heads[v], links.len());
+            links.push((u, w, next));
+        }
     }
-    let mut directed: HashSet<(usize, usize)> = HashSet::with_capacity(tris.len() * 3);
-    for &[a, b, c] in &tris {
-        links[a].push((b, c));
-        links[b].push((c, a));
-        links[c].push((a, b));
-        for (u, v) in [(a, b), (b, c), (c, a)] {
-            if !directed.insert((u, v)) {
+    let mut successor = vec![usize::MAX; count];
+    for mut index in heads.into_iter().filter(|&i| i != usize::MAX) {
+        let start = links[index].0;
+        let mut degree = 0;
+        while index != usize::MAX {
+            let (u, w, next) = links[index];
+            if successor[u] != usize::MAX {
+                return false;
+            }
+            successor[u] = w;
+            degree += 1;
+            index = next;
+        }
+        let mut v = start;
+        for _ in 0..degree {
+            v = std::mem::replace(&mut successor[v], usize::MAX);
+            if v == usize::MAX {
                 return false;
             }
         }
+        if degree < 3 || v != start {
+            return false;
+        }
     }
-    !directed.is_empty()
-        && directed.iter().all(|&(u, v)| directed.contains(&(v, u)))
-        && links.iter().all(|v| connected_link(v))
+    true
 }
 
 fn build_colored_gl_verts(
@@ -126,7 +110,7 @@ fn build_colored_gl_verts(
     for (vi, (v, c)) in mesh.vertices.iter().zip(colors.iter()).enumerate() {
         vert_props.extend(v.pos.to_array());
         vert_props.extend(c.map(f64::from));
-        let tid = mesh.topo_of(vi);
+        let tid = mesh.topology_id(vi);
         if let Some(&canon) = first_for_topo.get(&tid) {
             merge_from.push(vi as u64);
             merge_to.push(canon);
@@ -227,6 +211,9 @@ fn triangle_original_ids(gl: &MeshGL64) -> Result<Vec<u32>, String> {
     if !gl.face_id.is_empty() && gl.face_id.len() != n_tri {
         return Err(format!("Manifold face_id length {} != tri count {}", gl.face_id.len(), n_tri));
     }
+    if gl.run_index.first() != Some(&0) {
+        return Err("Manifold run_index does not cover all faces".into());
+    }
     if !gl.run_index.is_empty() {
         if gl.run_original_id.len() + 1 != gl.run_index.len() {
             return Err("Manifold run_index/run_original_id length mismatch".to_string());
@@ -261,6 +248,14 @@ fn colors_match(a: Option<[f32; 3]>, b: Option<[f32; 3]>) -> bool {
     }
 }
 
+fn support_normal(surface: &SurfaceInstance, p: DVec3) -> Option<DVec3> {
+    if matches!(surface.geometry.as_ref(), crate::surface::SurfaceGeometry::SampledGrid(_)) {
+        let uv = surface.curve_uv(p, None).ok()?;
+        return surface.eval_uv(uv.x, uv.y)?.1.try_normalize();
+    }
+    surface.eval_implicit_world(p).map(|ev| ev.grad_world)
+}
+
 fn assign_smooth_cluster(
     clusters: &mut Vec<SmoothCluster>,
     surf: &Arc<SurfaceInstance>,
@@ -271,19 +266,19 @@ fn assign_smooth_cluster(
     cos_thresh: f64,
 ) -> usize {
     let surf_id = surf.id.0;
-    let is_analytic_smooth = surf.has_implicit_eval() && surf.kind() == crate::surface::SurfaceKind::SmoothCurved;
+    let smooth_support = surf.kind() == crate::surface::SurfaceKind::SmoothCurved;
     for (idx, (c_sid, c_flip, c_col, ref_n, sum_n, _)) in clusters.iter_mut().enumerate() {
         if *c_sid == surf_id
             && *c_flip == flipped
             && colors_match(*c_col, color)
-            && (is_analytic_smooth || ref_n.dot(fnrm) >= cos_thresh)
+            && ((smooth_support && surf.has_implicit_eval()) || ref_n.dot(fnrm) >= cos_thresh)
         {
             *sum_n += area_n;
             return idx;
         }
     }
     let idx = clusters.len();
-    clusters.push((surf_id, flipped, color, fnrm, area_n, is_analytic_smooth.then(|| Arc::clone(surf))));
+    clusters.push((surf_id, flipped, color, fnrm, area_n, smooth_support.then(|| Arc::clone(surf))));
     idx
 }
 
@@ -302,7 +297,7 @@ fn walk_patch_component(
         comp.push(cur);
         let (t, [a, b, c], area_n) = valid[cur];
         let centroid = (raw.positions[a] + raw.positions[b] + raw.positions[c]) * (1.0 / 3.0);
-        vote += raw.tri_surfaces[t].eval_implicit_world(centroid).map_or(0.0, |ev| area_n.dot(ev.grad_world));
+        vote += support_normal(&raw.tri_surfaces[t], centroid).map_or(0.0, |normal| area_n.dot(normal));
         for &nb in &adj[cur] {
             if !visited[nb] {
                 visited[nb] = true;
@@ -313,11 +308,11 @@ fn walk_patch_component(
     (comp, vote)
 }
 
-/// Computes per-connected-patch orientation (`flipped`) relative to each surface's implicit gradient.
+/// Computes per-connected-patch orientation (`flipped`) relative to each support's normal field.
 fn compute_patch_flips(
     raw: &crate::operations::boundary::RawManifoldMesh,
     valid: &[(usize, [usize; 3], DVec3)],
-) -> Vec<bool> {
+) -> Vec<Option<bool>> {
     let n = valid.len();
     let mut edge_to_tris: HashMap<(u64, usize, usize), Vec<usize>> = HashMap::new();
     for (idx, &(t, [a, b, c], _)) in valid.iter().enumerate() {
@@ -337,13 +332,13 @@ fn compute_patch_flips(
         }
     }
     let mut visited = vec![false; n];
-    let mut flipped = vec![false; n];
+    let mut flipped = vec![None; n];
     for start in 0..n {
         if visited[start] {
             continue;
         }
         let (comp, vote) = walk_patch_component(start, raw, valid, &adj, &mut visited);
-        let is_flipped = vote < 0.0;
+        let is_flipped = (vote.is_finite() && vote != 0.).then_some(vote < 0.0);
         for cur in comp {
             flipped[cur] = is_flipped;
         }
@@ -353,12 +348,13 @@ fn compute_patch_flips(
 
 type SurfaceOrigEntry = (u32, HashMap<u64, Arc<SurfaceInstance>>, Arc<SurfaceInstance>);
 
-struct SurfaceSourceMap {
+struct SurfaceSourceMap<'a> {
+    inputs: Vec<(u32, &'a TriMesh3D)>,
     by_orig: Vec<SurfaceOrigEntry>,
     unmatched: Arc<SurfaceInstance>,
 }
 
-impl SurfaceSourceMap {
+impl SurfaceSourceMap<'_> {
     fn from_mesh(orig_id: u32, mesh: &TriMesh3D, fallback: Arc<SurfaceInstance>) -> SurfaceOrigEntry {
         let map = mesh.surfaces.iter().map(|s| (s.id.0, s.with_nonplanar_cut())).collect();
         (orig_id, map, fallback)
@@ -390,8 +386,14 @@ fn resolve_manifold_topology(gl: &MeshGL64) -> Result<(Vec<usize>, Vec<DVec3>), 
     let mut positions = Vec::new();
     for i in 0..n_verts {
         let mut root = i;
-        while parent[root] != root {
+        for _ in 0..n_verts {
+            if parent[root] == root {
+                break;
+            }
             root = parent[root];
+        }
+        if parent[root] != root {
+            return Err("cyclic manifold merge mapping".into());
         }
         if dense[root] == usize::MAX {
             dense[root] = positions.len();
@@ -428,17 +430,30 @@ fn extract_raw_manifold(
     }
     let tri_surfaces: Vec<Arc<SurfaceInstance>> =
         orig_ids.iter().enumerate().map(|(t, &oid)| sources.resolve(oid, gl.face_id.get(t).copied())).collect();
+    let retained = super::source_edges::trace(&sources.inputs, &orig_ids, &positions, &tri_verts);
     Ok(crate::operations::boundary::RawManifoldMesh {
         positions,
         tri_verts,
         tri_surfaces,
         tri_corner_colors,
-        edges: None,
+        edges: Some(retained.table),
+        grid: retained.grid,
     })
 }
 
+fn lock_uncertain_edges(raw: &mut crate::operations::boundary::RawManifoldMesh, face: [usize; 3]) {
+    use crate::geometry::edge::{EdgeKey, EdgeReconstruction};
+    let Some(table) = raw.edges.as_mut() else { return };
+    for k in 0..3 {
+        let key = EdgeKey::new(face[k] as u32, face[(k + 1) % 3] as u32);
+        if let Some(rec) = table.records.get_mut(&key) {
+            rec.reconstruction = EdgeReconstruction::Locked("unknown_orientation");
+        }
+    }
+}
+
 fn finalize_raw_manifold(
-    raw: crate::operations::boundary::RawManifoldMesh,
+    mut raw: crate::operations::boundary::RawManifoldMesh,
     crease_angle_deg: f64,
 ) -> Result<TriMesh3D, String> {
     let n_verts = raw.positions.len();
@@ -452,8 +467,8 @@ fn finalize_raw_manifold(
             return Err(format!("invalid Manifold output face {t}: indices [{a}, {b}, {c}]"));
         }
         let area_n = (raw.positions[b] - raw.positions[a]).cross(raw.positions[c] - raw.positions[a]);
-        if !area_n.is_finite() {
-            return Err(format!("non-finite Manifold output face {t}"));
+        if !area_n.is_finite() || area_n == DVec3::ZERO {
+            return Err(format!("degenerate Manifold output face {t}"));
         }
         valid_tris.push((t, [a, b, c], area_n));
     }
@@ -465,7 +480,12 @@ fn finalize_raw_manifold(
     let mut out_face_sources = Vec::with_capacity(valid_tris.len());
 
     for (&(t, [a, b, c], area_n), &flipped) in valid_tris.iter().zip(patch_flips.iter()) {
+        let known = flipped.is_some();
+        if !known {
+            lock_uncertain_edges(&mut raw, [a, b, c]);
+        }
         let surf = &raw.tri_surfaces[t];
+        let flipped = flipped.unwrap_or_default();
         let fnrm = area_n.normalize_or_zero();
         let corner_cols = raw.tri_corner_colors.as_ref().map(|v| v[t]);
         let ca =
@@ -474,6 +494,11 @@ fn finalize_raw_manifold(
             assign_smooth_cluster(&mut clusters[b], surf, flipped, corner_cols.map(|k| k[1]), fnrm, area_n, crease_cos);
         let cc =
             assign_smooth_cluster(&mut clusters[c], surf, flipped, corner_cols.map(|k| k[2]), fnrm, area_n, crease_cos);
+        if !known {
+            for (v, k) in [(a, ca), (b, cb), (c, cc)] {
+                clusters[v][k].5 = None;
+            }
+        }
         let s_idx = *surf_index.entry(surf.id.0).or_insert_with(|| {
             let idx = out_surfaces.len() as u32;
             out_surfaces.push(Arc::clone(surf));
@@ -482,7 +507,10 @@ fn finalize_raw_manifold(
         tri_clusters.push(([a, b, c], [ca, cb, cc]));
         out_face_sources.push(FaceSource { surface: s_idx, flipped });
     }
-    Ok(build_final_manifold_mesh(&raw, &clusters, tri_clusters, out_surfaces, out_face_sources))
+    let mut result = build_final_manifold_mesh(&raw, &clusters, tri_clusters, out_surfaces, out_face_sources);
+    restore_corner_uv(&mut result);
+    result.validate().map_err(|e| format!("finalize: {e}"))?;
+    Ok(result)
 }
 
 fn build_final_manifold_mesh(
@@ -498,16 +526,18 @@ fn build_final_manifold_mesh(
     let mut base_offsets = vec![0usize; raw.positions.len()];
     for (i, group) in clusters.iter().enumerate() {
         base_offsets[i] = vertices.len();
-        for (_, flipped, col, _, sum_n, analytic) in group {
+        for (sid, flipped, col, _, sum_n, support) in group {
             if let Some(c) = &mut colors {
                 c.push(col.unwrap_or([0.5, 0.5, 0.5]));
             }
             let pos = raw.positions[i];
             let avg = sum_n.normalize_or_zero();
-            let normal = analytic
+            let normal = support
                 .as_ref()
-                .and_then(|s| s.eval_implicit_world(pos))
-                .map(|ev| if *flipped { -ev.grad_world } else { ev.grad_world })
+                // Do not smooth across separate facet clusters of a polygonal grid.
+                .filter(|s| s.has_implicit_eval() || group.iter().filter(|c| c.0 == *sid).count() == 1)
+                .and_then(|s| support_normal(s, pos))
+                .map(|n| if *flipped { -n } else { n })
                 .filter(|n| n.length_squared() >= 0.25)
                 .unwrap_or(avg);
             vertices.push(MeshVertex { pos, normal, uv: DVec2::ZERO });
@@ -524,9 +554,46 @@ fn build_final_manifold_mesh(
         vertex_colors: colors,
         surfaces: out_surfaces,
         face_sources: Some(out_face_sources),
-        grid_edges: None,
+        grid_edges: raw.grid.as_ref().map(|g| super::source_edges::masks(&raw.tri_verts, g)),
         topology: crate::geometry::topology::TopologyMap::Indexed(topo_ids),
         edges: raw.edges.clone(),
+    }
+}
+
+// A chart is required to interpret a UV. Keep each periodic triangle on one
+// continuous sheet, duplicating only attribute vertices at the parameter seam.
+fn restore_corner_uv(mesh: &mut TriMesh3D) {
+    let Some(sources) = &mesh.face_sources else { return };
+    let crate::TopologyMap::Indexed(ids) = &mut mesh.topology else { return };
+    let mut assigned = vec![false; mesh.vertices.len()];
+    let mut copies = HashMap::new();
+    for (face, src) in mesh.indices.iter_mut().zip(sources) {
+        let surface = &mesh.surfaces[src.surface as usize];
+        let Some(chart) = &surface.chart else { continue };
+        let [Some(a), Some(b), Some(c)] = face.map(|i| surface.inverse_uv(mesh.vertices[i].pos)) else { continue };
+        for (i, mut uv) in face.iter_mut().zip([a, b, c]) {
+            for (axis, period) in [chart.u_periodic, chart.v_periodic].into_iter().enumerate() {
+                let Some(range) = period else { continue };
+                let span = range.max - range.min;
+                uv[axis] += ((a[axis] - uv[axis]) / span).round() * span;
+            }
+            if !assigned[*i] {
+                mesh.vertices[*i].uv = uv;
+                assigned[*i] = true;
+            }
+            if mesh.vertices[*i].uv == uv {
+                continue;
+            }
+            let key = (*i, uv.x.to_bits(), uv.y.to_bits());
+            *i = *copies.entry(key).or_insert_with(|| {
+                ids.push(ids[*i]);
+                if let Some(cols) = &mut mesh.vertex_colors {
+                    cols.push(cols[*i]);
+                }
+                mesh.vertices.push(MeshVertex { uv, ..mesh.vertices[*i] });
+                mesh.vertices.len() - 1
+            });
+        }
     }
 }
 
@@ -553,7 +620,12 @@ fn from_manifold_split_pair(
 ) -> Result<SplitResult, String> {
     let mut raw_neg = extract_raw_manifold(neg_m, src_neg)?;
     let mut raw_pos = extract_raw_manifold(pos_m, src_pos)?;
-    crate::operations::boundary::reproject_split_pair(&mut raw_neg, &mut raw_pos, interface_supports);
+    let stats = crate::operations::boundary::reproject_split_pair(&mut raw_neg, &mut raw_pos, interface_supports);
+    if (stats.rejected_coverage || stats.rejected_contact || stats.rolled_back > 0)
+        && !super::coverage::reverse_patch(&raw_neg, &raw_pos, interface_supports)
+    {
+        return Err("split interface coverage mismatch after rollback".into());
+    }
     Ok(SplitResult {
         negative: finalize_raw_manifold(raw_neg, crease_angle_deg)?,
         positive: finalize_raw_manifold(raw_pos, crease_angle_deg)?,
@@ -612,6 +684,7 @@ pub fn boolean_meshes_checked(
         ));
     }
     let sources = SurfaceSourceMap {
+        inputs: vec![(orig_a, a), (orig_b, b)],
         by_orig: vec![
             SurfaceSourceMap::from_mesh(orig_a, a, SurfaceInstance::discrete()),
             SurfaceSourceMap::from_mesh(orig_b, b, SurfaceInstance::discrete()),
@@ -627,11 +700,7 @@ pub(crate) fn split_by_plane_manifold(
     plane: [f64; 4],
     crease_angle_deg: f64,
 ) -> Result<SplitResult, SplitError> {
-    if !is_watertight_mesh(mesh) {
-        return Err(SplitError::new("SOLVER_INCOMPATIBLE", "Manifold plane split requires a closed watertight mesh"));
-    }
-    let p = crate::geometry::clip::normalized_plane(plane)
-        .ok_or_else(|| SplitError::new("INVALID_PLANE", "expected finite nonzero plane normal"))?;
+    let p = plane;
     let (m, orig_m) = to_manifold(mesh).map_err(|e| SplitError::new("MANIFOLD_SPLIT_ERROR", e))?;
     let (upper_m, lower_m) = m.split_by_plane(MVec3::new(p[0], p[1], p[2]), -p[3]);
     if upper_m.status() != MError::NoError || lower_m.status() != MError::NoError {
@@ -646,11 +715,15 @@ pub(crate) fn split_by_plane_manifold(
     let shared_plane = SurfaceInstance::plane(n_plane, p[3]);
     let interface_supports: HashSet<SurfaceId> = [shared_plane.support_id].into_iter().collect();
     let src_lower = SurfaceSourceMap {
+        inputs: vec![(orig_m, mesh)],
         by_orig: vec![(orig_m, lower_map, SurfaceInstance::discrete())],
         unmatched: Arc::clone(&shared_plane),
     };
-    let src_upper =
-        SurfaceSourceMap { by_orig: vec![(orig_m, upper_map, SurfaceInstance::discrete())], unmatched: shared_plane };
+    let src_upper = SurfaceSourceMap {
+        inputs: vec![(orig_m, mesh)],
+        by_orig: vec![(orig_m, upper_map, SurfaceInstance::discrete())],
+        unmatched: shared_plane,
+    };
     from_manifold_split_pair(&lower_m, &upper_m, crease_angle_deg, &src_lower, &src_upper, &interface_supports)
         .map_err(|e| SplitError::new("MANIFOLD_SPLIT_ERROR", e))
 }
@@ -664,15 +737,6 @@ pub(crate) fn split_by_mesh_with(
     target: &TriMesh3D,
     cutter: &TriMesh3D,
 ) -> Result<SplitResult, SplitError> {
-    if !(0.0..=180.0).contains(&spec.crease_angle_deg) {
-        return Err(SplitError::new("INVALID_ANGLE", "expected crease_angle_deg in [0, 180]"));
-    }
-    if spec.solver == GeometrySolver::LightCut {
-        return Err(SplitError::new("SOLVER_INCOMPATIBLE", "LightCut only supports plane cuts; use Auto or Manifold"));
-    }
-    if !is_watertight_mesh(target) || !is_watertight_mesh(cutter) {
-        return Err(SplitError::new("SOLVER_INCOMPATIBLE", "Manifold mesh split requires closed watertight meshes"));
-    }
     let ((mt, orig_t), (mc, orig_c)) =
         to_manifold_pair(target, cutter).map_err(|e| SplitError::new("MANIFOLD_SPLIT_ERROR", e))?;
     let (inside_m, outside_m) = mt.split(&mc);
@@ -683,6 +747,7 @@ pub(crate) fn split_by_mesh_with(
         ));
     }
     let sources = SurfaceSourceMap {
+        inputs: vec![(orig_t, target), (orig_c, cutter)],
         by_orig: vec![
             SurfaceSourceMap::from_mesh(orig_t, target, SurfaceInstance::discrete()),
             SurfaceSourceMap::from_mesh(orig_c, cutter, SurfaceInstance::discrete()),
@@ -694,7 +759,7 @@ pub(crate) fn split_by_mesh_with(
         .map_err(|e| SplitError::new("MANIFOLD_SPLIT_ERROR", e))
 }
 
-fn validate_implicit_spec(opts: ImplicitCutSpec, crease_angle_deg: f64) -> Result<(), SplitError> {
+pub(super) fn validate_implicit_spec(opts: ImplicitCutSpec, crease_angle_deg: f64) -> Result<(), SplitError> {
     if !(0.0..=180.0).contains(&crease_angle_deg) {
         return Err(SplitError::new("INVALID_ANGLE", "expected crease_angle_deg in [0, 180]"));
     }
@@ -710,7 +775,7 @@ fn validate_implicit_spec(opts: ImplicitCutSpec, crease_angle_deg: f64) -> Resul
     Ok(())
 }
 
-fn mesh_aabb(mesh: &TriMesh3D) -> Result<(DVec3, DVec3), SplitError> {
+pub(super) fn mesh_aabb(mesh: &TriMesh3D) -> Result<(DVec3, DVec3), SplitError> {
     if mesh.vertices.is_empty() {
         return Err(SplitError::new("INVALID_MESH", "target mesh has no vertices"));
     }
@@ -733,26 +798,7 @@ fn build_implicit_halfspace(
     max: DVec3,
     opts: ImplicitCutSpec,
 ) -> Result<(Manifold, crate::expr::NumericFunction, DVec3, DVec3, f64), SplitError> {
-    let diag = (max - min).length().max(crate::tolerance::WorldTolerance::IMPLICIT_SPLIT_DIAG_MIN);
-    let edge_length = opts.edge_length.unwrap_or(diag / 32.0);
-    let tolerance = opts
-        .tolerance
-        .unwrap_or((crate::tolerance::WorldTolerance::IMPLICIT_SPLIT_TOL_RATIO * diag).min(0.1 * edge_length));
-    // Pad strictly beyond target AABB so artificial level-set box walls never intersect target.
-    let pad = (2.5 * edge_length).max(0.1 * diag);
-    let bmin = min - DVec3::splat(pad);
-    let bmax = max + DVec3::splat(pad);
-    let dim = bmax - bmin;
-    let nx = ((dim.x / edge_length).ceil() as u64).saturating_add(1);
-    let ny = ((dim.y / edge_length).ceil() as u64).saturating_add(1);
-    let nz = ((dim.z / edge_length).ceil() as u64).saturating_add(1);
-    let voxels = nx.saturating_mul(ny).saturating_mul(nz);
-    if voxels > MAX_IMPLICIT_SPLIT_VOXELS {
-        return Err(SplitError::new(
-            "IMPLICIT_SPLIT_GRID_TOO_FINE",
-            format!("{nx}x{ny}x{nz} ({voxels} voxels) exceeds limit {MAX_IMPLICIT_SPLIT_VOXELS}"),
-        ));
-    }
+    let (bmin, bmax, edge_length, tolerance) = implicit_grid(min, max, opts)?;
     let bounds = MBox::from_points(MVec3::new(bmin.x, bmin.y, bmin.z), MVec3::new(bmax.x, bmax.y, bmax.z));
     let compiled_cutter =
         crate::expr::ScalarFunction::new(vec!["x".to_string(), "y".to_string(), "z".to_string()], expr.clone())
@@ -795,6 +841,7 @@ fn on_padded_wall(pts: [DVec3; 3], bmin: DVec3, bmax: DVec3, eps: f64) -> bool {
     })
 }
 
+type ImplicitFaces = (HashMap<u64, Arc<SurfaceInstance>>, HashSet<u64>);
 fn classify_implicit_cutter_faces(
     cutter: &Manifold,
     compiled: &crate::expr::NumericFunction,
@@ -803,7 +850,7 @@ fn classify_implicit_cutter_faces(
     bmax: DVec3,
     edge_length: f64,
     imp_surf: &Arc<SurfaceInstance>,
-) -> (HashMap<u64, Arc<SurfaceInstance>>, HashSet<u64>) {
+) -> Result<ImplicitFaces, SplitError> {
     let gl = cutter.get_mesh_gl64(-1);
     let stride = gl.num_prop.max(3) as usize;
     let n_tri = gl.num_tri();
@@ -813,7 +860,11 @@ fn classify_implicit_cutter_faces(
     let mut artificial_faces = HashSet::new();
     let mut ws = crate::expr::NumericWorkspace::for_function(compiled);
     for t in 0..n_tri {
-        let fid = gl.face_id.get(t).copied().unwrap_or(t as u64);
+        let fid = gl
+            .face_id
+            .get(t)
+            .copied()
+            .ok_or_else(|| SplitError::new("MISSING_SOURCE", "implicit cutter has no face ID"))?;
         let pts = [0, 1, 2].map(|k| {
             let v = gl.tri_verts[t * 3 + k] as usize * stride;
             DVec3::new(gl.vert_properties[v], gl.vert_properties[v + 1], gl.vert_properties[v + 2])
@@ -830,13 +881,16 @@ fn classify_implicit_cutter_faces(
             real_faces.entry(fid).or_insert_with(|| Arc::clone(imp_surf));
         }
     }
-    (real_faces, artificial_faces)
+    if real_faces.keys().any(|k| artificial_faces.contains(k)) {
+        return Err(SplitError::new("AMBIGUOUS_SOURCE", "implicit face ID covers wall and isosurface"));
+    }
+    Ok((real_faces, artificial_faces))
 }
 
 fn verify_no_artificial_closure(
     m: &Manifold,
     cutter_orig_id: u32,
-    artificial_faces: &HashSet<u64>,
+    classified: &ImplicitFaces,
     bmin: DVec3,
     bmax: DVec3,
     edge_length: f64,
@@ -855,11 +909,14 @@ fn verify_no_artificial_closure(
             let v = gl.tri_verts[t * 3 + k] as usize * stride;
             DVec3::new(gl.vert_properties[v], gl.vert_properties[v + 1], gl.vert_properties[v + 2])
         });
-        if fid.is_some_and(|id| artificial_faces.contains(&id)) || on_padded_wall(pts, bmin, bmax, wall_eps) {
+        if fid.is_some_and(|id| classified.1.contains(&id)) || on_padded_wall(pts, bmin, bmax, wall_eps) {
             return Err(SplitError::new(
                 "ARTIFICIAL_CLOSURE_INTERSECTION",
                 "implicit cutter padded closure wall intersected target geometry",
             ));
+        }
+        if !fid.is_some_and(|id| classified.0.contains_key(&id)) {
+            return Err(SplitError::new("MISSING_SOURCE", "unknown output cutter face"));
         }
     }
     Ok(())
@@ -870,24 +927,16 @@ fn verify_no_artificial_closure(
 pub(crate) fn split_by_implicit_with(
     opts: ImplicitCutSpec,
     expr_str: &str,
+    expr: crate::Expr,
     crease_angle_deg: f64,
     target: &TriMesh3D,
 ) -> Result<SplitResult, SplitError> {
-    validate_implicit_spec(opts, crease_angle_deg)?;
-    if !is_watertight_mesh(target) {
-        return Err(SplitError::new(
-            "SOLVER_INCOMPATIBLE",
-            "Manifold implicit split requires a closed watertight mesh",
-        ));
-    }
-    let expr = crate::primitives::expr::Expr::parse_implicit(expr_str)
-        .map_err(|e| SplitError::new("INVALID_IMPLICIT_SPLIT", e))?;
     let (min, max) = mesh_aabb(target)?;
     let (cutter, compiled, bmin, bmax, edge_length) = build_implicit_halfspace(&expr, min, max, opts)?;
     let cutter_orig_id = cutter.original_id().max(0) as u32;
     let imp_surf = SurfaceInstance::implicit(Arc::new(expr), expr_str.to_string(), opts.level);
-    let (real_faces, artificial_faces) =
-        classify_implicit_cutter_faces(&cutter, &compiled, opts.level, bmin, bmax, edge_length, &imp_surf);
+    let classified =
+        classify_implicit_cutter_faces(&cutter, &compiled, opts.level, bmin, bmax, edge_length, &imp_surf)?;
 
     let (mt, orig_t) = to_manifold(target).map_err(|e| SplitError::new("MANIFOLD_SPLIT_ERROR", e))?;
     let (upper_m, lower_m) = mt.split(&cutter);
@@ -897,19 +946,51 @@ pub(crate) fn split_by_implicit_with(
             format!("implicit split failed (upper={:?}, lower={:?})", upper_m.status(), lower_m.status()),
         ));
     }
-    verify_no_artificial_closure(&lower_m, cutter_orig_id, &artificial_faces, bmin, bmax, edge_length)?;
-    verify_no_artificial_closure(&upper_m, cutter_orig_id, &artificial_faces, bmin, bmax, edge_length)?;
+    verify_no_artificial_closure(&lower_m, cutter_orig_id, &classified, bmin, bmax, edge_length)?;
+    verify_no_artificial_closure(&upper_m, cutter_orig_id, &classified, bmin, bmax, edge_length)?;
     // All artificial closure faces are verified absent from lower_m and upper_m above; remaining cutter faces are true isosurface.
     let sources = SurfaceSourceMap {
+        inputs: vec![(orig_t, target)],
         by_orig: vec![
             SurfaceSourceMap::from_mesh(orig_t, target, SurfaceInstance::discrete()),
-            (cutter_orig_id, real_faces, Arc::clone(&imp_surf)),
+            (cutter_orig_id, classified.0, SurfaceInstance::discrete()),
         ],
         unmatched: SurfaceInstance::discrete(),
     };
     let interface_supports: HashSet<SurfaceId> = [imp_surf.support_id].into_iter().collect();
     from_manifold_split_pair(&lower_m, &upper_m, crease_angle_deg, &sources, &sources, &interface_supports)
         .map_err(|e| SplitError::new("MANIFOLD_SPLIT_ERROR", e))
+}
+
+pub(super) fn implicit_grid(
+    min: DVec3,
+    max: DVec3,
+    opts: ImplicitCutSpec,
+) -> Result<(DVec3, DVec3, f64, f64), SplitError> {
+    let diag = (max - min).length().max(crate::tolerance::WorldTolerance::IMPLICIT_SPLIT_DIAG_MIN);
+    let edge_length = opts.edge_length.unwrap_or(diag / 32.0);
+    let tolerance = opts
+        .tolerance
+        .unwrap_or((crate::tolerance::WorldTolerance::IMPLICIT_SPLIT_TOL_RATIO * diag).min(0.1 * edge_length));
+    // Pad strictly beyond target AABB so artificial level-set box walls never intersect target.
+    let pad = (2.5 * edge_length).max(0.1 * diag);
+    let bmin = min - DVec3::splat(pad);
+    let bmax = max + DVec3::splat(pad);
+    let dim = bmax - bmin;
+    let nx = ((dim.x / edge_length).ceil() as u64).saturating_add(1);
+    let ny = ((dim.y / edge_length).ceil() as u64).saturating_add(1);
+    let nz = ((dim.z / edge_length).ceil() as u64).saturating_add(1);
+    let voxels = nx.saturating_mul(ny).saturating_mul(nz);
+    if voxels > MAX_IMPLICIT_SPLIT_VOXELS {
+        return Err(SplitError::new(
+            "IMPLICIT_SPLIT_GRID_TOO_FINE",
+            format!("{nx}x{ny}x{nz} ({voxels} voxels) exceeds limit {MAX_IMPLICIT_SPLIT_VOXELS}"),
+        ));
+    }
+    if !bmin.is_finite() || !bmax.is_finite() || !dim.is_finite() {
+        return Err(SplitError::new("INVALID_IMPLICIT_SPLIT", "non-finite sampling bounds"));
+    }
+    Ok((bmin, bmax, edge_length, tolerance))
 }
 
 #[cfg(test)]
@@ -1043,35 +1124,56 @@ mod tests {
             crate::split::split_mesh(&sphere, crate::split::Cutter::Mesh(&cyl), crate::split::SplitSpec::default())
                 .unwrap();
         let provs = res.negative.face_sources.as_ref().expect("provenance preserved");
-        let qkey = |v: DVec3| ((v.x * 1e5).round() as i64, (v.y * 1e5).round() as i64, (v.z * 1e5).round() as i64);
         let mut srcs_by_pos: std::collections::HashMap<_, (_, std::collections::HashSet<_>)> =
             std::collections::HashMap::new();
         for (tri, prov) in res.negative.indices.iter().zip(provs.iter()) {
             for &vi in tri {
                 let p = res.negative.vertices[vi].pos;
-                srcs_by_pos.entry(qkey(p)).or_insert_with(|| (p, Default::default())).1.insert(prov.surface);
+                srcs_by_pos
+                    .entry(res.negative.topology_id(vi))
+                    .or_insert_with(|| (p, Default::default()))
+                    .1
+                    .insert(prov.surface);
             }
         }
         let mut total_seam = 0usize;
-        let mut exact_projected = 0usize;
+        let mut worst = (0.0_f64, DVec3::ZERO);
         for (p, srcs) in srcs_by_pos.into_values() {
             if srcs.len() == 2 {
                 let ds = (p.length() - 1.45).abs();
                 let dc = ((p.x - 0.45).hypot(p.y) - 0.78).abs();
                 total_seam += 1;
-                if ds < 1e-8 && dc < 1e-8 {
-                    exact_projected += 1;
-                } else {
-                    // Conservatively rolled-back vertices (to prevent sliver inversion) must stay on original chord.
-                    assert!(ds < 5e-3 && dc < 5e-3, "rolled-back seam drifted: ds={ds:.3e} dc={dc:.3e}");
+                if ds.max(dc) > worst.0 {
+                    worst = (ds.max(dc), p);
                 }
             }
         }
-        assert!(total_seam > 20, "expected sphere-cylinder seam vertices, total={total_seam}");
-        assert!(
-            exact_projected * 100 >= total_seam * 85,
-            "expected >=85% exact projection, got {exact_projected}/{total_seam}"
-        );
+        assert!(total_seam > 20);
+        assert!(worst.0 < 1e-8, "worst={worst:?}");
         assert!(is_watertight_mesh(&res.negative) && is_watertight_mesh(&res.positive));
     }
+}
+
+#[test]
+fn absent_sources_and_zero_votes_do_not_authorize_analytic_normals() {
+    let plane = SurfaceInstance::plane(DVec3::X, 0.);
+    let discrete = SurfaceInstance::discrete();
+    let sources = SurfaceSourceMap {
+        inputs: vec![],
+        by_orig: vec![(123, HashMap::from([(1, plane.clone())]), discrete.clone())],
+        unmatched: discrete.clone(),
+    };
+    assert_eq!(sources.resolve(123, None).id, discrete.id);
+    assert_eq!(sources.resolve(123, Some(2)).id, discrete.id);
+    assert_eq!(sources.resolve(124, Some(1)).id, discrete.id);
+    let raw = crate::operations::boundary::RawManifoldMesh {
+        positions: vec![DVec3::ZERO, DVec3::X, DVec3::Y],
+        tri_verts: vec![0, 1, 2],
+        tri_surfaces: vec![sources.resolve(123, Some(1))],
+        tri_corner_colors: None,
+        edges: None,
+        grid: None,
+    };
+    let mesh = finalize_raw_manifold(raw, 32.).unwrap();
+    assert!(mesh.vertices.iter().all(|v| v.normal == DVec3::Z));
 }

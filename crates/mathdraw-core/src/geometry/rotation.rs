@@ -1,3 +1,4 @@
+use crate::geometry::edge::{EdgeConstraint, EdgeKey, EdgeReconstruction, EdgeRecord, EdgeRole, EdgeTable};
 use crate::geometry::topology::TopologyMap;
 use crate::surface::{FaceSource, SurfaceGeometry, SurfaceInstance};
 use crate::tolerance::WorldTolerance;
@@ -98,6 +99,18 @@ pub(crate) fn frustum(spec: CylinderSpec, top: f64) -> TriMesh3D {
             let d = if is_top { -z_world } else { z_world };
             let cap_idx = surfaces.len() as u32;
             surfaces.push(SurfaceInstance::plane(normal, d));
+            let table = mesh.edges.get_or_insert_with(EdgeTable::new);
+            let supports = [surfaces[0].support_id, surfaces[cap_idx as usize].support_id];
+            for i in 0..n {
+                table.insert(
+                    EdgeKey::new(ring_ids[i], ring_ids[(i + 1) % n]),
+                    EdgeRecord {
+                        role: EdgeRole::Intersection,
+                        constraint: EdgeConstraint::SurfacePair { supports, interface_id: None },
+                        reconstruction: EdgeReconstruction::Verified,
+                    },
+                );
+            }
             face_sources.resize(mesh.indices.len(), FaceSource { surface: cap_idx, flipped: false });
         }
     }

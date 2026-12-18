@@ -354,8 +354,14 @@ impl TriMesh3D {
 
     /// Returns the topological vertex ID for attribute vertex `vertex`.
     #[inline]
-    pub fn topo_of(&self, vertex: usize) -> u32 {
-        self.topology.topo_of(vertex).unwrap_or(vertex as u32)
+    pub fn topo_of(&self, vertex: usize) -> Option<u32> {
+        self.vertices.get(vertex)?;
+        self.topology.topo_of(vertex).filter(|&v| (v as usize) < self.vertices.len())
+    }
+
+    #[inline]
+    pub(crate) fn topology_id(&self, vertex: usize) -> u32 {
+        self.topology.topo_of(vertex).expect("validated attribute vertex must have a topology ID")
     }
 
     /// Validates structural, attribute, and topological invariants of this mesh.
@@ -621,6 +627,7 @@ impl TriMesh3D {
     /// and flipping triangle winding when determinant is negative.
     pub fn transform_affine(&self, mat: DMat4) -> Result<Self, TransformError> {
         let placement = AffinePlacement::from_mat4(mat)?;
+        self.validate().map_err(TransformError::InvalidMesh)?;
         let mirrored = placement.is_mirrored();
 
         let mut support_map = std::collections::HashMap::new();
@@ -630,6 +637,9 @@ impl TriMesh3D {
             surfaces.push(s.with_transform_with_support(placement.mat, sup)?);
         }
 
+        if surfaces.is_empty() {
+            surfaces.push(SurfaceInstance::discrete().with_transform(placement.mat)?);
+        }
         let vertices = self
             .vertices
             .iter()
@@ -638,7 +648,10 @@ impl TriMesh3D {
                 normal: placement.to_world_normal(v.normal),
                 uv: v.uv,
             })
-            .collect();
+            .collect::<Vec<_>>();
+        if vertices.iter().any(|v| !v.pos.is_finite() || !v.normal.is_finite() || !v.uv.is_finite()) {
+            return Err(TransformError::NonFinite);
+        }
 
         let indices =
             if mirrored { self.indices.iter().map(|&[a, b, c]| [a, c, b]).collect() } else { self.indices.clone() };
@@ -662,12 +675,18 @@ impl TriMesh3D {
         })
     }
 
-    pub fn translate(&self, delta: DVec3) -> Self {
-        self.transform_affine(DMat4::from_translation(delta)).expect("finite translation is affine")
+    pub fn translate(&self, delta: DVec3) -> Result<Self, TransformError> {
+        self.transform_affine(DMat4::from_translation(delta))
     }
 
-    pub fn rotate_quat(&self, q: DQuat) -> Self {
-        self.transform_affine(DMat4::from_quat(q.normalize())).expect("unit rotation is affine")
+    pub fn rotate_quat(&self, q: DQuat) -> Result<Self, TransformError> {
+        if !q.is_finite() {
+            return Err(TransformError::NonFinite);
+        }
+        if !q.length_squared().is_finite() || q.length_squared() == 0. {
+            return Err(TransformError::SingularOrIllConditioned);
+        }
+        self.transform_affine(DMat4::from_quat(q.normalize()))
     }
 
     pub fn scale(&self, factor: DVec3) -> Result<Self, TransformError> {

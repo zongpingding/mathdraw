@@ -67,7 +67,7 @@ buildPanel cylLower cylUpper badge mat =
 buildBenchmark :: FilePath -> Draw ()
 buildBenchmark outPdf = do
   cyl <- meshCylinder (CylinderSpec (1.0, 0.0, 0.0) 1.0 (-2.0) 2.0 48 12 True)
-  cutRes <- meshSplit (SplitSpec SolverLightCut 32.0) (PlaneCutter (0.0, 0.0, 1.0, -0.65) (PlaneCutSpec True 1.0e-8 1.0e-5)) cyl
+  cutRes <- meshSplit (SplitSpec SolverLightCut 32.0) (PlaneCutter (0.0, 0.0, 1.0, -0.65) (PlaneCutSpec True 1.0e-8)) cyl
   let cylLower = splitNegative cutRes
       cylUpper = splitPositive cutRes
 

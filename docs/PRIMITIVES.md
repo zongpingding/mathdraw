@@ -116,6 +116,8 @@ meshProject         :: Plane3D -> Maybe Vec3 -> Mesh3D -> Draw Mesh3D
 
 - `meshTransform` bakes a 4x4 affine matrix into world-space vertices for subsequent boolean/cut/bounds queries. For render-time placement without baking or re-building BVHs, set `nodeTransform` on `MeshNode` (which only keys the render cache).
 - Per-vertex colors (`meshSetVertexColors`) and per-instance colors (`meshInstanced`) use sRGB `(r, g, b)` triples without per-vertex alpha; surface opacity is controlled by `MaterialSpec.matBaseColor`. `meshSetVertexColors` returns `VERTEX_COLOR_LENGTH_MISMATCH` if the list length does not equal the mesh vertex count.
+- `meshSplit spec (PlaneCutter plane opts) target` interprets `plane` as `(a,b,c,d)` for `a*x + b*y + c*z + d = 0`. The two results keep the nonpositive and nonnegative sides respectively. `planeCutEps` must be finite and positive and specifies a world-space distance after normalizing the plane. LightCut bounds the effective distance using the mesh scale. Use `SolverLightCut` for open targets or uncapped cuts. Capping requires closed section loops. `SolverManifold` requires a watertight target, caps the section, and accepts the default plane tolerance only. `SolverAuto` uses LightCut for plane cutters and Manifold for mesh or implicit cutters.
+- Seam refinement commits only after paired validation and may retain the original cut if the staged seam fails coverage, orientation, or contact checks. Outline fitting uses verified curved intersections. Locked and discrete edges stay linear. See [architecture](ARCHITECTURE.md#kernel-finalization-架构契约f01f13).
 - `meshSplit spec (MeshCutter cutter) target` splits a closed watertight `target` by a closed watertight `cutter` via `Manifold::split`, returning `SplitResult` with `splitPositive = target ∩ cutter` (inside) and `splitNegative = target \ cutter` (outside), with paired zero-crack shared seam refinement.
 - `meshSplit spec (ImplicitCutter eq opts) target` builds a padded closed half-space `{ f(x, y, z) >= level }` via `Manifold::level_set_with_tolerance` and splits a watertight `target` into `splitPositive` (`f >= level`) and `splitNegative` (`f <= level`), with normalized-residual seam projection and paired zero-crack boundary transactions.
 - `meshProject plane Nothing m` performs orthographic projection; `meshProject plane (Just dir) m` performs oblique projection.
@@ -130,7 +132,8 @@ projectPoint          :: CameraSpec -> Viewport -> Pt3 -> Draw (Maybe Pt2)
 measureScene          :: CameraSpec -> Viewport -> Scene3D -> Draw (Maybe SceneMeasure)
 ```
 
-- `intersectSurfaces` returns `SsiResult { ssiBranches, ssiSingularities, ssiBackend }`, invoking the CAS backend to anchor singularities. `ssiBackend` reports either `SsiSymbolic <backendIdentity>` or `SsiNumericalFallback <reason>` when CAS solving fails or times out. Set `SsiSpec.ssiRequireSymbolic = True` to fail immediately with `SSI_SYMBOLIC_UNAVAILABLE` instead of falling back to pure numerical SSI.
+- SSI accepts grid resolution 1–128 and positive millisecond timeouts. Symbolic success requires exact or candidates_only, numerical fallback requires nil. Missing or inconsistent fields fail decoding.
+- `intersectSurfaces` returns `SsiResult { ssiBranches, ssiSingularities, ssiBackend, ssiCompleteness }`, invoking the CAS backend to anchor singularities. `ssiBackend` reports either `SsiSymbolic <backendIdentity>` or `SsiNumericalFallback <reason>` when CAS solving fails or times out. Set `SsiSpec.ssiRequireSymbolic = True` to fail immediately with `SSI_SYMBOLIC_UNAVAILABLE` instead of falling back to pure numerical SSI.
 - `measureScene cam viewport scene` is a zero-policy geometric measurement primitive (analogous to TeX's `\wd`/`\ht`/`\dp`). Without cloning meshes or running HLR/shading, the daemon projects every mesh vertex (with `nodeTransform`), curve point, `Label3D` fixed-`pt` box, `Marker3D` box, and 2D overlay point through `cam` onto `viewport` (without viewport clipping) and returns `Nothing` for an empty scene or `Just (SceneMeasure smInkMin smInkMax smDepthRange smBehindCamera)`:
   - `smInkMin` / `smInkMax`: tight unclipped screen-space ink bounding box in PostScript `pt`.
   - `smDepthRange`: `(zMin, zMax)` camera-space depth extent along the view axis (`+` in front of `camEye`, `<= 0` behind `camEye`).
@@ -281,7 +284,7 @@ data RevolveSpec    = RevolveSpec { revolveClampFull :: Bool, revolveClosedV :: 
 data GeometrySolver = SolverAuto | SolverLightCut | SolverManifold
 data BoolOp         = BoolUnion | BoolIntersect | BoolDifference
 data BoolSpec       = BoolSpec { boolSolver :: GeometrySolver, boolCreaseAngleDeg :: Double }
-data PlaneCutSpec    = PlaneCutSpec { planeCutCap :: Bool, planeCutEps :: Double, planeCutCapWeldEps :: Double }
+data PlaneCutSpec    = PlaneCutSpec { planeCutCap :: Bool, planeCutEps :: Double }
 data ImplicitCutSpec = ImplicitCutSpec { implicitCutEdgeLength :: Maybe Double, implicitCutLevel :: Double, implicitCutTolerance :: Maybe Double }
 data Cutter             = PlaneCutter Plane3D PlaneCutSpec | MeshCutter Mesh3D | ImplicitCutter ImplicitEq ImplicitCutSpec
 data SplitSpec          = SplitSpec { splitSolver :: GeometrySolver, splitCreaseAngleDeg :: Double }

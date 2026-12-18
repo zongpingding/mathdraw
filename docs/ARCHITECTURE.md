@@ -66,8 +66,8 @@ SurfaceGeometry (不可变数学定义: Plane / Sphere / Frustum / Implicit / Sa
 
 - **正交数据职责**：
   - `SurfaceGeometry` 承载唯一的不可变数学定义（`Plane`、`Sphere`、`Frustum`、`Implicit(ImplicitSurface)`、`SampledGrid(Arc<GridSurface>)`、`Discrete`）；`SurfaceKind`（`Discrete` / `Planar` / `SmoothCurved`）严格由 `SurfaceGeometry::kind()` 派生，不再手动并行维护。
-  - `SurfaceInstance` 记录单次空间放置的唯一运行标识 `id: SurfaceId`、跨切分片共享的底层支撑曲面标识 `support_id: SurfaceId`、可逆仿射变换 `placement: AffinePlacement`（校验底行 `[0,0,0,1]` 拒绝透视矩阵，并以尺度无关线性行列式判别奇异性）以及可选参数映射域 `chart: Option<ChartDomain>`（含周期范围、旋转轴、世界空间裁切半空间 `clip_planes` 与非平面切分标记 `has_nonplanar_cut`）。贴花（`Decal`）同时记录宿主曲面的 `support_id`，自遮挡豁免与布尔/切分后的宿主存活面片裁剪（`Cover::partition`）均按 `support_id`、朝向与视图射线深度邻近度判定（场景中不含宿主网格的纯悬浮贴花保持不裁剪），`primary_chart` 仅扫描 `face_sources` 实际引用的活跃曲面。
-  - `TriMesh3D::surfaces`（`Vec<Arc<SurfaceInstance>>`）、每面紧凑来源与定向 `face_sources: Vec<FaceSource>`（含真实连通片 `flipped` 定向）以及可选共享拓扑索引 `topo_ids: Option<Vec<u32>>`（避免布尔重建后反复按坐标重新焊接）绑定每个三角面的真实数学来源。水密性校验 `is_watertight_mesh` 严格要求有向孪生半边 `(u,v)`/`(v,u)` 唯一成对且顶点邻域单连通。缓存字节估算按 `Arc::as_ptr` 去重统计共享曲面与隐式表达式内存。
+  - `SurfaceInstance` 记录单次空间放置的唯一运行标识 `id: SurfaceId`、跨切分片共享的底层支撑曲面标识 `support_id: SurfaceId`、可逆仿射变换 `placement: AffinePlacement`（校验底行 `[0,0,0,1]` 拒绝透视矩阵，并以尺度无关线性行列式判别奇异性）以及可选参数映射域 `chart: Option<ChartDomain>`（含周期范围、旋转轴、世界空间裁切半空间 `clip_planes` 与非平面切分标记 `has_nonplanar_cut`）。贴花（`Decal`）同时记录宿主曲面的 `support_id`，自遮挡豁免与布尔/切分后的宿主存活面片裁剪（`Cover::partition`）均按 `support_id`、朝向与视图射线深度邻近度判定（显式悬浮贴花走独立路径，宿主贴花要求有效的保留域），`primary_chart` 仅扫描 `face_sources` 实际引用的活跃曲面。
+  - `TriMesh3D::surfaces`（`Vec<Arc<SurfaceInstance>>`）、可选的每面来源 `face_sources: Option<Vec<FaceSource>>`（含连通片的 `flipped` 定向）以及 `topology: TopologyMap`（避免布尔重建后反复按坐标重新焊接）绑定每个三角面的真实数学来源。水密性校验 `is_watertight_mesh` 严格要求有向孪生半边 `(u,v)`/`(v,u)` 唯一成对且顶点邻域单连通。缓存字节估算按 `Arc::as_ptr` 去重统计共享曲面与隐式表达式内存。
 - **世界空间一阶归一化隐式求值（`ImplicitEval`）**：
   对于局部到世界的可逆仿射变换 $\mathbf{p} = A\mathbf{q} + \mathbf{b}$（$\det A \ne 0$），局部逆坐标为 $\mathbf{q} = A^{-1}(\mathbf{p} - \mathbf{b})$，世界空间梯度按协变律变换：
   $$\nabla_{\text{world}} F(\mathbf{p}) = A^{-\top} \nabla_{\text{local}} F(\mathbf{q})$$
@@ -98,7 +98,7 @@ SurfaceGeometry (不可变数学定义: Plane / Sphere / Frustum / Implicit / Sa
   每步执行位移预算截断与最多 5 次折半回溯线搜索，要求残差 $R(\mathbf{p}) = \max(|f_1(\mathbf{p})|, |f_2(\mathbf{p})|)$ 严格下降；迭代结束强制重算终态残差、总位移 $\|\mathbf{p} - \mathbf{p}_0\| \le 0.08\,s_{\min}$ 与终态 $\Delta \ge 0.25\sin^2\theta_{\min}$，任一不满足即回退原离散顶点。
 - **语义边界提取、1-ring 翻转检验与成对零裂隙事务（`boundary.rs`）**：
   1. 在法向拆点之前，直接从焊接拓扑 `RawManifoldMesh` 以确定性 `BTreeMap` 顺序提取恰邻接两个不同可求值曲面且至少一侧为 `SmoothCurved` 的交线顶点；邻接 $\ge 3$ 张曲面的多面交汇角点自动锁定不动。位移上限同时受局部 1-ring 最大边长约束（$\le 0.5 \cdot L_{\max,\text{local}}$）。
-  2. 候选位移写入暂存表后，采用**不动点回滚循环**检验所有非窄条 1-ring 邻接三角形（排除面积平方小于 1-ring 最大邻面 `ONE_RING_SLIVER_AREA_SQ_RATIO` 的退化细条）的面积保持与绕序无翻转：
+  2. 候选位移写入暂存表后，检验所有 1-ring 邻接三角形。窄条也必须有有限非零面积与可靠正向证据。稳定面还要求
      $$\|\mathbf{n}'_T\|^2 \ge \gamma_{\text{area}}\|\mathbf{n}_T\|^2, \qquad \frac{\mathbf{n}_T \cdot \mathbf{n}'_T}{\|\mathbf{n}_T\|\|\mathbf{n}'_T\|} > 0$$
      任意回滚会触发重检直至不动点收敛，杜绝多顶点同时移动引发的级联翻转。
   3. 对 `split_mesh` 产出的 `(negative, positive)` 成对半体，按局部原点去中心化的 `(quantized_pos, ordered_support_id_pair)` 执行**成对原子事务（`reproject_split_pair`）**：两侧共享同一回投坐标，且仅当两半体的不动点 1-ring 检验全部通过时才共同提交，否则双侧同步回滚，保证切口交线按位重合、零裂隙。
@@ -112,28 +112,23 @@ SurfaceGeometry (不可变数学定义: Plane / Sphere / Frustum / Implicit / Sa
   - $\kappa_r < 0$（`SampleKind::ConcaveSmooth`，封闭体凹孔壁或背面观察的开放薄壳）：主射线采用零法向偏移 $\mathbf{p} + \epsilon_d\mathbf{v}$（防止跳过封闭圆孔前唇造成隐藏轮廓泄漏）；若被自身遮挡，先沿 $-\hat{\mathbf{n}}$ 发射长度 $\epsilon_n$ 的短射线守卫确认不穿透薄壁，未穿壁时再回退至外凸空气侧 $\mathbf{p} - \epsilon_n\hat{\mathbf{n}} + \epsilon_d\mathbf{v}$（完整保留开放曲面背面实线轮廓）。
 - **语义折痕分类与单壁内腔回退**：
   - 同源真解析光滑曲面（`id0 == id1 && has_implicit_eval() && SmoothCurved`）且无法向跳变的内边不判为折痕，消除布尔窄条伪折痕；同时保留 `SampledGrid` 多边形扫掠杆（如 8 边杆）的真实棱线。
-  - 相邻两面来自不同非离散曲面（`id0 != id1` 且非 `Discrete`）且不共面（$\hat{\mathbf{n}}_{f,0}\cdot\hat{\mathbf{n}}_{f,1} < 0.999$）时，经 `is_diff_surface_seam` 强制保留为交线，避免斜切浅掠射角（二面角小于 `matCreaseAngleDeg`）处断线。
+  - 按拓扑边的显式约束与角色保留切口。无记录时只允许普通离散描边，禁止从曲面 ID 差异推断可拟合性。
   - 折痕在 3D 空间链化时严格锁定分支/T 型节点（$\deg \ne 2$）与 `smooth_pair` 跳变点。对单壁镂空盒内腔的背面折痕，若主射线被自身盒壁遮挡且法向背向相机（$\mathbf{n}_{\text{pick}}\cdot\mathbf{v} < 0$），通过 `is_back_crease_visible` 沿内腔侧 $-\mathbf{n}_{\text{pick}}$ 做二次探测。
 
-#### 5. 2D 误差有界光滑贝塞尔拟合与填充零白缝不变量（`visibility/crease_fit.rs`）
+#### 5. 截口的投影与误差有界拟合（`visibility/crease_fit.rs`）
 
-投影经 HLR 与 `push_smooth_sil_crossing` 切分后的 2D 子链按曲线语义分流：平面-平面交线与多面体硬棱（`smooth_pair.is_none()`）严格保直；光滑曲面交线（`smooth_pair.is_some()`）走 `fit_error_bounded_beziers`：
+只有带有匹配曲面对约束、且状态为 `Verified` 的光滑截口才能拟合。平面交线、离散边与锁定边保持线段。截口和光滑轮廓统一使用同一个带偏置的法向点积判据。截口按支撑 ID 对齐两侧的法向，防止邻接三角形的遍历顺序改变轮廓交点。可见性判定独立于是否允许拟合。
 
-1. **共线中点剔除（`strip_collinear_interior`）**：滤除参数四边形对角线切割产生的共线内部点（$\mathbf{d}_{\text{in}}\cdot\mathbf{d}_{\text{out}} > 0.9995$ 且点到弦距平方 $\le 10^{-4}\,\text{pt}^2$），防止粗网格切线被钉平在直边上。
-2. **真实尖点拆角保护**：光滑曲面截口的 2D 拆角下限设为 $\max(\theta_{\text{sil}}, 75^\circ)$，避免透视压缩尖端（常见 $45^\circ\text{–}50^\circ$）被误拆为硬折角，同时保留真实奇点尖角。
-3. **填充零白缝双向误差约束与 $G^1$ 限幅控制柄**：
-   段内以最小二乘 + 两步牛顿参数重映射拟合三次贝塞尔 $\mathbf{B}(t)$，同时检验全部原始顶点 $\mathbf{p}_i \to \mathbf{B}(t_i)$ 误差以及曲线 7 个内点 $\mathbf{B}(k/8) \to \text{polyline}$ 的反向距离均满足 $d \le \epsilon_{\text{fit}} = 0.10\,\text{pt}$（移除对直弦中点的错误惩罚，同时严格约束反向距离不超过描边半宽，从几何上杜绝描边脱离下方三角填充露出白缝）。当递归至 2 点短段且两端切向与弦向一致（$\hat{\mathbf{t}}_0\cdot\mathbf{d} > 0.5 \land \hat{\mathbf{t}}_1\cdot\mathbf{d} > 0.5$）时，依据三次贝塞尔凸包偏离上界 $\tfrac{3}{4}h\sin\theta \le \epsilon_{\text{fit}}$ 限幅控制柄长度：
-   $$h = \min\!\left(\frac{\|\mathbf{p}_1 - \mathbf{p}_0\|}{3},\; \frac{\epsilon_{\text{fit}}}{0.75\,\max(|\hat{\mathbf{t}}_0 \times \mathbf{d}|,\; |\hat{\mathbf{t}}_1 \times \mathbf{d}|)}\right)$$
-   保证端点严格 $G^1$ 切线连续且永不外鼓露白。
+拟合优先采用两支撑面法向叉积的投影切向。透视视图对透视除法求导。拟合保留遮挡切换点和硬尖点，使用共线简化和最小二乘拟合。在递归分段处，相邻曲段共享切向。内部分段点可沿屏幕法线微调，位移最多使用一半误差预算。逐弦检查限制在原弦两侧的 0.10 pt 范围内，短段利用细分后的凸包约束控制柄。真实尖角和无法可靠拟合的段保留折线语义。
 
 #### 6. Kernel 审计收尾与统一计算架构设计决策
 
 本轮重构围绕“**单一真相源、失败显式传播、算法与协议正交解耦**”完成了几何内核审计（K01–K11）与计算/CAS 层重构（R33–R42）：
 
-- **拓扑与定向的单一真相源（K01 / K04）**：布尔重建输出在 `TriMesh3D::topo_ids` 中持久化共享拓扑顶点索引，减少后续按坐标二次焊接的误差；水密性校验升级为严格有向孪生半边 + 顶点邻域单连通；同源曲面的不同连通片各自独立计算 `FaceSource.flipped`，平滑组按 `(SurfaceId, flipped)` 隔离，杜绝空腔差集的法向反转与窄条污染。
-- **仿射不变量与可失败变换契约（K03 / K05 / K06）**：`AffinePlacement::from_mat4` 显式拒绝透视矩阵并以归一化列向量行列式做尺度无关可逆性检验，`SurfaceInstance::with_transform` 改为可失败传播；`ChartDomain::has_nonplanar_cut` 显式标记非平面切分域，`primary_chart` 仅扫描活跃面；隐式求值梯度下界降至 `1e-300` 以保持极端缩放方程的归一化稳定性。
-- **确定性不动点边界事务（K02）**：`operations/boundary.rs` 采用 `BTreeMap` 确定性遍历、局部 1-ring 边长位移上限与不动点回滚循环（避免多点同时移动引发的级联翻转），成对切分以局部原点去中心化的 `(quantized_pos, ordered_support_id_pair)` 原子提交。
-- **一个数学计算模型、两种执行路径（R33–R37 / R39）**：`mathdraw-core::primitives::expr` 独立于几何与 CAS，提供通用有限规范 `Expr` AST（区分精确整数、浮点近似与命名常数 `pi`/`e`）、编译态槽索引 `NumericFunction` 热循环与域安全一阶 AD（拒绝负底数非常数幂的非法求导）；外部符号计算经 `mathdraw-cas-worker` Protocol v2（`expression_schema: 1`、`Completeness`、`SymbolicError`）与 `CasWorkerClient`（能力路由、共享总超时预算、业务错误保活、核心层奇点残差复核、守护进程按需懒启动）彻底与几何求交逻辑解耦。未完成的深层演进项（K06 残余、K07–K10、R38、R40–R42）统一沉淀至 [ROADMAP.md](ROADMAP.md)。
+- **拓扑与定向的单一真相源（K01 / K04）**：布尔重建输出在 `TriMesh3D::topology` 中持久化共享拓扑顶点索引，减少后续按坐标二次焊接的误差；水密性校验升级为严格有向孪生半边 + 顶点邻域单连通；同源曲面的不同连通片各自独立计算 `FaceSource.flipped`，平滑组按 `(SurfaceId, flipped)` 隔离，杜绝空腔差集的法向反转与窄条污染。
+- **仿射不变量与可失败变换契约（K03 / K05 / K06）**：`AffinePlacement::from_mat4` 显式拒绝透视矩阵并以归一化列向量行列式做尺度无关可逆性检验，`SurfaceInstance::with_transform` 改为可失败传播；`RetainedDomain::UnresolvedTrim` 显式标记无法可靠恢复的切分域，`primary_chart` 仅扫描活跃面；隐式求值梯度下界降至 `1e-300` 以保持极端缩放方程的归一化稳定性。
+- **确定性不动点边界事务（K02）**：`operations/boundary.rs` 采用 `BTreeMap` 确定性遍历、局部 1-ring 边长位移上限与不动点回滚循环（避免多点同时移动引发的级联翻转），成对切分结合支撑对、空间邻桶与双向唯一性查找匹配，整片通过覆盖与接触检查后原子提交。
+- **一个数学计算模型、两种执行路径（R33–R37 / R39）**：`mathdraw-core::primitives::expr` 独立于几何与 CAS，提供通用有限规范 `Expr` AST（区分精确整数、浮点近似与命名常数 `pi`/`e`）、编译态槽索引 `NumericFunction` 热循环与域安全一阶 AD（拒绝负底数非常数幂的非法求导）；外部符号计算经 `mathdraw-cas-worker` Protocol v2（`expression_schema: 1`、`Completeness`、`SymbolicError`）与 `CasWorkerClient`（能力路由、共享总超时预算、业务错误保活、核心层奇点残差复核、守护进程按需懒启动）彻底与几何求交逻辑解耦。验收状态由 [复核记录](../perf/OPTIMIZATION_LOG.md#复核更正) 跟踪。
 
 ### 构造、求交与容差补充
 
@@ -227,7 +222,7 @@ SurfaceGeometry (不可变数学定义: Plane / Sphere / Frustum / Implicit / Sa
 | 马鞍面（波浪脊、螺旋管/三叶结内弯、花瓶颈部）与开放碗底轮廓断成虚线。原实现用平均曲率 $\sum(\mathbf{p}_i-\mathbf{c})\cdot\hat{\mathbf{n}}_i$ 误判凹凸且 `ConcaveSmooth` 偏移为 0。 | 改用面内梯度径向曲率 $\kappa_r = \nabla_T g \cdot \mathbf{v}$；`ConcaveSmooth` 主射线零法向偏移（防孔唇泄漏）+ 带短射线穿壁守卫的 $-\hat{\mathbf{n}}$ 回退（保开放曲面背面实线）。回归见 `open_bowl_backside_and_saddle_neck_silhouettes_stay_visible` 与 `sphere_cylinder_borehole_has_no_concave_leak_and_closes_smooth_seam`。 |
 | `BoolUnion(sph, cyl)` 圆柱壁多出竖直虚线、`BoolIntersect` 左缘残留黄色虚线、`SectionIntersectionDemo` 圆锥-圆柱右缘轮廓缺口（`tri=1207` 折叠窄条翻转法向 $180^\circ$）。 | `boolean.rs::finalize_raw_manifold` 对真解析光滑曲面（`has_implicit_eval() && SmoothCurved`）按整个 `SurfaceId` 面积加权投票确定定向并直接赋精确解析法向；同源解析光滑内边不判折痕（排除无解析隐式求值的 `SampledGrid`，从而保留 `RuledRodsDemo` 的 8 边扫掠杆棱线）。 |
 | 单壁镂空盒（`PerforatedCubeDemo` 左图）洞内背面棱线消失。原 `SampleKind::Crease` 仅沿外法向偏移，将背面棱线光线推入盒壁外侧。 | 在 `is_back_crease_visible` 中对背面折痕（$\mathbf{n}_{\text{pick}}\cdot\mathbf{v} < 0$）增加内腔侧 $-\mathbf{n}_{\text{pick}}$ 二次探测，单壁内腔恢复可见，封闭实心盒背面仍严格隐藏。 |
-| 斜切圆环顶部浅掠射角截口断线、透视尖端退化为折线或放宽过冲后描边脱离填充露白缝。 | `collect_crease_segments_3d` 增加 `is_diff_surface_seam` 保留不同非离散曲面交线；`crease_fit.rs` 剔除四边形对角线共线中点、光滑截口拆角下限设为 $75^\circ$、严格保持反向贴合界 $\le 0.10\,\text{pt}$ 并按 $\epsilon_{\text{fit}}/(0.75\sin\theta)$ 限幅 2 点段 $G^1$ 控制柄；`SectionIntersectionDemo.hs` 圆环网格细化至 `144×80`、隐式鞍面 `edge_length = 0.08`。 |
+| 斜切圆环顶部浅掠射角截口断线，透视转弯处出现折痕。 | Manifold 接入参数网格与平面的交线验证，重建时恢复可唯一求得的来源法向。视图轮廓和截口使用同一转接判据。原 72×40 网格的 174 对截口点全部通过校验，未发生位移。 |
 | 半透明球壳（`LuadrawSphericalRegionsShellDemo`）手画 `horizCurve` 顶部弦高自遮挡断口，以及改用统一轮廓后背面 S 形接缝变成不透明黑线；`SectionIntersectionDemo` 中图半透明橙色插塞后的圆锥交线未变虚线。 | 删除手画外圆改用统一模型轮廓，并将上述两例的 `outlineVisibility` 设为 `HiddenLine`（`OpaqueOnly` 下半透明前壁不遮挡后侧轮廓），使后侧接缝正确被前壁遮挡并走半透明衰减或虚线样式。 |
 
 ### 性能调研入口
@@ -311,7 +306,7 @@ python3 scripts/package_release.py
 python3 scripts/test_release.py
 ```
 
-首发打包目标为 Linux x86-64。输出位于 `target/dist/`，包含运行时归档、Haskell 库源码归档和 SHA-256 清单。运行时包只分发生产程序、文档、最小 Cabal 模板、CAS 适配器示范及许可和清单。Giac、GHC、Cabal 和所选排版工具由目标环境提供。
+发布验收脚本需要 Python 的 `msgpack` 包，用于连接临时安装的 daemon，执行 Core RPC 3 握手、建球、作用域与 SSI 请求。首发打包目标为 Linux x86-64。输出位于 `target/dist/`，包含运行时归档、Haskell 库源码归档和 SHA-256 清单。运行时包只分发生产程序、文档、最小 Cabal 模板、CAS 适配器示范及许可和清单。Giac、GHC、Cabal 和所选排版工具由目标环境提供。
 
 安装器校验清单并写入版本化目录。`<prefix>/libexec/mathdraw/<version>/` 存放配套程序，`<prefix>/share/mathdraw/<version>/` 存放模板、库、文档和适配器。通过离线自检后切换 `bin/mathdraw`。升级用同一前缀，`python3 install.py --activate <version>` 可重新校验并切换版本，`--uninstall <version>` 校验后删除所属文件，改动过的文件会阻止卸载。切换后重启服务。
 
@@ -321,7 +316,9 @@ python3 scripts/test_release.py
 
 ### Kernel Finalization 架构契约（F01–F13）
 
+F01–F12 的功能证据已归档。维护者确认 Rust 测试、构建与 Clippy、Cabal 测试、打包与安装验收，以及生成的 PDF、SVG、GLB 全部通过。F13 的验证与目视签核已完成，切分与纯值计算的性能取舍仍待裁定。 各项证据与原始命令见[内核复核记录](../perf/finalization/README.md)。
+
 - **显式拓扑与边语义（F01 / F09）**：`TriMesh3D` 携带 `TopologyMap`（`Identity | Indexed`）与稀疏确定性 `EdgeTable`（`EdgeRole`、`EdgeConstraint`、`EdgeReconstruction`、`ViewEdgeOrigin`）。Manifold、LightCut 与视锥裁剪统一写入边语义与视图裁剪标记（`ViewEdgeOrigin::ViewClip`）；`visibility/silhouette.rs`、`scene/mesh.rs` 与 `geometry/rotation.rs` 直接消费拓扑和边表，仅对 `EdgeReconstruction::Verified` 的光滑交线子链执行 Bézier 拟合，`Locked` / `Discrete` 边严格保直。
-- **双半共享界面与统一边界事务（F02 / F04 / F07 / F08）**：平面切分（Manifold 与 LightCut）只创建一份数学平面支撑（`support_id`），正负两半通过 `FaceSource.flipped` 记录相反定向；`boundary.rs` 通过 27 邻桶双向 1-to-1 配对证明、位移预算交集、无豁免 sliver 校验与原子双侧回滚提交共同界面，并覆盖 LightCut `cut_cap=true/false`；隐式切刀显式分类人工 AABB 闭合面并拒绝 `ARTIFICIAL_CLOSURE_INTERSECTION`。
-- **可失败仿射链、保留域与编译态求值（F03 / F05 / F06 / F11）**：`AffinePlacement` 全链路可失败原子校验；`RetainedDomain` 取代布尔标记并显式拒绝 `UnresolvedTrim`；生产热路径统一使用编译态 `NumericFunction` + 可复用 `NumericWorkspace` 与尺度鲁棒 `normalize_implicit_eval`；`GridSurface` 明确双线性偏导契约。
-- **缓存级共享资源账本、异常安全作用域与协议同步（F10 / F12）**：`DaemonCache` 以 `shared_ledger` 按 `Arc` 分配身份跨条目去重计量自有/共享字节；Haskell `withScope` 以 `mask` + `onException` 保证异常安全与正常清理失败可见；CLI `--version`、安装 `manifest.json`、守护进程握手与 Haskell 客户端统一对齐 `Core RPC 3, CAS 2`；全量工具链检查（`cargo fmt`/`clippy -D warnings`/`cabal test`/全示例与发行包测试）及 PDF/SVG/GLB 视觉审阅（F13）全部闭环。
+- **双半共享界面与统一边界事务（F02 / F04 / F07 / F08）**：平面切分（Manifold 与 LightCut）只创建一份数学平面支撑（`support_id`），正负两半通过 `FaceSource.flipped` 记录相反定向；`boundary.rs` 对 Manifold 使用 27 邻桶双向唯一配对与反向片边界核对，对 LightCut 使用源边事件与有向截边检查。两条路径均检查双侧位移预算、一环法向、局部接触并原子回滚。Manifold 原始界面回滚后按双向逐面覆盖验收，LightCut 在回投后共用一次封盖三角化；隐式切刀显式分类人工 AABB 闭合面并拒绝 `ARTIFICIAL_CLOSURE_INTERSECTION`。
+- **可失败仿射链、保留域与编译态求值（F03 / F05 / F06 / F11）**：`AffinePlacement` 全链路可失败原子校验；`RetainedDomain` 取代布尔标记并显式拒绝 `UnresolvedTrim`；生产热路径统一使用编译态 `NumericFunction` + 可复用 `NumericWorkspace` 与尺度鲁棒 `normalize_implicit_eval`；`GridSurface` 明确双线性偏导契约。参数网格与平面求交只在参数可唯一恢复且局部横截成立时提交，移动限制在唯一来源单元内。已满足残差门槛的网格边界点逐个复核相邻单元及周期接缝，可原位提交。
+- **缓存级共享资源账本、异常安全作用域与协议同步（F10 / F12）**：`DaemonCache` 对网格共享定义按 `Arc` 分配身份跨条目去重，预留惰性格点索引预算，编译程序容量计入共享字节；Haskell `withScope` 以 `mask` + `onException` 保证异常安全与正常清理失败可见；CLI `--version`、安装 `manifest.json`、守护进程握手与 Haskell 客户端统一对齐 `Core RPC 3, CAS 2`。

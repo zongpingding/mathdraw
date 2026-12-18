@@ -108,7 +108,7 @@ buildDemo outPdf outSvg = do
   torus <- makeTorus 1.32 0.54 72 40
   let torusPlane = planeFromPointNormal (0.0, 0.0, 0.12) (0.36, 0.20, 0.91)
   torusRes <- meshSplit splitSpec
-    (PlaneCutter torusPlane (PlaneCutSpec True 1.0e-8 1.0e-5))
+    (PlaneCutter torusPlane (PlaneCutSpec True 1.0e-8))
     torus
 
   -- Panel 2: Oblique cone-cylinder piercing intersection (twisted space quartic).

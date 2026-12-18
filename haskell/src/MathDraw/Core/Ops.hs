@@ -330,7 +330,6 @@ encCutter (PlaneCutter (a, b, c, d) opts) = MpMap
   , ("spec", MpMap
       [ ("cut_cap", MpBool (planeCutCap opts))
       , ("plane_eps", MpFloat (planeCutEps opts))
-      , ("cap_weld_eps", MpFloat (planeCutCapWeldEps opts))
       ])
   ]
 encCutter (MeshCutter cutterMesh) = MpMap
@@ -398,10 +397,10 @@ intersectSurfaces opts (ImplicitEq eq1) (ImplicitEq eq2) =
         , ("bbox_min", encVec3 bmin)
         , ("bbox_max", encVec3 bmax)
         , ("grid_res", MpInt (ssiGridRes opts))
-        , ("timeout_ms", encMaybe (MpUInt . fromIntegral . max 100) (ssiTimeoutMs opts))
-        , ("max_newton_iters", MpUInt (fromIntegral (max 1 (ssiMaxNewtonIters opts))))
+        , ("timeout_ms", encMaybe (MpInt) (ssiTimeoutMs opts))
+        , ("max_newton_iters", MpInt (ssiMaxNewtonIters opts))
         , ("tol", MpFloat (ssiTol opts))
-        , ("max_trace_steps", MpUInt (fromIntegral (max 16 (ssiMaxTraceSteps opts))))
+        , ("max_trace_steps", MpInt (ssiMaxTraceSteps opts))
         , ("require_symbolic", MpBool (ssiRequireSymbolic opts))
         ]
       parse kvs = do
@@ -409,12 +408,11 @@ intersectSurfaces opts (ImplicitEq eq1) (ImplicitEq eq2) =
         sgs <- decodeSingularities kvs
         bk   <- decodeSsiBackend kvs
         comp <- decodeSsiCompleteness kvs
-        parsedComp <- case comp of
-          Nothing                -> Right Nothing
-          Just "exact"           -> Right (Just SsiExact)
-          Just "candidates_only" -> Right (Just SsiCandidatesOnly)
-          Just "incomplete"      -> Right (Just SsiIncomplete)
-          Just other             -> Left ("unknown SSI completeness: " ++ other)
+        parsedComp <- case (bk, comp) of
+          (Left _, Nothing)                 -> Right Nothing
+          (Right _, Just "exact")           -> Right (Just SsiExact)
+          (Right _, Just "candidates_only") -> Right (Just SsiCandidatesOnly)
+          _ -> Left "invalid SSI backend and completeness combination"
         let backend = either SsiNumericalFallback SsiSymbolic bk
         Right (SsiResult (map (\pts -> Curve3D pts []) brs) sgs backend parsedComp)
   in rpcDraw req parse

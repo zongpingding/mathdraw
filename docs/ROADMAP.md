@@ -74,7 +74,7 @@
 
 ## 5. 几何内核深度演进（范围外遗留项）
 
-Kernel Finalization（F01–F13）已全面完成原 K06 残余项与 K07–K09（含 `TopologyMap` + `EdgeTable`、可失败仿射链、Manifold 完整 round-trip、`RetainedDomain`、编译态 `NumericFunction` + `NumericWorkspace`、尺度鲁棒求交与双线性 `GridSurface` 偏导、双半共享平面支撑与原子回滚事务、LightCut 无盖/有盖统一边界事务、人工闭合面显式分类、`visibility/silhouette.rs` 与 `scene/clip.rs` 边表消费、缓存级 `SharedResourceLedger`、异常安全 `withScope` 及 CAS Protocol v2 严检与发行链同步）。仅以下明确超出本轮范围的演进项保留在后续路线图：
+F01–F12 的功能证据已归档。维护者确认 Rust 测试、构建与 Clippy、Cabal 测试、打包与安装验收，以及生成的 PDF、SVG、GLB 全部通过。F13 的验证与目视签核已完成，切分与纯值计算的性能取舍仍待裁定。 逐项状态见[内核复核记录](../perf/finalization/README.md)。以下项目超出本轮范围。
 
 - **3D 自适应共享边界精化与只读 Rendering Proxy（K10）**：在现有“低成本 3D 零裂隙回投 + 2D 误差有界贝塞尔拟合”之上，按输出屏幕误差预算在 3D 共享交线上做保守局部边细分（两侧与成对切分双半同步重三角化），并在相机裁剪/BVH/HLR/填充前派生只读 Rendering Proxy，同时保持 GLB 与几何查询的计算语义纯净。
 

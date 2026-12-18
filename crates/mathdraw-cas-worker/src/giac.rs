@@ -118,14 +118,6 @@ fn parse_giac_expr(raw: &str) -> Result<String, String> {
         .map_err(|e| format!("invalid Giac expression '{raw}': {e}"))
 }
 
-fn is_valid_giac_ident(var: &str) -> bool {
-    let mut chars = var.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    first.is_ascii_alphabetic() && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 impl SymbolicBackend for GiacCliBackend {
     fn info(&self) -> Result<BackendInfo, SymbolicError> {
         Ok(BackendInfo {
@@ -153,7 +145,7 @@ cat("__MD_", "RESULT__",string(evalf(solve([f1=0,f2=0,cr[0]=0,cr[1]=0,cr[2]=0],[
                 Ok(SymbolicResult::SsiSingularities { points, completeness: Completeness::CandidatesOnly })
             }
             SymbolicRequest::Differentiate { expr, var } => {
-                if !is_valid_giac_ident(var) {
+                if !mathdraw_core::expr::valid_variable(var) {
                     return Err(SymbolicError::new(SymbolicErrorCode::Input, format!("invalid variable name: {var}")));
                 }
                 let parsed = Expr::parse(expr, None).map_err(|e| SymbolicError::new(SymbolicErrorCode::Input, e))?;

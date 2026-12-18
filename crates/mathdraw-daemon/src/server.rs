@@ -149,6 +149,7 @@ fn handle_client(mut stream: impl Read + Write, cache: &mut DaemonCache, cas_cli
             Err(e) => RpcResponse::Err { error: EngineError::new("DECODE_ERROR", e.to_string()) },
         };
         if profile {
+            cache.profile_residency(pin_stack.scopes[0].len(), pin_stack.scopes.iter().skip(1).map(HashSet::len).sum());
             let elapsed = start.elapsed().as_micros() - decode;
             eprintln!(
                 "profile request_bytes={} decode_us={decode} dispatch_us={elapsed} {stage}_us={elapsed}",
@@ -162,6 +163,9 @@ fn handle_client(mut stream: impl Read + Write, cache: &mut DaemonCache, cas_cli
 
     // Always unpin handles across all scopes when the socket disconnects to prevent cache leaks.
     pin_stack.release_all(cache);
+    if std::env::var_os("MATHDRAW_PROFILE").is_some() {
+        cache.profile_residency(0, 0);
+    }
 }
 
 #[derive(Default)]
@@ -316,6 +320,9 @@ mod tests {
             panic!("expected panel diagram");
         };
         let panel_h = GeomHandle(panel_id);
+        pins.promote_to_root(panel_h, &mut cache);
+        pins.promote_to_root(panel_h, &mut cache);
+        assert_eq!(pins.scopes[0].len(), 1);
 
         assert!(matches!(dispatch_scoped(RpcRequest::EndScope, &mut cache, &mut pins, &mut cas), RpcResponse::Ok));
         assert!(cache.peek_mesh(mesh_h).is_none());

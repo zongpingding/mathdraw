@@ -33,11 +33,10 @@ impl std::error::Error for SplitError {}
 
 /// Options specific to planar cutting.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct PlaneCutSpec {
     pub cut_cap: bool,
     pub plane_eps: f64,
-    pub cap_weld_eps: f64,
 }
 
 impl PlaneCutSpec {
@@ -45,20 +44,13 @@ impl PlaneCutSpec {
         if !self.plane_eps.is_finite() || self.plane_eps <= 0.0 {
             return Err(SplitError::new("INVALID_TOLERANCE", "plane_eps must be finite and positive"));
         }
-        if !self.cap_weld_eps.is_finite() || self.cap_weld_eps <= 0.0 {
-            return Err(SplitError::new("INVALID_TOLERANCE", "cap_weld_eps must be finite and positive"));
-        }
         Ok(())
     }
 }
 
 impl Default for PlaneCutSpec {
     fn default() -> Self {
-        Self {
-            cut_cap: true,
-            plane_eps: WorldTolerance::LIGHTCUT_PLANE_EPS,
-            cap_weld_eps: WorldTolerance::LIGHTCUT_WELD_EPS,
-        }
+        Self { cut_cap: true, plane_eps: WorldTolerance::LIGHTCUT_PLANE_EPS }
     }
 }
 
@@ -116,52 +108,97 @@ pub struct SplitResult {
 
 /// Splits `target` along `cutter` under the unified `spec` policy.
 pub fn split_mesh(target: &TriMesh3D, cutter: Cutter<'_>, spec: SplitSpec) -> Result<SplitResult, SplitError> {
-    if !(0.0..=180.0).contains(&spec.crease_angle_deg) {
-        return Err(SplitError::new("INVALID_ANGLE", "expected crease_angle_deg in [0, 180]"));
-    }
-    match cutter {
-        Cutter::Plane { plane, spec: cut_spec } => split_plane(target, plane, cut_spec, spec),
-        Cutter::Mesh(cutter_mesh) => {
-            if spec.solver == GeometrySolver::LightCut {
-                return Err(SplitError::new("SOLVER_INCOMPATIBLE", "LightCut only supports plane cuts"));
-            }
-            boolean::split_by_mesh_with(
-                BoolSpec { solver: spec.solver, crease_angle_deg: spec.crease_angle_deg },
-                target,
-                cutter_mesh,
-            )
-        }
-        Cutter::Implicit { eq, spec: cut_spec } => {
-            if spec.solver == GeometrySolver::LightCut {
-                return Err(SplitError::new("SOLVER_INCOMPATIBLE", "LightCut only supports plane cuts"));
-            }
-            boolean::split_by_implicit_with(cut_spec, eq, spec.crease_angle_deg, target)
-        }
-    }
+    prepare_split(target, cutter, spec)?.execute()
 }
 
-fn split_plane(
-    target: &TriMesh3D,
-    plane: [f64; 4],
-    cut_spec: PlaneCutSpec,
-    spec: SplitSpec,
-) -> Result<SplitResult, SplitError> {
-    cut_spec.validate()?;
-    let Some(norm_plane) = crate::geometry::clip::normalized_plane(plane) else {
-        return Err(SplitError::new("INVALID_PLANE", "expected finite nonzero plane normal"));
-    };
-    if spec.solver == GeometrySolver::Manifold {
-        let defaults = PlaneCutSpec::default();
-        if !cut_spec.cut_cap
-            || cut_spec.plane_eps != defaults.plane_eps
-            || cut_spec.cap_weld_eps != defaults.cap_weld_eps
-        {
-            return Err(SplitError::new(
-                "SOLVER_INCOMPATIBLE",
-                "Manifold cannot apply LightCut cap or tolerance overrides",
-            ));
-        }
-        return boolean::split_by_plane_manifold(target, norm_plane, spec.crease_angle_deg);
+/// Immutable validated request, shared between operator caching and execution.
+pub struct SplitPlan<'a> {
+    target: &'a TriMesh3D,
+    cutter: Cutter<'a>,
+    options: SplitSpec,
+    implicit: Option<crate::Expr>,
+    closed: bool,
+}
+
+pub fn prepare_split<'a>(
+    target: &'a TriMesh3D,
+    mut cutter: Cutter<'a>,
+    mut options: SplitSpec,
+) -> Result<SplitPlan<'a>, SplitError> {
+    if !(0.0..=180.0).contains(&options.crease_angle_deg) {
+        return Err(SplitError::new("INVALID_ANGLE", "expected crease_angle_deg in [0, 180]"));
     }
-    Ok(lightcut::cut_by_plane(target, norm_plane, cut_spec))
+    let count = target.validate().map_err(|e| SplitError::new("INVALID_MESH", format!("split input: {e}")))?;
+    let mut implicit = None;
+    let closed = boolean::closed_links(target, count);
+    if options.solver == GeometrySolver::Auto {
+        options.solver =
+            if matches!(cutter, Cutter::Plane { .. }) { GeometrySolver::LightCut } else { GeometrySolver::Manifold };
+    }
+    if options.solver == GeometrySolver::Manifold && !closed {
+        return Err(SplitError::new("SOLVER_INCOMPATIBLE", "Manifold requires a watertight target"));
+    }
+    match &mut cutter {
+        Cutter::Plane { plane, spec } => {
+            spec.validate()?;
+            *plane = crate::geometry::clip::normalized_plane(*plane)
+                .ok_or_else(|| SplitError::new("INVALID_PLANE", "expected finite nonzero plane normal"))?;
+            if options.solver == GeometrySolver::Manifold && *spec != PlaneCutSpec::default() {
+                return Err(SplitError::new("SOLVER_INCOMPATIBLE", "Manifold cannot apply LightCut overrides"));
+            }
+        }
+        _ if options.solver == GeometrySolver::LightCut => {
+            return Err(SplitError::new("SOLVER_INCOMPATIBLE", "LightCut only supports plane cuts"))
+        }
+        Cutter::Mesh(m) => {
+            if !boolean::is_watertight_mesh(m) {
+                return Err(SplitError::new("SOLVER_INCOMPATIBLE", "Manifold requires a watertight cutter"));
+            }
+        }
+        Cutter::Implicit { eq, spec } => {
+            boolean::validate_implicit_spec(*spec, options.crease_angle_deg)?;
+            implicit = Some(crate::Expr::parse_implicit(eq).map_err(|e| SplitError::new("INVALID_IMPLICIT_SPLIT", e))?);
+            let (min, max) = boolean::mesh_aabb(target)?;
+            let (_, _, edge, tol) = boolean::implicit_grid(min, max, *spec)?;
+            spec.edge_length = Some(edge);
+            spec.tolerance = Some(tol);
+        }
+    }
+    Ok(SplitPlan { target, cutter, options, implicit, closed })
+}
+
+impl<'a> SplitPlan<'a> {
+    pub fn parameters(&self) -> (Cutter<'a>, SplitSpec) {
+        (self.cutter, self.options)
+    }
+    pub fn execute(self) -> Result<SplitResult, SplitError> {
+        let Self { target, cutter, options: spec, implicit, closed } = self;
+        let result = match cutter {
+            Cutter::Plane { plane, .. } if spec.solver == GeometrySolver::Manifold => {
+                boolean::split_by_plane_manifold(target, plane, spec.crease_angle_deg)
+            }
+            Cutter::Plane { plane, spec } => lightcut::cut_by_plane(target, plane, spec),
+            Cutter::Mesh(m) => boolean::split_by_mesh_with(
+                BoolSpec { solver: spec.solver, crease_angle_deg: spec.crease_angle_deg },
+                target,
+                m,
+            ),
+            Cutter::Implicit { eq, spec: cut } => boolean::split_by_implicit_with(
+                cut,
+                eq,
+                implicit.ok_or_else(|| SplitError::new("INVALID_IMPLICIT_SPLIT", "missing compiled expression"))?,
+                spec.crease_angle_deg,
+                target,
+            ),
+        }?;
+        let require_closed = closed && !matches!(cutter,Cutter::Plane{spec,..} if !spec.cut_cap);
+        for (side, m) in [("negative", &result.negative), ("positive", &result.positive)] {
+            let count =
+                m.validate().map_err(|e| SplitError::new("INVALID_SPLIT_OUTPUT", format!("publish {side}: {e}")))?;
+            if require_closed && !m.indices.is_empty() && !boolean::closed_links(m, count) {
+                return Err(SplitError::new("INVALID_SPLIT_OUTPUT", format!("publish {side}: open or nonmanifold")));
+            }
+        }
+        Ok(result)
+    }
 }

@@ -5,6 +5,7 @@ module MathDraw.Core.Session
   ) where
 
 import Control.Exception (bracket, finally, mask, onException)
+import System.IO.Error (tryIOError)
 import MathDraw.Core.Types
 import MathDraw.Core.Wire (parseResponse)
 import MathDraw.Wire.Client (callRpc, closeDaemon, connectDaemon)
@@ -12,16 +13,17 @@ import MathDraw.Wire.MsgPack (MpVal (..))
 
 rpcDraw :: MpVal -> ([(String, MpVal)] -> Either String a) -> Draw a
 rpcDraw req parseOk = Draw $ \conn -> do
-  raw <- callRpc conn req
+  raw <- tryIOError (callRpc conn req)
   pure $ case raw of
-    Left wireErr -> Left (DrawError "WIRE_ERR" wireErr)
-    Right mpVal  -> parseResponse DrawError mpVal parseOk
+    Left e -> Left (DrawError "WIRE_ERR" (show e))
+    Right (Left wireErr) -> Left (DrawError "WIRE_ERR" wireErr)
+    Right (Right mpVal) -> parseResponse DrawError mpVal parseOk
 
 runMathDraw :: FilePath -> Draw a -> IO (Either DrawError a)
 runMathDraw sockPath action =
   bracket
     (connectDaemon sockPath)
-    (\conn -> callRpc conn (MpMap [("op", MpStr "EndSession")])
+    (\conn -> tryIOError (callRpc conn (MpMap [("op", MpStr "EndSession")]))
               `finally` closeDaemon conn)
     (unDraw (requireProtocol >> action))
 

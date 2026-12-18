@@ -32,12 +32,17 @@ impl Default for MeshImportSpec {
     }
 }
 
-fn compute_crease_normals(positions: &[DVec3], uvs: &[DVec2], tris: &[[usize; 3]], crease_angle_deg: f64) -> TriMesh3D {
-    let grid = crate::tolerance::PositionGrid::new(positions.iter().copied());
+fn compute_crease_normals(
+    positions: &[DVec3],
+    source_ids: &[u32],
+    uvs: &[DVec2],
+    tris: &[[usize; 3]],
+    crease_angle_deg: f64,
+) -> TriMesh3D {
     let cos_thresh = crease_angle_deg.clamp(0.0, 180.0).to_radians().cos();
     let mut face_normals = Vec::with_capacity(tris.len());
     let mut face_areas = Vec::with_capacity(tris.len());
-    let mut buckets: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::new();
+    let mut buckets: HashMap<u32, Vec<usize>> = HashMap::new();
 
     for (fi, &[i0, i1, i2]) in tris.iter().enumerate() {
         let p0 = positions[i0];
@@ -49,11 +54,11 @@ fn compute_crease_normals(positions: &[DVec3], uvs: &[DVec2], tris: &[[usize; 3]
         face_normals.push(fnrm);
         face_areas.push(area.max(WorldTolerance::FACE_DOUBLE_AREA_MIN));
         for &idx in &[i0, i1, i2] {
-            buckets.entry(grid.key(positions[idx])).or_default().push(fi);
+            buckets.entry(source_ids[idx]).or_default().push(fi);
         }
     }
 
-    let mut key_to_topo: HashMap<(i64, i64, i64), u32> = HashMap::new();
+    let mut key_to_topo: HashMap<u32, u32> = HashMap::new();
     let mut topo_pos: Vec<DVec3> = Vec::new();
     let mut vertices = Vec::with_capacity(tris.len() * 3);
     let mut topo_ids = Vec::with_capacity(tris.len() * 3);
@@ -63,7 +68,7 @@ fn compute_crease_normals(positions: &[DVec3], uvs: &[DVec2], tris: &[[usize; 3]
         let base = vertices.len();
         for &idx in &[i0, i1, i2] {
             let pos = positions[idx];
-            let key = grid.key(pos);
+            let key = source_ids[idx];
             let tid = *key_to_topo.entry(key).or_insert_with(|| {
                 let id = topo_pos.len() as u32;
                 topo_pos.push(pos);
@@ -157,8 +162,16 @@ fn finish_obj_mesh(
     crease_angle_deg: f64,
 ) -> TriMesh3D {
     if !all_have_normals {
-        return compute_crease_normals(&out_pos, &out_uv, &tris, crease_angle_deg);
+        return compute_crease_normals(&out_pos, &out_topo, &out_uv, &tris, crease_angle_deg);
     }
+    let mut ids = HashMap::new();
+    let out_topo = out_topo
+        .into_iter()
+        .map(|id| {
+            let next = ids.len() as u32;
+            *ids.entry(id).or_insert(next)
+        })
+        .collect();
     let vertices = out_pos
         .into_iter()
         .zip(out_nrm)
@@ -257,6 +270,7 @@ pub fn parse_obj_bytes(bytes: &[u8], opts: MeshImportSpec) -> Result<TriMesh3D, 
     if opts.normalize_unit {
         normalize_mesh_unit(&mut mesh);
     }
+    mesh.validate().map_err(|e| e.to_string())?;
     Ok(mesh)
 }
 
@@ -325,10 +339,21 @@ pub fn parse_stl_bytes(bytes: &[u8], opts: MeshImportSpec) -> Result<TriMesh3D, 
     } else {
         parse_ascii_stl(bytes).or_else(|_| parse_binary_stl(bytes))?
     };
-    let mut mesh = compute_crease_normals(&positions, &[], &tris, opts.crease_angle_deg);
+    // STL has no position indices. Only identical coordinates establish connectivity.
+    let mut ids = HashMap::new();
+    let source_ids: Vec<_> = positions
+        .iter()
+        .map(|p| {
+            let key = p.to_array().map(|x| if x == 0.0 { 0 } else { x.to_bits() });
+            let next = ids.len() as u32;
+            *ids.entry(key).or_insert(next)
+        })
+        .collect();
+    let mut mesh = compute_crease_normals(&positions, &source_ids, &[], &tris, opts.crease_angle_deg);
     if opts.normalize_unit {
         normalize_mesh_unit(&mut mesh);
     }
+    mesh.validate().map_err(|e| e.to_string())?;
     Ok(mesh)
 }
 

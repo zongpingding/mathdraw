@@ -11,6 +11,7 @@ fn unit_box(size: f64) -> TriMesh3D {
         .mesh(Some(ExtrudeSpec { height: size, v_segs: 1, capped: true }))
         .unwrap()
         .translate(DVec3::new(0.0, 0.0, -h))
+        .unwrap()
 }
 
 #[test]
@@ -39,7 +40,7 @@ fn f01_topology_validation_and_coincident_shell_separation() {
 
     // Same topo_id assigned to two far-apart vertices must fail validate.
     let mut bad_topo = sphere.clone();
-    let mut ids: Vec<u32> = (0..bad_topo.vertices.len()).map(|i| bad_topo.topo_of(i)).collect();
+    let mut ids: Vec<u32> = (0..bad_topo.vertices.len()).map(|i| bad_topo.topo_of(i).unwrap()).collect();
     let far = (0..bad_topo.vertices.len())
         .find(|&i| bad_topo.vertices[i].pos.distance(bad_topo.vertices[0].pos) > 1.0)
         .unwrap();
@@ -140,6 +141,14 @@ fn f04_hollow_sphere_all_faces_oriented_and_color_seam_preserved() {
     let neg_cols = cut.negative.vertex_colors.as_ref().expect("colors preserved through Manifold");
     let has_red = neg_cols.iter().any(|c| c[0] > 0.9 && c[2] < 0.1);
     let has_blue = neg_cols.iter().any(|c| c[2] > 0.9 && c[0] < 0.1);
+    assert!(
+        neg_cols.iter().enumerate().any(|(i, r)| r[0] > 0.9
+            && neg_cols
+                .iter()
+                .enumerate()
+                .any(|(j, b)| { b[2] > 0.9 && cut.negative.topo_of(i) == cut.negative.topo_of(j) })),
+        "the same topology point needs distinct red and blue corners"
+    );
     assert!(has_red && has_blue, "both sides of a color seam must survive Manifold boolean");
 }
 

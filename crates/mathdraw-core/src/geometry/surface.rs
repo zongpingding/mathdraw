@@ -29,6 +29,7 @@ pub enum SurfaceKind {
 /// Structured failure returned when validating or composing a 3D affine transform.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TransformError {
+    InvalidMesh(crate::geometry::topology::MeshValidationError),
     NonFinite,
     NonAffineBottomRow,
     SingularOrIllConditioned,
@@ -40,6 +41,7 @@ pub enum TransformError {
 impl std::fmt::Display for TransformError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::InvalidMesh(e) => write!(f, "invalid mesh structure: {e}"),
             Self::NonFinite => write!(f, "transform matrix contains non-finite values"),
             Self::NonAffineBottomRow => write!(f, "transform matrix bottom row must be [0, 0, 0, 1]"),
             Self::SingularOrIllConditioned => write!(f, "transform matrix is singular or ill-conditioned"),
@@ -247,8 +249,25 @@ impl GridSurface {
         let tv = ((v - self.v_range.0) / v_span).clamp(0.0, 1.0) * (self.v_count - 1) as f64;
         let iu0 = (tu.floor() as usize).min(self.u_count - 2);
         let iv0 = (tv.floor() as usize).min(self.v_count - 2);
-        let s = tu - iu0 as f64;
-        let t = tv - iv0 as f64;
+        self.cell_partials((iu0, tu - iu0 as f64), (iv0, tv - iv0 as f64))
+    }
+
+    // The two one-sided derivatives on a grid line need not agree.
+    pub(crate) fn cell_partials(
+        &self,
+        (iu0, s): (usize, f64),
+        (iv0, t): (usize, f64),
+    ) -> Option<(DVec3, DVec3, DVec3)> {
+        let u_span = self.u_range.1 - self.u_range.0;
+        let v_span = self.v_range.1 - self.v_range.0;
+        if self.u_count.checked_mul(self.v_count) != Some(self.points.len())
+            || iu0 + 1 >= self.u_count
+            || iv0 + 1 >= self.v_count
+            || u_span == 0.
+            || v_span == 0.
+        {
+            return None;
+        }
         let idx = |iv: usize, iu: usize| iv * self.u_count + iu;
         let p = |iv: usize, iu: usize| DVec3::from_array(self.points[idx(iv, iu)]);
         let (p00, p10, p01, p11) = (p(iv0, iu0), p(iv0, iu0 + 1), p(iv0 + 1, iu0), p(iv0 + 1, iu0 + 1));
@@ -262,7 +281,11 @@ impl GridSurface {
 
     pub fn estimated_bytes(&self) -> usize {
         let base = (self.points.len() + self.normals.len()) * std::mem::size_of::<[f64; 3]>();
-        let idx_bytes = if self.index.get().is_some() { self.points.len() * 32 } else { 0 };
+        // The median split gives at least four cells per leaf except at the root.
+        // A full binary tree has 2L-1 nodes and stores every cell ID once.
+        let cells = self.u_count.saturating_sub(1).saturating_mul(self.v_count.saturating_sub(1));
+        let leaves = (cells / 4).max(1);
+        let idx_bytes = (2 * leaves - 1) * std::mem::size_of::<GridIndex>() + cells * std::mem::size_of::<usize>();
         base + idx_bytes
     }
 }
@@ -357,7 +380,11 @@ impl SurfaceGeometry {
     pub fn estimated_bytes(&self) -> usize {
         match self {
             Self::SampledGrid(g) => g.estimated_bytes(),
-            Self::Implicit(imp) => imp.source.len() + imp.expr.estimated_bytes(),
+            Self::Implicit(imp) => {
+                imp.source.capacity()
+                    + imp.expr.estimated_bytes()
+                    + imp.compiled.as_ref().map_or(0, |f| f.estimated_bytes())
+            }
             _ => std::mem::size_of::<Self>(),
         }
     }

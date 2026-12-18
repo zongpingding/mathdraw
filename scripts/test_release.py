@@ -17,6 +17,61 @@ def run(*cmd, code=0, env=None):
     return result.stdout
 
 
+def installed_rpc(path, symbolic):
+    import socket
+    import struct
+    import msgpack
+
+    def request(op, **fields):
+        body = msgpack.packb(dict(op=op, **fields), use_bin_type=True)
+        stream.sendall(struct.pack(">I", len(body)) + body)
+        length, = struct.unpack(">I", incoming.read(4))
+        assert 0 < length <= 256 * 1024 * 1024
+        return msgpack.unpackb(incoming.read(length), raw=False)
+
+    with socket.socket(socket.AF_UNIX) as stream:
+        stream.settimeout(15)
+        stream.connect(str(path))
+        with stream.makefile("rb") as incoming:
+            assert request("RequireProtocol", version=3)["status"] == "Ok"
+            assert request("BeginScope")["status"] == "Ok"
+            sphere = dict(center=[0., 0., 0.], radius=1., u_segs=24, v_segs=12)
+            mesh = request("RegisterPrimitive", spec={"Sphere": sphere})
+            assert mesh["status"] == "Handle", mesh
+            assert request("EndScope")["status"] == "Ok"
+            args = dict(eq1="x*y", eq2="z", grid_res=8, bbox_min=[-1.] * 3,
+                        bbox_max=[1.] * 3, timeout_ms=5000, require_symbolic=True)
+            result = request("IntersectSurfaces", **args)
+            if symbolic:
+                assert result["status"] == "CurveBranches" and result["backend"], result
+                assert result["completeness"] in ("exact", "candidates_only")
+                assert result["singularities"] == [[0., 0., 0.]]
+            else:
+                assert result["status"] == "Err", result
+                assert result["error"]["code"] == "SSI_SYMBOLIC_UNAVAILABLE", result
+                args["require_symbolic"] = False
+                result = request("IntersectSurfaces", **args)
+                assert result["status"] == "CurveBranches" and result["fallback_reason"], result
+                assert result["backend"] is None and result["completeness"] is None
+            print("installed RPC", path.name, mesh["handle"], result["backend"], result["completeness"])
+            assert request("EndSession")["status"] == "Ok"
+
+
+def unavailable_rpc(cli, root, env):
+    path = root / "no-cas.sock"
+    child = subprocess.Popen([cli, "daemon", "--socket", path, "--cas-adapter", "/bin/false"], env=env)
+    try:
+        for _ in range(100):
+            if path.is_socket():
+                break
+            time.sleep(0.05)
+        installed_rpc(path, False)
+    finally:
+        child.terminate()
+        child.wait(timeout=5)
+    assert not path.exists()
+
+
 def check_required_giac(cli, root):
     # Restore the genuine solver path solely inside the selected adapter.
     proxy = root / "working-adapter"
@@ -37,10 +92,12 @@ def check_required_giac(cli, root):
                 break
             time.sleep(0.05)
         assert path.is_socket()
+        installed_rpc(path, True)
     finally:
         lazy_daemon.terminate()
         lazy_daemon.wait(timeout=5)
     assert not path.exists()
+    unavailable_rpc(cli, root, env)
     for no_color in [False, True]:
         if no_color:
             env["NO_COLOR"] = "1"
@@ -64,6 +121,7 @@ def check_runtime(cli, share, root):
                 break
             time.sleep(0.05)
         assert socket.is_socket()
+        installed_rpc(socket, True)
         env = dict(os.environ, MATHDRAW_SOCKET=str(socket), NO_COLOR="1",
                    MATHDRAW_CAS_WORKER=str(cli.resolve().with_name("mathdraw-cas-worker")))
         log = run(cli, "--check", "--strict", "--cas-adapter", share / "cas_adapter.py", env=env)
@@ -81,6 +139,7 @@ def check_runtime(cli, share, root):
                     break
                 time.sleep(0.05)
             assert bad_sock.is_socket()
+            installed_rpc(bad_sock, True)
         finally:
             bad_daemon.terminate()
             bad_daemon.wait(timeout=5)
@@ -113,13 +172,15 @@ def check_package(root, folder):
     manifest = share / "manifest.json"
     original = manifest.read_bytes()
     parsed_manifest = json.loads(original)
-    for field in ("cas", "core_rpc"):
-        tampered = dict(parsed_manifest)
-        tampered[field] = parsed_manifest[field] + 1
-        manifest.write_text(json.dumps(tampered))
-        assert "incompatible manifest" in run(cli, "--check", code=1)
-        run(*cmd, "--activate", version, code=1)
-    manifest.write_bytes(original)
+    try:
+        for field in ("cas", "core_rpc"):
+            tampered = dict(parsed_manifest)
+            tampered[field] = parsed_manifest[field] + 1
+            manifest.write_text(json.dumps(tampered))
+            assert "incompatible manifest" in run(cli, "--check", code=1)
+            run(*cmd, "--activate", version, code=1)
+    finally:
+        manifest.write_bytes(original)
     previous = cli.readlink()
     cli.unlink()
     cli.symlink_to("../libexec/mathdraw/0.0.0/mathdraw")

@@ -51,11 +51,11 @@ pub struct CachedCurveBranches {
 }
 
 pub enum CachedPayload {
-    Mesh(TriMesh3D),
+    Mesh(std::sync::Arc<TriMesh3D>),
     WrappedAsset(std::sync::Arc<mathdraw_core::Decal>),
     Asset2D(Asset2D),
     PdfDoc(PdfDocData),
-    RenderedPanel(RenderedScene2D),
+    RenderedPanel(Box<RenderedScene2D>),
     CurveBranches(CachedCurveBranches),
     Region2(Region2Data),
 }
@@ -76,19 +76,17 @@ pub struct DaemonCache {
 pub fn hash_bytes(bytes: &[u8]) -> u64 {
     let mut hasher = DefaultHasher::new();
     bytes.hash(&mut hasher);
-    hasher.finish()
+    hasher.finish() & (u64::MAX >> 1)
 }
 
 pub(crate) fn hash_serde<T: serde::Serialize>(val: &T) -> u64 {
     match rmp_serde::to_vec(val) {
         Ok(bytes) => hash_bytes(&bytes),
-        Err(err) => {
-            debug_assert!(false, "hash_serde serialization failed for {}: {err}", std::any::type_name::<T>());
-            let mut hasher = DefaultHasher::new();
-            0xDEAD_BEEF_CAFE_u64.hash(&mut hasher);
-            std::any::type_name::<T>().hash(&mut hasher);
-            err.to_string().hash(&mut hasher);
-            hasher.finish()
+        Err(_) => {
+            // High-bit hashes are uncacheable. Never alias an encodable key or a later failure.
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NONCE: AtomicU64 = AtomicU64::new(1 << 63);
+            NONCE.fetch_add(1, Ordering::Relaxed)
         }
     }
 }
@@ -231,6 +229,15 @@ impl DaemonCache {
         }
     }
 
+    pub(crate) fn profile_residency(&self, root: usize, local: usize) {
+        eprintln!(
+            "profile entries={} own_bytes={} shared_bytes={} root_pins={root} local_pins={local}",
+            self.entries.len(),
+            self.own_bytes_total,
+            self.shared_bytes_total
+        );
+    }
+
     pub fn total_bytes(&self) -> usize {
         self.own_bytes_total.saturating_add(self.shared_bytes_total)
     }
@@ -250,21 +257,6 @@ impl DaemonCache {
         self.total_bytes().saturating_sub(self.config.max_bytes)
     }
 
-    /// Incrementally updates shared allocation estimates (e.g. after lazy UV index build on a GridSurface).
-    #[cfg(test)]
-    pub fn refresh_shared_bytes(&mut self, handle: GeomHandle) {
-        let Some(CachedPayload::Mesh(mesh)) = self.entries.get(&handle) else { return };
-        for (key, new_bytes) in mesh.shared_surface_allocs() {
-            if let Some(entry) = self.shared_ledger.get_mut(&key) {
-                if new_bytes != entry.bytes {
-                    self.shared_bytes_total =
-                        self.shared_bytes_total.saturating_sub(entry.bytes).saturating_add(new_bytes);
-                    entry.bytes = new_bytes;
-                }
-            }
-        }
-    }
-
     pub fn content_hash_of(&self, handle: GeomHandle) -> Option<u64> {
         self.handle_hashes.get(&handle).copied()
     }
@@ -274,6 +266,12 @@ impl DaemonCache {
         self.peek_mesh(handle)
     }
 
+    pub fn mesh_arc(&self, h: GeomHandle) -> Option<std::sync::Arc<TriMesh3D>> {
+        match self.entries.get(&h)? {
+            CachedPayload::Mesh(m) => Some(m.clone()),
+            _ => None,
+        }
+    }
     pub fn peek_mesh(&self, handle: GeomHandle) -> Option<&TriMesh3D> {
         match self.entries.get(&handle) {
             Some(CachedPayload::Mesh(m)) => Some(m),
@@ -360,7 +358,9 @@ impl DaemonCache {
     }
 
     pub fn insert_op_result(&mut self, key: OpCacheKey, handles: Vec<GeomHandle>) {
-        self.op_index.insert(key, handles);
+        if key.params_hash >> 63 == 0 && key.input_hashes.iter().all(|h| h >> 63 == 0) {
+            self.op_index.insert(key, handles);
+        }
     }
 
     pub fn insert_mesh(
@@ -371,7 +371,13 @@ impl DaemonCache {
     ) -> GeomHandle {
         let own_bytes = estimate_mesh_own_bytes(&mesh);
         let shared = mesh.shared_surface_allocs();
-        self.insert_payload_with_shared(CachedPayload::Mesh(mesh), own_bytes, shared, content_hash, session_pins)
+        self.insert_payload_with_shared(
+            CachedPayload::Mesh(std::sync::Arc::new(mesh)),
+            own_bytes,
+            shared,
+            content_hash,
+            session_pins,
+        )
     }
 
     pub fn insert_wrapped_asset(
@@ -411,7 +417,7 @@ impl DaemonCache {
         session_pins: &mut HashSet<GeomHandle>,
     ) -> GeomHandle {
         let bytes = estimate_panel_bytes(&panel);
-        self.insert_payload(CachedPayload::RenderedPanel(panel), bytes, content_hash, session_pins)
+        self.insert_payload(CachedPayload::RenderedPanel(Box::new(panel)), bytes, content_hash, session_pins)
     }
 
     pub fn insert_region2(
@@ -607,11 +613,13 @@ mod tests {
         let h2 = cache.insert_mesh(m2, 102, &mut pins_b);
         assert_eq!(cache.shared_bytes(), shared_after_one, "shared resource must not be double-counted");
 
-        // Trigger lazy UV index build via inverse_uv on h1, then refresh shared ledger incrementally.
-        let _ = cache.peek_mesh(h1).unwrap().primary_chart().unwrap().inverse_uv(glam::DVec3::new(0.5, 0.5, 0.0));
-        cache.refresh_shared_bytes(h1);
+        // Trigger lazy UV index build via inverse_uv on h1, which was already budgeted at insertion.
+        let chart = cache.peek_mesh(h1).unwrap().primary_chart().unwrap();
+        let point = chart.eval_uv(0.5, 0.5).unwrap().0;
+        assert!(chart.inverse_uv(point).is_some());
+
         let shared_after_lazy = cache.shared_bytes();
-        assert!(shared_after_lazy >= shared_after_one);
+        assert_eq!(shared_after_lazy, shared_after_one);
 
         // Unpinning first session evicts h1 (max_bytes = 0), but h2 still holds the shared GridSurface!
         cache.unpin_session(&mut pins_a);
@@ -634,4 +642,19 @@ mod tests {
         cache.unpin_session(&mut pins_a);
         assert_eq!(cache.total_bytes(), 0);
     }
+}
+
+#[test]
+fn failed_serialization_bypasses_operator_cache() {
+    struct Bad;
+    impl serde::Serialize for Bad {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("invalid"))
+        }
+    }
+    let key = OpCacheKey { op_name: "fixture", input_hashes: vec![], params_hash: hash_serde(&Bad) };
+    let mut cache = DaemonCache::new(DaemonCacheConfig::default());
+    cache.insert_op_result(key.clone(), vec![]);
+    assert_ne!(key.params_hash, hash_serde(&Bad));
+    assert!(cache.lookup_op(&key, &mut HashSet::new()).is_none());
 }

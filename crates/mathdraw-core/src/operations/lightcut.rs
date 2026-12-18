@@ -5,7 +5,7 @@ use glam::{DVec2, DVec3};
 use crate::geometry::edge::{EdgeConstraint, EdgeKey, EdgeReconstruction, EdgeRecord, EdgeRole, EdgeTable};
 use crate::geometry::topology::{undirected_edge, TopologyMap};
 use crate::mesh::{MeshVertex, TriMesh3D};
-use crate::split::{PlaneCutSpec, SplitResult};
+use crate::split::{PlaneCutSpec, SplitError, SplitResult};
 use crate::surface::{FaceSource, SurfaceInstance};
 use crate::tolerance::WorldTolerance;
 
@@ -73,7 +73,7 @@ impl SplitHalf {
         }
     }
 
-    fn finalize(mut self, seam_edges: &[(u32, u32)], cap_surface: Option<u32>) -> (TriMesh3D, HashMap<u32, u32>) {
+    fn finalize(mut self, seam_edges: &[(u32, u32)]) -> (TriMesh3D, HashMap<u32, u32>) {
         if self.topo.is_empty() {
             return (self.mesh, HashMap::new());
         }
@@ -90,12 +90,8 @@ impl SplitHalf {
         self.mesh.topology = TopologyMap::Indexed(self.topo);
         if !seam_edges.is_empty() {
             let mut table = EdgeTable::new();
-            let role = if cap_surface.is_some() { EdgeRole::Intersection } else { EdgeRole::OpenBoundary };
-            let cap_id = cap_surface.and_then(|s| self.mesh.surfaces.get(s as usize)).map(|s| s.id);
-            let constraint = match cap_id {
-                Some(sid) => EdgeConstraint::SurfacePair { supports: [sid, sid], interface_id: Some(sid.0) },
-                None => EdgeConstraint::None,
-            };
+            let role = EdgeRole::OpenBoundary;
+            let constraint = EdgeConstraint::None;
             let rec = EdgeRecord { role, constraint, reconstruction: EdgeReconstruction::Discrete("lightcut_plane") };
             for &(a, b) in seam_edges {
                 let (Some(&na), Some(&nb)) = (remap.get(&a), remap.get(&b)) else { continue };
@@ -261,7 +257,8 @@ fn triangulate_cap_polygon(
         hole_indices.push(all_verts.len());
         push_oriented_ring(hole, false, t1, t2, origin, &mut flat_2d, &mut all_verts);
     }
-    let tri_indices = earcutr::earcut(&flat_2d, &hole_indices, 2).ok()?;
+    let mut tri_indices = earcutr::earcut(&flat_2d, &hole_indices, 2).ok()?;
+    regularize_ears(&flat_2d, &mut tri_indices)?;
     Some((all_verts, tri_indices))
 }
 
@@ -373,6 +370,7 @@ fn cap_cut_meshes(
     upper: &mut SplitHalf,
     plane: [f64; 4],
     cut_segments: &[CutSegment],
+    shared_plane: std::sync::Arc<SurfaceInstance>,
 ) -> Option<(u32, u32)> {
     let n_plane = DVec3::new(plane[0], plane[1], plane[2]).normalize_or_zero();
     if cut_segments.is_empty() || n_plane.length_squared() <= 0.5 {
@@ -383,7 +381,7 @@ fn cap_cut_meshes(
     let t2 = n_plane.cross(t1).normalize();
     let origin = cut_segments[0].pos_a;
     let loops = chain_segments_into_loops(cut_segments);
-    if loops.is_empty() {
+    if loops.is_empty() || loops.iter().map(Vec::len).sum::<usize>() != cut_segments.len() {
         return None;
     }
     let rings_2d: Vec<Vec<DVec2>> = loops
@@ -414,8 +412,7 @@ fn cap_cut_meshes(
         }
         parent[i] = best_p.map(|(j, _)| j);
     }
-    // F02: share one single plane SurfaceInstance identity across both halves with opposite orientations.
-    let shared_plane = SurfaceInstance::plane(n_plane, plane[3]);
+
     let l_idx = lower.mesh.add_surface(shared_plane.clone());
     let u_idx = upper.mesh.add_surface(shared_plane);
     let lower_cap = FaceSource { surface: l_idx, flipped: false };
@@ -428,16 +425,19 @@ fn cap_cut_meshes(
             .filter(|&j| parent[j] == Some(i) && depth[j] == depth[i] + 1)
             .map(|j| loops[j].as_slice())
             .collect();
-        if let Some((all_verts, tri_indices)) = triangulate_cap_polygon(&loops[i], &holes, t1, t2, origin) {
-            append_shared_cap(lower, &all_verts, &tri_indices, n_plane, false, t1, t2, origin, lower_cap);
-            append_shared_cap(upper, &all_verts, &tri_indices, -n_plane, true, t1, t2, origin, upper_cap);
+        let (all_verts, tri_indices) = triangulate_cap_polygon(&loops[i], &holes, t1, t2, origin)?;
+        if tri_indices.len() != 3 * (all_verts.len() + 2 * holes.len() - 2) {
+            return None;
         }
+        append_shared_cap(lower, &all_verts, &tri_indices, n_plane, false, t1, t2, origin, lower_cap);
+        append_shared_cap(upper, &all_verts, &tri_indices, -n_plane, true, t1, t2, origin, upper_cap);
     }
     Some((l_idx, u_idx))
 }
 
 /// Open boundary edges lying on the cutting plane, keyed purely by topological edge identity.
-fn open_edges(half: &SplitHalf, p: [f64; 4], eps: f64) -> BTreeMap<(u32, u32), CutSegment> {
+fn open_edges(half: &SplitHalf, p: [f64; 4], eps: f64) -> Result<CutEdges, SplitError> {
+    let mut directed = std::collections::HashSet::new();
     let mut edges = BTreeMap::new();
     let color = |i: usize| half.mesh.vertex_colors.as_ref().and_then(|cs| cs.get(i).copied());
     for &[a, b, c] in &half.mesh.indices {
@@ -450,6 +450,9 @@ fn open_edges(half: &SplitHalf, p: [f64; 4], eps: f64) -> BTreeMap<(u32, u32), C
             if ta == tb {
                 continue;
             }
+            if !directed.insert((ta, tb)) {
+                return Err(SplitError::new("INTERFACE_MISMATCH", "LightCut: duplicate directed edge"));
+            }
             let k = undirected_edge(ta, tb);
             if edges.remove(&k).is_none() {
                 edges.insert(
@@ -459,14 +462,29 @@ fn open_edges(half: &SplitHalf, p: [f64; 4], eps: f64) -> BTreeMap<(u32, u32), C
             }
         }
     }
-    edges
+    Ok(edges)
+}
+
+type CutEdges = BTreeMap<(u32, u32), CutSegment>;
+
+fn check_coverage(a: &CutEdges, b: &CutEdges, first_cut_id: u32) -> Result<(), SplitError> {
+    for (key, edge) in a {
+        match b.get(key) {
+            Some(other)
+                if edge.topo_a == other.topo_b
+                    && edge.topo_b == other.topo_a
+                    && edge.pos_a == other.pos_b
+                    && edge.pos_b == other.pos_a => {}
+            // Existing open boundaries can lie entirely in the cutting plane.
+            None if key.1 < first_cut_id => (),
+            _ => return Err(SplitError::new("INTERFACE_MISMATCH", "LightCut: unmatched or misoriented cut edge")),
+        }
+    }
+    Ok(())
 }
 
 /// LightCut: topological plane splitter with shared edge-split cache, earcutr capping, and attribute preservation.
-pub(crate) fn cut_by_plane(mesh: &TriMesh3D, plane: [f64; 4], opts: PlaneCutSpec) -> SplitResult {
-    let Some(plane) = crate::geometry::clip::normalized_plane(plane) else {
-        return SplitResult { negative: mesh.clone(), positive: TriMesh3D::new() };
-    };
+pub(crate) fn cut_by_plane(mesh: &TriMesh3D, plane: [f64; 4], opts: PlaneCutSpec) -> Result<SplitResult, SplitError> {
     let tol = WorldTolerance::for_mesh(mesh);
     let eps = opts
         .plane_eps
@@ -479,55 +497,201 @@ pub(crate) fn cut_by_plane(mesh: &TriMesh3D, plane: [f64; 4], opts: PlaneCutSpec
         .map(|v| eval_plane(plane, v.pos))
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), d| (a.min(d), b.max(d)));
     if hi <= eps {
-        return SplitResult { negative: mesh.clone(), positive: TriMesh3D::new() };
+        return Ok(SplitResult { negative: mesh.clone(), positive: TriMesh3D::new() });
     }
     if lo >= -eps {
-        return SplitResult { negative: TriMesh3D::new(), positive: mesh.clone() };
+        return Ok(SplitResult { negative: TriMesh3D::new(), positive: mesh.clone() });
     }
     let src_provs = mesh.face_sources.as_ref().filter(|p| p.len() == mesh.indices.len());
     let mut lower = SplitHalf::new(
         mesh.surfaces.iter().map(|s| s.with_clip_plane(plane.map(|x| -x))).collect(),
         mesh.vertex_colors.is_some(),
-        src_provs.is_some(),
+        true,
     );
     let mut upper = SplitHalf::new(
         mesh.surfaces.iter().map(|s| s.with_clip_plane(plane)).collect(),
         mesh.vertex_colors.is_some(),
-        src_provs.is_some(),
+        true,
     );
+    let discrete = src_provs.is_none().then(|| {
+        let surface = SurfaceInstance::discrete();
+        let index = lower.mesh.add_surface(surface.clone());
+        upper.mesh.add_surface(surface);
+        FaceSource { surface: index, flipped: false }
+    });
     let start_topo = mesh.topology.topo_count(mesh.vertices.len()) as u32;
     let mut cache = EdgeSplitCache::new(start_topo);
 
     for (tri_idx, &[i0, i1, i2]) in mesh.indices.iter().enumerate() {
         let c = |idx: usize| mesh.vertex_colors.as_ref().and_then(|v| v.get(idx).copied());
         let tri = [
-            ColoredVert { v: mesh.vertices[i0], c: c(i0), topo: mesh.topo_of(i0) },
-            ColoredVert { v: mesh.vertices[i1], c: c(i1), topo: mesh.topo_of(i1) },
-            ColoredVert { v: mesh.vertices[i2], c: c(i2), topo: mesh.topo_of(i2) },
+            ColoredVert { v: mesh.vertices[i0], c: c(i0), topo: mesh.topology_id(i0) },
+            ColoredVert { v: mesh.vertices[i1], c: c(i1), topo: mesh.topology_id(i1) },
+            ColoredVert { v: mesh.vertices[i2], c: c(i2), topo: mesh.topology_id(i2) },
         ];
-        split_triangle_by_plane(tri, plane, eps, src_provs.map(|p| p[tri_idx]), &mut cache, &mut lower, &mut upper);
-    }
-
-    let mut edges = open_edges(&lower, plane, eps);
-    let other = open_edges(&upper, plane, eps);
-    edges.retain(|k, _| other.contains_key(k));
-    let seam_pairs: Vec<(u32, u32)> = edges.keys().copied().collect();
-    let cut_segments: Vec<CutSegment> = edges.into_values().collect();
-    let cap_surfs = if opts.cut_cap { cap_cut_meshes(&mut lower, &mut upper, plane, &cut_segments) } else { None };
-    let (mut negative, neg_map) = lower.finalize(&seam_pairs, cap_surfs.map(|(l, _)| l));
-    let (mut positive, pos_map) = upper.finalize(&seam_pairs, cap_surfs.map(|(_, u)| u));
-    let mapped_pairs: Vec<crate::operations::boundary::PairedTopoEdge> =
-        seam_pairs.iter().map(|&(a, b)| ((neg_map[&a], neg_map[&b]), (pos_map[&a], pos_map[&b]))).collect();
-    if !mapped_pairs.is_empty() {
-        let plane_surf = cap_surfs
-            .and_then(|(idx, _)| negative.surfaces.get(idx as usize).cloned())
-            .unwrap_or_else(|| SurfaceInstance::plane(DVec3::new(plane[0], plane[1], plane[2]), plane[3]));
-        let _ = crate::operations::boundary::reproject_lightcut_pair(
-            &mut negative,
-            &mut positive,
-            &mapped_pairs,
-            &plane_surf,
+        split_triangle_by_plane(
+            tri,
+            plane,
+            eps,
+            src_provs.map(|p| p[tri_idx]).or(discrete),
+            &mut cache,
+            &mut lower,
+            &mut upper,
         );
     }
-    SplitResult { negative, positive }
+
+    let mut edges = open_edges(&lower, plane, eps)?;
+    let other = open_edges(&upper, plane, eps)?;
+    check_coverage(&edges, &other, start_topo)?;
+    check_coverage(&other, &edges, start_topo)?;
+    edges.retain(|k, _| other.contains_key(k));
+    let seam_pairs: Vec<(u32, u32)> = edges.keys().copied().collect();
+    let plane_surf = SurfaceInstance::plane(DVec3::new(plane[0], plane[1], plane[2]), plane[3]);
+    let mut segments: Vec<_> = edges.into_values().collect();
+    let (mut negative, neg_map) = lower.finalize(&seam_pairs);
+    let (mut positive, pos_map) = upper.finalize(&seam_pairs);
+    inherit_edges(mesh, &mut negative, &neg_map, &cache);
+    inherit_edges(mesh, &mut positive, &pos_map, &cache);
+    if segments.is_empty() {
+        return Ok(SplitResult { negative, positive });
+    }
+    let mapped_pairs: Vec<_> =
+        seam_pairs.iter().map(|&(a, b)| ((neg_map[&a], neg_map[&b]), (pos_map[&a], pos_map[&b]))).collect();
+    crate::operations::boundary::reproject_lightcut_pair(&mut negative, &mut positive, &mapped_pairs, &plane_surf);
+
+    if !opts.cut_cap {
+        negative.add_surface(plane_surf.clone());
+        positive.add_surface(plane_surf);
+        return Ok(SplitResult { negative, positive });
+    }
+    let mut lower = decoded(negative, &neg_map);
+    let mut upper = decoded(positive, &pos_map);
+    let coords: HashMap<_, _> = lower.topo.iter().copied().zip(lower.mesh.vertices.iter().map(|v| v.pos)).collect();
+    for seg in &mut segments {
+        seg.pos_a = coords[&seg.topo_a];
+        seg.pos_b = coords[&seg.topo_b];
+    }
+    let counts = [lower.mesh.indices.len(), upper.mesh.indices.len()];
+    let interface_id = plane_surf.support_id.0;
+    cap_cut_meshes(&mut lower, &mut upper, plane, &segments, plane_surf)
+        .ok_or_else(|| SplitError::new("CAP_FAILED", "LightCut: incomplete boundary or triangulation"))?;
+    let negative = finish_cap(lower, &neg_map, counts[0], interface_id)?;
+    let positive = finish_cap(upper, &pos_map, counts[1], interface_id)?;
+    Ok(SplitResult { negative, positive })
+}
+
+fn inherit_edges(src: &TriMesh3D, dst: &mut TriMesh3D, ids: &HashMap<u32, u32>, cache: &EdgeSplitCache) {
+    let mut originals = HashMap::new();
+    for (t, f) in src.indices.iter().enumerate() {
+        for k in 0..3 {
+            let edge = EdgeKey::new(src.topology_id(f[k]), src.topology_id(f[(k + 1) % 3]));
+            let grid = src.grid_edges.as_ref().is_some_and(|m| m[t] & (1 << k) != 0);
+            let record = src.edges.as_ref().and_then(|t| t.get(edge)).copied();
+            if !grid && record.is_none() {
+                continue;
+            }
+            let cut = cache.entries.get(&(edge.0, edge.1)).map(|v| v.0);
+            let (Some(&a), Some(&b)) =
+                (ids.get(&edge.0).or_else(|| ids.get(&cut?)), ids.get(&edge.1).or_else(|| ids.get(&cut?)))
+            else {
+                continue;
+            };
+            originals.insert(EdgeKey::new(a, b), (grid, record, cut.is_some()));
+        }
+    }
+    let mut masks = vec![0; dst.indices.len()];
+    for (t, f) in dst.indices.iter().enumerate() {
+        for k in 0..3 {
+            let key = EdgeKey::new(dst.topology_id(f[k]), dst.topology_id(f[(k + 1) % 3]));
+            let Some(&(grid, record, cut)) = originals.get(&key) else { continue };
+            masks[t] |= u8::from(grid) << k;
+            let Some(mut rec) = record else { continue };
+            if cut && rec.reconstruction == EdgeReconstruction::Verified {
+                rec.reconstruction = EdgeReconstruction::Locked("retained_subinterval");
+            }
+            dst.edges.get_or_insert_with(EdgeTable::new).records.entry(key).or_insert(rec);
+        }
+    }
+    dst.grid_edges = src.grid_edges.as_ref().map(|_| masks);
+}
+
+// Preserve dense IDs and edge semantics while adding a single shared triangulation.
+fn decoded(mut mesh: TriMesh3D, ids: &HashMap<u32, u32>) -> SplitHalf {
+    let mut inverse = vec![0; ids.len()];
+    for (&old, &dense) in ids {
+        inverse[dense as usize] = old;
+    }
+    let topo = (0..mesh.vertices.len()).map(|i| inverse[mesh.topology_id(i) as usize]).collect();
+    mesh.topology = TopologyMap::Identity;
+    SplitHalf { mesh, topo }
+}
+
+fn finish_cap(
+    half: SplitHalf,
+    ids: &HashMap<u32, u32>,
+    start: usize,
+    interface_id: u64,
+) -> Result<TriMesh3D, SplitError> {
+    let SplitHalf { mut mesh, topo } = half;
+    let dense: Vec<_> = topo.into_iter().map(|id| ids[&id]).collect();
+    mesh.topology = TopologyMap::Indexed(dense);
+    if let Some(table) = &mut mesh.edges {
+        for rec in table.records.values_mut() {
+            if rec.role == EdgeRole::OpenBoundary
+                && matches!(rec.constraint, EdgeConstraint::SurfacePair { interface_id: Some(id), .. } if id == interface_id)
+            {
+                rec.role = EdgeRole::Intersection;
+            }
+        }
+    }
+    if let Some(masks) = &mut mesh.grid_edges {
+        masks.resize(mesh.indices.len(), 0);
+    }
+    let coords =
+        crate::geometry::topology::topo_positions(&mesh).map_err(|e| SplitError::new("CAP_FAILED", e.to_string()))?;
+    let faces: Vec<_> = mesh.indices.iter().map(|f| f.map(|v| mesh.topology_id(v) as usize)).collect();
+    if !super::contact::clear_cap(&coords, &faces, start) {
+        return Err(SplitError::new("CAP_FAILED", "cap intersects another face"));
+    }
+    Ok(mesh)
+}
+
+// Earcut may isolate a nearly collinear boundary sample. Exchange its interior
+// diagonal, retaining the complete ring rather than dropping a topology point.
+fn regularize_ears(xy: &[f64], indices: &mut [usize]) -> Option<()> {
+    let p = |i: usize| DVec2::new(xy[2 * i], xy[2 * i + 1]);
+    let positive = |[a, b, c]: [usize; 3]| {
+        let (u, v) = (p(b) - p(a), p(c) - p(a));
+        u.perp_dot(v) > crate::tolerance::region2::RING_DOUBLE_AREA_REL_MIN * u.length().max(v.length()).powi(2)
+    };
+    let (tris, _) = indices.as_chunks_mut::<3>();
+    for _ in 0..tris.len() {
+        let Some(t) = tris.iter().position(|&f| !positive(f)) else { return Some(()) };
+        let [a, b, c] = long_edge(tris[t], p);
+        let (j, d) = tris.iter().enumerate().find_map(|(j, f)| {
+            let k = (0..3).find(|&i| f[i] == b && f[(i + 1) % 3] == a)?;
+            Some((j, f[(k + 2) % 3]))
+        })?;
+        if !positive([c, a, d]) || !positive([d, b, c]) {
+            return None;
+        }
+        tris[t] = [c, a, d];
+        tris[j] = [d, b, c];
+    }
+    tris.iter().all(|&f| positive(f)).then_some(())
+}
+
+fn long_edge(f: [usize; 3], point: impl Fn(usize) -> DVec2) -> [usize; 3] {
+    let len = |i: usize| point(f[i]).distance_squared(point(f[(i + 1) % 3]));
+    let i = (0..3).max_by(|&i, &j| len(i).total_cmp(&len(j))).unwrap();
+    [f[i], f[(i + 1) % 3], f[(i + 2) % 3]]
+}
+
+#[test]
+fn missing_or_misoriented_cut_edge_rejects_the_interface() {
+    let segment = CutSegment { topo_a: 1, topo_b: 3, pos_a: DVec3::X, pos_b: DVec3::Y, col_a: None, col_b: None };
+    let one = CutEdges::from([((1, 3), segment)]);
+    assert!(check_coverage(&one, &one, 3).is_err());
+    assert!(check_coverage(&one, &CutEdges::new(), 3).is_err());
+    assert!(check_coverage(&one, &CutEdges::new(), 4).is_ok());
 }

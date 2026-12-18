@@ -53,7 +53,7 @@ impl crate::Asset2D {
             check_size(base + part.vertices.len())?;
             let part_tcount = part.topology.topo_count(part.vertices.len()) as u32;
             for vi in 0..part.vertices.len() {
-                topo.push(part.topo_of(vi) + next_topo);
+                topo.push(part.topology_id(vi) + next_topo);
             }
             next_topo += part_tcount;
             mesh.vertices.extend(part.vertices);

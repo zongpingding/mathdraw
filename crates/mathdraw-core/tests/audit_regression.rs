@@ -192,6 +192,6 @@ fn ssi_bbox_clamp_and_interior_wrapped_occlusion() {
         camera: CameraSpec::orthographic(P::Z * 5.0, P::ZERO, 2.0),
         tuning: TuningSpec::default(),
     };
-    let r = scene.render_2d((200.0, 200.0));
+    let r = scene.render_2d((200.0, 200.0)).unwrap();
     assert!(r.wrapped_polys[0].contours.len() >= 2, "expected exterior + hole, got {:?}", r.wrapped_polys[0].contours);
 }

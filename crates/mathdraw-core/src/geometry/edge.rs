@@ -57,7 +57,8 @@ pub struct EdgeRecord {
 
 impl EdgeRecord {
     pub fn is_verified_smooth_intersection(&self) -> bool {
-        matches!(self.constraint, EdgeConstraint::SurfacePair { .. })
+        matches!(self.role, EdgeRole::Intersection | EdgeRole::OpenBoundary)
+            && matches!(self.constraint, EdgeConstraint::SurfacePair { .. })
             && matches!(self.reconstruction, EdgeReconstruction::Verified)
     }
 }
@@ -116,7 +117,7 @@ impl EdgeTable {
                         support_map.get(&s0).copied().unwrap_or(s0),
                         support_map.get(&s1).copied().unwrap_or(s1),
                     ],
-                    interface_id,
+                    interface_id: interface_id.map(|i| support_map.get(&SurfaceId(i)).map_or(i, |id| id.0)),
                 },
             };
             records.insert(EdgeKey::new(na, nb), EdgeRecord { constraint, ..rec });

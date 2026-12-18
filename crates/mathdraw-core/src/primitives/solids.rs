@@ -334,7 +334,7 @@ pub fn build_polyhedron(vertices: &[DVec3], faces: &[Vec<usize>]) -> Result<TriM
         vertex_colors: None,
         surfaces,
         face_sources: Some(face_sources),
-        topology: TopologyMap::Indexed(out_topo),
+        topology: TopologyMap::compact(out_topo),
         edges: None,
     })
 }
@@ -494,7 +494,7 @@ pub fn build_instanced_mesh(
         let inst_topo_count = u32::try_from(inst.topology.topo_count(inst.vertices.len()))
             .map_err(|_| TransformError::TopologyOverflow)?;
         for vi in 0..inst.vertices.len() {
-            let tid = inst.topo_of(vi).checked_add(next_topo).ok_or(TransformError::TopologyOverflow)?;
+            let tid = inst.topology_id(vi).checked_add(next_topo).ok_or(TransformError::TopologyOverflow)?;
             topo_ids.push(tid);
         }
         if let (Some(dst_e), Some(src_e)) = (&mut edges, &inst.edges) {

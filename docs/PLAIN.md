@@ -193,7 +193,7 @@ defaultSsi        :: SsiSpec
 | `defaultSweep` | `SweepSpec` | `capped=True`, `closed=Nothing`, `eps=1e-4` |
 | `defaultRevolve` | `RevolveSpec` | `clampFull=True`, `closedV=False` |
 | `defaultSplit` | `SplitSpec` | `solver=SolverAuto`, `creaseAngleDeg=32.0` |
-| `defaultPlaneCut` | `PlaneCutSpec` | `cap=True`, `planeEps=1e-8`, `capWeldEps=1e-5` |
+| `defaultPlaneCut` | `PlaneCutSpec` | `cap=True`, `planeEps=1e-8` |
 | `defaultImplicitCut` | `ImplicitCutSpec` | `edgeLength=Nothing`, `level=0.0`, `tolerance=Nothing` |
 | `defaultBool` | `BoolSpec` | `solver=SolverAuto`, `creaseAngleDeg=35.0` |
 | `defaultMeshImport` | `MeshImportSpec` | `creaseAngleDeg=35.0`, `recomputeNormals=False`, `normalizeUnit=True` |

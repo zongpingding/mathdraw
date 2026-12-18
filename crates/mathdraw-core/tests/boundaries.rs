@@ -65,7 +65,8 @@ fn both_solvers_keep_colors_and_clip_uv_geometry() {
         Default::default(),
         &Polygon2D::simple(vec![V::ZERO, V::X, V::ONE, V::Y]),
         ColorRgba::rgb(1., 0., 0.),
-    );
+    )
+    .unwrap();
     for pair in [
         split_mesh(
             &m,
@@ -244,7 +245,7 @@ fn exact_cone_survives_solid_operations_but_touching_poles_are_not_manifold() {
     )
     .unwrap();
     assert!(is_watertight_mesh(&cut.negative) && is_watertight_mesh(&cut.positive));
-    let shared = boolean_meshes(BoolOp::Intersect, &c, &c.translate(P::X * 0.25)).unwrap();
+    let shared = boolean_meshes(BoolOp::Intersect, &c, &c.translate(P::X * 0.25).unwrap()).unwrap();
     assert!(is_watertight_mesh(&shared));
     let up = glam::DMat4::IDENTITY;
     let down = glam::DMat4::from_translation(P::Z * 4.) * glam::DMat4::from_scale(P::new(1., 1., -1.));
@@ -254,7 +255,7 @@ fn exact_cone_survives_solid_operations_but_touching_poles_are_not_manifold() {
     // Merging the two touching apexes into one shared topological vertex creates a non-manifold pinch.
     let mut pinched = pair.clone();
     let apex = P::new(0., 0., 2.);
-    let mut tids: Vec<u32> = (0..pinched.vertices.len()).map(|i| pinched.topo_of(i)).collect();
+    let mut tids: Vec<u32> = (0..pinched.vertices.len()).map(|i| pinched.topo_of(i).unwrap()).collect();
     let first_apex = (0..pinched.vertices.len()).find(|&i| pinched.vertices[i].pos.distance(apex) < 1e-6).unwrap();
     let apex_tid = tids[first_apex];
     for i in 0..pinched.vertices.len() {

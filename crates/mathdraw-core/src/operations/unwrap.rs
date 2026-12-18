@@ -31,15 +31,15 @@ struct View {
 }
 
 impl View {
-    fn new(view: UVView<'_>, has_curves: bool) -> Self {
+    fn new(view: UVView<'_>, has_curves: bool) -> Result<Self, &'static str> {
         let UVView { scene, viewport: vp, options } = view;
-        let heads = scene.heads();
+        let heads = scene.heads().map_err(|_| "invalid marker placement")?;
         let clipped: Vec<_> =
             scene.meshes.iter().chain(&heads).map(|m| scene::clip::clipped(m, &scene.camera)).collect();
         let all: Vec<_> = clipped.iter().map(|m| m.as_ref()).collect();
         let surfaces = scene.project_meshes(options, &all, vp);
         let active: Vec<_> = all.iter().filter(|m| m.material.base_color.a > 0.).map(|m| &m.mesh).collect();
-        Self {
+        Ok(Self {
             cover: Cover::new(&surfaces, &all, scene, true),
             // UV curves are supplied independently of the scene's own curves.
             lines: if has_curves {
@@ -47,7 +47,7 @@ impl View {
             } else {
                 VisibilityContext::for_scene(scene, &active, vp)
             },
-        }
+        })
     }
 
     fn visible(&self, t: &ScreenTriUv, decal: &Decal, mut emit: impl FnMut(f32, Vec<V>)) {
@@ -394,7 +394,7 @@ pub fn unwrap_items(
         host,
         origin: V::new(u, s),
         extent,
-        view: view.map(|v| View::new(v, items.iter().any(|i| matches!(i, UVItem::Curve(_))))),
+        view: view.map(|v| View::new(v, items.iter().any(|i| matches!(i, UVItem::Curve(_))))).transpose()?,
         size: V::new(vp.0, vp.1) - V::splat(2. * padding),
         padding,
     };

@@ -42,7 +42,12 @@ pub(super) fn render_2d(
         Ok(s) => s,
         Err(error) => return RpcResponse::Err { error },
     };
-    let mut rendered = scene.render_with((viewport_pt[0], viewport_pt[1]), options);
+    let mut rendered = match scene.render_with((viewport_pt[0], viewport_pt[1]), options) {
+        Ok(scene) => scene,
+        Err(e) => {
+            return RpcResponse::Err { error: crate::protocol::EngineError::new("INVALID_TRANSFORM", e.to_string()) }
+        }
+    };
     append_overlay_rasters(&mut rendered, &scene_ref.overlays_2d, cache);
     let handle = cache.insert_panel(rendered, params_hash, pins);
     cache.insert_op_result(key, vec![handle]);

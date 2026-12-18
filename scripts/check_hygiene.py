@@ -48,7 +48,6 @@ def shared_tolerance_errors() -> list[str]:
     # Only values with identical physical meaning and defaults are shared.
     pairs = {
         "cutPlaneDefault": "LIGHTCUT_PLANE_EPS",
-        "cutWeldDefault": "LIGHTCUT_WELD_EPS",
         "sweepClosureDefault": "SWEEP_CLOSURE_EPS",
         "hlrPierceDefault": "HLR_PIERCE_DEFAULT",
         "arcLengthMin": "ARC_LENGTH_MIN",

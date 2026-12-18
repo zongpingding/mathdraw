@@ -77,7 +77,7 @@ buildCsgDemo outPdf outSvg outGlb = do
   dMesh <- meshBool bSpec BoolDifference sph cyl
 
   let cutPlane = planeFromPointNormal (0.0, 0.0, 0.0) (0.22, 0.14, 1.0)
-  cutRes <- meshSplit (SplitSpec SolverManifold 32.0) (PlaneCutter cutPlane (PlaneCutSpec True 1e-8 1e-5)) dMesh
+  cutRes <- meshSplit (SplitSpec SolverManifold 32.0) (PlaneCutter cutPlane (PlaneCutSpec True 1e-8)) dMesh
 
   pUnion <- buildCsgPanel cobalt uMesh
   pInter <- buildCsgPanel coral iMesh

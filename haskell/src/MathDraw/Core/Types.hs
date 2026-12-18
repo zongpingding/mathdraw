@@ -185,7 +185,6 @@ data TextLayoutSpec = TextLayoutSpec
 data PlaneCutSpec = PlaneCutSpec
   { planeCutCap        :: Bool
   , planeCutEps        :: Double
-  , planeCutCapWeldEps :: Double
   } deriving (Show, Eq)
 
 data ImplicitCutSpec = ImplicitCutSpec
@@ -240,7 +239,6 @@ data SsiBackend
 data SsiCompleteness
   = SsiExact
   | SsiCandidatesOnly
-  | SsiIncomplete
   deriving (Show, Eq)
 
 data SsiResult = SsiResult

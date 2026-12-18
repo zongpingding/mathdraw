@@ -45,7 +45,7 @@ impl MeshProjectionAcc {
         if !self.record_edges {
             return;
         }
-        let key = EdgeKey::new(mesh.topo_of(ia), mesh.topo_of(ib));
+        let key = EdgeKey::new(mesh.topology_id(ia), mesh.topology_id(ib));
         if mesh.edges.as_ref().is_some_and(|t| t.is_view_artifact(key)) {
             return;
         }

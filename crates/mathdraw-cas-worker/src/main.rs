@@ -30,7 +30,12 @@ fn main() -> io::Result<()> {
         if !line.ends_with('\n') {
             return Ok(());
         }
-        writeln!(output, "{}", answer(&line, &backend))?;
+        let mut bytes = serde_json::to_vec(&answer(&line, &backend))?;
+        bytes.push(b'\n');
+        if bytes.len() > LIMIT {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "CAS response exceeds frame limit"));
+        }
+        output.write_all(&bytes)?;
         output.flush()?;
     }
 }
