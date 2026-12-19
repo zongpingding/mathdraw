@@ -43,9 +43,9 @@ target/release/mathdraw daemon --cas-adapter "$adapter"
 3. 给后端计算设置内部时限，预留序列化和写入响应的时间。诊断写 stderr。在无图形界面的环境中跑一遍。退出时关闭后端句柄和子进程，并让子进程留在受管进程组。
 4. 用 `mathdraw --check --cas-adapter /absolute/path` 验证握手和连续求解。需要连同两套公式工具验收时加 `--strict`。格式与协议回归可跑 `cargo test --release -p mathdraw-cas-worker`。当前样例把数学运算交给 Giac，可复用其帧处理作为其他后端的起点。
 
-## 验收、懒启动与回退
+## 健康检查、按需启动与回退
 
-- **守护进程懒启动**：`mathdraw daemon` 启动时不再因 Giac 或自定义 CAS 预检阻塞纯数值与几何会话，CAS 进程按需在首次符号请求时惰性拉起与握手。显式健康验收由 `mathdraw --check [--cas-adapter /PATH]` 完成。
+- **守护进程懒启动**：`mathdraw daemon` 启动时不再因 Giac 或自定义 CAS 预检阻塞纯数值与几何会话，CAS 进程按需在首次符号请求时惰性拉起与握手。显式健康检查由 `mathdraw --check [--cas-adapter /PATH]` 完成。
 - **`--check` 验收矩阵**：`--check` 绕过 SSI 结果缓存，每个进程依次接受下表中的四次请求，不能用数值追踪代替成功响应：
 
 | 两个零水平集 | 期望点集 |
@@ -57,7 +57,7 @@ target/release/mathdraw daemon --cas-adapter "$adapter"
 
 运行时按自定义后端（支持该 `op` 时）、Giac、纯数值 SSI 的顺序处理故障。只有首选后端的有效结果可缓存，包括正常空解；SSI 缓存键同时区分 `require_symbolic` 与求解器版本标识，降级结果绝不满足后续 `require_symbolic = true` 请求。查看 daemon 的 `[CAS]` 日志可区分实际调用、命中、异常和降级。协议测试见 `cargo test --release -p mathdraw-cas-worker`。
 
-### Protocol v2 严格解码与版本同步（F12）
+### Protocol v2 解码与版本校验
 
 - **严格字段校验与强制 `completeness`**：`Hello`、`SsiResultPayload` 与 `DiffResultPayload` 均启用 `#[serde(deny_unknown_fields)]`，拒绝未知字段、缺失 `completeness`、不匹配的响应载荷类型以及 `completeness = "incomplete"`（按 `SOLVE_FAILED` 拒绝），并向 daemon 缓存与 Haskell `SsiResult` 透传 `SsiCompleteness`。
 - **原子握手、单帧上限与共享总截止**：`connect()` 仅在握手完全成功后替换活动连接，单帧发送严格限制 `<= 1 MiB`，所有后端与回退阶段共享单一 `Instant` 截止时间且到期后不伪造最小毫秒预算。

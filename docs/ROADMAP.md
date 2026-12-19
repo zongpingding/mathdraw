@@ -1,11 +1,11 @@
 # MathDraw 后续规划（Roadmap）
 
-本文档记录 `MathDraw` 在 Core v3、`Region2`、自动取景（`fitView`）、`MathDraw.Plain`、Kernel 审计收尾（K01–K05/K11）与 CAS Protocol v2 稳定之后、留待后续阶段实现的能力与工程项。
+本文档介绍 MathDraw 的后续方向，并说明相关功能当前支持的范围。
 
 ## 1. 出版色彩与跨阅读器验证
 
 - **CMYK 与专色支持**：在现有 sRGB（`Color`）之外扩展印刷级 `DeviceCMYK` / ICC 色彩空间导出，满足传统纸媒与学术专著的印刷分色需求。
-- **四阅读器兼容性矩阵（`docs/READER_COMPAT.md`）**：建立面向 Adobe Acrobat、Chrome（PDFium）、Apple Preview 与 MuPDF 的专项验证矩阵，记录验证日期、样本路径与已知渲染差异，重点覆盖：
+- **四阅读器兼容性验证**：建立面向 Adobe Acrobat、Chrome（PDFium）、Apple Preview 与 MuPDF 的专项验证矩阵，记录验证日期、样本路径与已知渲染差异，重点覆盖：
   - Type 4 高密度三角网格（百万级三角）的打开与缩放帧率；
   - `0 w` 发丝线在各阅读器与不同 DPI 下的最小线宽表现；
   - `W* n` 奇偶裁剪路径在半透明透明度组（`/Group`）中的一致性。
@@ -16,13 +16,13 @@
 - 当前 `Box2D` 已提供定长刚性间距（`strutX` / `strutY`）与基础拼盒（`hcat` / `vcat`）。
 - 后续计划引入类 TeX 的弹性胶水原语（`glueX` / `glueY`、`hfil` / `hfill` / `vfil` / `vfill`），支持自然宽度、伸长量（stretch）与收缩量（shrink）按盒模型自动分配，并补齐多面板基线对齐与页眉/图注自动居中。
 
-## 3. Core / Protocol v4 演进与核心原语 TODO
+## 3. 几何、渲染与动画
 
 ### 3.1 准备场景与多帧导出
 
 Core 支持 `prepareScene`、持久网格节点 ID、`measurePreparedFrame` 和 `renderPreparedFrame`。逐帧更新相机、刚体姿态和材质。帧作用域回收临时面板和派生数据，按现有预算计量缓存数据。帧率、缓动、相机轨迹与动画封装由上层决定。[准备场景与逐帧输出](ARCHITECTURE.md#准备场景与逐帧输出)
 
-已验收的动画交付面向离线矢量输出。PDF 动画可由 LaTeX `animate` 封装，SVG 动画由上层组织为离散帧，视频可用外部编码器。维护者接受压测中约 58 ms/帧的 SVG 生成速度，实时渲染不列入路线。局部 BVH 复用、动态曲线和几何替换独立于当前范围。[十二面体 SVG](../assets/animations/dodecahedron-unfolding.svg)
+动画功能面向离线导出。PDF 动画可由 LaTeX `animate` 封装，SVG 动画可将离散帧组织成单个文件，视频可由 FFmpeg 编码。当前路线聚焦于复用场景和逐帧导出，实时渲染、局部 BVH 复用、动态曲线和几何替换尚未列入计划。[十二面体 SVG](../assets/animations/dodecahedron-unfolding.svg) · [轨道观测台视频](OBSERVATORY.md)
 
 ### 3.2 任意曲面与多面体的展开（评估现有 `unwrap` 接口）
 
@@ -33,15 +33,15 @@ Core 支持 `prepareScene`、持久网格节点 ID、`measurePreparedFrame` 和 
   - 在三角化前保留面环、半边/铰链拓扑，新增面向刚性多面体展开的原语族（如 `planNet` / `poseNet` / `net2d`），支持生成树搜索、任意展开角 `t ∈ [0, 1]` 的三维姿态、二维平面网图、切边配对与重叠检测；
   - 区分三类展开语义并独立验收：**解析可展面**（圆柱/圆锥精确保长展开）、**刚性多面体网图**（有界无重叠搜索与失败诊断）、**一般曲面参数化**（切缝图集 + 角度/面积畸变度量）。
 
-### 3.3 二维绘图原语完备性审查（已完成）
+### 3.3 二维区域与渐变着色
 
-- **已完成（零新增 Core 原语收尾）**：
+- **当前支持**：
   - **区域求解与布尔**：`Region2` 已在 Core 层统一多孤岛、孔中岛、空集、标量场子水平集（`regionFromField`，支持与 `regionBool` 组合求解多不等式区域 `f(x, y) <= 0 ∧ g(x, y) >= 0`）、矢量字形（`regionFromAsset`）、路径正则化（`regionFromPath`）、分量提取（`regionComponents`）与点分类（`regionClassify`）。面积、质心、包围盒与周长等区域度量可直接基于 `regionComponents` 在 Haskell 侧计算，无需下沉至 Core。
   - **2D / 1D / 3D `colorFunction` 标准组合模式**（完整对照表见 `docs/PRIMITIVES.md` / `docs/PRIMITIVES.zh-CN.md`）：
     - **2D 区域热力图**：走 `Region2` 矢量裁切（`Overlay2DLayer.overlayClip`）+ `assetPixels`（平滑插值 `pixelInterpolate = True`，PDF `/Subtype /Image` + `/Interpolate true`，SVG `<image>` + `<clipPath>`），见 `examples/core/stress/Region2Demo.hs` Panel 2；规则参数域亦可走 $z=0$ `meshParamSurface` + `meshSetVertexColors` + `Gouraud`（见 `09-gouraud-300-512`）。
     - **1D 曲线**：2D 走分段 `Path2DItem` 描边（每段可单独指定颜色），3D 走 `CurveNode.curveColors`，均为 100% 纯矢量。
     - **3D 曲面**：走 `meshSetVertexColors` + `MaterialSpec.matShading = Gouraud`（PDF `/ShadingType 4` + `clip_contour` 矢量边界裁切），或 `assetPixels` + `wrapOnto` 曲面贴图。
-- **已知边界（明确记录，暂不扩充 Core）**：
+- **当前限制**：
   - **任意带孔 `Region2` 内部强要求 PDF 100% 零光栅（必须使用 Type 4 Gouraud）**：当前 `meshRegion` 仅对边界环做耳切（`earcutr`，无内部加密顶点），因此任意带孔 `Region2` 的内部连续 `colorFunction` 着色统一走 `assetPixels`（`/Interpolate true`）+ 精确矢量裁切。外轮廓和镂空边界保留为矢量，渐变内部仍为光栅。若未来需要支持禁止 `/Subtype /Image` 对象的 PDF，可考虑补充区域内部三角剖分与 2D Type 4 原语。
 
 ### 3.4 维度提升算子泛化（`sweep` / `extrude` / `loft` / `revolve`）与 `Solid` 实体概念
@@ -53,9 +53,9 @@ Core 支持 `prepareScene`、持久网格节点 ID、`measurePreparedFrame` 和 
   - **显式 `Solid3` 实体契约**：保留网格边界表示，引入不透明 `Solid3` 类型与验证入口（如 `inspectSurface` / `asSolid` / `boundary`），校验流形性、定向、非相邻面自交、壳包含层次与有向体积；布尔、体积、体包含与实体剖切统一面向 `Solid3`，允许合法空体与多连通体；
   - **统一维度提升模型（`1D -> 2D -> 3D`）**：按输入拓扑维度（点 / 1D 曲线 / 2D 平面区域或带边界空间曲面 / 3D 实体）与运动模型（平移 `extrude`、定轴旋转 `revolve`、路径扫掠 `sweep`、截面族放样 `loft`）正交分派，支持对一般空间曲面在横截无自交条件下升维成体，同时保留解析环带、极点与 RMF 的紧凑高效专用路径。
 
-### 3.5 非平面切分与通用 `cutBySurface` 曲面裁切原语（闭流形部分已完成）
+### 3.5 实体切分与开放曲面裁切
 
-- **已完成（统一几何内核与闭流形实体切分）**：统一 `SurfaceGeometry`/`SurfaceInstance`/`FaceSource` 内核与 `meshSplit :: SplitSpec -> Cutter -> Mesh3D -> Draw SplitResult`（支持 `PlaneCutter`、`MeshCutter`、`ImplicitCutter`，返回 `SplitResult { splitNegative, splitPositive }`），配合归一化双曲面交线求解器与成对零裂隙边界事务（见 `examples/core/haskell/SurfaceSplitDemo.hs` 与复杂截口/交线三联示例 `examples/core/haskell/SectionIntersectionDemo.hs`，含径向曲率轮廓判别、解析曲面面积加权全局定向与填充零白缝 $G^1$ 贝塞尔拟合）。
+- **当前支持闭流形实体切分**：统一 `SurfaceGeometry`/`SurfaceInstance`/`FaceSource` 内核与 `meshSplit :: SplitSpec -> Cutter -> Mesh3D -> Draw SplitResult`（支持 `PlaneCutter`、`MeshCutter`、`ImplicitCutter`，返回 `SplitResult { splitNegative, splitPositive }`），配合归一化双曲面交线求解器与成对零裂隙边界事务（见 `examples/core/haskell/SurfaceSplitDemo.hs` 与复杂截口/交线三联示例 `examples/core/haskell/SectionIntersectionDemo.hs`，含径向曲率轮廓判别、解析曲面面积加权全局定向与填充零白缝 $G^1$ 贝塞尔拟合）。
 - **后续延伸（开放曲面裁切）**：
   - 若需用开放参数曲面裁切非闭网格，可复用现有 SSI 与网格交线链路，在裁切面上切分目标三角网并输出交线 `Curve3D`（供高亮描边或进一步沿线扫掠）。
 
@@ -68,17 +68,17 @@ Core 支持 `prepareScene`、持久网格节点 ID、`measurePreparedFrame` 和 
 - **具名语义封装**：为参数易混淆的组合助手（如 `MathDraw.Plain.extrudeAsset` 中区分 2D 资源缩放高度 `assetWorldHeight` 与 Z 向拉伸深度 `extrudeHeight`）提供高可读性具名接口。
 - **高阶绘图组件**：三维坐标系与刻度、自动标注避让、出版级配色主题与多子图编号排版。
 
-## 5. 几何内核深度演进（范围外遗留项）
+## 5. 几何内核的性能方向
 
-**Core Finalization（F01–F13）已冻结。** 维护者接受完整数值与拓扑安全检查的切分成本，并确认约 58 ms/帧的离线 SVG 生成速度满足用途。实时渲染不在验收范围内，纯值求值的性能差异独立跟踪。 以下项目独立于已冻结的范围。
+实体切分保留数值精度和拓扑一致性检查。纯数值求值的性能另行评估。
 
-- **3D 自适应共享边界精化与只读 Rendering Proxy（K10）**：在现有“低成本 3D 零裂隙回投 + 2D 误差有界贝塞尔拟合”之上，按输出屏幕误差预算在 3D 共享交线上做保守局部边细分（两侧与成对切分双半同步重三角化），并在相机裁剪/BVH/HLR/填充前派生只读 Rendering Proxy，同时保持 GLB 与几何查询的计算语义纯净。
+- **自适应细分共享边界与渲染表示**：在现有“低成本 3D 零裂隙回投 + 2D 误差有界贝塞尔拟合”之上，按输出屏幕误差预算在 3D 共享交线上做保守局部边细分（两侧与成对切分双半同步重三角化），并在相机裁剪/BVH/HLR/填充前派生只读 Rendering Proxy，同时保持 GLB 与几何查询的计算语义纯净。
 
-## 6. 统一数学计算与 CAS 后续演进（R38 / R40–R42）
+## 6. 数学计算与 CAS
 
-本轮已落地后端无关 `Expr` / `ScalarFunction` / 编译态 `NumericFunction`、域安全一阶 AD、CAS Protocol v2（`ssi.singularities` + `expr.differentiate` 纵向切片）、能力路由、共享总超时预算与守护进程懒启动（R33–R37、R39 核心语义、C01–C10）。以下按需扩展项留待后续真实用例驱动落地：
+当前支持独立于 CAS 后端的表达式、编译后的数值求值和一阶自动微分。外部 CAS 通过 Protocol v2 提供隐式曲面交线的奇点候选和符号导数。后续扩展取决于具体绘图需求。
 
-- **Haskell Core 符号原语与表达式型参数面（R38）**：遵守“不提前扩张 Core Primitives”原则，待出现明确出版绘图用例时，再以单一最小正交原语族（如类型化 `computeSymbolic` 或少量语义明确的 `differentiate` / `solve`）暴露至 `MathDraw.Core`，不引入后端名称进入几何语言。
-- **精确有理数扩展（R39 扩展）**：当前 `Expr::Number` 已区分精确 `Integer` 与 `Approx(f64)`；后续按需补充规范化 `Rational`（任意精度仍由外部库或 CAS 承担）。
-- **高阶自动微分与奇点分析（R40）**：待曲率计算或高阶退化奇点需求明确时，再扩展二阶 AD / Hessian。
-- **更多外部 CAS 适配器与符号算子（R41 / R42）**：基于已验证的 Protocol v2 契约按需补充 SymPy、SageMath、Wolfram 等真实适配器，并按具体场景逐个引入 `expr.simplify`、方程组求解、符号积分等运算，不预建空壳。
+- **Haskell Core 符号原语与表达式型参数面**：遵守“不提前扩张 Core Primitives”原则，待出现明确出版绘图用例时，再以单一最小正交原语族（如类型化 `computeSymbolic` 或少量语义明确的 `differentiate` / `solve`）暴露至 `MathDraw.Core`，不引入后端名称进入几何语言。
+- **精确有理数扩展**：当前 `Expr::Number` 已区分精确 `Integer` 与 `Approx(f64)`；后续按需补充规范化 `Rational`（任意精度仍由外部库或 CAS 承担）。
+- **高阶自动微分与奇点分析**：待曲率计算或高阶退化奇点需求明确时，再扩展二阶 AD / Hessian。
+- **更多外部 CAS 适配器与符号算子**：基于已验证的 Protocol v2 契约按需补充 SymPy、SageMath、Wolfram 等真实适配器，并按具体场景逐个引入 `expr.simplify`、方程组求解、符号积分等运算，不预建空壳。

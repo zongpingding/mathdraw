@@ -45,11 +45,9 @@ main :: IO ()
 main = runMathDrawDefault example >>= either (die . show) pure
 ```
 
-## 内核验收
+## 离线动画与视频导出
 
-**Core Finalization（F01–F13）已冻结。** 维护者接受完整数值与拓扑安全检查的切分成本，并确认约 58 ms/帧的离线 SVG 生成速度满足用途。实时渲染不在验收范围内，纯值求值的性能差异独立跟踪（详细冻结与压测证据归档于 `perf` 历史分支）。
-
-准备场景和逐帧资源管理见[准备场景与逐帧输出](docs/ARCHITECTURE.md#准备场景与逐帧输出)。
+准备一次场景后，可以逐帧更新相机、物体姿态和材质，导出矢量帧。每帧写出后，临时渲染资源随帧作用域释放。[准备场景与逐帧输出](docs/ARCHITECTURE.md#准备场景与逐帧输出)
 
 ### 轨道观测台装配动画
 
@@ -101,3 +99,11 @@ cabal run --offline exe:mathdraw-example
 | `examples/core/` | 纯 `MathDraw.Core` 实现（含 Plain 的对照示例，以及 `SurfaceSplitDemo.hs` 等 Core 示例） |
 | `examples/rust/`、`examples/cas/` | Rust 引擎示例与外部 CAS 适配器示例 |
 | `docs/` | 中英文核心原语手册、Plain 格式库手册、外部 CAS 契约与架构文档 |
+
+## 致谢
+
+感谢以下开源项目及其贡献者。
+
+- 三维实体布尔运算与切分使用 Manifold 的 Rust 移植。[Manifold](https://github.com/elalish/manifold) · [manifold-rust](https://github.com/larsbrubaker/manifold-rust)
+- 二维区域布尔运算与裁剪使用 iOverlay，多边形三角剖分使用 earcutr。[iOverlay（`i_overlay`）](https://github.com/iShape-Rust/iOverlay) · [earcutr](https://github.com/frewsxcv/earcutr)
+- 三维空间查询与消隐中的射线测试使用 Parry，PDF 文件写出使用 pdf-writer。[Parry](https://github.com/dimforge/parry) · [pdf-writer](https://github.com/typst/pdf-writer)
