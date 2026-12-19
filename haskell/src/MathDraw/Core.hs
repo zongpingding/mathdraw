@@ -21,7 +21,7 @@ module MathDraw.Core
   , PdfDoc
   , Box2D
 
-    -- * Runtime session and lexical scope (3)
+    -- * Runtime session and lexical scope
   , runMathDraw
   , withScope
   , ScopeExit (..)
@@ -79,7 +79,6 @@ module MathDraw.Core
   , Cutter (..)
   , SplitSpec (..)
   , SplitResult (..)
-  , SceneMeasure (..)
   , meshTransform
   , meshInstanced
   , meshSetVertexColors
@@ -87,7 +86,8 @@ module MathDraw.Core
   , meshBool
   , meshProject
 
-    -- * Spatial intersections and geometric queries (4)
+    -- * Spatial intersections and geometric queries (5)
+  , SceneMeasure (..)
   , Curve3D (..)
   , ImplicitEq (..)
   , SsiSpec (..)
@@ -98,6 +98,7 @@ module MathDraw.Core
   , intersectCurveSurface
   , meshBounds
   , projectPoint
+  , measureScene
 
     -- * 2D asset constructors, import and pure accessors (8 + 2)
   , AssetImportKind (..)
@@ -169,7 +170,6 @@ module MathDraw.Core
 
     -- * Rendering and shipout (5)
   , TexLabel (..)
-  , measureScene
   , renderScene
   , renderOverlay
   , shipoutPdf

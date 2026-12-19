@@ -25,7 +25,7 @@
 
 ### 参数顺序约定
 
-构造器与算子一律先接受配置记录（`*Spec`），最后接受主要几何数据（例如 `meshRevolve :: RevolveSpec -> [(Double, Double)] -> (Double, Double) -> Int -> Draw Mesh3D`、`meshLoft :: LoftSpec -> [[Pt3]] -> Draw Mesh3D`、`meshSweep :: SweepSpec -> Profile2D -> Curve3D -> Draw Mesh3D`），从而保证配置在 Haskell 中易于柯里化与部分应用。
+`meshLoft`、`meshSweep` 和 `meshRevolve` 等网格构造器接受配置记录作为首个参数。其他原语的参数顺序见各自签名。
 
 ### 核心载体类型
 
@@ -44,6 +44,7 @@
 
 ```haskell
 type Pt2     = (Double, Double)
+type Vec2    = (Double, Double)
 type Pt3     = (Double, Double, Double)
 type Vec3    = (Double, Double, Double)
 type Mat4    = [Double]                          -- 16-element column-major 4x4 affine matrix
@@ -54,7 +55,21 @@ data Viewport  = Viewport { vpWidthPt :: Double, vpHeightPt :: Double }
 data Color     = Color Double Double Double Double  -- sRGB RGBA in [0, 1]
 ```
 
-- `Mat4` 为 16 元列主序 4×4 仿射矩阵。所有接受 `Mat4` 的原语（`meshTransform`、`meshInstanced`、`measureScene`、`renderScene`、`shipoutGlb`、`unwrapUV`）均在本地校验 `length == 16`，不符时返回 `DrawError "INVALID_TRANSFORM" ...`；守护进程还会进一步校验矩阵可逆性及末行仿射约束 `[0, 0, 0, 1]`。
+- `Mat4` 是包含 16 个元素的列主序仿射矩阵。几何变换、场景节点和准备场景的帧更新均在 Haskell 校验矩阵长度。守护进程按操作验证仿射约束和可逆性，帧更新另要求旋转与平移组成的刚体姿态。
+
+### 前向自动微分
+
+以下类型和函数由 `MathDraw.Core.Dual` 导出，也可通过 `MathDraw.Plain` 导入。`Dual` 依次保存实部和一阶导数。`constD` 将普通数值提升为导数为零的常量。`evalSurfaceWithNormal` 返回曲面点与两个偏导向量的叉积。需要单位法向时须归一化。
+
+```haskell
+data Dual = Dual !Double !Double
+
+constD                :: Double -> Dual
+dualVal               :: Dual -> Double
+dualDeriv             :: Dual -> Double
+evalWithDeriv         :: (Dual -> (Dual, Dual, Dual)) -> Double -> ((Double, Double, Double), (Double, Double, Double))
+evalSurfaceWithNormal :: (Dual -> Dual -> (Dual, Dual, Dual)) -> Double -> Double -> ((Double, Double, Double), (Double, Double, Double))
+```
 
 ## 2. 不可约原语清单
 
@@ -66,10 +81,16 @@ withScope   :: ScopeExit a -> Draw a -> Draw a
 drawError   :: DrawError -> Draw a
 
 data ScopeExit a = ReleaseAll | TransferToParent (a -> [ResourceRef])
-boxResources :: Box2D -> [ResourceRef]
+boxResources     :: Box2D -> [ResourceRef]
+meshResource     :: Mesh3D -> ResourceRef
+regionResource   :: Region2 -> ResourceRef
+assetResource    :: Asset2D -> ResourceRef
+pdfDocResource   :: PdfDoc -> ResourceRef
+wrappedResource  :: Wrapped3D -> ResourceRef
+preparedResource :: PreparedScene -> ResourceRef
 ```
 
-- `runMathDraw`：连接守护进程 Unix 套接字，执行 Protocol v4 握手，并在正常退出或异常退出时均保证发送 `EndSession`。
+- `runMathDraw` 连接 Unix 套接字并执行 Protocol v4 握手。会话退出时尝试发送 `EndSession` 并关闭连接。连接失败等 I/O 异常可以由调用方捕获。
 - `withScope` 创建词法资源作用域。`ReleaseAll` 释放本层引用。`TransferToParent` 从成功结果中选取资源引用，原子交接给直接父作用域。无效或过期引用返回 `INVALID_HANDLE`，对应数据即使仍在 LRU 中也一样。
 - `boxResources` 从排版树提取面板引用。例如 `withScope (TransferToParent boxResources) buildFigure` 将排版盒交给外层导出。`meshResource`、`regionResource`、`assetResource`、`pdfDocResource`、`wrappedResource` 和 `preparedResource` 是纯引用访问器。
 - `drawError`：在本地以结构化 `DrawError` 短路终止 `Draw` 计算。
@@ -91,17 +112,17 @@ meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 
 - `meshPolyhedron vertices faces`：面顶点索引采用 **0 起始**（`0 .. length vertices - 1`），面绕序采用右手定则下的**逆时针（CCW）朝外**约定。
 - `meshRegion Nothing region` 构建单层平面薄片（非水密，无 UV `ChartDomain`）；`meshRegion (Just spec) region` 沿 `+Z` 方向拉伸 `extrudeHeight` 形成实体。
-- `meshParamSurface` 在首次注册时会上传完整点阵与法向网格（此后按内容哈希缓存）；极高密度的网格在缓存未命中时会产生相应的 MessagePack IPC 序列化开销。
+- `meshParamSurface` 每次请求都传送点阵和法向数组。服务端可按内容复用已注册的网格。可以在同一会话中复用返回的网格句柄，省去反复传送数组。
 
 #### 能力矩阵
 
 | 构造器 | `SurfaceInstance` / `ChartDomain` | `ParameterGrid` 网格线 | 可用于 `meshBool` 的水密性 |
 | --- | --- | --- | --- |
-| `meshCylinder` / `meshCone` | 是（侧面） | 是 | 当 `capped = True` 时 |
+| `meshCylinder` / `meshCone` | 是（侧面） | 是 | 当相应的 `cylCapped` 或 `coneCapped` 为 `True` 时 |
 | `meshSphere` | 是 | 是 | 是 |
 | `meshParamSurface` | 是 | 是 | 当拓扑封闭且无自交时 |
 | `meshRevolve` | 是 | 是 | 当整周封闭轮廓或沿轴封闭时 |
-| `meshLoft` | 是 | 是 | 当 `u` 方向封闭且两端封盖/收口时 |
+| `meshLoft` | 是 | 是 | 当 `loftClosedU = True` 且首末截面均收为极点时 |
 | `meshSweep` | 是 | 是 | 当使用 `ClosedProfile` 且封盖或脊线封闭时 |
 | `meshPolyhedron` | 否 | 否 | 当为封闭外法向流形时 |
 | `meshRegion` | 否 | 否 | 当使用 `Just spec` 且 `extrudeCapped = True` 时 |
@@ -118,7 +139,7 @@ meshBool            :: BoolSpec -> BoolOp -> Mesh3D -> Mesh3D -> Draw Mesh3D
 meshProject         :: Plane3D -> Maybe Vec3 -> Mesh3D -> Draw Mesh3D
 ```
 
-- `meshTransform` 将 4×4 仿射矩阵烘焙到世界空间顶点中，供后续布尔运算、平面剖切或包围盒查询使用。若仅需渲染期摆放而不想烘焙顶点或重建 BVH，请设置 `MeshNode` 上的 `nodeTransform`（仅影响渲染缓存键）。
+- `meshTransform` 将仿射矩阵应用于网格，生成可供后续布尔、切分和包围盒查询的新网格。仅需调整场景中的位置时，可设置 `MeshNode.nodeTransform`。该设置保留原网格句柄。
 - 逐顶点颜色（`meshSetVertexColors`）与逐实例颜色（`meshInstanced`）采用不含透明通道的 sRGB `(r, g, b)` 三元组；表面透明度由 `MaterialSpec.matBaseColor` 控制。若颜色列表长度与网格顶点数不一致，`meshSetVertexColors` 返回 `VERTEX_COLOR_LENGTH_MISMATCH`。
 - `meshSplit spec (PlaneCutter plane opts) target` 用 `(a,b,c,d)` 表示平面 `a*x + b*y + c*z + d = 0`，切分结果分别保留非正侧和非负侧。`planeCutEps` 是平面归一化后的世界空间距离，须有限且大于零。LightCut 按网格尺度限制实际使用的容差。开放目标或无盖切分可用 `SolverLightCut`，封盖要求截边形成闭环。`SolverManifold` 要求水密目标，封盖且只接受默认平面容差。`SolverAuto` 对平面切刀使用 LightCut，对网格和隐式切刀使用 Manifold。
 - 截口回投通过双侧验证后才提交。覆盖、定向或接触检查失败时可保留原切分。轮廓拟合仅应用于已验证的光滑交线，锁定边与离散边保持线段。详见[架构契约](ARCHITECTURE.md#内核实现约定)。
@@ -138,11 +159,11 @@ measureScene          :: CameraSpec -> Viewport -> Scene3D -> Draw (Maybe SceneM
 
 - SSI 网格分辨率为 1–128，超时为正整数毫秒。符号成功须返回 exact 或 candidates_only，数值回退须返回 nil，缺字段或组合错误均拒绝。
 - `intersectSurfaces` 返回结构化 `SsiResult { ssiBranches, ssiSingularities, ssiBackend, ssiCompleteness }`，调用 CAS 后端锚定奇点。`ssiBackend` 明确报告 `SsiSymbolic <后端标识>` 或降级时的 `SsiNumericalFallback <原因>`；将 `SsiSpec.ssiRequireSymbolic` 设为 `True` 时，若符号求解不可用或超时会直接返回 `SSI_SYMBOLIC_UNAVAILABLE` 而非静默降级。
-- `measureScene cam viewport scene` 是零策略的几何测量原语（类比 TeX 的 `\wd`/`\ht`/`\dp`）。守护进程在不克隆网格、不执行消隐或着色的前提下，将场景中所有网格顶点（含 `nodeTransform`）、曲线采样点、`Label3D` 固定 `pt` 盒、`Marker3D` 盒及二维叠层点按 `cam` 投影至 `viewport`（不做视口裁剪），空场景返回 `Nothing`，非空返回 `Just (SceneMeasure smInkMin smInkMax smDepthRange smBehindCamera)`：
-  - `smInkMin` / `smInkMax`：PostScript `pt` 坐标系下未裁剪的紧凑屏幕墨迹包围盒。
+- `measureScene cam viewport scene` 按相机投影测量网格顶点、曲线采样点、三维标注和标记的屏幕范围。它计入描边或标记的近似范围，跳过消隐、着色、视口裁剪、二维叠层和曲面贴花。没有有限的三维采样点时返回 `Nothing`。
+  - `smInkMin` / `smInkMax` 为未裁剪的屏幕范围，单位为 PostScript 点。有三维采样点但均无法投影时，两者均为 `(0, 0)`。
   - `smDepthRange`：沿视线方向的相机空间深度范围 `(zMin, zMax)`（`camEye` 前方为正，`<= 0` 表示位于相机平面及后方）。
-  - `smBehindCamera`：透视投影下若存在任意采样点落于 `camEye` 平面及后方则为 `True`。
-- **`MathDraw.Plain` 中 `fitView` 的开发背景与取景策略**：自动取景有意拆分为 `Core` 层的零策略测量原语 `measureScene` 与 `Plain` 层的纯排版取景策略（`fitView` / `fitViewFrames`）。与纯 Haskell 基于 `meshBounds` AABB 的方案实测对比表明：AABB 在 `meshTransform` 烘焙后的斜向实体上会浪费多达 `30.5 pt` 留白，并在透视场景下引入 `18.8–23.4 pt` 的偏心偏移（完整实测数据与对比图见 [`ARCHITECTURE.md`](ARCHITECTURE.md)）；而 `measureScene` 以单帧 `< 1.3 ms` 的开销实现 `< 0.6 pt` 精度贴边，同时保证 `Core` 不硬化任何留白或缩放策略。`MathDraw.Plain.fitView` 基于 `measureScene` 采用如下策略：保持调用方指定的视线方向（`camTarget - camEye`）与投影模式（正交或透视 `camFovDeg`）；若 `smBehindCamera` 为 `True`，先沿视线反方向按 `zMin` 退回 `camEye`；随后在视平面内迭代平移 `camTarget` 居中并缩放 `camOrthoHalfHeight`（正交）或沿视线拉推 `camEye`（透视），使墨迹贴合 `viewport` 四周 `marginPt` 留白（最多 8 次迭代，缩放误差 `< 0.4%`、中心误差 `< 0.5 pt`，准确收敛固定 `pt` 尺寸的 `Label3D` 标注盒），最后自动设置安全的 `camNear`/`camFar` 裁剪面。`fitViewFrames` 在每轮迭代中对多帧 `SceneMeasure` 取并集，使动画全程共享单一固定相机且零缩放抖动。
+  - `smBehindCamera` 表示透视投影下存在深度不超过近零阈值的采样点。
+- 自动取景由 `MathDraw.Plain` 根据 `measureScene` 的结果计算，包含边距、居中和裁剪面设置。[自动取景接口](PLAIN.zh-CN.md#28-相机自动取景3)
 
 ### 2.5 二维资源构造、导入与访问器（8 + 2）
 
@@ -160,13 +181,13 @@ assetSizePt     :: Asset2D -> (Double, Double)
 pdfDocPageCount :: PdfDoc -> Int
 ```
 
-- `AssetImportKind` 支持 `AssetAuto | AssetSvg | AssetImage`。单页或多页 PDF 均通过 `pdfDocOpen` + `pdfDocPage` 加载。
+- `AssetAuto` 按扩展名识别 SVG、PNG、JPEG 及 PDF，PDF 返回首页。指定页码时使用 `pdfDocOpen` 和 `pdfDocPage`，页码从 1 开始。`AssetSvg` 与 `AssetImage` 分别直接调用 SVG 和位图加载器。
 - `assetFormula` 以自然 10pt 排版字号编译原始文档正文标记（在放置时通过 `Label3D` / `StampedAsset2D` / `UVRect` 缩放），**不会**自动包裹 `$...$` 数学模式：
   - `FormulaLaTeX`：在 `\documentclass[10pt]{article}` + `\usepackage{amsmath,amssymb,graphicx}` + `\pagestyle{empty}` 环境下编译（`latex -no-shell-escape` + `dvisvgm --no-fonts --exact-bbox`）。数学公式需显式写 `$...$`，同时可直接使用文本与 `graphicx` 宏（如 `\textit{...}`、`\rotatebox{角度}{...}`、`\scalebox{...}{...}`）。
   - `FormulaTypst`：在 `auto` 尺寸透明页面与 `10pt` 字号下直接编译原始 Typst 标记（`#set page(width:auto,height:auto,margin:0pt,fill:none)`）。数学公式需显式写 `$...$`，同时可直接使用 `#rotate(...)` 等 Typst 标记。
 - `assetText` 按显式指定的 `fontSizePt` 渲染纯文本。
 - `assetPath`：采用数学 Y 轴向上二维坐标系（`+X` 向右、`+Y` 向上）；守护进程将生成的矢量轮廓按紧凑包围盒归一化至 `[0, 1] x [0, 1]`，并将真实物理尺寸 `(widthPt, heightPt)` 缓存至 `assetSizePt`。
-- `assetPixels` 将行主序 8 位 `RGB8` 或 `RGBA8` `ByteString` 缓冲区上传为一等 `Asset2D`，既可用于 `Overlay2DLayer`（`renderOverlay`），也可用于三维曲面贴图（`wrapOnto`）。
+- `assetPixels` 接受行主序的 `RGB8` 或 `RGBA8` `ByteString`。宽高须为正，每像素分别占 3 或 4 字节，缓冲区长度须与宽高和格式匹配，最多 128 MiB。生成的素材可用于 `Overlay2DLayer` 或 `wrapOnto`。
 - `assetSizePt` 与 `pdfDocPageCount` 为纯 $O(1)$ 访问器，直接读取创建时缓存在 Haskell 句柄中的元数据（零 RPC）。
 
 ### 2.6 曲面 UV 贴图与展开（2）
@@ -207,9 +228,9 @@ shipoutGlb    :: FilePath -> Scene3D -> Draw ()
 ```
 
 - `Label3D` 将 `Asset2D` 公告牌锚定在三维空间中（直接渲染进 PDF/SVG 几何）：资源的**左下角 `(0, 0)`** 对齐至 `project(labelAnchor) + labelOffsetPt`，偏移采用 PostScript `pt` 坐标系（`+X` 向右、`+Y` 向上）。相比之下，`shipoutPdf` 中的 `TexLabel` 会输出配套的 `.pdf_tex` 叠层文件供外部 LaTeX 编译。
-- `shipoutGlb` 仅导出 `sceneMeshes`，并将每个节点的 `nodeTransform` 烘焙进 glTF 网格节点（二维叠层、曲线与标注不导出至 `.glb`）。
+- `shipoutGlb` 仅导出 `sceneMeshes`，并将 `nodeTransform` 应用到导出的网格顶点和法向（二维叠层、曲线与标注不导出至 `.glb`）。
 
-### 2.9 准备场景与帧（3）
+### 2.9 准备场景与帧
 
 ```haskell
 prepareScene :: Scene3D -> Draw PreparedScene
@@ -227,6 +248,20 @@ data NodeUpdate = NodeUpdate
 `prepareScene` 验证并持有场景与依赖。`preparedMeshNodes` 按输入网格顺序返回不透明节点 ID。每帧每个节点最多更新一次。变换是与 `nodeTransform` 同为列主序的绝对刚体姿态，材质按整条记录替换。省略字段取准备时的值。可以独立测量、渲染和重试各帧。
 
 在 `withScope ReleaseAll` 内渲染并导出，可在帧结束时回收临时面板。同一帧可共用面板输出 PDF 和 SVG。准备场景及帧面板沿用 daemon 缓存预算，回收后仍不足时返回 `CACHE_BUDGET_EXCEEDED`。默认 512 MiB，可用 `mathdraw daemon --max-cache-mb N` 调整。详见[架构手册](ARCHITECTURE.md#准备场景与逐帧输出)。
+
+### 二维正则化区域（6 个）
+
+```haskell
+regionFromPath   :: FillRule -> AssetFlattenSpec -> [PathCmd] -> Draw Region2
+regionFromAsset  :: Double -> Asset2D -> Draw Region2
+regionFromField  :: Field2Spec -> Double -> ByteString -> Draw Region2
+regionBool       :: RegionOp -> Region2 -> Region2 -> Draw Region2
+regionComponents :: Region2 -> Draw [ProfileRegion]
+regionClassify   :: Region2 -> [Pt2] -> Draw [PointClass]
+```
+
+- `Region2` 为守护进程托管的不透明正则化二维点集句柄（数学 Y-up：外环 CCW、孔洞 CW，支持空集、多孤岛、孔中岛），自动纳入 `withScope` 词法释放与内容哈希缓存。
+- `regionFromPath` 为 Core 唯一路径构造入口，支持曲线自适应展平、未闭合子路径隐式闭合与 `FillNonZero`/`FillEvenOdd` 正则化；`regionFromAsset` 将矢量资产提取为 `Region2`；`regionFromField` 从行主序小端 `f64` 标量场提取 `f(x, y) <= level` 子水平集；`regionBool` 执行并/交/差/异或；`regionComponents` 与 `regionClassify` 提供分量读取与批量点内外/边界分类。
 
 ## 3. 守护进程 Protocol v4（`RpcRequest`）
 
@@ -267,6 +302,10 @@ data ParamGridSpec = ParamGridSpec
 data LoftSpec       = LoftSpec { loftUSegs :: Int, loftVSubdivs :: Int, loftClosedU :: Bool, loftSmoothV :: Bool }
 data ExtrudeSpec    = ExtrudeSpec { extrudeHeight :: Double, extrudeVSegs :: Int, extrudeCapped :: Bool }
 data ProfileRegion  = ProfileRegion { profileOuter :: [Pt2], profileHoles :: [[Pt2]] }
+data FillRule       = FillNonZero | FillEvenOdd
+data RegionOp       = RegionUnion | RegionIntersect | RegionDifference | RegionXor
+data PointClass     = PtOutside | PtBoundary | PtInside
+data Field2Spec     = Field2Spec { fieldCols :: Int, fieldRows :: Int, fieldMin :: Pt2, fieldMax :: Pt2 }
 data Profile2D      = ClosedProfile [Pt2] | OpenProfile [Pt2]
 data SweepSpec      = SweepSpec { sweepCap :: Bool, sweepClosed :: Maybe Bool, sweepClosureEps :: Double }
 data RevolveSpec    = RevolveSpec { revolveClampFull :: Bool, revolveClosedV :: Bool }
@@ -282,7 +321,13 @@ data MeshImportSpec = MeshImportSpec { importCreaseAngleDeg :: Double, importRec
 newtype ImplicitEq  = ImplicitEq String
 data SsiSpec        = SsiSpec
   { ssiBbox :: (Pt3, Pt3), ssiGridRes :: Int, ssiTimeoutMs :: Maybe Int
-  , ssiMaxNewtonIters :: Int, ssiTol :: Double, ssiMaxTraceSteps :: Int }
+  , ssiMaxNewtonIters :: Int, ssiTol :: Double, ssiMaxTraceSteps :: Int
+  , ssiRequireSymbolic :: Bool }
+data SsiBackend = SsiSymbolic String | SsiNumericalFallback String
+data SsiCompleteness = SsiExact | SsiCandidatesOnly
+data SsiResult = SsiResult
+  { ssiBranches :: [Curve3D], ssiSingularities :: [Pt3]
+  , ssiBackend :: SsiBackend, ssiCompleteness :: Maybe SsiCompleteness }
 data SceneMeasure   = SceneMeasure
   { smInkMin :: Pt2, smInkMax :: Pt2
   , smDepthRange :: (Double, Double), smBehindCamera :: Bool }
@@ -365,27 +410,13 @@ data Scene3D   = Scene3D { sceneMeshes :: [MeshNode], sceneCurves :: [CurveNode]
 ```
 
 
-### 二维正则化区域（6 个）
-
-```haskell
-regionFromPath   :: FillRule -> AssetFlattenSpec -> [PathCmd] -> Draw Region2
-regionFromAsset  :: Double -> Asset2D -> Draw Region2
-regionFromField  :: Field2Spec -> Double -> ByteString -> Draw Region2
-regionBool       :: RegionOp -> Region2 -> Region2 -> Draw Region2
-regionComponents :: Region2 -> Draw [ProfileRegion]
-regionClassify   :: Region2 -> [Pt2] -> Draw [PointClass]
-```
-
-- `Region2` 为守护进程托管的不透明正则化二维点集句柄（数学 Y-up：外环 CCW、孔洞 CW，支持空集、多孤岛、孔中岛），自动纳入 `withScope` 词法释放与内容哈希缓存。
-- `regionFromPath` 为 Core 唯一路径构造入口，支持曲线自适应展平、未闭合子路径隐式闭合与 `FillNonZero`/`FillEvenOdd` 正则化；`regionFromAsset` 将矢量资产提取为 `Region2`；`regionFromField` 从行主序小端 `f64` 标量场提取 `f(x, y) <= level` 子水平集；`regionBool` 执行并/交/差/异或；`regionComponents` 与 `regionClassify` 提供分量读取与批量点内外/边界分类。
-
 ### `colorFunction` 标准组合模式（3D / 2D / 1D）
 
 `MathDraw.Core` 不单独引入额外的 `ColorFunction` 原语；用户自定义的任意颜色函数均在 Haskell 侧求值后组合到现有原语上：
 
 | 维度 | Type 4 Gouraud（纯矢量渐变） | Raster（`assetPixels` 平滑插值） | 是否有矢量边界裁切 |
 | :--- | :--- | :--- | :--- |
-| **3D 物体（曲面/实体）** | **支持**：`meshSetVertexColors` + `MaterialSpec.matShading = Gouraud`（PDF `/ShadingType 4`） | **支持**：`assetPixels` + `wrapWith` 曲面贴图 | **二者都有**：Type 4 走 `clip_contour` + `W* n`；贴图走 `ProjectedRaster2D` 精确 `clip_rings`（含 3D 遮挡裁切） |
+| **3D 物体（曲面/实体）** | **支持**：`meshSetVertexColors` + `MaterialSpec.matShading = Gouraud`（PDF `/ShadingType 4`） | **支持**：`assetPixels` + `wrapOnto` 曲面贴图 | **二者都有**：Type 4 走 `clip_contour` + `W* n`；贴图走 `ProjectedRaster2D` 精确 `clip_rings`（含 3D 遮挡裁切） |
 | **2D 区域** | **规则域支持**（$z = 0$ `meshParamSurface` + `meshSetVertexColors` + `Gouraud` + 正交顶视，如 `09-gouraud-300-512`）；**任意带孔 `Region2` 不直接支持**（`meshRegion` 仅做边界耳切，内部无加密顶点） | **全支持**：`assetPixels`（`pixelInterpolate = True`，PDF `/Subtype /Image` + `/Interpolate true`，SVG `<image>` + `<clipPath>`）配合 `Overlay2DLayer`（如 `Region2Demo` Panel 2） | **二者都有**：Type 4 走 `clip_contour`；Raster 走 `overlayClip`（`regionComponents` 精确矢量路径） |
 | **1D 曲线（2D & 3D）** | 不需要（100% 纯矢量分段描边） | 不需要（3D 走 `CurveNode.curveColors`；2D 走分段 `Path2DItem` 描边） | **支持**：2D 曲线受 `overlayClip` 裁切；3D 曲线受 HLR 精确遮挡裁切 |
 

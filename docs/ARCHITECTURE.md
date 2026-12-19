@@ -2,7 +2,7 @@
 
 MathDraw 面向数学与工程出版。Haskell2010 EDSL 负责采样、组合与物理排版，Rust 守护进程负责即时求值、几何缓存和渲染，独立 CAS 进程为数值求解提供符号辅助。当前输出为矢量 PDF、SVG 和二进制 glTF（GLB）。PDF 和 SVG 将已导入的位图按图像保留。
 
-微核原语签名见 [PRIMITIVES.md](PRIMITIVES.md)，通用格式库见 [PLAIN.md](PLAIN.md)。外部 CAS 实现的线协议见 [CAS_ADAPTER.md](CAS_ADAPTER.md)。开发约束与架构改动规则见 [AGENTS.md](../AGENTS.md)。
+微核原语签名见[中文原语手册](PRIMITIVES.zh-CN.md)或[英文原语手册](PRIMITIVES.md)。通用格式库见 [Plain 中文手册](PLAIN.zh-CN.md)或 [Plain 英文手册](PLAIN.md)。外部 CAS 实现的线协议见 [CAS_ADAPTER.md](CAS_ADAPTER.md)。开发约束与架构改动规则见 [AGENTS.md](../AGENTS.md)。
 
 ## 系统边界
 
@@ -77,7 +77,7 @@ SurfaceGeometry (不可变数学定义: Plane / Sphere / Frustum / Implicit / Sa
 
 #### 2. 统一布尔/切分调度与解析法向定向（`operations/{split,boolean,lightcut}.rs`）
 
-- **三层契约统一**：Rust `split_mesh`、RPC `Split` 与 Haskell `meshSplit` 统一支持 `PlaneCutter`、`MeshCutter`、`ImplicitCutter`，返回 `SplitResult { negative, positive }`；`boolean_meshes` / `meshBool` 保留二元实体集合运算。`LightCut` 专注平面切分与开放网格耳切封盖，`Manifold` 专注封闭实体布尔、非平面切分与 `level_set_with_tolerance` 隐式切分（其 AABB 人工闭合面不标记为真实隐式等值面）；协议层显式拒绝不可用的后端组合。
+- **三层契约统一**：Rust `split_mesh`、RPC `Split` 与 Haskell `meshSplit` 统一支持 `PlaneCutter`、`MeshCutter`、`ImplicitCutter`。Rust 使用 `SplitResult { negative, positive }`，Haskell 使用 `SplitResult { splitNegative, splitPositive }`；`boolean_meshes` / `meshBool` 保留二元实体集合运算。`LightCut` 专注平面切分与开放网格耳切封盖，`Manifold` 专注封闭实体布尔、非平面切分与 `level_set_with_tolerance` 隐式切分（其 AABB 人工闭合面不标记为真实隐式等值面）；协议层显式拒绝不可用的后端组合。
 - **解析光滑曲面全局面积加权定向（`boolean.rs::finalize_raw_manifold`）**：
   Manifold 布尔在交线附近偶发生成面积极小（如 $10^{-5}$ 量级）的狭长或折叠三角形（sliver），且空腔差集可能使同一支撑曲面的不同连通片具有相反朝向。内核在 `compute_patch_flips` 中按共享边将同 `SurfaceId` 的面划分为拓扑连通片，对每个满足 `has_implicit_eval() && SurfaceKind::SmoothCurved` 的连通片独立执行面积加权投票确定其朝向 `flipped`：
   $$s_P = \operatorname{sgn}\!\left(\sum_{T \in P} \mathbf{A}_T \cdot \hat{\mathbf{n}}_{\text{impl}}(\mathbf{c}_T)\right) \in \{-1, +1\}$$
@@ -277,7 +277,7 @@ python3 scripts/build_all_demos.py --skip-rust-build --filter decal-visibility
 
 ### 准备场景与逐帧输出
 
-`prepareScene` 验证场景和依赖并生成场景内稳定的网格节点 ID。`measurePreparedFrame` 与 `renderPreparedFrame` 接收相机、刚体姿态和材质，按准备时的基准状态独立求值。每帧仍走现有几何放置、裁剪、投影、消隐与画序。帧面板最后一个引用释放后回收。准备场景和帧面板在预算不足时以 `CACHE_BUDGET_EXCEEDED` 拒绝提交，单帧渲染的临时分配另计。接口边界见[原语接口](PRIMITIVES.zh-CN.md#29-准备场景与帧3)。
+`prepareScene` 验证场景和依赖并生成场景内稳定的网格节点 ID。`measurePreparedFrame` 与 `renderPreparedFrame` 接收相机、刚体姿态和材质，按准备时的基准状态独立求值。每帧仍走现有几何放置、裁剪、投影、消隐与画序。帧面板最后一个引用释放后回收。准备场景和帧面板在预算不足时以 `CACHE_BUDGET_EXCEEDED` 拒绝提交，单帧渲染的临时分配另计。接口边界见[原语接口](PRIMITIVES.zh-CN.md#29-准备场景与帧)。
 
 同一帧可在一个作用域内输出到多个后端。十二面体示例将 70 张矢量帧封装为单文件 SVG，通过离散的 SVG `<animate>` 切换帧组，帧 ID 与相应引用各自隔离，首帧默认可见。播放帧率由上层封装决定。[README 动画](../assets/animations/dodecahedron-unfolding.svg) · [源码](../examples/plain/stress/DodecaNetDemo.hs)
 

@@ -25,7 +25,7 @@ See the [Plain/Core symbol index](SYMBOLS.md) for helpers such as `meshNode` and
 
 ### Parameter Order Convention
 
-Constructors and operators take configuration records (`*Spec`) first and primary geometric data last (e.g., `meshRevolve :: RevolveSpec -> [(Double, Double)] -> (Double, Double) -> Int -> Draw Mesh3D`, `meshLoft :: LoftSpec -> [[Pt3]] -> Draw Mesh3D`, `meshSweep :: SweepSpec -> Profile2D -> Curve3D -> Draw Mesh3D`). This keeps configuration partially applicable in Haskell.
+Mesh constructors such as `meshLoft`, `meshSweep`, and `meshRevolve` take their configuration record first. See each signature for the full argument order.
 
 ### Core Carrier Types
 
@@ -44,6 +44,7 @@ Constructors and operators take configuration records (`*Spec`) first and primar
 
 ```haskell
 type Pt2     = (Double, Double)
+type Vec2    = (Double, Double)
 type Pt3     = (Double, Double, Double)
 type Vec3    = (Double, Double, Double)
 type Mat4    = [Double]                          -- 16-element column-major 4x4 affine matrix
@@ -54,7 +55,21 @@ data Viewport  = Viewport { vpWidthPt :: Double, vpHeightPt :: Double }
 data Color     = Color Double Double Double Double  -- sRGB RGBA in [0, 1]
 ```
 
-- `Mat4` is a 16-element column-major 4x4 affine matrix. All `Mat4`-accepting primitives (`meshTransform`, `meshInstanced`, `measureScene`, `renderScene`, `shipoutGlb`, `unwrapUV`) validate `length == 16` locally and return `DrawError "INVALID_TRANSFORM" ...` on length mismatch; the daemon additionally validates invertibility and affine bottom row `[0, 0, 0, 1]`.
+- `Mat4` is a 16-element column-major affine matrix. The Haskell client checks matrix length for mesh operations, scene nodes, and prepared-frame updates. The daemon validates affine and invertibility constraints as required by the operation. Frame updates also require a rigid rotation and translation.
+
+### Forward-mode automatic differentiation
+
+`MathDraw.Core.Dual` exports these types and functions. `MathDraw.Plain` re-exports them. `Dual` stores the value and first derivative in that order. `constD` lifts a constant with zero derivative. `evalSurfaceWithNormal` returns the point and the cross product of the two partial derivatives. Normalize that vector when a unit normal is required.
+
+```haskell
+data Dual = Dual !Double !Double
+
+constD                :: Double -> Dual
+dualVal               :: Dual -> Double
+dualDeriv             :: Dual -> Double
+evalWithDeriv         :: (Dual -> (Dual, Dual, Dual)) -> Double -> ((Double, Double, Double), (Double, Double, Double))
+evalSurfaceWithNormal :: (Dual -> Dual -> (Dual, Dual, Dual)) -> Double -> Double -> ((Double, Double, Double), (Double, Double, Double))
+```
 
 ## 2. Irreducible Primitives
 
@@ -66,10 +81,16 @@ withScope   :: ScopeExit a -> Draw a -> Draw a
 drawError   :: DrawError -> Draw a
 
 data ScopeExit a = ReleaseAll | TransferToParent (a -> [ResourceRef])
-boxResources :: Box2D -> [ResourceRef]
+boxResources     :: Box2D -> [ResourceRef]
+meshResource     :: Mesh3D -> ResourceRef
+regionResource   :: Region2 -> ResourceRef
+assetResource    :: Asset2D -> ResourceRef
+pdfDocResource   :: PdfDoc -> ResourceRef
+wrappedResource  :: Wrapped3D -> ResourceRef
+preparedResource :: PreparedScene -> ResourceRef
 ```
 
-- `runMathDraw`: Connects to the daemon Unix socket, performs Protocol v4 handshake, and guarantees `EndSession` on normal exit or exception.
+- `runMathDraw` connects to the Unix socket and performs the Protocol v4 handshake. On session exit it attempts `EndSession` and closes the connection. Connection failures can raise an I/O exception.
 - `withScope` brackets a lexical resource scope. `ReleaseAll` releases its references. `TransferToParent` selects references from the successful result and atomically transfers them one level outward. Invalid or expired references fail with `INVALID_HANDLE` even if the payload still resides in the LRU.
 - `boxResources` extracts panel references from a layout tree. For example, `withScope (TransferToParent boxResources) buildFigure` lets the caller export the resulting box. `meshResource`, `regionResource`, `assetResource`, `pdfDocResource`, `wrappedResource` and `preparedResource` are pure reference accessors.
 - `drawError`: Short-circuits `Draw` locally with a structured `DrawError`.
@@ -92,17 +113,17 @@ meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 - `meshPolyhedron vertices faces`: face vertex indices are **0-based** (`0 .. length vertices - 1`) with **counter-clockwise (CCW) outward-facing** winding under the right-hand rule.
 - `meshRegion Nothing region` builds a planar thin sheet from all components of a `Region2` (empty `Region2` yields a valid empty `Mesh3D`); `meshRegion (Just spec) region` extrudes every component along `+Z` by `extrudeHeight` (watertight when `extrudeCapped = True`).
 - Vector assets (LaTeX/Typst formulas, text glyphs, SVG) are converted to `Region2` via `regionFromAsset` before optional 2D booleans or `meshRegion` extrusion.
-- `meshParamSurface` uploads the full grid of points and normals on first registration (cached by content hash thereafter); very dense grids incur proportional MessagePack IPC serialization cost on cache misses.
+- `meshParamSurface` sends the points and normals on each request. The daemon can reuse a registered mesh by content. Reuse the returned handle within the session to avoid resending the arrays.
 
 #### Capability Matrix
 
 | Constructor | `SurfaceInstance` / `ChartDomain` | `ParameterGrid` Edges | Watertight for `meshBool` |
 | --- | --- | --- | --- |
-| `meshCylinder` / `meshCone` | Yes (side wall) | Yes | When `capped = True` |
+| `meshCylinder` / `meshCone` | Yes (side wall) | Yes | When `cylCapped` or `coneCapped` is `True` for the respective solid |
 | `meshSphere` | Yes | Yes | Yes |
 | `meshParamSurface` | Yes | Yes | When topologically closed without self-intersection |
 | `meshRevolve` | Yes | Yes | When full-turn closed profile or axis-closed |
-| `meshLoft` | Yes | Yes | When closed in `u` with closed pole/cap ends |
+| `meshLoft` | Yes | Yes | When `loftClosedU = True` and both end sections collapse to poles |
 | `meshSweep` | Yes | Yes | When `ClosedProfile` with cap or closed spine |
 | `meshPolyhedron` | No | No | When closed outward-oriented manifold |
 | `meshRegion` | No | No | When `Just spec` with `extrudeCapped = True` |
@@ -119,7 +140,7 @@ meshBool            :: BoolSpec -> BoolOp -> Mesh3D -> Mesh3D -> Draw Mesh3D
 meshProject         :: Plane3D -> Maybe Vec3 -> Mesh3D -> Draw Mesh3D
 ```
 
-- `meshTransform` bakes a 4x4 affine matrix into world-space vertices for subsequent boolean/cut/bounds queries. For render-time placement without baking or re-building BVHs, set `nodeTransform` on `MeshNode` (which only keys the render cache).
+- `meshTransform` applies an affine matrix and returns a new mesh for subsequent booleans, cuts, or bounds queries. To place an existing mesh in a scene, set `MeshNode.nodeTransform`. The original mesh handle remains available.
 - Per-vertex colors (`meshSetVertexColors`) and per-instance colors (`meshInstanced`) use sRGB `(r, g, b)` triples without per-vertex alpha; surface opacity is controlled by `MaterialSpec.matBaseColor`. `meshSetVertexColors` returns `VERTEX_COLOR_LENGTH_MISMATCH` if the list length does not equal the mesh vertex count.
 - `meshSplit spec (PlaneCutter plane opts) target` interprets `plane` as `(a,b,c,d)` for `a*x + b*y + c*z + d = 0`. The two results keep the nonpositive and nonnegative sides respectively. `planeCutEps` must be finite and positive and specifies a world-space distance after normalizing the plane. LightCut bounds the effective distance using the mesh scale. Use `SolverLightCut` for open targets or uncapped cuts. Capping requires closed section loops. `SolverManifold` requires a watertight target, caps the section, and accepts the default plane tolerance only. `SolverAuto` uses LightCut for plane cutters and Manifold for mesh or implicit cutters.
 - Seam refinement commits only after paired validation and may retain the original cut if the staged seam fails coverage, orientation, or contact checks. Outline fitting uses verified curved intersections. Locked and discrete edges stay linear. See [architecture](ARCHITECTURE.md#内核实现约定).
@@ -139,11 +160,11 @@ measureScene          :: CameraSpec -> Viewport -> Scene3D -> Draw (Maybe SceneM
 
 - SSI accepts grid resolution 1–128 and positive millisecond timeouts. Symbolic success requires exact or candidates_only, numerical fallback requires nil. Missing or inconsistent fields fail decoding.
 - `intersectSurfaces` returns `SsiResult { ssiBranches, ssiSingularities, ssiBackend, ssiCompleteness }`, invoking the CAS backend to anchor singularities. `ssiBackend` reports either `SsiSymbolic <backendIdentity>` or `SsiNumericalFallback <reason>` when CAS solving fails or times out. Set `SsiSpec.ssiRequireSymbolic = True` to fail immediately with `SSI_SYMBOLIC_UNAVAILABLE` instead of falling back to pure numerical SSI.
-- `measureScene cam viewport scene` is a zero-policy geometric measurement primitive (analogous to TeX's `\wd`/`\ht`/`\dp`). Without cloning meshes or running HLR/shading, the daemon projects every mesh vertex (with `nodeTransform`), curve point, `Label3D` fixed-`pt` box, `Marker3D` box, and 2D overlay point through `cam` onto `viewport` (without viewport clipping) and returns `Nothing` for an empty scene or `Just (SceneMeasure smInkMin smInkMax smDepthRange smBehindCamera)`:
-  - `smInkMin` / `smInkMax`: tight unclipped screen-space ink bounding box in PostScript `pt`.
+- `measureScene cam viewport scene` measures projected mesh vertices, curve samples, 3D labels, and 3D markers. It includes approximate stroke and marker extents and skips hidden-line removal, shading, viewport clipping, 2D overlays, and surface decals. It returns `Nothing` if there are no finite 3D samples.
+  - `smInkMin` / `smInkMax` give unclipped screen bounds in PostScript points. Both are `(0, 0)` when there are 3D samples but none can be projected.
   - `smDepthRange`: `(zMin, zMax)` camera-space depth extent along the view axis (`+` in front of `camEye`, `<= 0` behind `camEye`).
-  - `smBehindCamera`: `True` when any projected perspective sample lies at or behind `camEye`.
-- **Why `fitView` lives in `MathDraw.Plain` (Background & Framing Strategy)**: Auto-framing was deliberately split into this irreducible measurement primitive in `Core` plus pure framing policy in `MathDraw.Plain` (`fitView` and `fitViewFrames`). Benchmarks against a pure-Haskell `meshBounds` AABB approximation showed AABB loses up to `30.5 pt` of margin on `meshTransform`-baked oblique solids and introduces `18.8–23.4 pt` centering skew under perspective (see `docs/ARCHITECTURE.md`), whereas `measureScene` achieves sub-`0.6 pt` framing accuracy in `< 1.3 ms` per frame while keeping `Core` completely free of margin, zoom, or camera-dolly policies. On top of `measureScene`, `MathDraw.Plain.fitView` preserves the caller's viewing direction (`camTarget - camEye`) and projection mode (orthographic vs. perspective `camFovDeg`), backs `camEye` out along the view axis if `smBehindCamera` is `True`, iteratively recenters `camTarget` in the view plane and scales `camOrthoHalfHeight` (ortho) or dollies `camEye` (perspective) until the projected ink fits `viewport` with uniform `marginPt` (converging within `0.4%` scale and `0.5 pt` center error in up to 8 iterations, accurately accounting for fixed-`pt` `Label3D` boxes), and sets safe automatic `camNear`/`camFar` clip planes. `fitViewFrames` unions `SceneMeasure` across all frames on each iteration so multi-frame animations share one jitter-free camera.
+  - `smBehindCamera` is `True` when a perspective sample has depth at or below the near-zero threshold.
+- `MathDraw.Plain` uses the measurements to fit a camera, choose margins, and set clip planes. See the [auto-framing reference](PLAIN.md#28-camera-auto-framing-3).
 
 ### 2.5 2D Asset Constructors, Import & Accessors (8 + 2)
 
@@ -161,13 +182,13 @@ assetSizePt     :: Asset2D -> (Double, Double)
 pdfDocPageCount :: PdfDoc -> Int
 ```
 
-- `AssetImportKind` supports `AssetAuto | AssetSvg | AssetImage`. Multi-page or single-page PDFs are always loaded via `pdfDocOpen` + `pdfDocPage`.
+- `AssetAuto` recognizes SVG, PNG, JPEG, and PDF by extension. For PDF it returns the first page. To select a page, use `pdfDocOpen` and `pdfDocPage` with 1-based page numbers. `AssetSvg` and `AssetImage` call the SVG and raster loaders directly.
 - `assetFormula` compiles raw document-body markup at its natural 10pt typographic size (scale at placement time via `Label3D` / `StampedAsset2D` / `UVRect`), without wrapping input in implicit `$...$` math delimiters:
   - `FormulaLaTeX`: compiles inside `\documentclass[10pt]{article}` with `\usepackage{amsmath,amssymb,graphicx}` and `\pagestyle{empty}` (`latex -no-shell-escape` + `dvisvgm --no-fonts --exact-bbox`). Wrap math expressions explicitly in `$...$`; standard text and `graphicx` commands (such as `\textit{...}`, `\rotatebox{angle}{...}`, `\scalebox{...}{...}`) work directly.
   - `FormulaTypst`: compiles raw Typst markup at `10pt` on an `auto`-sized transparent page (`#set page(width:auto,height:auto,margin:0pt,fill:none)`). Wrap math expressions explicitly in `$...$`; Typst markup such as `#rotate(...)` works directly.
 - `assetText` renders plain text at an explicit `fontSizePt`.
 - `assetPath`: uses mathematical Y-up 2D coordinates (`+X` right, `+Y` up). The daemon normalizes the resulting vector outlines to `[0, 1] x [0, 1]` over the tight path bounding box and caches the true physical `(widthPt, heightPt)` extent in `assetSizePt`.
-- `assetPixels` uploads a row-major 8-bit `RGB8` or `RGBA8` `ByteString` buffer as a first-class `Asset2D`, usable in both `Overlay2DLayer` (`renderOverlay`) and 3D surface wrapping (`wrapOnto`).
+- `assetPixels` takes a row-major `RGB8` or `RGBA8` `ByteString`. The width and height must be positive. The buffer must match the dimensions at 3 or 4 bytes per pixel and be at most 128 MiB. Use the asset with `Overlay2DLayer` or `wrapOnto`.
 - `assetSizePt` and `pdfDocPageCount` are pure O(1) accessors reading metadata cached in the Haskell handle at creation time (zero RPCs).
 
 ### 2.6 Surface UV Wrapping & Unwrapping (2)
@@ -208,10 +229,9 @@ shipoutGlb    :: FilePath -> Scene3D -> Draw ()
 ```
 
 - `Label3D` places an `Asset2D` billboard anchored in 3D space (rendered into PDF/SVG geometry): the asset's **bottom-left corner `(0, 0)`** is placed at `project(labelAnchor) + labelOffsetPt` in PostScript `pt` coordinates (`+X` right, `+Y` up). By contrast, `TexLabel` in `shipoutPdf` emits a `.pdf_tex` sidecar overlay for external LaTeX compilation.
-- `shipoutGlb` exports `sceneMeshes` only, baking each node's `nodeTransform` into the glTF mesh nodes (2D overlays, curves, and labels are not exported to `.glb`).
+- `shipoutGlb` exports `sceneMeshes` only, applying `nodeTransform` to the exported mesh positions and normals (2D overlays, curves, and labels are not exported to `.glb`).
 
-
-### 2.9 Prepared scene frames (3)
+### 2.9 Prepared scene frames
 
 ```haskell
 prepareScene :: Scene3D -> Draw PreparedScene
@@ -254,7 +274,7 @@ regionClassify   :: Region2 -> [Pt2] -> Draw [PointClass]
 
 | Dimension | Type 4 Gouraud (Pure-Vector Gradient) | Raster (`assetPixels` Interpolated) | Vector Boundary Clipping |
 | :--- | :--- | :--- | :--- |
-| **3D Surfaces / Solids** | **Supported**: `meshSetVertexColors` + `MaterialSpec.matShading = Gouraud` (PDF `/ShadingType 4`) | **Supported**: `assetPixels` + `wrapWith` surface decal mapping | **Both**: Type 4 uses `clip_contour` + `W* n`; decals use `ProjectedRaster2D` exact `clip_rings` (including 3D occlusion clipping) |
+| **3D Surfaces / Solids** | **Supported**: `meshSetVertexColors` + `MaterialSpec.matShading = Gouraud` (PDF `/ShadingType 4`) | **Supported**: `assetPixels` + `wrapOnto` surface decal mapping | **Both**: Type 4 uses `clip_contour` + `W* n`; decals use `ProjectedRaster2D` exact `clip_rings` (including 3D occlusion clipping) |
 | **2D Regions** | **Regular domains supported** ($z = 0$ `meshParamSurface` + `meshSetVertexColors` + `Gouraud` + ortho top-down camera, e.g. `09-gouraud-300-512`); **arbitrary holed `Region2` not directly supported** (`meshRegion` ear-clips boundary rings without interior Steiner vertices) | **Fully supported**: `assetPixels` (`pixelInterpolate = True`, PDF `/Subtype /Image` + `/Interpolate true`, SVG `<image>` + `<clipPath>`) inside `Overlay2DLayer` (e.g. `Region2Demo` Panel 2) | **Both**: Type 4 uses `clip_contour`; raster uses `overlayClip` with exact `regionComponents` vector paths |
 | **1D Curves (2D & 3D)** | Not needed (100% pure-vector segmented strokes) | Not needed (3D uses `CurveNode.curveColors`; 2D uses segmented `Path2DItem` strokes) | **Supported**: 2D curves respect `overlayClip`; 3D curves use exact HLR occlusion clipping |
 
@@ -318,7 +338,13 @@ data MeshImportSpec = MeshImportSpec { importCreaseAngleDeg :: Double, importRec
 newtype ImplicitEq  = ImplicitEq String
 data SsiSpec        = SsiSpec
   { ssiBbox :: (Pt3, Pt3), ssiGridRes :: Int, ssiTimeoutMs :: Maybe Int
-  , ssiMaxNewtonIters :: Int, ssiTol :: Double, ssiMaxTraceSteps :: Int }
+  , ssiMaxNewtonIters :: Int, ssiTol :: Double, ssiMaxTraceSteps :: Int
+  , ssiRequireSymbolic :: Bool }
+data SsiBackend = SsiSymbolic String | SsiNumericalFallback String
+data SsiCompleteness = SsiExact | SsiCandidatesOnly
+data SsiResult = SsiResult
+  { ssiBranches :: [Curve3D], ssiSingularities :: [Pt3]
+  , ssiBackend :: SsiBackend, ssiCompleteness :: Maybe SsiCompleteness }
 data SceneMeasure   = SceneMeasure
   { smInkMin :: Pt2, smInkMax :: Pt2
   , smDepthRange :: (Double, Double), smBehindCamera :: Bool }

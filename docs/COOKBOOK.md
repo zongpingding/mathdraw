@@ -55,7 +55,7 @@ let dimLine = doubleArrowCurve (strokeSolid ink 0.7) Nothing arrowMk [pA, pB]
 
 ## 5. Auto-Framing Scenes & Animations (`fitView` / `fitViewFrames`)
 
-Instead of hand-tuning `camEye`, `camTarget`, or `camOrthoHalfHeight` by trial and error, pick your desired viewing direction and projection mode and let `fitView` frame the scene with an exact physical margin:
+Instead of hand-tuning `camEye`, `camTarget`, or `camOrthoHalfHeight` by trial and error, pick your desired viewing direction and projection mode and let `fitView` frame the scene with a target margin in physical units:
 
 ```haskell
 let vp = Viewport (mm 90) (mm 65)

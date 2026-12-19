@@ -10,20 +10,20 @@
 
 > **Which manual should I read?** Use `MathDraw.Plain` (`PLAIN.md`) for everyday figures. Consult [`PRIMITIVES.md`](PRIMITIVES.md) only when you need raw microkernel primitives or full record field tables, and see [`COOKBOOK.md`](COOKBOOK.md) for schematic/textbook diagramming recipes (orthographic layout cameras, centered labels, oblique planes, and winding checks).
 
-- **Single-import entry**: `import MathDraw.Plain` re-exports `MathDraw.Core`, `MathDraw.Core.Tuning`, and `MathDraw.Core.Dual` in full alongside all 100 `Plain` helpers.
+- **Single-import entry**: `import MathDraw.Plain` re-exports `MathDraw.Core`, `MathDraw.Core.Tuning`, and `MathDraw.Core.Dual` together with the helpers listed in this guide.
 - **Native Core carriers**: Every `Plain` helper constructs or transforms standard `MathDraw.Core` values (`Mesh3D`, `Curve3D`, `Scene3D`, `ViewSpec`, `Box2D`, `Draw a`). Core primitives and record constructors can be mixed freely without conversion.
 - **Zero naming collisions**: Core retains uppercase data constructors and primitive names; `Plain` uses lowercase prefixes (`default*`, `v*`, `plane*`, `mat*`, `stroke*`, `sil*`, `with*`, `*Node`, `sample*`).
 
 ### Design Conventions
 
 - **Scene vs. View separation**: `Scene3D` holds only 3D geometry, decals, labels, markers, and 2D overlays (`Monoid` = list concatenation); `ViewSpec` holds camera, lighting, render visibility/fog, and optional `TuningSpec`. `(|>)` applies pure record transforms without introducing implicit mutable state into `Scene3D`.
-- **Origin-centered primitive defaults**: `defaultCylinder`, `defaultSphere`, and `defaultCone` are all centered at `(0.0, 0.0, 0.0)`.
+- `defaultCylinder` and `defaultSphere` are centered at the origin. `defaultCone` has its base at the origin and extends along `+Z`.
 - **Opaque-only silhouette default**: `defaultRender` uses `HiddenLine` for curves and `OpaqueOnly` for mesh silhouettes, matching the standard publication HLR setup.
 - **Parameter order**: Pure modifiers (`with*`, `withAlpha`, `mixColor`, `vScale`, `vLerp`, `hcatSep`, `vcatSep`, `padBox`) take configuration parameters first and the target value last so they compose cleanly with `(|>)` and partial application.
 
 ### Quickstart: From Zero to Your First Figure
 
-A complete scene drawing a line segment, a tilted polygon, and an origin sphere takes just a few lines:
+A complete scene drawing a line segment, a tilted polygon, and a sphere centered at the origin takes just a few lines:
 
 ```haskell
 module Main (main) where
@@ -35,18 +35,23 @@ main = runMathDrawDefault work >>= either (error . show) pure
   where
     work = do
       tri <- meshPolyhedron [(0, 0, 0), (1.4, 0, 0), (0.5, 1.2, 0.8)] [[0, 1, 2]]
+      ball <- meshSphere defaultSphere { sphRadius = 0.35 }
       let scene = seg3d (strokeSolid ink 1.0) Nothing (-1, 0, 0) (1.6, 0, 0)
                <> meshNode tri defaultMaterial (silSolid (strokeSolid ink 0.8))
+               <> meshNode ball defaultMaterial noSilhouette
       panel <- renderScene defaultView (Viewport (mm 80) (mm 60)) scene
       shipoutPdf "first.pdf" Nothing panel
 ```
 
 ### Complete Example: Plane Cut & Pipeline
 
+Add `directory` to the executable’s Cabal dependencies for `createDirectoryIfMissing`.
+
 ```haskell
 module Main (main) where
 
 import MathDraw.Plain
+import System.Directory (createDirectoryIfMissing)
 
 build :: FilePath -> Draw ()
 build outPdf = do
@@ -57,8 +62,8 @@ build outPdf = do
         |> withBaseColor (rgba 0.70 0.78 0.87 0.56)
         |> withTransparency PerSheetGroup
       sil = silSolid (strokeSolid (rgba 0.14 0.18 0.24 0.90) 0.75)
-      scene = meshNode (cutLower cut) mat sil
-           <> meshNodeAt (matTranslate (0.0, 0.0, 0.65)) (cutUpper cut) mat sil
+      scene = meshNode (splitNegative cut) mat sil
+           <> meshNodeAt (matTranslate (0.0, 0.0, 0.65)) (splitPositive cut) mat sil
       view = defaultView
         |> withCamera defaultCamera
         |> withTuning (Just defaultTuning { tunPanelBorderWidthPt = 0.0 })
@@ -67,7 +72,9 @@ build outPdf = do
   shipoutPdf outPdf Nothing panel
 
 main :: IO ()
-main = runMathDrawDefault (build "review/demo.pdf") >>= either (error . show) pure
+main = do
+  createDirectoryIfMissing True "review"
+  runMathDrawDefault (build "review/demo.pdf") >>= either (error . show) pure
 ```
 
 ## 2. Exported Symbols
@@ -146,10 +153,10 @@ matApplyVec   :: Mat4 -> Vec3 -> Vec3
 
 - `vUnit` returns `(0.0, 0.0, 0.0)` when the input norm is `<= 1.0e-12` to avoid `NaN`.
 - `planeXY z0`, `planeXZ y0`, and `planeYZ x0` represent `z = z0`, `y = y0`, and `x = x0` with positive axis unit normals; `planeFromPointNormal p n` normalizes `n` via `vUnit`.
-- All `mat*` constructors return 16-element column-major affine matrices accepted directly by `meshTransform`, `meshInstanced`, `meshNodeAt`, `renderScene`, `shipoutGlb`, and `unwrapUV`. Rotation angles are in radians; `matRotateAxis` uses Rodrigues' formula and falls back to `matIdentity` for zero-length axes.
+- Matrix constructors return 16-element column-major matrices. Rotation angles are in radians. `matRotateAxis` uses Rodrigues’ formula and requires an axis longer than `1.0e-12`. To place a mesh in a scene, use `meshNodeAt` or set `nodeTransform`.
 - `matMul a b` computes standard matrix composition `a * b` (applying `b` first, then `a`). `matApplyPt` applies the full affine transform (including translation), while `matApplyVec` applies only the upper-left 3x3 linear part.
 
-### 2.4 Canonical Defaults (22)
+### 2.4 Canonical Defaults
 
 ```haskell
 defaultCamera     :: CameraSpec
@@ -180,32 +187,34 @@ defaultSsi        :: SsiSpec
 
 | Symbol | Type | Default Field Values |
 | --- | --- | --- |
-| `defaultCamera` | `CameraSpec` | `eye=(7.4, 5.4, 3.6)`, `target=(0.95, 0.0, 0.32)`, `fov=35.0`, `ortho=Nothing`, `near=Nothing`, `far=Nothing` |
-| `defaultLighting` | `LightingSpec` | `dir=(1.2, 1.0, 2.0)`, `ambient=0.34`, `diffuse=0.66` |
-| `defaultRender` | `RenderSpec` | `curveVisibility=HiddenLine`, `outlineVisibility=OpaqueOnly`, `bgColor=Nothing`, `renderFog=Nothing` |
-| `defaultTuning` | `TuningSpec` | Matches Rust `TuningSpec::default()` (`hlrRayBias=0.0025`, `hlrRayBiasMin=0.012`, `hlrPierceEps=1e-4`, `silOpenRayBias=0.004`, `silSmoothNormBias=0.0015`, `silSmoothViewBias=0.0004`, `silCornerSplitDeg=41.4`, `silSimplifyPt=0.35`, `rasterMaxPx=420`, `antiSeamBevelPt=0.18`, `panelBorderWidthPt=0.5`) |
-| `defaultView` | `ViewSpec` | `ViewSpec defaultCamera defaultLighting defaultRender Nothing` |
-| `defaultMaterial` | `MaterialSpec` | `base=Color 0.70 0.78 0.87 0.56`, `back=Nothing`, `spec=0.18`, `shininess=24.0`, `crease=32.0`, `cel=Nothing`, `meshEdge=Nothing`, `transparency=PerSheetGroup`, `shading=Faceted` |
-| `defaultSilhouette` | `SilhouetteSpec` | `visibleOutline=Nothing`, `hiddenOutline=Nothing` |
-| `defaultCylinder` | `CylinderSpec` | `center=(0, 0, 0)`, `radius=1.0`, `zMin=-2.0`, `zMax=2.0`, `uSegs=48`, `vSegs=12`, `capped=True` |
-| `defaultSphere` | `SphereSpec` | `center=(0, 0, 0)`, `radius=2.0`, `uSegs=48`, `vSegs=24` |
-| `defaultCone` | `ConeSpec` | `center=(0, 0, 0)`, `bottomRadius=1.0`, `topRadius=0.0`, `height=2.0`, `uSegs=48`, `vSegs=12`, `capped=True`, `twist=0.0` |
-| `defaultLoft` | `LoftSpec` | `uSegs=32`, `vSegs=1`, `closedU=True`, `capped=True` |
-| `defaultExtrude` | `ExtrudeSpec` | `height=1.0`, `vSegs=1`, `capped=True` |
-| `defaultSweep` | `SweepSpec` | `capped=True`, `closed=Nothing`, `eps=1e-4` |
-| `defaultRevolve` | `RevolveSpec` | `clampFull=True`, `closedV=False` |
-| `defaultSplit` | `SplitSpec` | `solver=SolverAuto`, `creaseAngleDeg=32.0` |
-| `defaultPlaneCut` | `PlaneCutSpec` | `cap=True`, `planeEps=1e-8` |
-| `defaultImplicitCut` | `ImplicitCutSpec` | `edgeLength=Nothing`, `level=0.0`, `tolerance=Nothing` |
-| `defaultBool` | `BoolSpec` | `solver=SolverAuto`, `creaseAngleDeg=35.0` |
-| `defaultMeshImport` | `MeshImportSpec` | `creaseAngleDeg=35.0`, `recomputeNormals=False`, `normalizeUnit=True` |
-| `defaultFlatten` | `AssetFlattenSpec` | `curveSteps=10`, `miterMinCos=0.35` |
-| `defaultTextSpec` | `TextLayoutSpec` | `flatten=defaultFlatten`, `fontPath=Nothing` |
-| `defaultWrap` | `WrapSpec` | `lift=0.015`, `subdivMax=0.04` |
-| `defaultWrapStyle` | `WrapStyle` | `opacity=1.0`, `tint=Nothing`, `backPolicy=HideBack` |
-| `defaultSsi` | `SsiSpec` | `bbox=((-2.5, -2.5, -2.5), (2.5, 2.5, 2.5))`, `gridRes=24`, `stepSize=Nothing`, `maxSubdiv=12`, `tol=1e-10`, `maxSteps=4000` |
+| `defaultCamera` | `CameraSpec` | `camEye = (7.4, 5.4, 3.6)`, `camTarget = (0.95, 0.0, 0.32)`, `camFovDeg = 35.0`, `camOrthoHalfHeight = Nothing`, `camNear = Nothing`, `camFar = Nothing` |
+| `defaultLighting` | `LightingSpec` | `lightDir = (1.2, 1.0, 2.0)`, `lightAmbient = 0.34`, `lightDiffuse = 0.66` |
+| `defaultRender` | `RenderSpec` | `curveVisibility = HiddenLine`, `outlineVisibility = OpaqueOnly`, `bgColor = Nothing`, `renderFog = Nothing` |
+| `defaultTuning` | `TuningSpec` | `tunHlrRayBias = 0.0025`, `tunHlrRayBiasMin = 0.012`, `tunHlrPierceEps = 1.0e-4`, `tunSilOpenRayBias = 0.004`, `tunSilSmoothNormBias = 0.0015`, `tunSilSmoothViewBias = 0.0004`, `tunSilCornerSplitDeg = 41.4`, `tunSilSimplifyPt = 0.35`, `tunRasterMaxPx = 420`, `tunAntiSeamBevelPt = 0.18`, `tunPanelBorderWidthPt = 0.5` |
+| `defaultView` | `ViewSpec` | `viewCamera = defaultCamera`, `viewLighting = defaultLighting`, `viewRender = defaultRender`, `viewTuning = Nothing` |
+| `defaultMaterial` | `MaterialSpec` | `matBaseColor = Color 0.70 0.78 0.87 0.56`, `matBackColor = Nothing`, `matSpecular = 0.18`, `matShininess = 24.0`, `matCreaseAngleDeg = 32.0`, `matCelBands = Nothing`, `matMeshEdge = Nothing`, `matTransparency = PerSheetGroup`, `matShading = Faceted` |
+| `defaultSilhouette` | `SilhouetteSpec` | `visibleOutline = Nothing`, `hiddenOutline = Nothing` |
+| `defaultCylinder` | `CylinderSpec` | `cylCenter = (0.0, 0.0, 0.0)`, `cylRadius = 1.0`, `cylZMin = -2.0`, `cylZMax = 2.0`, `cylUSegs = 48`, `cylVSegs = 12`, `cylCapped = True` |
+| `defaultSphere` | `SphereSpec` | `sphCenter = (0.0, 0.0, 0.0)`, `sphRadius = 2.0`, `sphUSegs = 48`, `sphVSegs = 24` |
+| `defaultCone` | `ConeSpec` | `coneCenter = (0.0, 0.0, 0.0)`, `coneBottomRadius = 1.0`, `coneTopRadius = 0.0`, `coneHeight = 2.0`, `coneUSegs = 48`, `coneVSegs = 12`, `coneCapped = True`, `coneApexEpsRatio = 0.0` |
+| `defaultLoft` | `LoftSpec` | `loftUSegs = 32`, `loftVSubdivs = 1`, `loftClosedU = True`, `loftSmoothV = True` |
+| `defaultExtrude` | `ExtrudeSpec` | `extrudeHeight = 1.0`, `extrudeVSegs = 1`, `extrudeCapped = True` |
+| `defaultSweep` | `SweepSpec` | `sweepCap = True`, `sweepClosed = Nothing`, `sweepClosureEps = 1.0e-4` |
+| `defaultRevolve` | `RevolveSpec` | `revolveClampFull = True`, `revolveClosedV = False` |
+| `defaultSplit` | `SplitSpec` | `splitSolver = SolverAuto`, `splitCreaseAngleDeg = 32.0` |
+| `defaultPlaneCut` | `PlaneCutSpec` | `planeCutCap = True`, `planeCutEps = 1.0e-8` |
+| `defaultImplicitCut` | `ImplicitCutSpec` | `implicitCutEdgeLength = Nothing`, `implicitCutLevel = 0.0`, `implicitCutTolerance = Nothing` |
+| `defaultBool` | `BoolSpec` | `boolSolver = SolverAuto`, `boolCreaseAngleDeg = 35.0` |
+| `defaultMeshImport` | `MeshImportSpec` | `importCreaseAngleDeg = 35.0`, `importRecomputeNormals = False`, `importNormalizeUnit = True` |
+| `defaultFlatten` | `AssetFlattenSpec` | `flattenCurveSteps = 10`, `flattenMiterMinCos = 0.35` |
+| `defaultTextSpec` | `TextLayoutSpec` | `textFlatten = defaultFlatten`, `textFontPath = Nothing` |
+| `defaultWrap` | `WrapSpec` | `wrapLift = 0.015`, `wrapSubdivMax = 0.04` |
+| `defaultWrapStyle` | `WrapStyle` | `wrapOpacity = 1.0`, `wrapTint = Nothing`, `wrapBack = HideBack` |
+| `defaultSsi` | `SsiSpec` | `ssiBbox = ((-2.5, -2.5, -2.5), (2.5, 2.5, 2.5))`, `ssiGridRes = 24`, `ssiTimeoutMs = Nothing`, `ssiMaxNewtonIters = 12`, `ssiTol = 1.0e-10`, `ssiMaxTraceSteps = 4000`, `ssiRequireSymbolic = False` |
 
-- `defaultView` sets `viewTuning = Nothing`. In `mathdraw-daemon`, `Nothing` is normalized via `unwrap_or_default()` before render-cache hashing, so `viewTuning = Nothing` and `viewTuning = Just defaultTuning` are both semantically and cache-key identical (no double caching). Use `Nothing` by default and `Just defaultTuning { ... }` whenever overriding individual tuning fields.
+- `viewTuning = Nothing` uses the daemon’s defaults. Pass `Just (defaultTuning { ... })` to override selected fields. Ordinary rendering hashes the supplied view, so explicit defaults and `Nothing` can use distinct cache keys.
+
+`defaultSsi` leaves `ssiTimeoutMs = Nothing` to use the daemon’s CAS timeout. `ssiRequireSymbolic = False` permits numerical fallback when symbolic solving fails.
 
 ### 2.5 Strokes, Silhouettes & Scene Node Builders (16)
 
@@ -277,7 +286,7 @@ sampleCurve      :: (Dual -> (Dual, Dual, Dual)) -> (Double, Double) -> Int -> C
 sampleCurveNum   :: (Double -> Pt3) -> (Double, Double) -> Int -> Curve3D
 ```
 
-- `sampleSurface` evaluates `f` with `evalSurfaceWithNormal` over a uniform `(uSegs + 1) x (vSegs + 1)` grid (clamped to `max 1`) and registers the resulting `ParamGridSpec` via `meshParamSurface` with exact analytic normals.
+- `sampleSurface` evaluates `f` with `evalSurfaceWithNormal` over a uniform `(uSegs + 1) x (vSegs + 1)` grid (clamped to `max 1`) and registers the resulting `ParamGridSpec` via `meshParamSurface` with analytical normals computed as the cross product of the two partial derivatives.
 - `sampleSurfaceNum` omits `paramNormals` (`[]`), letting `mathdraw-daemon` estimate smooth vertex normals from the mesh geometry; use it for piecewise or non-differentiable surfaces.
 - `sampleCurve` evaluates `f` with `evalWithDeriv` to populate both `curvePoints` and analytical `curveTangents`; `sampleCurveNum` leaves `curveTangents = []`.
 
@@ -289,7 +298,7 @@ fitViewFrames :: Double -> Viewport -> ViewSpec -> [Scene3D] -> Draw ViewSpec
 fitViewPreparedFrames :: Double -> Viewport -> ViewSpec -> PreparedScene -> [[NodeUpdate]] -> Draw ViewSpec
 ```
 
-- `fitView marginPt viewport view scene` queries `Core.measureScene` iteratively (up to 8 iterations) and returns an updated `ViewSpec` whose projected ink fits `viewport` with uniform `marginPt` padding on all four sides (converging within `0.4%` scale and `0.5 pt` centering error).
+- `fitView marginPt viewport view scene` calls `Core.measureScene` up to eight times to center the projected ink and fit the requested margin. It stops early when the scale error is below 0.4% and the center is within 0.5 bp on each axis. At the iteration limit it returns the current view.
 - **Framing policy**: preserves the user's viewing direction (`camTarget - camEye`) and projection mode (`camOrthoHalfHeight` for orthographic vs. `camFovDeg` for perspective); automatically pulls `camEye` backward if perspective geometry starts behind the eye (`smBehindCamera == True`), accounts for fixed-`pt` `Label3D` boxes, and sets safe `camNear`/`camFar` clip planes. Empty scenes return `view` unchanged.
 - `fitViewFrames marginPt viewport view frames` unions `SceneMeasure` across all frames on each iteration so multi-frame animations share one fixed camera with zero zoom jitter.
 
@@ -311,14 +320,7 @@ runMathDrawDefault :: Draw a -> IO (Either DrawError a)
 - `padBox px py b` surrounds `b` with `strutX px` on left/right and `strutY py` on top/bottom.
 - `runMathDrawDefault` connects to the socket path in `MATHDRAW_SOCKET`, falling back to `/tmp/mathdraw-daemon.sock` when unset.
 
-## 3. Example Suites
-
-The repository maintains parallel implementations of the complete demo and stress-test suites:
-
-- `examples/core/{haskell,stress}`: Pure `MathDraw.Core` implementations with zero `MathDraw.Plain` dependency.
-- `examples/plain/{haskell,stress}`: Equivalent implementations built on `MathDraw.Plain`.
-
-## 2D Region & Scalar Field Combinators
+### 2.10 2D Region & Scalar Field Combinators
 
 ```haskell
 regionFromRings    :: FillRule -> [[Pt2]] -> Draw Region2
@@ -336,3 +338,10 @@ extrudeAsset       :: ExtrudeSpec -> Double -> Asset2D -> Draw Mesh3D
 - `regionFromScalarFn` streams IEEE-754 little-endian `f64` samples via `Data.ByteString.Builder.doubleLE` into `Core.regionFromField`.
 - `paintRegion` and `clipByRegion` turn `regionComponents` into styled 2D overlay layers or raster/vector clipping masks (including holed and multi-island masks for `assetPixels` heatmaps).
 - `extrudeAsset spec h asset` composes `regionFromAsset h asset >>= meshRegion (Just spec)`.
+
+## 3. Example Suites
+
+The repository maintains parallel implementations of the complete demo and stress-test suites:
+
+- `examples/core/{haskell,stress}`: Pure `MathDraw.Core` implementations with zero `MathDraw.Plain` dependency.
+- `examples/plain/{haskell,stress}`: Equivalent implementations built on `MathDraw.Plain`.

@@ -10,14 +10,14 @@
 
 > **两份手册怎么配合使用？** 日常绘图优先直接使用 `MathDraw.Plain`（本手册）；仅在需要底层不可约原语或查阅完整记录字段列表时再查 [`PRIMITIVES.zh-CN.md`](PRIMITIVES.zh-CN.md)。绘制教科书/论文示意图的常见范式与避坑技巧（正交布局相机、居中标注、任意斜平面与绕序排查）见 [`COOKBOOK.zh-CN.md`](COOKBOOK.zh-CN.md)。
 
-- **单行导入入口**：`import MathDraw.Plain` 完整重导出 `MathDraw.Core`、`MathDraw.Core.Tuning` 与 `MathDraw.Core.Dual`，并同时提供全部 100 个 `Plain` 辅助符号。
+- **单行导入入口**：`import MathDraw.Plain` 完整重导出 `MathDraw.Core`、`MathDraw.Core.Tuning` 与 `MathDraw.Core.Dual`，并提供本手册列出的辅助符号。
 - **原生 Core 载体**：所有 `Plain` 辅助函数构造或变换的都是标准 `MathDraw.Core` 值（`Mesh3D`、`Curve3D`、`Scene3D`、`ViewSpec`、`Box2D`、`Draw a`）。可随时与底层 `Core` 原语及记录构造子自由混用，无需任何转换。
 - **零命名冲突**：`Core` 保留大写数据构造子与底层原语名；`Plain` 统一采用小写前缀（`default*`、`v*`、`plane*`、`mat*`、`stroke*`、`sil*`、`with*`、`*Node`、`sample*`）。
 
 ### 设计约定
 
 - **场景与视图分离**：`Scene3D` 仅承载三维几何、贴图、标注、标记与二维叠层（`Monoid` 即列表拼接）；`ViewSpec` 承载相机、光照、渲染可见性/雾效与可选 `TuningSpec`。`(|>)` 仅用于纯记录链式变换，不会向 `Scene3D` 引入隐式可变状态。
-- **原点居中几何默认**：`defaultCylinder`、`defaultSphere` 与 `defaultCone` 均以原点 `(0.0, 0.0, 0.0)` 为中心。
+- `defaultCylinder` 和 `defaultSphere` 的中心在原点。`defaultCone` 的底面中心在原点，并沿 `+Z` 方向延伸。
 - **仅不透明轮廓默认**：`defaultRender` 对曲线采用 `HiddenLine`，对网格轮廓采用 `OpaqueOnly`，与标准出版级消隐配置一致。
 - **参数顺序**：纯修改器（`with*`、`withAlpha`、`mixColor`、`vScale`、`vLerp`、`hcatSep`、`vcatSep`、`padBox`）均以配置参数在前、目标值在后，便于配合 `(|>)` 链式书写与部分应用。
 
@@ -35,18 +35,23 @@ main = runMathDrawDefault work >>= either (error . show) pure
   where
     work = do
       tri <- meshPolyhedron [(0, 0, 0), (1.4, 0, 0), (0.5, 1.2, 0.8)] [[0, 1, 2]]
+      ball <- meshSphere defaultSphere { sphRadius = 0.35 }
       let scene = seg3d (strokeSolid ink 1.0) Nothing (-1, 0, 0) (1.6, 0, 0)
                <> meshNode tri defaultMaterial (silSolid (strokeSolid ink 0.8))
+               <> meshNode ball defaultMaterial noSilhouette
       panel <- renderScene defaultView (Viewport (mm 80) (mm 60)) scene
       shipoutPdf "first.pdf" Nothing panel
 ```
 
 ### 完整示例：平面剖切与管道组合
 
+在 Cabal 可执行目标中添加 `directory` 依赖，以使用 `createDirectoryIfMissing`。
+
 ```haskell
 module Main (main) where
 
 import MathDraw.Plain
+import System.Directory (createDirectoryIfMissing)
 
 build :: FilePath -> Draw ()
 build outPdf = do
@@ -57,8 +62,8 @@ build outPdf = do
         |> withBaseColor (rgba 0.70 0.78 0.87 0.56)
         |> withTransparency PerSheetGroup
       sil = silSolid (strokeSolid (rgba 0.14 0.18 0.24 0.90) 0.75)
-      scene = meshNode (cutLower cut) mat sil
-           <> meshNodeAt (matTranslate (0.0, 0.0, 0.65)) (cutUpper cut) mat sil
+      scene = meshNode (splitNegative cut) mat sil
+           <> meshNodeAt (matTranslate (0.0, 0.0, 0.65)) (splitPositive cut) mat sil
       view = defaultView
         |> withCamera defaultCamera
         |> withTuning (Just defaultTuning { tunPanelBorderWidthPt = 0.0 })
@@ -67,7 +72,9 @@ build outPdf = do
   shipoutPdf outPdf Nothing panel
 
 main :: IO ()
-main = runMathDrawDefault (build "review/demo.pdf") >>= either (error . show) pure
+main = do
+  createDirectoryIfMissing True "review"
+  runMathDrawDefault (build "review/demo.pdf") >>= either (error . show) pure
 ```
 
 ## 2. 导出符号清单
@@ -146,10 +153,10 @@ matApplyVec   :: Mat4 -> Vec3 -> Vec3
 
 - 当输入向量模长 `<= 1.0e-12` 时，`vUnit` 返回 `(0.0, 0.0, 0.0)` 以避免产生 `NaN`。
 - `planeXY z0`、`planeXZ y0` 与 `planeYZ x0` 分别表示法向沿正坐标轴的平面 `z = z0`、`y = y0`、`x = x0`；`planeFromPointNormal p n` 会通过 `vUnit` 归一化 `n`。
-- 所有 `mat*` 构造器均返回合法的 16 元列主序仿射矩阵，可直接传给 `meshTransform`、`meshInstanced`、`meshNodeAt`、`renderScene`、`shipoutGlb` 与 `unwrapUV`。旋转角单位为弧度；`matRotateAxis` 使用罗德里格斯旋转公式，并在零轴向量时退化为 `matIdentity`。
+- 矩阵构造器返回 16 元列主序矩阵。旋转角以弧度计。`matRotateAxis` 采用罗德里格斯公式，轴向量长度须大于 `1.0e-12`。变换用于场景时，通过 `meshNodeAt` 或 `nodeTransform` 设置。
 - `matMul a b` 计算标准矩阵乘积 `a * b`（先施加 `b`，再施加 `a`）。`matApplyPt` 施加完整仿射变换（含平移），`matApplyVec` 仅施加左上角 3×3 线性部分。
 
-### 2.4 规范默认记录（22）
+### 2.4 规范默认记录
 
 ```haskell
 defaultCamera     :: CameraSpec
@@ -180,32 +187,34 @@ defaultSsi        :: SsiSpec
 
 | 符号 | 类型 | 默认字段值 |
 | --- | --- | --- |
-| `defaultCamera` | `CameraSpec` | `eye=(7.4, 5.4, 3.6)`、`target=(0.95, 0.0, 0.32)`、`fov=35.0`、`ortho=Nothing`、`near=Nothing`、`far=Nothing` |
-| `defaultLighting` | `LightingSpec` | `dir=(1.2, 1.0, 2.0)`、`ambient=0.34`、`diffuse=0.66` |
-| `defaultRender` | `RenderSpec` | `curveVisibility=HiddenLine`、`outlineVisibility=OpaqueOnly`、`bgColor=Nothing`、`renderFog=Nothing` |
-| `defaultTuning` | `TuningSpec` | 与 Rust `TuningSpec::default()` 完全一致（`hlrRayBias=0.0025`、`hlrRayBiasMin=0.012`、`hlrPierceEps=1e-4`、`silOpenRayBias=0.004`、`silSmoothNormBias=0.0015`、`silSmoothViewBias=0.0004`、`silCornerSplitDeg=41.4`、`silSimplifyPt=0.35`、`rasterMaxPx=420`、`antiSeamBevelPt=0.18`、`panelBorderWidthPt=0.5`） |
-| `defaultView` | `ViewSpec` | `ViewSpec defaultCamera defaultLighting defaultRender Nothing` |
-| `defaultMaterial` | `MaterialSpec` | `base=Color 0.70 0.78 0.87 0.56`、`back=Nothing`、`spec=0.18`、`shininess=24.0`、`crease=32.0`、`cel=Nothing`、`meshEdge=Nothing`、`transparency=PerSheetGroup`、`shading=Faceted` |
-| `defaultSilhouette` | `SilhouetteSpec` | `visibleOutline=Nothing`、`hiddenOutline=Nothing` |
-| `defaultCylinder` | `CylinderSpec` | `center=(0, 0, 0)`、`radius=1.0`、`zMin=-2.0`、`zMax=2.0`、`uSegs=48`、`vSegs=12`、`capped=True` |
-| `defaultSphere` | `SphereSpec` | `center=(0, 0, 0)`、`radius=2.0`、`uSegs=48`、`vSegs=24` |
-| `defaultCone` | `ConeSpec` | `center=(0, 0, 0)`、`bottomRadius=1.0`、`topRadius=0.0`、`height=2.0`、`uSegs=48`、`vSegs=12`、`capped=True`、`twist=0.0` |
-| `defaultLoft` | `LoftSpec` | `uSegs=32`、`vSegs=1`、`closedU=True`、`capped=True` |
-| `defaultExtrude` | `ExtrudeSpec` | `height=1.0`、`vSegs=1`、`capped=True` |
-| `defaultSweep` | `SweepSpec` | `capped=True`、`closed=Nothing`、`eps=1e-4` |
-| `defaultRevolve` | `RevolveSpec` | `clampFull=True`、`closedV=False` |
-| `defaultSplit` | `SplitSpec` | `solver=SolverAuto`、`creaseAngleDeg=32.0` |
-| `defaultPlaneCut` | `PlaneCutSpec` | `cap=True`、`planeEps=1e-8` |
-| `defaultImplicitCut` | `ImplicitCutSpec` | `edgeLength=Nothing`、`level=0.0`、`tolerance=Nothing` |
-| `defaultBool` | `BoolSpec` | `solver=SolverAuto`、`creaseAngleDeg=35.0` |
-| `defaultMeshImport` | `MeshImportSpec` | `creaseAngleDeg=35.0`、`recomputeNormals=False`、`normalizeUnit=True` |
-| `defaultFlatten` | `AssetFlattenSpec` | `curveSteps=10`、`miterMinCos=0.35` |
-| `defaultTextSpec` | `TextLayoutSpec` | `flatten=defaultFlatten`、`fontPath=Nothing` |
-| `defaultWrap` | `WrapSpec` | `lift=0.015`、`subdivMax=0.04` |
-| `defaultWrapStyle` | `WrapStyle` | `opacity=1.0`、`tint=Nothing`、`backPolicy=HideBack` |
-| `defaultSsi` | `SsiSpec` | `bbox=((-2.5, -2.5, -2.5), (2.5, 2.5, 2.5))`、`gridRes=24`、`stepSize=Nothing`、`maxSubdiv=12`、`tol=1e-10`、`maxSteps=4000` |
+| `defaultCamera` | `CameraSpec` | `camEye = (7.4, 5.4, 3.6)`、`camTarget = (0.95, 0.0, 0.32)`、`camFovDeg = 35.0`、`camOrthoHalfHeight = Nothing`、`camNear = Nothing`、`camFar = Nothing` |
+| `defaultLighting` | `LightingSpec` | `lightDir = (1.2, 1.0, 2.0)`、`lightAmbient = 0.34`、`lightDiffuse = 0.66` |
+| `defaultRender` | `RenderSpec` | `curveVisibility = HiddenLine`、`outlineVisibility = OpaqueOnly`、`bgColor = Nothing`、`renderFog = Nothing` |
+| `defaultTuning` | `TuningSpec` | `tunHlrRayBias = 0.0025`、`tunHlrRayBiasMin = 0.012`、`tunHlrPierceEps = 1.0e-4`、`tunSilOpenRayBias = 0.004`、`tunSilSmoothNormBias = 0.0015`、`tunSilSmoothViewBias = 0.0004`、`tunSilCornerSplitDeg = 41.4`、`tunSilSimplifyPt = 0.35`、`tunRasterMaxPx = 420`、`tunAntiSeamBevelPt = 0.18`、`tunPanelBorderWidthPt = 0.5` |
+| `defaultView` | `ViewSpec` | `viewCamera = defaultCamera`、`viewLighting = defaultLighting`、`viewRender = defaultRender`、`viewTuning = Nothing` |
+| `defaultMaterial` | `MaterialSpec` | `matBaseColor = Color 0.70 0.78 0.87 0.56`、`matBackColor = Nothing`、`matSpecular = 0.18`、`matShininess = 24.0`、`matCreaseAngleDeg = 32.0`、`matCelBands = Nothing`、`matMeshEdge = Nothing`、`matTransparency = PerSheetGroup`、`matShading = Faceted` |
+| `defaultSilhouette` | `SilhouetteSpec` | `visibleOutline = Nothing`、`hiddenOutline = Nothing` |
+| `defaultCylinder` | `CylinderSpec` | `cylCenter = (0.0, 0.0, 0.0)`、`cylRadius = 1.0`、`cylZMin = -2.0`、`cylZMax = 2.0`、`cylUSegs = 48`、`cylVSegs = 12`、`cylCapped = True` |
+| `defaultSphere` | `SphereSpec` | `sphCenter = (0.0, 0.0, 0.0)`、`sphRadius = 2.0`、`sphUSegs = 48`、`sphVSegs = 24` |
+| `defaultCone` | `ConeSpec` | `coneCenter = (0.0, 0.0, 0.0)`、`coneBottomRadius = 1.0`、`coneTopRadius = 0.0`、`coneHeight = 2.0`、`coneUSegs = 48`、`coneVSegs = 12`、`coneCapped = True`、`coneApexEpsRatio = 0.0` |
+| `defaultLoft` | `LoftSpec` | `loftUSegs = 32`、`loftVSubdivs = 1`、`loftClosedU = True`、`loftSmoothV = True` |
+| `defaultExtrude` | `ExtrudeSpec` | `extrudeHeight = 1.0`、`extrudeVSegs = 1`、`extrudeCapped = True` |
+| `defaultSweep` | `SweepSpec` | `sweepCap = True`、`sweepClosed = Nothing`、`sweepClosureEps = 1.0e-4` |
+| `defaultRevolve` | `RevolveSpec` | `revolveClampFull = True`、`revolveClosedV = False` |
+| `defaultSplit` | `SplitSpec` | `splitSolver = SolverAuto`、`splitCreaseAngleDeg = 32.0` |
+| `defaultPlaneCut` | `PlaneCutSpec` | `planeCutCap = True`、`planeCutEps = 1.0e-8` |
+| `defaultImplicitCut` | `ImplicitCutSpec` | `implicitCutEdgeLength = Nothing`、`implicitCutLevel = 0.0`、`implicitCutTolerance = Nothing` |
+| `defaultBool` | `BoolSpec` | `boolSolver = SolverAuto`、`boolCreaseAngleDeg = 35.0` |
+| `defaultMeshImport` | `MeshImportSpec` | `importCreaseAngleDeg = 35.0`、`importRecomputeNormals = False`、`importNormalizeUnit = True` |
+| `defaultFlatten` | `AssetFlattenSpec` | `flattenCurveSteps = 10`、`flattenMiterMinCos = 0.35` |
+| `defaultTextSpec` | `TextLayoutSpec` | `textFlatten = defaultFlatten`、`textFontPath = Nothing` |
+| `defaultWrap` | `WrapSpec` | `wrapLift = 0.015`、`wrapSubdivMax = 0.04` |
+| `defaultWrapStyle` | `WrapStyle` | `wrapOpacity = 1.0`、`wrapTint = Nothing`、`wrapBack = HideBack` |
+| `defaultSsi` | `SsiSpec` | `ssiBbox = ((-2.5, -2.5, -2.5), (2.5, 2.5, 2.5))`、`ssiGridRes = 24`、`ssiTimeoutMs = Nothing`、`ssiMaxNewtonIters = 12`、`ssiTol = 1.0e-10`、`ssiMaxTraceSteps = 4000`、`ssiRequireSymbolic = False` |
 
-- `defaultView` 默认设置 `viewTuning = Nothing`。`mathdraw-daemon` 在计算渲染缓存键前会通过 `unwrap_or_default()` 归一化，因此 `Nothing` 与 `Just defaultTuning` 在语义和缓存键上完全等价（不会造成双倍缓存）。日常推荐保留 `Nothing`，需要局部覆写调优字段时使用 `Just defaultTuning { ... }`。
+- `viewTuning = Nothing` 使用守护进程的默认调优参数。需要覆盖个别字段时，可传入 `Just (defaultTuning { ... })`。普通渲染的缓存键使用收到的视图配置，显式默认值与 `Nothing` 可能产生不同缓存键。
+
+`defaultSsi` 的 `ssiTimeoutMs = Nothing` 表示采用守护进程的 CAS 超时配置，`ssiRequireSymbolic = False` 允许在符号求解失败时使用数值回退。
 
 ### 2.5 画笔、轮廓与场景节点构造器（16）
 
@@ -277,7 +286,7 @@ sampleCurve      :: (Dual -> (Dual, Dual, Dual)) -> (Double, Double) -> Int -> C
 sampleCurveNum   :: (Double -> Pt3) -> (Double, Double) -> Int -> Curve3D
 ```
 
-- `sampleSurface` 在均匀 `(uSegs + 1) × (vSegs + 1)` 网格（分段数下限为 1）上通过 `evalSurfaceWithNormal` 计算精确解析法向，并调用 `meshParamSurface` 注册生成的 `ParamGridSpec`。
+- `sampleSurface` 在均匀 `(uSegs + 1) × (vSegs + 1)` 网格（分段数下限为 1）上通过 `evalSurfaceWithNormal` 计算两个偏导向量的叉积作为解析法向，并调用 `meshParamSurface` 注册生成的 `ParamGridSpec`。
 - `sampleSurfaceNum` 将 `paramNormals` 留空（`[]`），交由 `mathdraw-daemon` 根据几何自动估计平滑顶点法向；适用于分段或非可微曲面。
 - `sampleCurve` 通过 `evalWithDeriv` 同时填充 `curvePoints` 与解析 `curveTangents`；`sampleCurveNum` 保留 `curveTangents = []`。
 
@@ -289,7 +298,7 @@ fitViewFrames :: Double -> Viewport -> ViewSpec -> [Scene3D] -> Draw ViewSpec
 fitViewPreparedFrames :: Double -> Viewport -> ViewSpec -> PreparedScene -> [[NodeUpdate]] -> Draw ViewSpec
 ```
 
-- `fitView marginPt viewport view scene` 迭代调用 `Core.measureScene`（最多 8 轮），返回更新后的 `ViewSpec`，使场景投影墨迹在 `viewport` 四周均匀保留 `marginPt` 留白（缩放误差 `< 0.4%`、居中误差 `< 0.5 pt`）。
+- `fitView marginPt viewport view scene` 最多执行 8 次 `Core.measureScene`，尝试在视口中居中投影内容并留出 `marginPt` 指定的等距边距。提前收敛门槛为缩放误差小于 0.4%、中心在各轴偏差小于 0.5 bp。达到迭代上限时返回当前视图。
 - **取景策略**：严格保留调用方的视线方向（`camTarget - camEye`）与投影模式（正交调整 `camOrthoHalfHeight`，透视保持 `camFovDeg` 并沿视线拉推 `camEye`）；若透视几何体初始位于相机后方（`smBehindCamera == True`）则先自动退回相机，同时精确计入固定 `pt` 尺寸的 `Label3D` 标注盒，并设置安全的 `camNear`/`camFar` 裁剪面。空场景原样返回 `view`。
 - `fitViewFrames marginPt viewport view frames` 在每轮迭代中对多帧 `SceneMeasure` 取并集，保证多帧动画共享同一固定相机、无缩放抖动。
 
@@ -311,14 +320,7 @@ runMathDrawDefault :: Draw a -> IO (Either DrawError a)
 - `padBox px py b` 在 `b` 的左右添加 `strutX px`、上下添加 `strutY py`。
 - `runMathDrawDefault` 读取环境变量 `MATHDRAW_SOCKET` 中的套接字路径，未设置时默认连接 `/tmp/mathdraw-daemon.sock`。
 
-## 3. 示例集对照
-
-仓库同时维护两套完整等价的演示与压测示例集：
-
-- `examples/core/{haskell,stress}`：纯 `MathDraw.Core` 实现，不依赖 `MathDraw.Plain`。
-- `examples/plain/{haskell,stress}`：基于 `MathDraw.Plain` 的等价实现。
-
-## 二维区域与标量场组合子
+### 2.10 二维区域与标量场组合子
 
 ```haskell
 regionFromRings    :: FillRule -> [[Pt2]] -> Draw Region2
@@ -335,3 +337,10 @@ extrudeAsset       :: ExtrudeSpec -> Double -> Asset2D -> Draw Mesh3D
 - `regionFromRings` 以 3 行纯函数包装 `Core.regionFromPath`；`regionRect`、`regionDisk`、`regionHalfPlane` 构造常用二维基础区域。
 - `regionFromScalarFn` 通过 `Data.ByteString.Builder.doubleLE` 打包标量场并调用 `Core.regionFromField`。
 - `paintRegion` 与 `clipByRegion` 将 `regionComponents` 转为二维填色/描边层或带孔/多孤岛光栅热图裁剪遮罩；`extrudeAsset` 等价于 `regionFromAsset h asset >>= meshRegion (Just spec)`。
+
+## 3. 示例集对照
+
+仓库同时维护两套完整等价的演示与压测示例集：
+
+- `examples/core/{haskell,stress}`：纯 `MathDraw.Core` 实现，不依赖 `MathDraw.Plain`。
+- `examples/plain/{haskell,stress}`：基于 `MathDraw.Plain` 的等价实现。
