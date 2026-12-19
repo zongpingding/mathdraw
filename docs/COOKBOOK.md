@@ -33,8 +33,8 @@ labelCentered anchor (dx, dy) heightPt col asset =
 ```
 
 - `assetFormula FormulaLaTeX` compiles raw LaTeX document body with `amsmath`, `amssymb`, and `graphicx` preloaded (no implicit `$...$`):
-  - Math: `assetFormula FormulaLaTeX "$\varphi$"`
-  - Mixed rotated label: `assetFormula FormulaLaTeX "\rotatebox{32}{$d$ = distance}"`
+  - Math: `assetFormula FormulaLaTeX "$\\varphi$"`
+  - Mixed rotated label: `assetFormula FormulaLaTeX "\\rotatebox{32}{$d$ = distance}"`
 - `assetFormula FormulaTypst` likewise accepts raw Typst markup (`"$alpha + beta$"`, `"#rotate(32deg)[$d$ = distance]"`).
 
 ## 3. Arrows & Double-Ended Dimension Lines
@@ -69,7 +69,7 @@ panel <- renderScene view vp scene
 
 The dodecahedron stress example bundles 70 vector frames into one SVG, plays them at 20 fps, and keeps its first frame visible in static renderers. Generate it with `python3 -B scripts/run_stress.py --figure 10 --format svg`. [Open the SVG](../assets/animations/dodecahedron-unfolding.svg) · [Example source](../examples/plain/stress/DodecaNetDemo.hs)
 
-## 2D Scalar Field Region, Glyph Punch-Out, Masked Heatmap & 3D Extrusion
+## 6. 2D Scalar Field Region, Glyph Punch-Out, Masked Heatmap & 3D Extrusion
 
 ```haskell
 let spec = Field2Spec 160 160 (-2.2, -2.2) (2.2, 2.2)

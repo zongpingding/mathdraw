@@ -2,11 +2,73 @@
 
 > 中文版本：[`QUICKSTART.zh-CN.md`](QUICKSTART.zh-CN.md)
 
-This guide is written for **first-time MathDraw users**. Following a progressive **2D (Points → Lines & Clipped Fills) → 3D (Surfaces → Solids)** path, it shows how to navigate the documentation, compile and run your first drawings, and build publication-grade vector math graphics.
+Start with a complete sphere program, then work through 2D overlays and 3D surface rendering.
 
 ---
 
-## 1. How to Choose and Read the Documentation
+## 1. Compiling & Running (Assuming `mathdraw` CLI Tools Are Installed)
+
+MathDraw runs as a **background geometry daemon + Haskell client**: the daemon executes geometry, hidden-line removal, and PDF/SVG/GLB export, while your Haskell program describes the scene over a Unix socket.
+
+### Step 1: Verify your installation
+
+```bash
+mathdraw --check
+# If you also plan to render LaTeX (with dvisvgm) and Typst formulas:
+mathdraw --check --strict
+```
+
+### Step 2: Start the daemon in Terminal 1
+
+```bash
+mathdraw daemon
+```
+
+By default the daemon listens on `/tmp/mathdraw-daemon.sock` (to use a custom socket, pass `mathdraw daemon --socket /tmp/my.sock` and set `export MATHDRAW_SOCKET=/tmp/my.sock` in your client terminal).
+
+### Step 3: Create and run a drawing project in Terminal 2
+
+Copy the bundled starter template from your installation directory (e.g., `0.1.0`):
+
+```bash
+share="$HOME/.local/share/mathdraw/0.1.0"
+cp -R "$share/template" my-drawing
+cp -R "$share/haskell" my-drawing/mathdraw
+cd my-drawing
+cabal run --offline exe:mathdraw-example
+```
+
+### Step 4: Read the complete `Main.hs`
+
+The command above runs this file from the installed template. Its only Cabal dependencies are `base` and `mathdraw`.
+
+```haskell
+module Main (main) where
+
+import MathDraw.Plain
+import System.Exit (die)
+
+example :: Draw ()
+example = do
+  ball <- meshSphere defaultSphere { sphRadius = 1.0, sphUSegs = 24, sphVSegs = 12 }
+  let mat   = defaultMaterial |> withShading Gouraud
+      scene = meshNode ball mat defaultSilhouette
+  page <- renderScene defaultView (Viewport 144.0 144.0) scene
+  shipoutPdf "sphere.pdf" Nothing page
+  shipoutSvg "sphere.svg" page
+  shipoutGlb "sphere.glb" scene
+
+main :: IO ()
+main = runMathDrawDefault example >>= either (die . show) pure
+```
+
+Look for `sphere.pdf`, `sphere.svg`, and `sphere.glb` in the project directory. `meshSphere` creates the mesh in the drawing session. `meshNode` places it in a `Scene3D`. `renderScene` returns the `Box2D` used by the 2D exports, while `shipoutGlb` takes the 3D scene directly.
+
+`runMathDrawDefault` comes from `MathDraw.Plain`. It reads `MATHDRAW_SOCKET` and defaults to `/tmp/mathdraw-daemon.sock`. The Core entry point `runMathDraw` takes the socket path explicitly. `main` runs the `Draw` action in that session and reports a `Left` result with a nonzero exit status.
+
+---
+
+## 2. How to Choose and Read the Documentation
 
 MathDraw follows a TeX-inspired layered design: for everyday drawing you only need a single import (`import MathDraw.Plain`). The documentation is split by task—pick the document that matches what you need:
 
@@ -15,13 +77,15 @@ MathDraw follows a TeX-inspired layered design: for everyday drawing you only ne
 | First-time setup and end-to-end 2D / 3D walkthroughs | This guide (`docs/QUICKSTART.md`) |
 | Everyday drawing helpers, canonical defaults (`default*`), pipe modifiers (`with*`), and 3D vector/matrix math | [`docs/PLAIN.md`](PLAIN.md) |
 | Textbook/paper diagram idioms and gotchas (orthographic cameras, centered labels, oblique planes, winding) | [`docs/COOKBOOK.md`](COOKBOOK.md) |
-| Low-level irreducible primitives, **complete record field lists**, and **all enum constructors** | [`docs/PRIMITIVES.md`](PRIMITIVES.md) |
+| Low-level irreducible primitives, **complete record field lists**, and **enum constructors used in drawing** | [`docs/PRIMITIVES.md`](PRIMITIVES.md) |
 | Symbolic computation via Giac CAS or protocol details | [`docs/CAS_ADAPTER.md`](CAS_ADAPTER.md) |
 | Rust kernel, hidden-line removal (HLR), and exporter internals | [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) |
 
-### 1.1 How to Read Function Signatures & Parameter Docs
+[Plain/Core symbol index](SYMBOLS.md) lists the signatures and import locations of helpers used in this guide.
 
-In Haskell type signatures, `->` separates each input parameter, and the **last type is the return value**. For example, in `PLAIN.md`:
+### 2.1 How to Read Function Signatures & Parameter Docs
+
+In Haskell type signatures, `->` separates each input parameter, and the **last type is the return value**. For example, in the Core reference:
 
 ```haskell
 renderScene :: ViewSpec -> Viewport -> Scene3D -> Draw Box2D
@@ -50,13 +114,13 @@ let mat = defaultMaterial
 
 Whenever a parameter has type `Maybe a`, there are only two choices: `Nothing` (disabled / omitted) or `Just value` (enabled with `value`).
 
-### 1.2 How to Discover All Available Options (Constructors & Record Fields)
+### 2.2 How to Discover All Available Options (Constructors & Record Fields)
 
 When you see a parameter type such as `ShadingMode`, `PathCmd`, or `MaterialSpec` and want to know **every valid option it accepts**, search for its `data` declaration in [`PRIMITIVES.md`](PRIMITIVES.md) (or `haskell/src/MathDraw/Core/Types.hs`):
 
 - **Sum types (enums)**: each capitalized name separated by `|` is a valid **constructor**:
   ```haskell
-  data ShadingMode = Faceted | Gouraud | Cel
+  data ShadingMode = Faceted | Gouraud
   data PathCmd
     = MoveTo Pt2
     | LineTo Pt2
@@ -65,7 +129,7 @@ When you see a parameter type such as `ShadingMode`, `PathCmd`, or `MaterialSpec
     | ArcTo Double Double Double Bool Bool Pt2
     | ClosePath
   ```
-  From this declaration you immediately know `withShading` accepts `Faceted`, `Gouraud`, or `Cel`, and 2D paths are built from `MoveTo`, `LineTo`, `CubicTo`, `ClosePath`, etc.
+  From this declaration you immediately know `withShading` accepts `Faceted` or `Gouraud`, and 2D paths are built from `MoveTo`, `LineTo`, `CubicTo`, `ClosePath`, etc.
 - **Record types**: the `{ ... }` block lists every field and its type. Rather than filling out every field by hand, start from a `default*` helper in `PLAIN` (`defaultMaterial`, `defaultView`, `defaultTuning`) and override only the fields you need using record update syntax:
   ```haskell
   let noBorder = defaultTuning { tunPanelBorderWidthPt = 0.0 }
@@ -74,51 +138,74 @@ When you see a parameter type such as `ShadingMode`, `PathCmd`, or `MaterialSpec
 
 ---
 
-## 2. Compiling & Running (Assuming `mathdraw` CLI Tools Are Installed)
+## 3. 2D graphics from paths to PDF and SVG
 
-MathDraw runs as a **background geometry daemon + Haskell client**: the daemon executes geometry, hidden-line removal, and PDF/SVG/GLB export, while your Haskell program describes the scene over a Unix socket.
+### 3.1 Start with a complete 2D program
 
-### Step 1: Verify your installation
+In the project you copied in Section 1, save the code below as `FirstPlot.hs`. Add an executable stanza to `mathdraw-example.cabal`. `System.Directory` comes from `directory`, `System.Exit` from `base`, and the drawing functions from `mathdraw`.
 
-```bash
-mathdraw --check
-# If you also plan to render LaTeX (with dvisvgm) or Typst formulas:
-mathdraw --check --strict
+```cabal
+executable first-plot
+  main-is: FirstPlot.hs
+  default-language: Haskell2010
+  build-depends: base >= 4.14 && < 5, directory, mathdraw
 ```
 
-### Step 2: Start the daemon in Terminal 1
+```haskell
+module Main (main) where
 
-```bash
-mathdraw daemon
+import MathDraw.Plain
+import System.Directory (createDirectoryIfMissing)
+import System.Exit (die)
+
+drawPlot :: Draw ()
+drawPlot = do
+  let blue = rgb 0.12 0.22 0.92
+      gray = rgb 0.82 0.82 0.82
+      axis = Path2DItem [MoveTo (16, 24), LineTo (160, 24)]
+               Nothing (Just (strokeSolid gray 1.0))
+      line = Path2DItem [MoveTo (16, 24), LineTo (145, 76)]
+               Nothing (Just (strokeSolid (withAlpha 0.50 blue) 2.0))
+      baseLayer = Overlay2DLayer Nothing [axis] []
+
+  label <- assetText defaultTextSpec "y = x" 10 black
+  let (wPt, hPt) = assetSizePt label
+      stamp = StampedAsset2D 115 82 wPt hPt label Nothing
+      topLayer = Overlay2DLayer Nothing [line] [stamp]
+      scene = mconcat [overlayNode baseLayer, overlayNode topLayer]
+      view = defaultView
+        { viewTuning = Just (defaultTuning { tunPanelBorderWidthPt = 0.0 }) }
+  panel <- renderScene view (Viewport 180 108) scene
+  shipoutPdf "review/first_plot.pdf" Nothing panel
+  shipoutSvg "review/first_plot.svg" panel
+
+main :: IO ()
+main = do
+  createDirectoryIfMissing True "review"
+  result <- runMathDrawDefault drawPlot
+  either (die . show) pure result
 ```
 
-By default the daemon listens on `/tmp/mathdraw-daemon.sock` (to use a custom socket, pass `mathdraw daemon --socket /tmp/my.sock` and set `export MATHDRAW_SOCKET=/tmp/my.sock` in your client terminal).
+Keep the daemon running, run `cabal run --offline exe:first-plot`, and open `review/first_plot.pdf` or `review/first_plot.svg`.
 
-### Step 3: Create and run a drawing project in Terminal 2
+- `rgb` constructs a color and `withAlpha 0.50` makes it half transparent. `black` and `white` are Plain color constants. `strokeSolid` takes a color and line width. `defaultTextSpec` supplies text layout settings to `assetText`. See the [symbol index](SYMBOLS.md) for signatures.
+- `StampedAsset2D x y width height asset color` takes the lower-left position, displayed size, asset, and optional color override, in that order. Positions and sizes use PostScript points (bp). `Nothing` keeps the asset color. Use `Just col` to override it. Here `assetSizePt` gives the label its natural size.
+- `Overlay2DLayer clip items stamps` takes an optional clip path, a list of path items, and a list of stamps. `Nothing` leaves the layer unclipped. `Just cmds` clips it with a closed path. Each `Path2DItem cmds fill stroke` can fill, stroke, or do both.
+- `Overlay2DLayer` has no `Monoid` instance. Use `overlayNode` on each layer and `mconcat` on the resulting `Scene3D` values. That preserves the layer order and separate clip paths. This example draws the vector base layer before the blue line and label in the top layer.
+- `defaultView` supplies the starting view. The nested record updates set `viewTuning` and make `tunPanelBorderWidthPt` zero to hide the border. `renderScene` returns a layout box that both export calls use.
+- `main` creates `review/` relative to the current directory before calling `runMathDrawDefault`. The `True` argument permits an existing directory and creates parents as needed.
 
-Copy the bundled starter template from your installation directory (e.g., `0.1.0`):
+### 3.2 Run the comprehensive 2D demo
 
-```bash
-share="$HOME/.local/share/mathdraw/0.1.0"
-cp -R "$share/template" my-drawing
-cp -R "$share/haskell" my-drawing/mathdraw
-cd my-drawing
-cabal run --offline exe:mathdraw-example
+Run the template's `Quickstart2DDemo.hs` to add grid lines, curve intersections, hatching, and three label alignments. The excerpts below trace the main flow. The full source includes all geometry helpers.
+
+```sh
+cabal run --offline exe:quickstart-2d-demo
 ```
-
-Replace `Main.hs` with either example below (or add a new `executable` stanza to the `.cabal` file) and run `cabal run --offline` again to produce `.pdf` and `.svg` outputs.
-
-> If you are working inside the MathDraw source repository itself, drop your `.hs` file into `examples/plain/haskell/`, append an `executable` stanza to `examples/plain/haskell/mathdraw-examples.cabal`, and run `cabal run <executable-name>`.
-
----
-
-## 3. Part 1: 2D Graphics (Points → Lines & Clipped Region Fills)
-
-In Part 1 we build a complete 2D mathematical figure in pure `MathDraw.Plain` covering **grids, axis arrowheads, styled point markers and text labels, straight lines, explicit functions, high-frequency oscillations, parametric ellipses, numerical intersection finding**, and **native vector clip-path hatching**.
 
 ![2D Quickstart Preview](assets/quickstart_2d.png)
 
-### 3.1 Canvas & Coordinate Mapping
+### 3.3 Canvas & Coordinate Mapping
 
 MathDraw's 2D overlay layer (`Overlay2DLayer`) uses PostScript points (`pt`) with `(0, 0)` at the bottom-left, `+X` right, and `+Y` up. We map the mathematical domain $[-8, 8]^2$ linearly onto a $360\,\text{pt} \times 360\,\text{pt}$ square viewport:
 
@@ -132,6 +219,8 @@ scalePt = canvasSize / 16.0
 toPt :: Pt2 -> Pt2
 toPt (x, y) = ((x + 8.0) * scalePt, (y + 8.0) * scalePt)
 ```
+
+The viewport is 360 PostScript points (360 bp), or 5 in on each side. TeX uses 72.27 pt per inch. For 1:1 alignment in LaTeX use `360bp` or `5in` for a 360-unit viewport. The exported page can be larger because it includes layout margins.
 
 With `toPt`, every curve and marker can be computed in mathematical coordinates and converted to `PathCmd` at the very end:
 
@@ -151,7 +240,7 @@ fillPolygon :: Color -> [Pt2] -> Path2DItem
 fillPolygon col pts = Path2DItem (polygonCmds pts) (Just col) Nothing
 ```
 
-### 3.2 Points: Markers, Transparency, and Labels
+### 3.4 Points: Markers, Transparency, and Labels
 
 Point markers are small filled polygons whose radii are specified in `pt`, supporting any color and alpha (`withAlpha`):
 
@@ -173,17 +262,23 @@ squareMarker col halfPt (mx, my) =
   in fillPolygon col [(mx - h, my - h), (mx + h, my - h), (mx + h, my + h), (mx - h, my + h)]
 ```
 
-Text annotations use the zero-dependency built-in font helper `assetText` and are placed via `StampedAsset2D`:
+Text annotations use the bundled-font helper `assetText` and are placed via `StampedAsset2D`:
+
+In `buildDemo`, use `let` for color values and `<-` to bind the text assets returned by the drawing session.
 
 ```haskell
-aO  <- assetText defaultTextSpec "O = (0, 0)"       9.5 black
-aA1 <- assetText defaultTextSpec "A1 = (-4cm, 4em)" 9.5 redCol
-aA2 <- assetText defaultTextSpec "A2 = (-4cm, 4cm)" 9.5 blueCol
+  let redCol  = rgb 0.92 0.10 0.10
+      blueCol = rgb 0.12 0.22 0.92
+      blueSoft = withAlpha 0.50 blueCol
+
+  aO  <- assetText defaultTextSpec "O = (0, 0)"       9.5 black
+  aA1 <- assetText defaultTextSpec "A1 = (-4cm, 4em)" 9.5 redCol
+  aA2 <- assetText defaultTextSpec "A2 = (-4cm, 4cm)" 9.5 blueCol
 ```
 
-> **Tip (LaTeX / Typst formulas)**: If you have LaTeX (with `dvisvgm`) or Typst installed, swap `assetText defaultTextSpec "p1" 9.0 black` for `assetTex defaultTexSpec "$p_1$"` or `assetTypst defaultTypstSpec "$p_1$"` to render italic math subscripts directly.
+> For mathematical typesetting, use `assetFormula FormulaLaTeX "$p_1$"` (requires LaTeX and dvisvgm) or `assetFormula FormulaTypst "$p_1$"` (requires Typst). These return an `Asset2D` you can place in an overlay.
 
-### 3.3 Lines & Curves: Explicit, Parametric, and Numerical Intersections
+### 3.5 Lines & Curves: Explicit, Parametric, and Numerical Intersections
 
 1. **Straight lines**: pass two endpoints for the orange line $y = 2x + 1$ ($x \in [-3, 3]$) and the cyan line $y = -0.9x + 7$ ($x \in [-1, 7.6]$).
 2. **Explicit functions & singularities**:
@@ -202,21 +297,87 @@ bisectRoot f = go (50 :: Int)
       in if f a * f m <= 0.0 then go (k - 1) a m else go (k - 1) m b
 ```
 
-### 3.4 Clipped Hatch Regions (`Overlay2DLayer`)
+### 3.6 Clipped Hatch Regions (`Overlay2DLayer`)
 
 The first field of `Overlay2DLayer` (`overlayClip :: Maybe [PathCmd]`) provides native vector clipping:
 - **Right black 45° diagonal hatch**: build a closed polygon from $y = xe^{-x}$ on $[2, 8]$ and the $x$-axis as `overlayClip`, then stroke parallel $+45^\circ$ lines inside the layer.
 - **Left orange crosshatch**: build a closed polygon from $y = 3\sin(1/x)$ on $[-6, -2]$ and the $x$-axis as `overlayClip`, then stroke both $+45^\circ$ and $-45^\circ$ orange lines inside the layer.
 
-Compose the layers in z-order with `mconcat` (`baseLayer` → `expHatchLayer` → `sinHatchLayer` → `topLayer`), set `tunPanelBorderWidthPt = 0.0` to remove the outer frame, and call `renderScene` + `shipoutPdf`/`shipoutSvg`.
+### 3.7 Connect the helpers to the entry point
 
-> Full runnable source: [`examples/plain/haskell/Quickstart2DDemo.hs`](../examples/plain/haskell/Quickstart2DDemo.hs).
+`buildDemo :: Draw ()` starts with pure Haskell geometry and calls `assetText` to create labels. `stampLeftOf` places a label to the left of its anchor, `stampAbove` centers it above, and `stampBelowRight` places it below and to the right. Each helper maps the anchor with `toPt` and computes the displayed width from the requested height and the `assetSizePt` aspect ratio.
+
+These are the final lines of `buildDemo`. `baseLayer` draws the grid and axes. The two clipped hatch layers follow. `topLayer` draws curves, markers, and labels last.
+
+```haskell
+  let labelStamps =
+        [ stampBelowRight aO  9.5 black   (0.0, 0.0) 10.0 6.0
+        , stampLeftOf     aA1 9.5 redCol  pA1        5.0
+        , stampLeftOf     aA2 9.5 blueCol pA2        5.0
+        , stampAbove      aP1 9.0 black   p1         4.0
+        , stampAbove      aP2 9.0 black   p2         4.0
+        , stampAbove      aP3 9.0 black   p3         4.0
+        , stampAbove      aP4 9.0 black   p4         4.0
+        ]
+
+      baseLayer = Overlay2DLayer Nothing (gridItems ++ axesItems) []
+      topLayer  = Overlay2DLayer Nothing
+        ([orangeLine, cyanLine, sinNeg, sinPos, expCurve, ellipseCurve] ++ pointItems)
+        labelStamps
+
+      scene = mconcat
+        [ overlayNode baseLayer
+        , overlayNode expHatchLayer
+        , overlayNode sinHatchLayer
+        , overlayNode topLayer
+        ]
+
+      vp = Viewport canvasSize canvasSize
+      viewSpec = defaultView { viewTuning = Just (defaultTuning { tunPanelBorderWidthPt = 0.0 }) }
+
+  panel <- renderScene viewSpec vp scene
+  shipoutPdf "review/quickstart_2d_demo.pdf" Nothing panel
+  shipoutSvg "review/quickstart_2d_demo.svg" panel
+```
+
+Here are the module header and entry points from the same file. The geometry helpers and `buildDemo` go between them. Cabal calls `main`. The exported `renderPreview` also gives `ghcid --test=renderPreview` an entry point for live reloading.
+
+```haskell
+module Main (main, renderPreview) where
+
+import MathDraw.Plain
+import System.Directory (createDirectoryIfMissing)
+import System.Exit (exitFailure)
+
+-- Geometry helpers and buildDemo are defined here in the full source.
+
+renderPreview :: IO ()
+renderPreview = do
+  createDirectoryIfMissing True "review"
+  res <- runMathDrawDefault buildDemo
+  case res of
+    Right () -> putStrLn "Rendered review/quickstart_2d_demo.pdf and .svg"
+    Left err -> do
+      putStrLn ("Quickstart2DDemo failed: " ++ show err)
+      exitFailure
+
+main :: IO ()
+main = renderPreview
+```
+
+The `quickstart-2d-demo` target already depends on `directory`. The same target works from the repository root. See the complete [Quickstart2DDemo.hs](../examples/plain/haskell/Quickstart2DDemo.hs).
 
 ---
 
 ## 4. Part 2: 3D Graphics (Surfaces → Solids: Chmutov Algebraic Surfaces)
 
 In Part 2 we replicate the classic **three-panel Chmutov algebraic surfaces ($d = 4, 6, 8$)**, moving from an implicit mathematical surface with analytical normals to glossy Gouraud-shaded 3D solids arranged side by side.
+
+Run `ChmutovSurfaceDemo.hs` from the installed template. It writes `review/chmutov_surface_demo.pdf` and `review/chmutov_surface_demo.svg`. The target declares `directory` and `filepath`. `Control.Exception` and `System.Exit` come from `base`.
+
+```sh
+cabal run --offline exe:chmutov-surface-demo
+```
 
 ![Chmutov Surfaces Preview](assets/quickstart_3d.png)
 
@@ -242,17 +403,19 @@ Introduced by S. V. Chmutov in 1992 to construct algebraic surfaces of degree $d
 
 ### 4.2 Surfaces: Isosurface Extraction, Smooth Normals & Rainbow Coloring
 
-`ChmutovSurfaceDemo.hs` turns the implicit equation into a smooth, watertight triangle mesh in three steps:
+`ChmutovSurfaceDemo.hs` turns the implicit equation into a triangle mesh with smooth normals in three steps:
 
 1. **Surface Nets + Newton Projection**: locate every sign-changing voxel cell on $[-b, b]^3$, average its edge zero-crossings, and apply 5 clamped Newton steps:
    $$\mathbf{p} \leftarrow \mathbf{p} - \frac{f_d(\mathbf{p})}{\|\nabla f_d(\mathbf{p})\|^2}\nabla f_d(\mathbf{p})$$
-   snapping every vertex onto $f_d(\mathbf{p}) = 0$ and attaching its exact unit gradient normal $\mathbf{n}(\mathbf{p})$.
+   moving each vertex closer to the level set $f_d(\mathbf{p}) = 0$ and attaching its normalized analytical gradient $\mathbf{n}(\mathbf{p})$.
 2. **Consistent Outward Winding**: split each active-edge quad along its shorter diagonal and orient each triangle so $(p_b - p_a) \times (p_c - p_a)$ agrees with the outward vertex normals.
 3. **Continuous Z-Height Rainbow Palette**: normalize each vertex's $z$-coordinate to $[0, 1]$ and interpolate across 7 color stops (violet → royal blue → cyan → mint green → warm amber → coral orange → bright red).
 
 ### 4.3 Solids: Mesh Import, Shading, Camera, and Multi-Panel Layout
 
 After writing the smooth-normal `.obj` (`v` and `vn`) to a temporary file, a few lines of `MathDraw.Plain` import the solid, apply per-vertex rainbow colors, and render each panel:
+
+**Note. `meshNode` returns a `Scene3D`. Use the `MeshNode` constructor when you need the record itself.**
 
 ```haskell
 renderChmutovPanel :: Pt3 -> FilePath -> [(Double, Double, Double)] -> Draw Box2D
@@ -278,20 +441,48 @@ renderChmutovPanel camPos objPath faceColors = do
   renderScene viewSpec vp (meshNode coloredMesh mat noSilhouette)
 ```
 
-Finally, compose all three `Box2D` panels horizontally with `hcatSep 36.0` and export:
+### 4.4 From temporary meshes to a complete page
+
+`renderPreview` creates `review/` before generating OBJ files for the three degrees. `writeChmutovObj` writes vertices, analytical normals, and faces, and returns colors in triangle-corner order. `buildDemo` imports and renders the three meshes in the same session, lays the boxes side by side with `hcatSep 36.0`, and writes PDF and SVG. `finally` removes the temporary OBJ files when the drawing session ends.
 
 ```haskell
-let page = hcatSep 36.0 panels
-shipoutPdf "review/chmutov_surface_demo.pdf" Nothing page
-shipoutSvg "review/chmutov_surface_demo.svg" page
+buildDemo :: [(Pt3, FilePath, [(Double, Double, Double)])] -> Draw ()
+buildDemo specs = do
+  panels <- mapM (\(cam, p, cols) -> renderChmutovPanel cam p cols) specs
+  let page = hcatSep 36.0 panels
+  shipoutPdf "review/chmutov_surface_demo.pdf" Nothing page
+  shipoutSvg "review/chmutov_surface_demo.svg" page
+
+renderPreview :: IO ()
+renderPreview = do
+  createDirectoryIfMissing True "review"
+  tmpDir <- getTemporaryDirectory
+  let objSpecs =
+        [ (4, 34, 1.16, (5.2, 5.2, 2.95), tmpDir </> "mathdraw_chmutov_d4.obj")
+        , (6, 44, 1.10, (5.2, 5.2, 3.10), tmpDir </> "mathdraw_chmutov_d6.obj")
+        , (8, 54, 1.07, (5.2, 5.2, 3.25), tmpDir </> "mathdraw_chmutov_d8.obj")
+        ]
+      cleanup = mapM_ (\(_, _, _, _, p) -> removeFile p) objSpecs
+  loaded <- mapM (\(d, n, b, cam, p) -> do
+    cols <- writeChmutovObj p d n b
+    return (cam, p, cols)) objSpecs
+  res <- runMathDrawDefault (buildDemo loaded) `finally` cleanup
+  case res of
+    Right () -> putStrLn "Rendered review/chmutov_surface_demo.pdf and .svg"
+    Left err -> do
+      putStrLn ("ChmutovSurfaceDemo failed: " ++ show err)
+      exitFailure
+
+main :: IO ()
+main = renderPreview
 ```
 
-> Full runnable source: [`examples/plain/haskell/ChmutovSurfaceDemo.hs`](../examples/plain/haskell/ChmutovSurfaceDemo.hs).
+See the full [ChmutovSurfaceDemo.hs](../examples/plain/haskell/ChmutovSurfaceDemo.hs).
 
 ---
 
 ## 5. Where to Go Next
 
 - Build solids directly with built-in parametric surfaces (`meshParamSurface`), revolutions (`meshRevolve`), sweeps (`meshSweep`), and CSG booleans (`meshBool`): see [`docs/PLAIN.md`](PLAIN.md).
-- Wrap LaTeX formulas onto 3D surfaces (`wrapTex`), draw hidden-line dashed space curves (`silBoth`), and lay out orthographic textbook figures: see [`docs/COOKBOOK.md`](COOKBOOK.md).
+- Wrap formula assets onto 3D surfaces (`wrapOnto`), configure visible and hidden outlines (`silBoth`), and lay out orthographic textbook figures: see [`docs/COOKBOOK.md`](COOKBOOK.md).
 - Look up every record field and sum-type constructor: see [`docs/PRIMITIVES.md`](PRIMITIVES.md).

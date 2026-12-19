@@ -8,18 +8,20 @@
 
 `mathdraw` 库仅暴露四个纯 Haskell2010 模块（零 `LANGUAGE` 扩展）：
 
-- `MathDraw.Core`：完整的不可约原语集合（50 个 `Draw` 原语 + 4 个纯二维盒排版原语，以及核心类型与访问器）。不含任何默认值（`default*`）、预设、语法糖或向上依赖。
+- `MathDraw.Core`：完整的不可约原语集合（下方清单中的 `Draw` 操作 + 4 个纯二维盒排版原语，以及核心类型与访问器）。不含任何默认值（`default*`）、预设、语法糖或向上依赖。
 - `MathDraw.Core.Tuning`：面向专家的数值容差与拟合控制（`TuningSpec`，通过 `ViewSpec.viewTuning` 可选挂载）。
 - `MathDraw.Core.Dual`：独立的一阶前向自动微分对偶数模块（`Dual`、`constD`、`evalWithDeriv`、`evalSurfaceWithNormal`），用于计算精确解析导数与曲面法向。它有意不被 `MathDraw.Core` 重导出；用户可直接导入 `MathDraw.Core.Dual`，或通过 `MathDraw.Plain` 一并引入。
 - `MathDraw.Plain`：直接构建在 `MathDraw.Core` 之上的单文件 `plain.tex` 风格格式库（见 [`PLAIN.zh-CN.md`](PLAIN.zh-CN.md)），独立于未来的 `MathDraw.Std` 格式。
 
+`meshNode`、`rgb` 等常用助手见 [Plain/Core 符号速查](SYMBOLS.md)。Haskell 清单的 `Draw` 动作包含 `drawError` 与 `withScope`。会话入口 `runMathDraw` 返回 `IO`，纯构造器、访问器与盒组合子也单独列出。RPC 清单包含线协议生命周期请求，三种基础实体共享 `RegisterPrimitive`。
+
 ### 求值模型
 
-- 每个 `Draw a` 原语都会立即向 `mathdraw-daemon` 发送一次 RPC，以下情况除外：
+- `Draw` 动作即时执行对 `mathdraw-daemon` 的请求，并处理以下本地逻辑：
   - `drawError`：在本地直接短路返回错误，不发 RPC；
   - `withScope`：以 `BeginScope` / `EndScope` 包裹词法句柄固定作用域；
   - 本地参数合法性校验（分段数、`Mat4` 长度、`assetPixels` 缓冲区边界）：在发送 RPC 前即以 `DrawError` 失败返回。
-- 纯值构造子（`Scene3D`、`MeshNode`、`CurveNode`、`ViewSpec`、`Box2D`、`hcat`、`vcat`、`strutX`、`strutY`）以及缓存访问器（`assetSizePt`、`pdfDocPageCount`）均不产生任何 RPC。
+- 纯场景构造子（`Scene3D`、`MeshNode`、`CurveNode`、`ViewSpec`）、不透明 `Box2D` 的排版组合子（`hcat`、`vcat`、`strutX`、`strutY`）以及缓存访问器（`assetSizePt`、`pdfDocPageCount`）均不发送 RPC。
 
 ### 参数顺序约定
 
@@ -56,11 +58,11 @@ data Color     = Color Double Double Double Double  -- sRGB RGBA in [0, 1]
 
 ## 2. 不可约原语清单
 
-### 2.1 运行时会话与作用域（3）
+### 2.1 运行时会话与作用域
 
 ```haskell
 runMathDraw :: FilePath -> Draw a -> IO (Either DrawError a)
-withScope   :: ScopeExit a -> Draw a
+withScope   :: ScopeExit a -> Draw a -> Draw a
 drawError   :: DrawError -> Draw a
 
 data ScopeExit a = ReleaseAll | TransferToParent (a -> [ResourceRef])
@@ -105,7 +107,7 @@ meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 | `meshRegion` | 否 | 否 | 当使用 `Just spec` 且 `extrudeCapped = True` 时 |
 | `meshImport` | 否 | 否 | 当输入 OBJ/STL 为封闭水密网格时 |
 
-### 2.3 网格变换、属性与空间算子（8）
+### 2.3 网格变换、属性与空间算子（6）
 
 ```haskell
 meshTransform       :: Mat4 -> Mesh3D -> Draw Mesh3D
@@ -224,18 +226,18 @@ data NodeUpdate = NodeUpdate
 
 `prepareScene` 验证并持有场景与依赖。`preparedMeshNodes` 按输入网格顺序返回不透明节点 ID。每帧每个节点最多更新一次。变换是与 `nodeTransform` 同为列主序的绝对刚体姿态，材质按整条记录替换。省略字段取准备时的值。可以独立测量、渲染和重试各帧。
 
-在 `withScope ReleaseAll` 内渲染并导出，可在帧结束时回收临时面板。同一帧可共用面板输出 PDF 和 SVG。准备场景及帧面板沿用 daemon 缓存预算，回收后仍不足时返回 `CACHE_BUDGET_EXCEEDED`。默认 512 MiB，可用 `mathdraw daemon --max-cache-mb N` 调整。详见[实施方案](NEXT_ROUND_PLAN.md)。
+在 `withScope ReleaseAll` 内渲染并导出，可在帧结束时回收临时面板。同一帧可共用面板输出 PDF 和 SVG。准备场景及帧面板沿用 daemon 缓存预算，回收后仍不足时返回 `CACHE_BUDGET_EXCEEDED`。默认 512 MiB，可用 `mathdraw daemon --max-cache-mb N` 调整。详见[架构手册](ARCHITECTURE.md#准备场景与逐帧输出)。
 
-## 3. 守护进程 Protocol v4（`RpcRequest`，49 个变体）
+## 3. 守护进程 Protocol v4（`RpcRequest`）
 
-- **会话与作用域（4）**：`RequireProtocol`（`version: 4`）、`BeginScope`、`EndScope`（`transfer`）、`EndSession`
-- **三维网格构造（9）**：`RegisterPrimitive`（`Cylinder` / `Sphere` / `Cone`）、`RegisterParamSurface`、`RegisterPolyhedron`、`RegisterRevolve`、`RegisterLoft`、`RegisterRegion`、`Sweep`、`ImportMesh3D`、`BuildInstancedMesh`
-- **二维正则化区域（6）**：`RegionFromPath`、`RegionFromAsset`、`RegionFromField`、`RegionBool`、`RegionComponents`、`RegionClassify`
-- **三维网格算子与查询（10）**：`TransformMesh`、`SetVertexColors`、`Split`、`BoolOp`、`ProjectMesh`、`IntersectSurfaces`、`IntersectCurveSurface`、`BoundingBox`、`ProjectPoint`、`MeasureScene`
-- **二维资源（8）**：`ImportAsset`、`ImportPdfDoc`、`ExtractPdfPage`、`FormulaAsset`、`TextLayout`、`BuildPath2D`、`ParseSvgPath`、`BuildPixelAsset`
-- **UV 映射与渲染（4）**：`WrapWith`、`UnwrapItems`、`Render2DOverlay`、`RenderWith`
-- **准备场景（3）**：`PrepareScene`、`MeasurePreparedFrame`、`RenderPreparedFrame`
-- **导出（3）**：`ExportPdf`、`ExportSvg`、`ExportGlb`
+- **会话与作用域**：`RequireProtocol`（`version: 4`）、`BeginScope`、`EndScope`（`transfer`）、`EndSession`
+- **三维网格构造**：`RegisterPrimitive`（`Cylinder` / `Sphere` / `Cone`）、`RegisterParamSurface`、`RegisterPolyhedron`、`RegisterRevolve`、`RegisterLoft`、`RegisterRegion`、`Sweep`、`ImportMesh3D`、`BuildInstancedMesh`
+- **二维正则化区域**：`RegionFromPath`、`RegionFromAsset`、`RegionFromField`、`RegionBool`、`RegionComponents`、`RegionClassify`
+- **三维网格算子与查询**：`TransformMesh`、`SetVertexColors`、`Split`、`BoolOp`、`ProjectMesh`、`IntersectSurfaces`、`IntersectCurveSurface`、`BoundingBox`、`ProjectPoint`、`MeasureScene`
+- **二维资源**：`ImportAsset`、`ImportPdfDoc`、`ExtractPdfPage`、`FormulaAsset`、`TextLayout`、`BuildPath2D`、`ParseSvgPath`、`BuildPixelAsset`
+- **UV 映射与渲染**：`WrapWith`、`UnwrapItems`、`Render2DOverlay`、`RenderWith`
+- **准备场景**：`PrepareScene`、`MeasurePreparedFrame`、`RenderPreparedFrame`
+- **导出**：`ExportPdf`、`ExportSvg`、`ExportGlb`
 
 ## 4. 核心数据类型与完整字段附录
 
@@ -387,4 +389,4 @@ regionClassify   :: Region2 -> [Pt2] -> Draw [PointClass]
 | **2D 区域** | **规则域支持**（$z = 0$ `meshParamSurface` + `meshSetVertexColors` + `Gouraud` + 正交顶视，如 `09-gouraud-300-512`）；**任意带孔 `Region2` 不直接支持**（`meshRegion` 仅做边界耳切，内部无加密顶点） | **全支持**：`assetPixels`（`pixelInterpolate = True`，PDF `/Subtype /Image` + `/Interpolate true`，SVG `<image>` + `<clipPath>`）配合 `Overlay2DLayer`（如 `Region2Demo` Panel 2） | **二者都有**：Type 4 走 `clip_contour`；Raster 走 `overlayClip`（`regionComponents` 精确矢量路径） |
 | **1D 曲线（2D & 3D）** | 不需要（100% 纯矢量分段描边） | 不需要（3D 走 `CurveNode.curveColors`；2D 走分段 `Path2DItem` 描边） | **支持**：2D 曲线受 `overlayClip` 裁切；3D 曲线受 HLR 精确遮挡裁切 |
 
-- **已知边界**：当前唯一未原生覆盖的组合是**“任意带孔 `Region2` 内部连续着色 + 强要求 PDF 内 100% 零 `/Subtype /Image` 光栅对象（必须使用 Type 4）”**。实际使用中，`Region2` 矢量裁切配合 `assetPixels`（`pixelInterpolate = True`）既保证轮廓与孔洞 100% 矢量锐利，又在 MuPDF 等阅读器放大至 1600% 时呈现出与 Type 4 几乎无肉眼差异的顺滑渐变。
+- **已知边界**：当前唯一未原生覆盖的组合是**“任意带孔 `Region2` 内部连续着色 + 强要求 PDF 内 100% 零 `/Subtype /Image` 光栅对象（必须使用 Type 4）”**。实际使用中，`Region2` 矢量裁切配合 `assetPixels`（`pixelInterpolate = True`）会以矢量保留外轮廓与孔洞边界。区域内部仍是光栅图像，渐变效果取决于采样分辨率和阅读器插值。

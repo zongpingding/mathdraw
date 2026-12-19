@@ -14,7 +14,7 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE_WEB = "https://github.com/zongpingding/vector-math-draw"
+SOURCE_WEB = "https://github.com/zongpingding/mathdraw"
 
 
 def digest(path):
@@ -65,19 +65,28 @@ def source_url(path):
 def docs(share):
     output = share / "docs"
     output.mkdir()
+    shutil.copytree(ROOT / "docs/assets", output / "assets")
     for source in (ROOT / "docs").glob("*.md"):
         text = source.read_text(encoding="utf-8")
         # Keep links between shipped manuals local. Checkout-only links point to the repository.
-        text = re.sub(r"\]\(\.\./([^\s)]+)\)", lambda m: f"]({source_url(m[1])})", text)
+        text = re.sub(r"\]\(\.\./((?!assets/animations/)[^\s)]+)\)", lambda m: f"]({source_url(m[1])})", text)
         (output / source.name).write_text(text, encoding="utf-8")
 
 
 def stage(folder, meta, version):
     share = folder / "share"
     (folder / "bin").mkdir(parents=True)
-    shutil.copytree(ROOT / "packaging/template", share / "template")
+    template = share / "template"
+    shutil.copytree(ROOT / "packaging/template", template)
+    # Use the same source as the repository demo targets.
+    for filename in ("Quickstart2DDemo.hs", "ChmutovSurfaceDemo.hs"):
+        shutil.copy2(ROOT / "examples/plain/haskell" / filename, template)
     shutil.copy2(ROOT / "packaging/install.py", folder)
-    shutil.copy2(ROOT / "README.md", share)
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    readme = re.sub(r"\]\(((?:review|examples)/[^\s)]+)\)", lambda m: f"]({source_url(m[1])})", readme)
+    (share / "README.md").write_text(readme, encoding="utf-8")
+    animations = Path("assets/animations")
+    shutil.copytree(ROOT / animations, share / animations)
     shutil.copy2(ROOT / "examples/cas/cas_adapter.py", share)
     docs(share)
     for filename in ("mathdraw", "mathdraw-daemon", "mathdraw-cas-worker"):

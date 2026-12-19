@@ -108,6 +108,8 @@ ink       :: Color
 - `mixColor t c1 c2` linearly interpolates all four RGBA channels (`(1 - t) * c1 + t * c2`).
 - `ink` is a dark publication ink tone (`Color 0.11 0.14 0.19 1.0`).
 
+MathDraw dimensions called `pt` use the PostScript point (bp). Use `bp` in TeX for physical 1:1 alignment. One inch is 72 bp or 72.27 TeX pt.
+
 ### 2.3 3D Vectors, Planes & 4x4 Transforms (24)
 
 ```haskell
@@ -232,6 +234,10 @@ overlayNode      :: Overlay2DLayer -> Scene3D
 - `meshNode` places a mesh with `matIdentity`; `meshNodeAt xf` sets `nodeTransform = xf` without baking vertices.
 - `curveNode`, `poly3d`, and `seg3d` construct standard non-engineering `CurveNode` values (`curveEngineering = False`, `curveColors = Nothing`, `curveMarkers = []`). For engineering centerlines, per-vertex curve colors, or custom markers, construct `CurveNode` directly.
 - `doubleArrowCurve vis hid mk pts` places outward-pointing markers at both endpoints of `pts`: it uses native dual-end shaft trimming for `ConeMarker3D` and a zero-alpha reversed companion curve for 2D `ArrowMarker` so the stroke is painted once.
+
+**Note. `meshNode` and `meshNodeAt` return `Scene3D`. Use the `MeshNode` constructor for a node record.**
+
+`Overlay2DLayer` has no `Monoid` instance. Combine layers as `mconcat (map overlayNode layers)`. The resulting scene preserves list order and each layer’s clip. PDF and SVG draw raster stamps before the vector overlay pass. See the [symbol index](SYMBOLS.md).
 
 ### 2.6 Record Modifiers (14)
 

@@ -8,18 +8,20 @@
 
 Four Haskell2010 modules (zero `LANGUAGE` pragmas) are exposed by the `mathdraw` library:
 
-- `MathDraw.Core`: The complete irreducible primitive set (50 `Draw` primitives + 4 pure 2D box layout primitives + core types and accessors). Zero defaults (`default*`), zero presets, zero syntax sugar, and zero upward dependencies.
+- `MathDraw.Core`: The complete irreducible primitive set (the `Draw` operations listed below + 4 pure 2D box layout primitives + core types and accessors). Zero defaults (`default*`), zero presets, zero syntax sugar, and zero upward dependencies.
 - `MathDraw.Core.Tuning`: Expert numerical tolerances and fitting controls (`TuningSpec`, attached optionally via `ViewSpec.viewTuning`).
 - `MathDraw.Core.Dual`: Standalone pure first-order forward-mode dual numbers (`Dual`, `constD`, `evalWithDeriv`, `evalSurfaceWithNormal`) for analytic derivatives and surface normals. It is intentionally not re-exported by `MathDraw.Core`; users import `MathDraw.Core.Dual` directly or via `MathDraw.Plain`.
 - `MathDraw.Plain`: Single-file `plain.tex`-style format layer built directly on `MathDraw.Core` (see `docs/PLAIN.md`), independent of any future `MathDraw.Std` format.
 
+See the [Plain/Core symbol index](SYMBOLS.md) for helpers such as `meshNode` and `rgb`. The Haskell list includes `drawError` and `withScope`, which produce `Draw` actions. It lists `runMathDraw` separately as the session runner, since it returns `IO`. Pure constructors, accessors, and box combinators are listed separately. The RPC list includes wire lifecycle requests and groups the three basic solids under `RegisterPrimitive`.
+
 ### Evaluation Model
 
-- Every `Draw a` primitive issues one immediate RPC to `mathdraw-daemon`, except:
+- `Draw` actions execute requests against `mathdraw-daemon` immediately. Local behavior includes:
   - `drawError`, which short-circuits locally without RPC;
   - `withScope`, which brackets a lexical pin scope with `BeginScope` / `EndScope`;
   - local argument validation guards (segment counts, `Mat4` length, `assetPixels` buffer bounds), which fail locally with `DrawError` before sending RPC.
-- Pure value constructors (`Scene3D`, `MeshNode`, `CurveNode`, `ViewSpec`, `Box2D`, `hcat`, `vcat`, `strutX`, `strutY`) and cached accessors (`assetSizePt`, `pdfDocPageCount`) perform zero RPCs.
+- Pure scene constructors (`Scene3D`, `MeshNode`, `CurveNode`, `ViewSpec`), layout combinators for opaque `Box2D` values (`hcat`, `vcat`, `strutX`, `strutY`), and cached accessors (`assetSizePt`, `pdfDocPageCount`) perform zero RPCs.
 
 ### Parameter Order Convention
 
@@ -56,11 +58,11 @@ data Color     = Color Double Double Double Double  -- sRGB RGBA in [0, 1]
 
 ## 2. Irreducible Primitives
 
-### 2.1 Runtime Session & Scope (3)
+### 2.1 Runtime Session & Scope
 
 ```haskell
 runMathDraw :: FilePath -> Draw a -> IO (Either DrawError a)
-withScope   :: ScopeExit a -> Draw a
+withScope   :: ScopeExit a -> Draw a -> Draw a
 drawError   :: DrawError -> Draw a
 
 data ScopeExit a = ReleaseAll | TransferToParent (a -> [ResourceRef])
@@ -106,7 +108,7 @@ meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 | `meshRegion` | No | No | When `Just spec` with `extrudeCapped = True` |
 | `meshImport` | No | No | When input OBJ/STL is a closed watertight mesh |
 
-### 2.3 Mesh Transforms, Attributes & Spatial Operators (8)
+### 2.3 Mesh Transforms, Attributes & Spatial Operators (6)
 
 ```haskell
 meshTransform       :: Mat4 -> Mesh3D -> Draw Mesh3D
@@ -226,7 +228,7 @@ data NodeUpdate = NodeUpdate
 
 `prepareScene` validates and retains the scene and its dependencies. `preparedMeshNodes` returns opaque IDs in input mesh order. Pass a node at most once per request. A supplied transform is an absolute rigid pose in the same column-major format as `nodeTransform`. A supplied material replaces the base material. Unspecified fields come from the prepared scene, so frames can be measured or rendered independently.
 
-Render and export a frame within `withScope ReleaseAll` to reclaim its temporary panel. The same panel can be exported to PDF and SVG in that scope. Memory admission for prepared scenes and frame panels uses the configured daemon cache budget and reports `CACHE_BUDGET_EXCEEDED` if reclamation cannot make enough room. The default is 512 MiB, adjustable with `mathdraw daemon --max-cache-mb N`. See [implementation plan](NEXT_ROUND_PLAN.md).
+Render and export a frame within `withScope ReleaseAll` to reclaim its temporary panel. The same panel can be exported to PDF and SVG in that scope. Memory admission for prepared scenes and frame panels uses the configured daemon cache budget and reports `CACHE_BUDGET_EXCEEDED` if reclamation cannot make enough room. The default is 512 MiB, adjustable with `mathdraw daemon --max-cache-mb N`. See [architecture guide](ARCHITECTURE.md#准备场景与逐帧输出).
 
 ### 2D Regularized Regions (6)
 
@@ -256,18 +258,18 @@ regionClassify   :: Region2 -> [Pt2] -> Draw [PointClass]
 | **2D Regions** | **Regular domains supported** ($z = 0$ `meshParamSurface` + `meshSetVertexColors` + `Gouraud` + ortho top-down camera, e.g. `09-gouraud-300-512`); **arbitrary holed `Region2` not directly supported** (`meshRegion` ear-clips boundary rings without interior Steiner vertices) | **Fully supported**: `assetPixels` (`pixelInterpolate = True`, PDF `/Subtype /Image` + `/Interpolate true`, SVG `<image>` + `<clipPath>`) inside `Overlay2DLayer` (e.g. `Region2Demo` Panel 2) | **Both**: Type 4 uses `clip_contour`; raster uses `overlayClip` with exact `regionComponents` vector paths |
 | **1D Curves (2D & 3D)** | Not needed (100% pure-vector segmented strokes) | Not needed (3D uses `CurveNode.curveColors`; 2D uses segmented `Path2DItem` strokes) | **Supported**: 2D curves respect `overlayClip`; 3D curves use exact HLR occlusion clipping |
 
-- **Known boundary**: The only uncovered combination is interior continuous `colorFunction` shading on an **arbitrary holed `Region2`** under a strict **"zero `/Subtype /Image` objects in PDF" (mandatory Type 4)** constraint. In practice, `Region2` vector clipping paired with `assetPixels` (`pixelInterpolate = True`) keeps all outer/hole boundaries 100% vector-sharp and renders visually indistinguishable from Type 4 at up to 1600% zoom in viewers such as MuPDF.
+- **Known boundary**: The only uncovered combination is interior continuous `colorFunction` shading on an **arbitrary holed `Region2`** under a strict **"zero `/Subtype /Image` objects in PDF" (mandatory Type 4)** constraint. In practice, `Region2` vector clipping paired with `assetPixels` (`pixelInterpolate = True`) preserves the outer and hole boundaries as vectors. The interior remains a raster image, and gradient quality depends on image resolution and viewer interpolation.
 
-## 3. Daemon Protocol v4 (`RpcRequest`, 49 Variants)
+## 3. Daemon Protocol v4 (`RpcRequest`)
 
-- **Session & Scope (4)**: `RequireProtocol` (`version: 4`), `BeginScope`, `EndScope` (`transfer`), `EndSession`
-- **3D Mesh Construction (9)**: `RegisterPrimitive` (`Cylinder` / `Sphere` / `Cone`), `RegisterParamSurface`, `RegisterPolyhedron`, `RegisterRevolve`, `RegisterLoft`, `RegisterRegion`, `Sweep`, `ImportMesh3D`, `BuildInstancedMesh`
-- **2D Regularized Regions (6)**: `RegionFromPath`, `RegionFromAsset`, `RegionFromField`, `RegionBool`, `RegionComponents`, `RegionClassify`
-- **3D Mesh Ops & Queries (10)**: `TransformMesh`, `SetVertexColors`, `Split`, `BoolOp`, `ProjectMesh`, `IntersectSurfaces`, `IntersectCurveSurface`, `BoundingBox`, `ProjectPoint`, `MeasureScene`
-- **2D Assets (8)**: `ImportAsset`, `ImportPdfDoc`, `ExtractPdfPage`, `FormulaAsset`, `TextLayout`, `BuildPath2D`, `ParseSvgPath`, `BuildPixelAsset`
-- **UV Mapping & Rendering (4)**: `WrapWith`, `UnwrapItems`, `Render2DOverlay`, `RenderWith`
-- **Prepared scenes (3)**: `PrepareScene`, `MeasurePreparedFrame`, `RenderPreparedFrame`
-- **Export (3)**: `ExportPdf`, `ExportSvg`, `ExportGlb`
+- **Session & Scope**: `RequireProtocol` (`version: 4`), `BeginScope`, `EndScope` (`transfer`), `EndSession`
+- **3D Mesh Construction**: `RegisterPrimitive` (`Cylinder` / `Sphere` / `Cone`), `RegisterParamSurface`, `RegisterPolyhedron`, `RegisterRevolve`, `RegisterLoft`, `RegisterRegion`, `Sweep`, `ImportMesh3D`, `BuildInstancedMesh`
+- **2D Regularized Regions**: `RegionFromPath`, `RegionFromAsset`, `RegionFromField`, `RegionBool`, `RegionComponents`, `RegionClassify`
+- **3D Mesh Ops & Queries**: `TransformMesh`, `SetVertexColors`, `Split`, `BoolOp`, `ProjectMesh`, `IntersectSurfaces`, `IntersectCurveSurface`, `BoundingBox`, `ProjectPoint`, `MeasureScene`
+- **2D Assets**: `ImportAsset`, `ImportPdfDoc`, `ExtractPdfPage`, `FormulaAsset`, `TextLayout`, `BuildPath2D`, `ParseSvgPath`, `BuildPixelAsset`
+- **UV Mapping & Rendering**: `WrapWith`, `UnwrapItems`, `Render2DOverlay`, `RenderWith`
+- **Prepared scenes**: `PrepareScene`, `MeasurePreparedFrame`, `RenderPreparedFrame`
+- **Export**: `ExportPdf`, `ExportSvg`, `ExportGlb`
 
 ## 4. Core Data Types & Record Fields Appendix
 

@@ -5,13 +5,15 @@ import os
 from pathlib import Path
 import subprocess
 import pty
+import shutil
 import sys
 import tempfile
 import time
+from xml.etree import ElementTree
 
 
-def run(*cmd, code=0, env=None):
-    result = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=180)
+def run(*cmd, code=0, env=None, cwd=None):
+    result = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=cwd, timeout=180)
     if result.returncode != code:
         raise RuntimeError(f"{cmd} returned {result.returncode}\n{result.stdout}\n{result.stderr}")
     return result.stdout
@@ -112,6 +114,21 @@ def check_required_giac(cli, root):
             os.close(slave)
 
 
+def check_quickstart(share, root, env):
+    project = root / "quickstart"
+    shutil.copytree(share / "template", project)
+    shutil.copytree(share / "haskell", project / "mathdraw")
+    for target, output in (
+        ("quickstart-2d-demo", "quickstart_2d_demo"),
+        ("chmutov-surface-demo", "chmutov_surface_demo"),
+    ):
+        run("cabal", "run", "--offline", f"exe:{target}", cwd=project, env=env)
+        pdf = project / "review" / f"{output}.pdf"
+        svg = pdf.with_suffix(".svg")
+        assert pdf.read_bytes().startswith(b"%PDF-")
+        assert ElementTree.parse(svg).getroot().tag == "{http://www.w3.org/2000/svg}svg"
+
+
 def check_runtime(cli, share, root):
     socket = root / "old.sock"
     daemon = subprocess.Popen([cli, "daemon", "--socket", socket])
@@ -127,6 +144,7 @@ def check_runtime(cli, share, root):
         log = run(cli, "--check", "--strict", "--cas-adapter", share / "cas_adapter.py", env=env)
         print(log)
         assert "10 passed" in log and "\x1b[" not in log and daemon.poll() is None
+        check_quickstart(share, root, env)
         run(cli, "daemon", "--socket", socket, env=env, code=1)
         run(cli, "--check", "--color", "invalid", code=2)
         run(cli, "daemon", "--check", code=2)

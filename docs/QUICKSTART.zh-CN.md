@@ -2,11 +2,73 @@
 
 > English version: [`QUICKSTART.md`](QUICKSTART.md)
 
-本手册面向**第一次接触 MathDraw** 的用户，沿着**「二维：点 → 线（含裁剪填充）→ 三维：面 → 体」**的递进路线，带你完成从查文档、编译运行到绘制出版级矢量数学图形的全流程。
+先运行一个完整的球体程序，再用两个进阶示例学习二维叠层和三维曲面。
 
 ---
 
-## 1. 先学会查文档：该看哪份、怎么看
+## 1. 编译与运行环境（假设已安装 `mathdraw` 命令行工具）
+
+MathDraw 采用「**后台几何守护进程 + Haskell 绘图客户端**」架构：守护进程负责几何计算、消隐与矢量导出，Haskell 程序负责描述场景并向守护进程发送指令。
+
+### 第 1 步：检查安装环境
+
+```bash
+mathdraw --check
+# 同时验证 LaTeX（含 dvisvgm）与 Typst 时：
+mathdraw --check --strict
+```
+
+### 第 2 步：在终端 1 启动守护进程
+
+```bash
+mathdraw daemon
+```
+
+默认监听 Unix 套接字 `/tmp/mathdraw-daemon.sock`（如需自定义路径，可用 `mathdraw daemon --socket /tmp/my.sock`，并在运行客户端前设置 `export MATHDRAW_SOCKET=/tmp/my.sock`）。
+
+### 第 3 步：在终端 2 初始化并编译运行你的绘图项目
+
+使用安装目录附带的模板快速建工程（以 `0.1.0` 版本为例）：
+
+```bash
+share="$HOME/.local/share/mathdraw/0.1.0"
+cp -R "$share/template" my-drawing
+cp -R "$share/haskell" my-drawing/mathdraw
+cd my-drawing
+cabal run --offline exe:mathdraw-example
+```
+
+### 第 4 步：读一遍完整的 `Main.hs`
+
+上面运行的就是模板里的这个文件。把它作为第一个绘图程序时，只需要 Cabal 的 `base` 和 `mathdraw` 两项依赖。
+
+```haskell
+module Main (main) where
+
+import MathDraw.Plain
+import System.Exit (die)
+
+example :: Draw ()
+example = do
+  ball <- meshSphere defaultSphere { sphRadius = 1.0, sphUSegs = 24, sphVSegs = 12 }
+  let mat   = defaultMaterial |> withShading Gouraud
+      scene = meshNode ball mat defaultSilhouette
+  page <- renderScene defaultView (Viewport 144.0 144.0) scene
+  shipoutPdf "sphere.pdf" Nothing page
+  shipoutSvg "sphere.svg" page
+  shipoutGlb "sphere.glb" scene
+
+main :: IO ()
+main = runMathDrawDefault example >>= either (die . show) pure
+```
+
+运行后，当前目录会出现 `sphere.pdf`、`sphere.svg` 和 `sphere.glb`。`meshSphere` 在绘图会话内创建网格，`meshNode` 把它放进 `Scene3D`，`renderScene` 返回用于二维导出的 `Box2D`，`shipoutGlb` 直接接收三维场景。
+
+`runMathDrawDefault` 来自 `MathDraw.Plain`。它读取 `MATHDRAW_SOCKET`，未设置时连接 `/tmp/mathdraw-daemon.sock`。Core 的对应入口 `runMathDraw` 接受显式套接字路径。`main` 将 `Draw` 动作交给会话运行，遇到 `Left` 时打印错误并以非零状态退出。
+
+---
+
+## 2. 先学会查文档：该看哪份、怎么看
 
 MathDraw 遵循类似 TeX 的分层设计：日常绘图只需要 `import MathDraw.Plain` 一个模块；文档则按用途拆分，遇到不同问题直接查对应手册即可：
 
@@ -19,9 +81,11 @@ MathDraw 遵循类似 TeX 的分层设计：日常绘图只需要 `import MathDr
 | 使用 Giac 符号计算（CAS）或排查协议问题 | [`docs/CAS_ADAPTER.md`](CAS_ADAPTER.md) |
 | 了解 Rust 内核、消隐（HLR）与导出器架构 | [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) |
 
-### 1.1 怎么读函数的类型签名与参数说明
+[Plain/Core 符号速查](SYMBOLS.md)列出本教程常用助手的签名与导入位置。
 
-Haskell 函数签名用 `->` 分隔各个参数，**最后一个类型是返回值**。例如在 `PLAIN.zh-CN.md` 中看到：
+### 2.1 怎么读函数的类型签名与参数说明
+
+Haskell 函数签名用 `->` 分隔各个参数，**最后一个类型是返回值**。例如核心原语手册中的签名：
 
 ```haskell
 renderScene :: ViewSpec -> Viewport -> Scene3D -> Draw Box2D
@@ -50,13 +114,13 @@ let mat = defaultMaterial
 
 另外，看到 `Maybe a` 类型的参数时，只有两种填法：`Nothing`（不启用/留空）或 `Just 值`（启用并传入具体值）。
 
-### 1.2 怎么知道一个参数有哪些可用选项（构造子与记录字段）
+### 2.2 怎么知道一个参数有哪些可用选项（构造子与记录字段）
 
 当你看到某个参数类型是 `ShadingMode`、`PathCmd` 或 `MaterialSpec`，想知道「它到底能填哪些值」时，直接在 [`PRIMITIVES.zh-CN.md`](PRIMITIVES.zh-CN.md)（或 `haskell/src/MathDraw/Core/Types.hs`）搜索该类型名，看它的 `data` 定义即可：
 
 - **枚举/和类型（Sum Type）**：`|` 分隔的每一个大写名称都是一个**可用构造子**。例如：
   ```haskell
-  data ShadingMode = Faceted | Gouraud | Cel
+  data ShadingMode = Faceted | Gouraud
   data PathCmd
     = MoveTo Pt2
     | LineTo Pt2
@@ -65,7 +129,7 @@ let mat = defaultMaterial
     | ArcTo Double Double Double Bool Bool Pt2
     | ClosePath
   ```
-  看到定义就知道：`withShading` 可以填 `Faceted`（平面分面）、`Gouraud`（平滑高洛德着色）或 `Cel`（卡通分阶着色）；构造二维路径可以组合 `MoveTo`、`LineTo`、`CubicTo`、`ClosePath` 等。
+  看到定义就知道：`withShading` 可以填 `Faceted`（平面分面）或 `Gouraud`（平滑 Gouraud 着色）。分阶色带通过材质字段 `matCelBands` 配置。构造二维路径可以组合 `MoveTo`、`LineTo`、`CubicTo`、`ClosePath` 等。
 - **记录类型（Record Type）**：大括号 `{ ... }` 里列出了全部字段与类型。日常无需手写全部字段，先用 `PLAIN` 提供的 `default*`（如 `defaultMaterial`、`defaultView`、`defaultTuning`），再用记录更新语法 `{ 字段 = 新值 }` 只改关心的那一项即可：
   ```haskell
   let noBorder = defaultTuning { tunPanelBorderWidthPt = 0.0 }
@@ -74,51 +138,74 @@ let mat = defaultMaterial
 
 ---
 
-## 2. 编译与运行环境（假设已安装 `mathdraw` 命令行工具）
+## 3. 二维图形：从路径到 PDF 和 SVG
 
-MathDraw 采用「**后台几何守护进程 + Haskell 绘图客户端**」架构：守护进程负责几何计算、消隐与矢量导出，Haskell 程序负责描述场景并向守护进程发送指令。
+### 3.1 从完整的二维程序开始
 
-### 第 1 步：检查安装环境
+在第 1 节复制的项目中，把下面的代码保存为 `FirstPlot.hs`。在 `mathdraw-example.cabal` 末尾加入一个新的可执行目标。`System.Directory` 来自 `directory`，`System.Exit` 来自 `base`，绘图符号来自 `mathdraw`。
 
-```bash
-mathdraw --check
-# 若后续需要渲染 LaTeX（含 dvisvgm）或 Typst 公式，追加 --strict 检查：
-mathdraw --check --strict
+```cabal
+executable first-plot
+  main-is: FirstPlot.hs
+  default-language: Haskell2010
+  build-depends: base >= 4.14 && < 5, directory, mathdraw
 ```
 
-### 第 2 步：在终端 1 启动守护进程
+```haskell
+module Main (main) where
 
-```bash
-mathdraw daemon
+import MathDraw.Plain
+import System.Directory (createDirectoryIfMissing)
+import System.Exit (die)
+
+drawPlot :: Draw ()
+drawPlot = do
+  let blue = rgb 0.12 0.22 0.92
+      gray = rgb 0.82 0.82 0.82
+      axis = Path2DItem [MoveTo (16, 24), LineTo (160, 24)]
+               Nothing (Just (strokeSolid gray 1.0))
+      line = Path2DItem [MoveTo (16, 24), LineTo (145, 76)]
+               Nothing (Just (strokeSolid (withAlpha 0.50 blue) 2.0))
+      baseLayer = Overlay2DLayer Nothing [axis] []
+
+  label <- assetText defaultTextSpec "y = x" 10 black
+  let (wPt, hPt) = assetSizePt label
+      stamp = StampedAsset2D 115 82 wPt hPt label Nothing
+      topLayer = Overlay2DLayer Nothing [line] [stamp]
+      scene = mconcat [overlayNode baseLayer, overlayNode topLayer]
+      view = defaultView
+        { viewTuning = Just (defaultTuning { tunPanelBorderWidthPt = 0.0 }) }
+  panel <- renderScene view (Viewport 180 108) scene
+  shipoutPdf "review/first_plot.pdf" Nothing panel
+  shipoutSvg "review/first_plot.svg" panel
+
+main :: IO ()
+main = do
+  createDirectoryIfMissing True "review"
+  result <- runMathDrawDefault drawPlot
+  either (die . show) pure result
 ```
 
-默认监听 Unix 套接字 `/tmp/mathdraw-daemon.sock`（如需自定义路径，可用 `mathdraw daemon --socket /tmp/my.sock`，并在运行客户端前设置 `export MATHDRAW_SOCKET=/tmp/my.sock`）。
+保持守护进程运行，执行 `cabal run --offline exe:first-plot`，打开 `review/first_plot.pdf` 或 `review/first_plot.svg`。
 
-### 第 3 步：在终端 2 初始化并编译运行你的绘图项目
+- `rgb` 构造 RGB 颜色，`withAlpha 0.50` 设为半透明，`black` 和 `white` 是 Plain 的颜色常量。`strokeSolid` 根据颜色和线宽生成描边。`defaultTextSpec` 让 `assetText` 使用默认文字排版。签名见[符号速查](SYMBOLS.md)。
+- `StampedAsset2D x y width height asset color` 依次接收左下角坐标、显示宽高、资产和颜色覆盖。坐标与尺寸都用 PostScript 点（bp）。`Nothing` 保留原颜色，`Just col` 指定覆盖色。例子直接用 `assetSizePt` 保留文字的自然尺寸。
+- `Overlay2DLayer clip items stamps` 依次接收裁剪路径、路径项和贴片。`Nothing` 表示该层没有额外裁剪，`Just cmds` 用闭合路径裁剪该层。路径项 `Path2DItem cmds fill stroke` 可以独立选择填充和描边。
+- `Overlay2DLayer` 自身没有 `Monoid` 实例。`overlayNode` 把每层包装成 `Scene3D`，再用 `mconcat` 按给定顺序合成，保留各层裁剪。这里的矢量底层先画，文字和蓝线所在上层后画。
+- `defaultView` 提供默认视图。两层记录更新分别设置 `viewTuning` 和 `tunPanelBorderWidthPt`，后者为 `0.0` 时隐藏边框。`renderScene` 返回布局盒，接下来可送给两个输出函数。
+- `main` 先创建相对于当前目录的 `review/`，再调用 `runMathDrawDefault`。`True` 允许目录已经存在，也允许按需创建父目录。
 
-使用安装目录附带的模板快速建工程（以 `0.1.0` 版本为例）：
+### 3.2 运行综合二维示例
 
-```bash
-share="$HOME/.local/share/mathdraw/0.1.0"
-cp -R "$share/template" my-drawing
-cp -R "$share/haskell" my-drawing/mathdraw
-cd my-drawing
-cabal run --offline exe:mathdraw-example
+现在运行随模板提供的 `Quickstart2DDemo.hs`。这个示例加入网格、曲线求交、剖面填充和三种文字对齐。下面从源码提取主流程，完整文件已经包含所有几何 helper。
+
+```sh
+cabal run --offline exe:quickstart-2d-demo
 ```
-
-之后只需把下文的两份源码替换到 `Main.hs`（或在 `.cabal` 中新增 `executable` 条目），再次执行 `cabal run --offline` 即可生成对应的 `.pdf` 和 `.svg` 矢量文件。
-
-> 如果你就在 MathDraw 源码仓库内开发，直接把 `.hs` 放入 `examples/plain/haskell/`，并在 `examples/plain/haskell/mathdraw-examples.cabal` 末尾追加一个 `executable` 条目，然后运行 `cabal run <可执行文件名>` 即可。
-
----
-
-## 3. 第一部分：二维图形（点 → 线 + 裁剪区域填充）
-
-下面我们用纯 `MathDraw.Plain` 从零复刻一张综合二维函数图，涵盖**坐标网格、坐标轴箭头、点与文字标注、直线/显式函数/高频振荡曲线/参数椭圆、数值求交**，以及用**原生二维裁剪路径实现斜线与网格剖面填充**。
 
 ![二维综合示例渲染效果](assets/quickstart_2d.png)
 
-### 3.1 建立画布与数学坐标映射
+### 3.3 建立画布与数学坐标映射
 
 `MathDraw` 的二维叠层（`Overlay2DLayer`）统一以 PostScript 点（`pt`）为单位，左下角为 `(0, 0)`，`+X` 向右、`+Y` 向上。我们把数学区域 $[-8, 8]^2$ 线性映射到 $360\,\text{pt} \times 360\,\text{pt}$ 的正方形画布上：
 
@@ -132,6 +219,8 @@ scalePt = canvasSize / 16.0
 toPt :: Pt2 -> Pt2
 toPt (x, y) = ((x + 8.0) * scalePt, (y + 8.0) * scalePt)
 ```
+
+这个视口边长为 360 个 PostScript 点（360 bp），即 5 in。TeX 的单位为 1 in = 72.27 pt。在 LaTeX 中按原尺寸对齐这个视口时，用 `360bp` 或 `5in`。导出的整页还包含排版边距。
 
 有了 `toPt` 之后，所有数学坐标都可以先用自然数学值计算，再在生成 `PathCmd` 时统一转为画布坐标：
 
@@ -151,7 +240,7 @@ fillPolygon :: Color -> [Pt2] -> Path2DItem
 fillPolygon col pts = Path2DItem (polygonCmds pts) (Just col) Nothing
 ```
 
-### 3.2 「点」：网格原点、样式标记与文字标注
+### 3.4 「点」：网格原点、样式标记与文字标注
 
 点标记可以通过极小半径的正多边形或矩形填充来绘制，支持任意颜色、透明度（`withAlpha`）与尺寸：
 
@@ -173,17 +262,23 @@ squareMarker col halfPt (mx, my) =
   in fillPolygon col [(mx - h, my - h), (mx + h, my - h), (mx + h, my + h), (mx - h, my + h)]
 ```
 
-文字标注使用内置零依赖字体 `assetText` 生成 `Asset2D`，再通过 `StampedAsset2D` 贴到指定像素坐标上：
+文字标注使用随运行时分发的默认字体。使用 `assetText` 生成 `Asset2D`，再通过 `StampedAsset2D` 贴到指定的画布坐标上：
+
+在 `buildDemo` 里先用 `let` 定义配色，再用 `<-` 取得绘图会话生成的文字资产。
 
 ```haskell
-aO  <- assetText defaultTextSpec "O = (0, 0)"       9.5 black
-aA1 <- assetText defaultTextSpec "A1 = (-4cm, 4em)" 9.5 redCol
-aA2 <- assetText defaultTextSpec "A2 = (-4cm, 4cm)" 9.5 blueCol
+  let redCol  = rgb 0.92 0.10 0.10
+      blueCol = rgb 0.12 0.22 0.92
+      blueSoft = withAlpha 0.50 blueCol
+
+  aO  <- assetText defaultTextSpec "O = (0, 0)"       9.5 black
+  aA1 <- assetText defaultTextSpec "A1 = (-4cm, 4em)" 9.5 redCol
+  aA2 <- assetText defaultTextSpec "A2 = (-4cm, 4cm)" 9.5 blueCol
 ```
 
-> **提示（渲染真 LaTeX / Typst 数学公式）**：如果本机已安装 LaTeX（含 `dvisvgm`）或 Typst，只需把 `assetText defaultTextSpec "p1" 9.0 black` 替换为 `assetTex defaultTexSpec "$p_1$"` 或 `assetTypst defaultTypstSpec "$p_1$"`，即可直接输出斜体下标公式。
+> 如需排版公式，可用 `assetFormula FormulaLaTeX "$p_1$"`（需要 LaTeX 和 dvisvgm）或 `assetFormula FormulaTypst "$p_1$"`（需要 Typst）。返回的 `Asset2D` 可继续放入叠层。
 
-### 3.3 「线」：直线、显式函数、参数曲线与数值求交
+### 3.5 「线」：直线、显式函数、参数曲线与数值求交
 
 1. **直线**：直接给出两点坐标，如橙色直线 $y = 2x + 1$（$x \in [-3, 3]$）与青色直线 $y = -0.9x + 7$（$x \in [-1, 7.6]$）。
 2. **显式函数与奇点处理**：
@@ -202,21 +297,87 @@ bisectRoot f = go (50 :: Int)
       in if f a * f m <= 0.0 then go (k - 1) a m else go (k - 1) m b
 ```
 
-### 3.4 区域裁剪与剖面线填充（`Overlay2DLayer`）
+### 3.6 区域裁剪与剖面线填充（`Overlay2DLayer`）
 
 `Overlay2DLayer` 的第 1 个字段 `overlayClip :: Maybe [PathCmd]` 支持原生矢量裁剪路径：
 - **右侧黑色 45° 斜线**：把 $y = xe^{-x}$ 在 $[2, 8]$ 与 $x$ 轴围成的闭合多边形作为 `overlayClip`，在层内画一组 $+45^\circ$ 平行线；
 - **左侧橙色交叉网格（crosshatch）**：把 $y = 3\sin(1/x)$ 在 $[-6, -2]$ 与 $x$ 轴围成的闭合多边形作为 `overlayClip`，在层内同时画 $+45^\circ$ 与 $-45^\circ$ 两组橙色平行线。
 
-最后用 `mconcat` 按「底层网格与坐标轴 → 两个裁剪填充层 → 顶层曲线、交点与标注」的顺序叠合，再把 `tunPanelBorderWidthPt` 设为 `0.0` 去掉外框，调用 `renderScene` 与 `shipoutPdf`/`shipoutSvg` 导出即可。
+### 3.7 把 helper 接到程序入口
 
-> 完整可运行源码见仓库中的 [`examples/plain/haskell/Quickstart2DDemo.hs`](../examples/plain/haskell/Quickstart2DDemo.hs)。
+`buildDemo :: Draw ()` 从纯 Haskell 的几何数据出发，调用 `assetText` 生成标签。`stampLeftOf` 让标签贴在锚点左侧，`stampAbove` 在锚点上方居中，`stampBelowRight` 贴在右下方。三者都用 `toPt` 映射锚点，再由 `assetSizePt` 的宽高比和指定高度计算占用宽度。
+
+这是 `buildDemo` 的最后一段。`baseLayer` 先画网格和坐标轴，两个带裁剪的剖面层随后绘制，`topLayer` 最后画曲线、标记和文字。
+
+```haskell
+  let labelStamps =
+        [ stampBelowRight aO  9.5 black   (0.0, 0.0) 10.0 6.0
+        , stampLeftOf     aA1 9.5 redCol  pA1        5.0
+        , stampLeftOf     aA2 9.5 blueCol pA2        5.0
+        , stampAbove      aP1 9.0 black   p1         4.0
+        , stampAbove      aP2 9.0 black   p2         4.0
+        , stampAbove      aP3 9.0 black   p3         4.0
+        , stampAbove      aP4 9.0 black   p4         4.0
+        ]
+
+      baseLayer = Overlay2DLayer Nothing (gridItems ++ axesItems) []
+      topLayer  = Overlay2DLayer Nothing
+        ([orangeLine, cyanLine, sinNeg, sinPos, expCurve, ellipseCurve] ++ pointItems)
+        labelStamps
+
+      scene = mconcat
+        [ overlayNode baseLayer
+        , overlayNode expHatchLayer
+        , overlayNode sinHatchLayer
+        , overlayNode topLayer
+        ]
+
+      vp = Viewport canvasSize canvasSize
+      viewSpec = defaultView { viewTuning = Just (defaultTuning { tunPanelBorderWidthPt = 0.0 }) }
+
+  panel <- renderScene viewSpec vp scene
+  shipoutPdf "review/quickstart_2d_demo.pdf" Nothing panel
+  shipoutSvg "review/quickstart_2d_demo.svg" panel
+```
+
+这是同一文件的模块头和入口，中间是几何 helper 与 `buildDemo`。`main` 供 Cabal 可执行程序使用，导出的 `renderPreview` 也可作为 `ghcid --test=renderPreview` 的热重载入口。
+
+```haskell
+module Main (main, renderPreview) where
+
+import MathDraw.Plain
+import System.Directory (createDirectoryIfMissing)
+import System.Exit (exitFailure)
+
+-- Geometry helpers and buildDemo are defined here in the full source.
+
+renderPreview :: IO ()
+renderPreview = do
+  createDirectoryIfMissing True "review"
+  res <- runMathDrawDefault buildDemo
+  case res of
+    Right () -> putStrLn "Rendered review/quickstart_2d_demo.pdf and .svg"
+    Left err -> do
+      putStrLn ("Quickstart2DDemo failed: " ++ show err)
+      exitFailure
+
+main :: IO ()
+main = renderPreview
+```
+
+模板已经在 `quickstart-2d-demo` 目标里声明 `directory`。仓库里的目标同名，从仓库根目录也可运行。完整源码见 [Quickstart2DDemo.hs](../examples/plain/haskell/Quickstart2DDemo.hs)。
 
 ---
 
 ## 4. 第二部分：三维图形（面 → 体：Chmutov 代数曲面）
 
 进入三维后，我们直接复刻经典的 **$d = 4, 6, 8$ 三联 Chmutov 代数曲面**，展示如何把隐式曲面离散为光滑法线网格，再组装成带高洛德着色、高光与彩虹高度映射的出版级三维实体图。
+
+运行模板中的 `ChmutovSurfaceDemo.hs`，输出 `review/chmutov_surface_demo.pdf` 和 `review/chmutov_surface_demo.svg`。模板的目标已经声明 `directory` 和 `filepath`。`Control.Exception` 与 `System.Exit` 来自 `base`。
+
+```sh
+cabal run --offline exe:chmutov-surface-demo
+```
 
 ![Chmutov 代数曲面三联图](assets/quickstart_3d.png)
 
@@ -247,13 +408,15 @@ $$T_0'(t) = 0,\quad T_1'(t) = 1,\quad T_{n+1}'(t) = 2T_n(t) + 2t\,T_n'(t) - T_{n
 1. **Surface Nets 等值面提取 + Newton 投影**：
    在 $[-b, b]^3$ 均匀三维网格上找出跨零点的体素单元，取边交点均值后做 5 步限幅牛顿迭代：
    $$\mathbf{p} \leftarrow \mathbf{p} - \frac{f_d(\mathbf{p})}{\|\nabla f_d(\mathbf{p})\|^2}\nabla f_d(\mathbf{p})$$
-   把每个网格顶点精确拉到 $f_d(\mathbf{p}) = 0$ 上，并赋予解析梯度法线 $\mathbf{n}(\mathbf{p})$。
+   让网格顶点更接近零水平集 $f_d(\mathbf{p}) = 0$，并赋予归一化的解析梯度法线 $\mathbf{n}(\mathbf{p})$。
 2. **统一外法向绕序**：对每个跨零网格边生成的四边形按短对角线剖分为两个三角形，并检查 $(p_b - p_a) \times (p_c - p_a)$ 与顶点法线之和的点积符号，确保所有面片绕序一致朝外。
 3. **按高度 $z$ 连续彩虹着色**：将顶点高度归一化到 $[0, 1]$，通过 7 段线性插值（紫 → 宝蓝 → 青 → 薄荷绿 → 暖黄 → 珊瑚橙 → 正红）生成逐顶点 RGB 颜色列表。
 
 ### 4.3 「体」：导入实体、材质光照与三联排版
 
 把带 `v` 与 `vn` 的网格写入临时 `.obj` 后，用 `MathDraw.Plain` 的几行高阶 API 即可完成三维实体渲染与拼版：
+
+**注意：`meshNode` 返回 `Scene3D`，不是 `MeshNode` 记录。需要记录时使用 `MeshNode` 构造器。**
 
 ```haskell
 renderChmutovPanel :: Pt3 -> FilePath -> [(Double, Double, Double)] -> Draw Box2D
@@ -279,20 +442,48 @@ renderChmutovPanel camPos objPath faceColors = do
   renderScene viewSpec vp (meshNode coloredMesh mat noSilhouette)
 ```
 
-最后把 $d = 4, 6, 8$ 三个 `Box2D` 用水平排版组合子 `hcatSep 36.0` 并排拼接并导出：
+### 4.4 从临时网格到整页输出
+
+完整程序的 `renderPreview` 先创建 `review/`，再为三个阶数生成 OBJ。`writeChmutovObj` 写出顶点、解析法线和面，同时按三角形角点顺序返回颜色。`buildDemo` 在同一会话内导入并渲染三个网格，用 `hcatSep 36.0` 排列布局盒，再写出 PDF 和 SVG。`finally` 在绘图会话结束时删除临时 OBJ。
 
 ```haskell
-let page = hcatSep 36.0 panels
-shipoutPdf "review/chmutov_surface_demo.pdf" Nothing page
-shipoutSvg "review/chmutov_surface_demo.svg" page
+buildDemo :: [(Pt3, FilePath, [(Double, Double, Double)])] -> Draw ()
+buildDemo specs = do
+  panels <- mapM (\(cam, p, cols) -> renderChmutovPanel cam p cols) specs
+  let page = hcatSep 36.0 panels
+  shipoutPdf "review/chmutov_surface_demo.pdf" Nothing page
+  shipoutSvg "review/chmutov_surface_demo.svg" page
+
+renderPreview :: IO ()
+renderPreview = do
+  createDirectoryIfMissing True "review"
+  tmpDir <- getTemporaryDirectory
+  let objSpecs =
+        [ (4, 34, 1.16, (5.2, 5.2, 2.95), tmpDir </> "mathdraw_chmutov_d4.obj")
+        , (6, 44, 1.10, (5.2, 5.2, 3.10), tmpDir </> "mathdraw_chmutov_d6.obj")
+        , (8, 54, 1.07, (5.2, 5.2, 3.25), tmpDir </> "mathdraw_chmutov_d8.obj")
+        ]
+      cleanup = mapM_ (\(_, _, _, _, p) -> removeFile p) objSpecs
+  loaded <- mapM (\(d, n, b, cam, p) -> do
+    cols <- writeChmutovObj p d n b
+    return (cam, p, cols)) objSpecs
+  res <- runMathDrawDefault (buildDemo loaded) `finally` cleanup
+  case res of
+    Right () -> putStrLn "Rendered review/chmutov_surface_demo.pdf and .svg"
+    Left err -> do
+      putStrLn ("ChmutovSurfaceDemo failed: " ++ show err)
+      exitFailure
+
+main :: IO ()
+main = renderPreview
 ```
 
-> 完整可运行源码见仓库中的 [`examples/plain/haskell/ChmutovSurfaceDemo.hs`](../examples/plain/haskell/ChmutovSurfaceDemo.hs)。
+看完整源码请打开 [ChmutovSurfaceDemo.hs](../examples/plain/haskell/ChmutovSurfaceDemo.hs)。
 
 ---
 
 ## 5. 下一步探索
 
 - 想用内置参数曲面（`meshParamSurface`）、旋转体（`meshRevolve`）、扫掠（`meshSweep`）或布尔运算（`meshBool`）直接构造几何体？翻阅 [`docs/PLAIN.zh-CN.md`](PLAIN.zh-CN.md)。
-- 想在三维曲面表面贴 LaTeX 公式（`wrapTex`）、画虚实消隐空间曲线（`silBoth`）或绘制带正交投影的教材插图？翻阅 [`docs/COOKBOOK.zh-CN.md`](COOKBOOK.zh-CN.md)。
+- 想在三维曲面表面贴 LaTeX 公式（`wrapOnto`）、画虚实消隐空间曲线（`silBoth`）或绘制带正交投影的教材插图？翻阅 [`docs/COOKBOOK.zh-CN.md`](COOKBOOK.zh-CN.md)。
 - 想查阅任意记录字段与构造子的完整定义？直接搜索 [`docs/PRIMITIVES.zh-CN.md`](PRIMITIVES.zh-CN.md)。

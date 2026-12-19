@@ -4,7 +4,7 @@ import MathDraw.Plain
 import System.Directory (createDirectoryIfMissing)
 import System.Exit (exitFailure)
 
--- | Canvas size in PostScript points (360 pt = 5 in) mapping [-8, 8]^2 linearly.
+-- | Canvas size in PostScript points (360 bp = 5 in) mapping [-8, 8]^2 linearly.
 canvasSize :: Double
 canvasSize = 360.0
 
@@ -197,7 +197,7 @@ buildDemo = do
         , squareMarker blueSoft 2.5 pBlue
         ]
 
-  -- 5. Labels (zero-dependency built-in font; replace assetText with assetTex for LaTeX math)
+  -- 5. Labels (zero-dependency built-in font; use assetFormula FormulaLaTeX for LaTeX math)
   aO  <- assetText defaultTextSpec "O = (0, 0)"       9.5 black
   aA1 <- assetText defaultTextSpec "A1 = (-4cm, 4em)" 9.5 redCol
   aA2 <- assetText defaultTextSpec "A2 = (-4cm, 4cm)" 9.5 blueCol

@@ -108,6 +108,8 @@ ink       :: Color
 - `mixColor t c1 c2` 对全部四个 RGBA 分量做线性插值（`(1 - t) * c1 + t * c2`）。
 - `ink` 为出版级深墨色（`Color 0.11 0.14 0.19 1.0`）。
 
+MathDraw 接口的 `pt` 为 PostScript 点（bp）。在 TeX 中同尺寸对应 `bp`。1 in = 72 bp = 72.27 TeX pt。
+
 ### 2.3 三维向量、平面与 4×4 变换（24）
 
 ```haskell
@@ -232,6 +234,10 @@ overlayNode      :: Overlay2DLayer -> Scene3D
 - `meshNode` 以 `matIdentity` 放置网格；`meshNodeAt xf` 设置 `nodeTransform = xf` 而不烘焙顶点。
 - `curveNode`、`poly3d` 与 `seg3d` 构造标准非工程线 `CurveNode`（`curveEngineering = False`、`curveColors = Nothing`、`curveMarkers = []`）。若需工程中心线、逐顶点曲线着色或自定义标记，请直接构造 `CurveNode`。
 - `doubleArrowCurve vis hid mk pts` 在 `pts` 两端放置朝外箭头：`ConeMarker3D` 直接复用引擎原生双端箭杆裁剪，二维 `ArrowMarker` 则附加一条零透明度反向伴随曲线以保证主线只绘制一次。
+
+**注意：`meshNode` 与 `meshNodeAt` 返回 `Scene3D`，不是 `MeshNode` 记录。需要记录时使用 `MeshNode` 构造器。**
+
+`Overlay2DLayer` 没有 `Monoid` 实例。用 `mconcat (map overlayNode layers)` 合成场景，场景保留列表顺序和每层独立的裁剪域。PDF 与 SVG 先绘制位图贴片，再绘制矢量叠层。[符号速查](SYMBOLS.md)
 
 ### 2.6 记录修改器（14）
 

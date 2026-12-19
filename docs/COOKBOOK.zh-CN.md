@@ -33,8 +33,8 @@ labelCentered anchor (dx, dy) heightPt col asset =
 ```
 
 - `assetFormula FormulaLaTeX` 直接编译原始 LaTeX 正文，已预加载 `amsmath`、`amssymb`、`graphicx`，**不会**自动包裹 `$...$`：
-  - 纯数学：`assetFormula FormulaLaTeX "$\varphi$"`
-  - 旋转混排标注：`assetFormula FormulaLaTeX "\rotatebox{32}{$d$ = distance}"`
+  - 纯数学：`assetFormula FormulaLaTeX "$\\varphi$"`
+  - 旋转混排标注：`assetFormula FormulaLaTeX "\\rotatebox{32}{$d$ = distance}"`
 - `assetFormula FormulaTypst` 同理直接接受原始 Typst 标记（`"$alpha + beta$"`、`"#rotate(32deg)[$d$ = distance]"`）。
 
 ## 3. 箭头与双向尺寸线
@@ -69,7 +69,7 @@ panel <- renderScene view vp scene
 
 十二面体样例把 70 帧矢量图封进同一个 SVG，以 20 fps 循环播放。静态查看时首帧可见。运行 `python3 -B scripts/run_stress.py --figure 10 --format svg` 可复现。[打开 SVG](../assets/animations/dodecahedron-unfolding.svg) · [样例源码](../examples/plain/stress/DodecaNetDemo.hs)
 
-## 标量场等值区、字形布尔镂空、热图遮罩与三维拉伸
+## 6. 标量场等值区、字形布尔镂空、热图遮罩与三维拉伸
 
 ```haskell
 let spec = Field2Spec 160 160 (-2.2, -2.2) (2.2, 2.2)

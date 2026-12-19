@@ -20,13 +20,13 @@
 
 ### 3.1 准备场景与多帧导出
 
-Core 支持 `prepareScene`、持久网格节点 ID、`measurePreparedFrame` 和 `renderPreparedFrame`。逐帧更新相机、刚体姿态和材质。帧作用域回收临时面板和派生数据，按现有预算计量缓存数据。帧率、缓动、相机轨迹与动画封装由上层决定。[实施方案](NEXT_ROUND_PLAN.md)
+Core 支持 `prepareScene`、持久网格节点 ID、`measurePreparedFrame` 和 `renderPreparedFrame`。逐帧更新相机、刚体姿态和材质。帧作用域回收临时面板和派生数据，按现有预算计量缓存数据。帧率、缓动、相机轨迹与动画封装由上层决定。[准备场景与逐帧输出](ARCHITECTURE.md#准备场景与逐帧输出)
 
 已验收的动画交付面向离线矢量输出。PDF 动画可由 LaTeX `animate` 封装，SVG 动画由上层组织为离散帧，视频可用外部编码器。维护者接受压测中约 58 ms/帧的 SVG 生成速度，实时渲染不列入路线。局部 BVH 复用、动态曲线和几何替换独立于当前范围。[十二面体 SVG](../assets/animations/dodecahedron-unfolding.svg)
 
 ### 3.2 任意曲面与多面体的展开（评估现有 `unwrap` 接口）
 
-- **现状评估**：当前 `unwrapUVItems` / `unwrapVisibleUV` 仅覆盖自带 `ChartDomain` 的 `SurfaceInstance`（回映其已有 UV 曲线与贴花），**不足以**表达多面体铰链展开或一般非参数曲面的展平：
+- **现状评估**：当前 `unwrapUV` 仅覆盖自带 `ChartDomain` 的 `SurfaceInstance`（回映其已有 UV 曲线与贴花），**不足以**表达多面体铰链展开或一般非参数曲面的展平：
   - `meshPolyhedron` 在三角化后会丢失原始多边形面环与共享铰链拓扑，直接沿渲染三角折叠会把内部剖分线当折痕；
   - 球面等非零高斯曲率曲面无法做全局等距展开，需要显式接缝与低畸变参数化。
 - **规划方向**：
@@ -39,10 +39,10 @@ Core 支持 `prepareScene`、持久网格节点 ID、`measurePreparedFrame` 和 
   - **区域求解与布尔**：`Region2` 已在 Core 层统一多孤岛、孔中岛、空集、标量场子水平集（`regionFromField`，支持与 `regionBool` 组合求解多不等式区域 `f(x, y) <= 0 ∧ g(x, y) >= 0`）、矢量字形（`regionFromAsset`）、路径正则化（`regionFromPath`）、分量提取（`regionComponents`）与点分类（`regionClassify`）。面积、质心、包围盒与周长等区域度量可直接基于 `regionComponents` 在 Haskell 侧计算，无需下沉至 Core。
   - **2D / 1D / 3D `colorFunction` 标准组合模式**（完整对照表见 `docs/PRIMITIVES.md` / `docs/PRIMITIVES.zh-CN.md`）：
     - **2D 区域热力图**：走 `Region2` 矢量裁切（`Overlay2DLayer.overlayClip`）+ `assetPixels`（平滑插值 `pixelInterpolate = True`，PDF `/Subtype /Image` + `/Interpolate true`，SVG `<image>` + `<clipPath>`），见 `examples/core/stress/Region2Demo.hs` Panel 2；规则参数域亦可走 $z=0$ `meshParamSurface` + `meshSetVertexColors` + `Gouraud`（见 `09-gouraud-300-512`）。
-    - **1D 曲线**：2D 走分段 `Path2DItem` 描边（`MathDraw.Plain` 提供 `curveColorFn`），3D 走 `CurveNode.curveColors`，均为 100% 纯矢量。
-    - **3D 曲面**：走 `meshSetVertexColors` + `MaterialSpec.matShading = Gouraud`（PDF `/ShadingType 4` + `clip_contour` 矢量边界裁切），或 `assetPixels` + `wrapWith` 曲面贴图。
+    - **1D 曲线**：2D 走分段 `Path2DItem` 描边（每段可单独指定颜色），3D 走 `CurveNode.curveColors`，均为 100% 纯矢量。
+    - **3D 曲面**：走 `meshSetVertexColors` + `MaterialSpec.matShading = Gouraud`（PDF `/ShadingType 4` + `clip_contour` 矢量边界裁切），或 `assetPixels` + `wrapOnto` 曲面贴图。
 - **已知边界（明确记录，暂不扩充 Core）**：
-  - **任意带孔 `Region2` 内部强要求 PDF 100% 零光栅（必须使用 Type 4 Gouraud）**：当前 `meshRegion` 仅对边界环做耳切（`earcutr`，无内部加密顶点），因此任意带孔 `Region2` 的内部连续 `colorFunction` 着色统一走 `assetPixels`（`/Interpolate true`）+ 精确矢量裁切。在 MuPDF 等阅读器放大至 1600% 下，该方案视觉上与 Type 4 几乎无差异，且轮廓与镂空保持 100% 矢量锐度；仅当未来存在严格“PDF 内禁止任何 `/Subtype /Image` 对象”的出版硬约束时，再考虑补充内部三角剖分与 2D Type 4 原语。
+  - **任意带孔 `Region2` 内部强要求 PDF 100% 零光栅（必须使用 Type 4 Gouraud）**：当前 `meshRegion` 仅对边界环做耳切（`earcutr`，无内部加密顶点），因此任意带孔 `Region2` 的内部连续 `colorFunction` 着色统一走 `assetPixels`（`/Interpolate true`）+ 精确矢量裁切。外轮廓和镂空边界保留为矢量，渐变内部仍为光栅。若未来需要支持禁止 `/Subtype /Image` 对象的 PDF，可考虑补充区域内部三角剖分与 2D Type 4 原语。
 
 ### 3.4 维度提升算子泛化（`sweep` / `extrude` / `loft` / `revolve`）与 `Solid` 实体概念
 
