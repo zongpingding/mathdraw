@@ -1,0 +1,251 @@
+-- Unit and live-daemon integration tests for MathDraw.Lab (Groups 1, 2, and 3).
+module Main (main) where
+
+import Control.Monad (unless)
+import Data.List (isInfixOf)
+import qualified MathDraw.Core as C
+import qualified MathDraw.Core.Dual as D
+import MathDraw.Lab
+import MathDraw.Lab.Internal.Diagnostic
+import MathDraw.Lab.Internal.Mat4
+import MathDraw.Lab.Internal.Plot2D
+import MathDraw.Lab.Runner (daemonSocketFromEnv, exportFigure)
+import System.Directory (doesFileExist, removeFile)
+import System.Exit (exitFailure)
+import System.IO (hPutStrLn, stderr)
+
+assertEq :: (Eq a, Show a) => String -> a -> a -> IO ()
+assertEq name expected actual =
+  if expected == actual
+    then putStrLn ("  [PASS] " ++ name)
+    else do
+      hPutStrLn stderr ("  [FAIL] " ++ name ++ ": expected " ++ show expected ++ ", got " ++ show actual)
+      exitFailure
+
+assertTrue :: String -> Bool -> IO ()
+assertTrue name cond =
+  if cond
+    then putStrLn ("  [PASS] " ++ name)
+    else do
+      hPutStrLn stderr ("  [FAIL] " ++ name)
+      exitFailure
+
+runPurePlotTests :: IO ()
+runPurePlotTests = do
+  putStrLn "Running pure Plot2D tests..."
+  let doms = splitDomainByBreaks (-4.0, 4.0) [-2.0, 2.0] 1.0e-3
+  assertEq "splitDomainByBreaks count" 3 (length doms)
+  assertEq "splitDomainByBreaks invalid" [] (splitDomainByBreaks (2.0, 2.0) [] 1.0e-3)
+  let segs = sampleFunctionSegments defaultSampleConfig (\x -> 1.0 / (x * x - 4.0)) (-4.5, 4.5) [-2.0, 2.0] (Just (-3.5, 3.5))
+  assertTrue "discontinuous pole produces >= 3 segments" (length segs >= 3)
+  let noBridge = all (\seg -> all (\((x0, _), (x1, _)) -> not ((x0 < -2.0 && x1 > -2.0) || (x0 < 2.0 && x1 > 2.0))) (zip seg (drop 1 seg))) segs
+  assertTrue "no segment crosses poles at +/-2" noBridge
+  let flatRange = inferYRange [[(0.0, 5.0), (1.0, 5.0)]]
+  assertTrue "constant function padded y-range" (fst flatRange < 5.0 && snd flatRange > 5.0)
+  let ticks = niceTicks (-3.0, 3.0) 6
+  assertTrue "niceTicks includes 0" (0.0 `elem` ticks)
+  let b = PlotBounds (-1.0) 1.0 (-1.0) 1.0
+      clipped = clipPolylineToRect b [(-2.0, 0.0), (2.0, 0.0)]
+  assertEq "clipPolylineToRect horizontal" [[(-1.0, 0.0), (1.0, 0.0)]] clipped
+
+runPureMat4Tests :: IO ()
+runPureMat4Tests = do
+  putStrLn "Running pure Mat4 & Transform3D tests..."
+  let t = translate3d (1.0, 0.0, 0.0)
+      r = rotate3d AxisZ (pi / 2.0)
+      tr = transformMatrix (compose3d t r)
+      rt = transformMatrix (compose3d r t)
+      pTR = applyMat4Point tr (0.0, 0.0, 0.0)
+      pRT = applyMat4Point rt (0.0, 0.0, 0.0)
+  assertTrue "translate-then-rotate moves origin to (0,1,0)"
+    (abs (fst3 pTR) < 1.0e-9 && abs (snd3 pTR - 1.0) < 1.0e-9)
+  assertTrue "rotate-then-translate moves origin to (1,0,0)"
+    (abs (fst3 pRT - 1.0) < 1.0e-9 && abs (snd3 pRT) < 1.0e-9)
+  assertTrue "T*R /= R*T" (pTR /= pRT)
+  let m = transformMatrix (mirror3d (1.0, 0.0, 0.0))
+  assertTrue "mirror3d has negative determinant" (det3 m < -0.99)
+  let pMir = applyMat4Point m (2.0, 3.0, 4.0)
+  assertTrue "mirror3d reflects X" (abs (fst3 pMir + 2.0) < 1.0e-9 && abs (snd3 pMir - 3.0) < 1.0e-9)
+  let (_, _, _, d) = planeZ 1.5
+  assertTrue "planeZ 1.5 has d = -1.5" (abs (d + 1.5) < 1.0e-12)
+  where
+    fst3 (x, _, _) = x
+    snd3 (_, y, _) = y
+
+runGroup3PureTests :: IO ()
+runGroup3PureTests = do
+  putStrLn "Running Group 3 pure Diagnostic, Dual, Style, and Annotation tests..."
+  -- 1. Two identical calls on different lines report different source line numbers.
+  let origA = captureOrigin "op"
+      origB = captureOrigin "op"
+  assertTrue "different source lines produce distinct SourceOrigin.soLine" (soLine origA /= soLine origB)
+  assertEq "same file for both origins" (soFile origA) (soFile origB)
+
+  -- 2. Core.Dual first-order derivative matches analytical f'(x) for Work 07.
+  let fDual x = D.constD 0.65 * sin (D.constD 1.2 * x) + D.constD 0.18 * x * x + D.constD 0.55
+      x0 = 1.4
+      dVal = D.dualDeriv (fDual (D.Dual x0 1.0))
+      exact = 0.65 * 1.2 * cos (1.2 * x0) + 0.36 * x0
+  assertTrue "Core.Dual matches analytical tangent slope" (abs (dVal - exact) < 1.0e-12)
+
+  -- 3. Deterministic 3-stage annotation placement avoids colliding two labels at the same anchor.
+  let fakeAsset = undefined :: C.Asset2D
+      m1 = MeasuredLabel fakeAsset 40.0 14.0 inkBlack
+      m2 = MeasuredLabel fakeAsset 40.0 14.0 crimsonRed
+      bounds = Rect2D 0.0 0.0 240.0 180.0
+      placed1 = placeLabels bounds [] [LabelSpec (100.0, 90.0) m1 8.0 False, LabelSpec (100.0, 90.0) m2 8.0 False]
+      placed2 = placeLabels bounds [] [LabelSpec (100.0, 90.0) m1 8.0 False, LabelSpec (100.0, 90.0) m2 8.0 False]
+  assertEq "placeLabels deterministic across repeats" (map plRect placed1) (map plRect placed2)
+  case placed1 of
+    [p1, p2] ->
+      assertTrue "co-located labels separated with zero overlap" (rectsOverlapArea (plRect p1) (plRect p2) < 1.0e-9)
+    _ -> hPutStrLn stderr "  [FAIL] unexpected label count" >> exitFailure
+
+runLiveDaemonTests :: FilePath -> IO ()
+runLiveDaemonTests sock = do
+  putStrLn "Running live-daemon scope, error, and 3D contract tests..."
+  resReleased <- C.runMathDraw sock $ do
+    staleBox <- C.withScope C.ReleaseAll $
+      plot sin (-1.0, 1.0) |> withViewport 120.0 90.0 |> render2d
+    C.shipoutPdf "/tmp/lab_stale_should_fail.pdf" Nothing staleBox
+  case resReleased of
+    Left _ -> putStrLn "  [PASS] untransferred ReleaseAll handle rejected outside scope"
+    Right () -> hPutStrLn stderr "  [FAIL] untransferred ReleaseAll handle unexpectedly succeeded" >> exitFailure
+
+  let nestedPdf = "/tmp/lab_test_nested.pdf"
+      f1 = plot sin (-2.0, 2.0) |> withAxes |> withViewport 140.0 100.0 |> render2d
+      f2 = plot cos (-2.0, 2.0) |> withAxes |> withViewport 140.0 100.0 |> render2d
+  resNested <- exportFigure sock nestedPdf (gridSepM 2 8.0 8.0 [f1, f2])
+  case resNested of
+    Right () -> do
+      exists <- doesFileExist nestedPdf
+      assertTrue "nested gridSepM exported PDF" exists
+      unless (not exists) (removeFile nestedPdf)
+    Left err -> hPutStrLn stderr ("  [FAIL] nested gridSepM failed: " ++ show err) >> exitFailure
+
+  resErr <- exportFigure sock "/tmp/lab_invalid_plot.pdf" (plot sin (3.0, 1.0) |> render2d)
+  case resErr of
+    Left (C.DrawError code msg) -> do
+      assertEq "invalid plot error code" "LAB_INVALID_PLOT2D" code
+      assertTrue "invalid plot error includes LabSpec.hs location" ("LabSpec.hs:" `isInfixOf` msg)
+    Right () -> hPutStrLn stderr "  [FAIL] invalid plot range unexpectedly succeeded" >> exitFailure
+
+  -- Required 3D material rejects noFill (Clear) rather than turning transparent.
+  resNoFill3D <- C.runMathDraw sock $
+    resolveMaterial3D (matteMaterial steelBlue) noFill
+  case resNoFill3D of
+    Left (C.DrawError code _) -> assertEq "noFill rejected on 3D material" "LAB_INVALID_STYLE" code
+    Right _ -> hPutStrLn stderr "  [FAIL] noFill unexpectedly allowed on 3D material" >> exitFailure
+
+  resMirrorBool <- C.runMathDraw sock $
+    C.withScope C.ReleaseAll $ do
+      let baseCyl = cylinder 0.8 (-1.0, 1.0)
+          mirrored = transformShape (mirror3d (1.0, 0.0, 0.0)) baseCyl
+          cutter = transformShape (translate3d (0.4, 0.0, 0.0)) (sphere 0.5)
+          diffed = differenceWith defaultBoolSpec cutter mirrored
+      _ <- scene3d [solid (matteMaterial steelBlue) (silhouetteOutline 0.5) diffed]
+           |> render3d (defaultView (4.0, -4.0, 2.0) (0.0, 0.0, 0.0)) (C.Viewport 160.0 160.0)
+      pure ()
+  case resMirrorBool of
+    Right () -> putStrLn "  [PASS] mirrored mesh boolean succeeds with valid orientation"
+    Left err -> hPutStrLn stderr ("  [FAIL] mirrored mesh boolean failed: " ++ show err) >> exitFailure
+
+  resMiss <- C.runMathDraw sock $
+    C.withScope C.ReleaseAll $
+      withSplit defaultSplitSpec (planeCutter (planeZ 5.0)) (sphere 1.0) $ \negH posH ->
+        scene3d
+          [ solid (matteMaterial steelBlue) (silhouetteOutline 0.5) negH
+          , solid (matteMaterial warmAmber) (silhouetteOutline 0.5) posH
+          ]
+          |> render3d (defaultView (4.0, -4.0, 2.0) (0.0, 0.0, 0.0)) (C.Viewport 160.0 160.0)
+  case resMiss of
+    Right _ -> putStrLn "  [PASS] miss-plane split honors Core empty-half contract"
+    Left err -> hPutStrLn stderr ("  [FAIL] miss-plane split failed: " ++ show err) >> exitFailure
+
+
+runGroup4PureTests :: IO ()
+runGroup4PureTests = do
+  putStrLn "=== Group 4 Mathematical Assertions (Works 10-15) ==="
+
+  -- Work 10: Rotation field analytical circle check & step-halving convergence
+  let rotF x y = (-y, x)
+      bnds = ((-3.0, 3.0), (-3.0, 3.0))
+      sCoarse = (defaultIntegrateSpec bnds) { intStep = 0.25, intMaxSteps = 40 }
+      sFine   = (defaultIntegrateSpec bnds) { intStep = 0.125, intMaxSteps = 80 }
+      (ptsC, _) = integrateRK4Dir sCoarse rotF 1.0 (1.5, 0.0)
+      (ptsF, _) = integrateRK4Dir sFine   rotF 1.0 (1.5, 0.0)
+      radErr pts = maximum [abs (sqrt (x*x + y*y) - 1.5) | (x, y) <- pts]
+  assertTrue "rotation RK4 coarse orbit stays near r=1.5" (radErr ptsC < 5.0e-3)
+  assertTrue "halving RK4 step strictly reduces radial drift" (radErr ptsF < radErr ptsC)
+
+  -- Work 10: Equilibrium stops with StopNearZero; non-finite stops with StopNonFinite
+  let (_, stopEq) = integrateRK4Dir sFine rotF 1.0 (0.0, 0.0)
+      (_, stopInf) = integrateRK4Dir sFine (\_ _ -> (0.0 / 0.0, 1.0)) 1.0 (1.0, 0.0)
+  assertTrue "equilibrium seed stops with StopNearZero" (stopEq == StopNearZero)
+  assertTrue "NaN vector field stops with StopNonFinite" (stopInf == StopNonFinite)
+
+  -- Work 11: Contour tangent orthogonal to gradient; zero-gradient produces zero NaN arrows
+  let pot x y = sin (1.15 * x) * cos (1.15 * y) + 0.14 * (x * x - y * y)
+      grad = finiteDiffGrad 1.0e-5 pot
+      segs = marchingSquares ((-2.0, 2.0), (-2.0, 2.0)) (40, 40) [-0.5, 0.5] pot
+      orthoErr s =
+        let (x0, y0) = segStart s
+            (x1, y1) = segEnd s
+            tx = x1 - x0
+            ty = y1 - y0
+            tl = sqrt (tx*tx + ty*ty)
+            mx = 0.5 * (x0 + x1)
+            my = 0.5 * (y0 + y1)
+            (gx, gy) = grad mx my
+            gl = sqrt (gx*gx + gy*gy)
+        in if tl > 1.0e-5 && gl > 0.2 then abs ((tx*gx + ty*gy) / (tl * gl)) else 0.0
+      maxOrtho = maximum (0.0 : map orthoErr segs)
+      arrows = sampleVectorGrid ((-1.0, 1.0), (-1.0, 1.0)) (5, 5) 0.2 (\x y -> (x, y))
+      allFiniteArrows = all (\a -> not (isNaN (fst (arrowTip a)) || isNaN (snd (arrowTip a)))) arrows
+  assertTrue "marchingSquares produces contour segments" (not (null segs))
+  assertTrue "contour tangents orthogonal to gradient (cos < 0.08)" (maxOrtho < 0.08)
+  assertTrue "sampleVectorGrid skips zero vector cleanly with zero NaNs" allFiniteArrows
+
+  -- Work 12: Dual surface normal matches analytical normal on z = x * y
+  let (p0, (nx, ny, nz)) = surfacePointNormal (\u v -> (u, v, u * v)) 0.50 0.42
+      invL = 1.0 / sqrt (0.42*0.42 + 0.50*0.50 + 1.0)
+      expN = (-0.42 * invL, -0.50 * invL, 1.0 * invL)
+      nErr = sqrt ((nx - v3x expN)^(2::Int) + (ny - v3y expN)^(2::Int) + (nz - v3z expN)^(2::Int))
+      dotU = nx * 1.0 + ny * 0.0 + nz * 0.42
+      dotV = nx * 0.0 + ny * 1.0 + nz * 0.50
+  assertTrue "Dual surface point matches (0.50, 0.42, 0.21)" (abs (v3z p0 - 0.21) < 1.0e-12)
+  assertTrue "Dual surface normal matches analytical normal" (nErr < 1.0e-12)
+  assertTrue "Dual normal orthogonal to partial tangents" (abs dotU < 1.0e-12 && abs dotV < 1.0e-12)
+
+  -- Work 14: Torus knot seam closure & tangent continuity
+  let (kp0, kt0) = torusKnotPoint 2 3 1.4 0.54 0.0
+      (kp1, kt1) = torusKnotPoint 2 3 1.4 0.54 (2.0 * pi)
+      seamPosErr = sqrt ((v3x kp1 - v3x kp0)^(2::Int) + (v3y kp1 - v3y kp0)^(2::Int) + (v3z kp1 - v3z kp0)^(2::Int))
+      seamTanErr = sqrt ((v3x kt1 - v3x kt0)^(2::Int) + (v3y kt1 - v3y kt0)^(2::Int) + (v3z kt1 - v3z kt0)^(2::Int))
+  assertTrue "torus knot closes smoothly at t=2*pi" (seamPosErr < 1.0e-12 && seamTanErr < 1.0e-12)
+
+  -- Work 15: Dodecahedron net preserves edge lengths and hinge seams across folded/half/flat
+  let (e0, h0) = verifyNetEdges dodecahedronNet 0.0
+      (e5, h5) = verifyNetEdges dodecahedronNet 0.5
+      (e1, h1) = verifyNetEdges dodecahedronNet 1.0
+  assertTrue "dodecahedron net preserves edge lengths at t=0,0.5,1" (maximum [e0, e5, e1] < 1.0e-11)
+  assertTrue "dodecahedron net preserves hinge seams at t=0,0.5,1" (maximum [h0, h5, h1] < 1.0e-11)
+
+v3x :: (a, b, c) -> a
+v3x (a, _, _) = a
+
+v3y :: (a, b, c) -> b
+v3y (_, b, _) = b
+
+v3z :: (a, b, c) -> c
+v3z (_, _, c) = c
+
+main :: IO ()
+main = do
+  runPurePlotTests
+  runPureMat4Tests
+  runGroup3PureTests
+  runGroup4PureTests
+  sock <- daemonSocketFromEnv
+  runLiveDaemonTests sock
+  putStrLn "ALL LABSPEC TESTS PASSED."

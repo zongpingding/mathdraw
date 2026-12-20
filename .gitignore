@@ -25,5 +25,7 @@ rustc-ice-*.txt
 
 # Haskell generated aux dir
 dist-newstyle/
+out/
+.cache/
 .ghcid
 .build_demos_cache/
