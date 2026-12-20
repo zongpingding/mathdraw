@@ -9,7 +9,7 @@ use std::fmt::Write as FmtWrite;
 
 use mathdraw_core::clip_contour::ClipContour2D;
 use mathdraw_core::scene::{ProjectedMesh2D, ProjectedPoly2D, ProjectedTri2D};
-use mathdraw_core::{ColorRgba, CubicBezier2D, StrokeStyle, TransparencyMode};
+use mathdraw_core::{ColorRgba, StrokeStyle, TransparencyMode};
 
 use crate::ViewportPanel;
 
@@ -41,17 +41,17 @@ fn width_attrs(width: f32) -> String {
 }
 
 fn stroke_attrs(style: &StrokeStyle) -> String {
-    let mut s = format!(
-        "fill=\"none\" stroke=\"{}\" stroke-opacity=\"{}\" {} stroke-linecap=\"round\" stroke-linejoin=\"round\"",
+    format!("fill=\"none\" {}", pen_attrs(style))
+}
+
+fn pen_attrs(style: &StrokeStyle) -> String {
+    format!(
+        r#"stroke="{}" stroke-opacity="{}" {} {}"#,
         fmt_rgb(style.color),
         style.color.a,
-        width_attrs(style.width_pt)
-    );
-    if !style.dash_pt.is_empty() {
-        let dash_list: Vec<String> = style.dash_pt.iter().map(f32::to_string).collect();
-        let _ = write!(s, " stroke-dasharray=\"{}\"", dash_list.join(" "));
-    }
-    s
+        width_attrs(style.width_pt),
+        style.svg_pen_attrs()
+    )
 }
 
 fn emit_svg_clip_contours(
@@ -226,7 +226,7 @@ fn emit_svg_wrapped_polys(
 
 fn emit_svg_chained_beziers(
     out: &mut String,
-    beziers: &[CubicBezier2D],
+    beziers: &mathdraw_core::silhouette::SilhouettePaths,
     style: &StrokeStyle,
     ox: f32,
     oy: f32,
@@ -237,23 +237,20 @@ fn emit_svg_chained_beziers(
     }
     let attrs = stroke_attrs(style);
     let mut d = String::new();
-    let mut prev_end: Option<glam::DVec2> = None;
-    for b in beziers {
-        let contiguous = prev_end.is_some_and(|e| e.distance(b.p0) < 0.25);
-        if !contiguous {
-            let _ = write!(d, "M{:.2} {:.2}", ox + b.p0.x as f32, page_h - (oy + b.p0.y as f32));
+    for run in beziers.runs() {
+        let _ = write!(d, "M{:.4} {:.4}", ox + run[0].p0.x as f32, page_h - (oy + run[0].p0.y as f32));
+        for b in run {
+            let _ = write!(
+                d,
+                "C{:.4} {:.4} {:.4} {:.4} {:.4} {:.4}",
+                ox + b.p1.x as f32,
+                page_h - (oy + b.p1.y as f32),
+                ox + b.p2.x as f32,
+                page_h - (oy + b.p2.y as f32),
+                ox + b.p3.x as f32,
+                page_h - (oy + b.p3.y as f32),
+            );
         }
-        let _ = write!(
-            d,
-            "C{:.2} {:.2} {:.2} {:.2} {:.2} {:.2}",
-            ox + b.p1.x as f32,
-            page_h - (oy + b.p1.y as f32),
-            ox + b.p2.x as f32,
-            page_h - (oy + b.p2.y as f32),
-            ox + b.p3.x as f32,
-            page_h - (oy + b.p3.y as f32),
-        );
-        prev_end = Some(b.p3);
     }
     let _ = writeln!(out, "<path d=\"{}\" {}/>", d, attrs);
 }
@@ -278,7 +275,7 @@ fn emit_svg_polyline(out: &mut String, points: &[glam::DVec2], attrs: &str, ox: 
     let mut d = String::new();
     for (i, p) in points.iter().enumerate() {
         let cmd = if i == 0 { "M" } else { "L" };
-        let _ = write!(d, "{}{:.2} {:.2}", cmd, ox + p.x as f32, page_h - (oy + p.y as f32));
+        let _ = write!(d, "{}{:.4} {:.4}", cmd, ox + p.x as f32, page_h - (oy + p.y as f32));
     }
     let _ = writeln!(out, "<path d=\"{}\" {}/>", d, attrs);
 }
@@ -301,21 +298,12 @@ fn emit_svg_curve(out: &mut String, idx: usize, panel: &ViewportPanel<'_>, ox: f
         let _ = writeln!(out, r#"<g clip-path="url(#{id})">"#);
     }
     for seg in curve.segments.iter().filter(|s| s.visible) {
-        let mut offset = seg.dash_offset_pt;
-        let Some(cols) = &seg.colors else {
-            emit_svg_polyline(out, &seg.points, &curve_attrs(style, offset), ox, oy, page_h);
-            continue;
-        };
-        for i in 0..(seg.points.len().saturating_sub(1)) {
-            let c0 = cols[i];
-            let c1 = cols[i + 1];
-            let mut seg_st = style.clone();
-            seg_st.color.r = 0.5 * (c0.r + c1.r);
-            seg_st.color.g = 0.5 * (c0.g + c1.g);
-            seg_st.color.b = 0.5 * (c0.b + c1.b);
-            let seg_attrs = curve_attrs(&seg_st, offset);
-            offset += seg.points[i].distance(seg.points[i + 1]);
-            emit_svg_polyline(out, &seg.points[i..=i + 1], &seg_attrs, ox, oy, page_h);
+        if let Some(cols) = &seg.colors {
+            crate::colored::spans(seg, cols, style, |points, pen, offset| {
+                emit_svg_polyline(out, points, &curve_attrs(pen, offset), ox, oy, page_h);
+            });
+        } else {
+            emit_svg_polyline(out, &seg.points, &curve_attrs(style, seg.dash_offset_pt), ox, oy, page_h);
         }
     }
     if clipped {
@@ -399,7 +387,7 @@ fn panel_border(out: &mut String, panel: &ViewportPanel<'_>, page_h_pt: f32) {
     if border_w > 0.0 {
         let _ = writeln!(
             out,
-            "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"none\" stroke=\"#d6dbe3\" stroke-width=\"{:.3}\"/>",
+            "<rect x=\"{:.4}\" y=\"{:.4}\" width=\"{:.4}\" height=\"{:.4}\" fill=\"none\" stroke=\"#d6dbe3\" stroke-width=\"{:.3}\"/>",
             ox, y_top, vp_w, vp_h, border_w
         );
     }
@@ -567,12 +555,12 @@ pub fn write_vector_svg(page_w_pt: f32, page_h_pt: f32, panels: &[ViewportPanel<
     let mut out = String::with_capacity(16384);
     let _ = writeln!(
         out,
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{:.2}pt\" height=\"{:.2}pt\" viewBox=\"0 0 {:.2} {:.2}\">",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{:.4}pt\" height=\"{:.4}pt\" viewBox=\"0 0 {:.4} {:.4}\">",
         page_w_pt, page_h_pt, page_w_pt, page_h_pt
     );
     let _ = writeln!(
         out,
-        "<rect x=\"0\" y=\"0\" width=\"{:.2}\" height=\"{:.2}\" fill=\"#ffffff\"/>",
+        "<rect x=\"0\" y=\"0\" width=\"{:.4}\" height=\"{:.4}\" fill=\"#ffffff\"/>",
         page_w_pt, page_h_pt
     );
     let _ = writeln!(out, "<defs>");
@@ -586,7 +574,7 @@ pub fn write_vector_svg(page_w_pt: f32, page_h_pt: f32, panels: &[ViewportPanel<
         let y_top = page_h_pt - (panel.offset_y_pt + vp_h);
         let _ = writeln!(
             out,
-            "<clipPath id=\"vp_{}\"><rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\"/></clipPath>",
+            "<clipPath id=\"vp_{}\"><rect x=\"{:.4}\" y=\"{:.4}\" width=\"{:.4}\" height=\"{:.4}\"/></clipPath>",
             idx, panel.offset_x_pt, y_top, vp_w, vp_h
         );
     }

@@ -80,7 +80,7 @@ def residency(log):
 def measure(out, mode, case):
     log = out / (case + ".log")
     binary = out.parent / "daemon"
-    with daemon(binary, 4 if mode=="legacy" else 5, log) as rpc:
+    with daemon(binary, 4 if mode=="legacy" else 6, log) as rpc:
         data = [workload(rpc, mode, case, i, out / (case + ".pdf")) for i in range(36)]
         times = sorted(row["ms"] for row in data[6:])
         result = dict(case=case, startup_ms=rpc.startup_ms, cold=data[0], warm_median_ms=median(times),

@@ -66,7 +66,7 @@ paths :: C.Pt2 -> C.GlyphRun -> C.Draw [C.PathCmd]
 paths p r = map (shift p) . concat <$> C.glyphRunOutlines r
 
 region :: [C.PathCmd] -> C.Draw C.Region2
-region = C.regionFromPath C.FillNonZero (C.AssetFlattenSpec 12 0.35)
+region = C.regionFromPath C.FillNonZero (C.AssetFlattenSpec 12)
 
 rings :: [C.ProfileRegion] -> [[C.Pt2]]
 rings = concatMap (\c -> C.profileOuter c : C.profileHoles c)

@@ -247,7 +247,7 @@ pub(super) fn project_mesh_2d(
         let (mut vis, mut hid) = if use_smooth {
             extract_smooth_silhouettes_hlr_with_tuning_cached(&sm.mesh, occluders, camera, viewport_pt, tuning)
         } else {
-            (vec![], vec![])
+            Default::default()
         };
         let (c_vis, c_hid) = extract_crease_edges_hlr_with_tuning_cached(
             &sm.mesh,
@@ -258,13 +258,13 @@ pub(super) fn project_mesh_2d(
             tuning,
             !use_smooth,
         );
-        vis.extend(c_vis);
-        hid.extend(c_hid);
-        let vis_out = if sm.silhouette_stroke.is_some() { vis } else { Vec::new() };
-        let hid_out = if sm.hidden_silhouette_stroke.is_some() { hid } else { Vec::new() };
+        vis.append(c_vis);
+        hid.append(c_hid);
+        let vis_out = if sm.silhouette_stroke.is_some() { vis } else { Default::default() };
+        let hid_out = if sm.hidden_silhouette_stroke.is_some() { hid } else { Default::default() };
         (vis_out, hid_out)
     } else {
-        (Vec::new(), Vec::new())
+        (Default::default(), Default::default())
     };
     let avg_depth = if acc.depth_cnt > 0 { acc.depth_sum / acc.depth_cnt as f64 } else { 0.0 };
 

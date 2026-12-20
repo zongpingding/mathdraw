@@ -182,12 +182,19 @@ fn estimate_panel_bytes(p: &RenderedScene2D) -> usize {
         + bytes(&p.wrapped_polys)
         + bytes(&p.overlays_2d);
     for m in &p.meshes {
+        size += m
+            .silhouette_stroke
+            .iter()
+            .chain(&m.hidden_silhouette_stroke)
+            .chain(m.material.mesh_edge.iter().map(|e| e.style()))
+            .map(|s| bytes(&s.dash_pt))
+            .sum::<usize>();
         size += bytes(&m.front_tris)
             + bytes(&m.back_tris)
             + bytes(&m.front_mesh_edges)
             + bytes(&m.back_mesh_edges)
-            + bytes(&m.smooth_silhouettes)
-            + bytes(&m.hidden_smooth_silhouettes)
+            + m.smooth_silhouettes.heap_bytes()
+            + m.hidden_smooth_silhouettes.heap_bytes()
             + bytes(&m.front_clip_contours)
             + bytes(&m.back_clip_contours);
         for c in m.front_clip_contours.iter().chain(&m.back_clip_contours) {
@@ -195,7 +202,8 @@ fn estimate_panel_bytes(p: &RenderedScene2D) -> usize {
         }
     }
     for c in &p.curves {
-        size += bytes(&c.segments)
+        size += bytes(&c.visible_stroke.dash_pt)
+            + bytes(&c.segments)
             + bytes(&c.visible_clip)
             + c.visible_clip.iter().map(|r| bytes(&r.points)).sum::<usize>();
         for seg in &c.segments {
@@ -215,7 +223,7 @@ fn estimate_panel_bytes(p: &RenderedScene2D) -> usize {
     for layer in &p.overlays_2d {
         size += bytes(&layer.items) + bytes(&layer.stamped_assets) + layer.clip_cmds.as_ref().map_or(0, bytes);
         for item in &layer.items {
-            size += bytes(&item.cmds);
+            size += bytes(&item.cmds) + item.stroke.as_ref().map_or(0, |s| bytes(&s.dash_pt));
         }
         for stamp in &layer.stamped_assets {
             size += match &stamp.content {

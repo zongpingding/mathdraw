@@ -188,7 +188,7 @@ fn flattening_is_local_to_geometry() {
     let run = font.shape(&ShapingSpec::default(), 36., "B").unwrap();
     let paths = run.outlines().unwrap();
     let sample = |curve_steps| {
-        let flatten = AssetFlattenSpec { curve_steps, ..Default::default() };
+        let flatten = AssetFlattenSpec { curve_steps };
         let region = region_from_path(FillRule::NonZero, flatten, &paths[0]).unwrap();
         assert_eq!(region.components.len(), 1);
         assert_eq!(region.components[0].holes.len(), 2);

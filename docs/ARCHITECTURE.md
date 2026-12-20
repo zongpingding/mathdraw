@@ -8,7 +8,7 @@ MathDraw 面向数学与工程出版。Haskell2010 EDSL 负责采样、组合与
 
 ```mermaid
 flowchart LR
-    H["Haskell EDSL · 严格采样与排版"] <-->|"Unix Socket · MessagePack (Protocol v5)"| D["mathdraw-daemon · 会话与缓存"]
+    H["Haskell EDSL · 严格采样与排版"] <-->|"Unix Socket · MessagePack (Protocol v6)"| D["mathdraw-daemon · 会话与缓存"]
     D <-->|"受管子进程"| G["mathdraw-cas-worker · Giac"]
     D <-->|"JSON Lines v2"| C["可选外部 CAS"]
     D --> F["按需调用的 LaTeX 或 Typst"]
@@ -30,7 +30,7 @@ flowchart LR
 
 数值闭包在 Haskell 中严格采样，所有重算子在 `Draw` 中立即发送请求并返回不可变句柄（`Mesh3D`、`Asset2D`、`Wrapped3D`、`Box2D`）、数值或结构化错误。派生缓存键由操作类型、输入内容哈希和参数哈希组成。
 
-`runMathDraw` 管理 Unix 套接字，连接开始时校验 Core RPC v5。`withScope` 成功退出后可以把明确选取的资源交给直接父作用域，未交接的局部引用失效。面板、网格和素材共用规则，daemon 区分对外资源引用与缓存数据身份。默认 512 MiB 的 LRU 由 `--max-cache-mb` 配置。缓存命中可生成新的有效引用，同一数据留在缓存也不会恢复已过期的引用。协议及 Haskell 签名见[原语参考](PRIMITIVES.zh-CN.md)。
+`runMathDraw` 管理 Unix 套接字，连接开始时校验 Core RPC v6。`withScope` 成功退出后可以把明确选取的资源交给直接父作用域，未交接的局部引用失效。面板、网格和素材共用规则，daemon 区分对外资源引用与缓存数据身份。默认 512 MiB 的 LRU 由 `--max-cache-mb` 配置。缓存命中可生成新的有效引用，同一数据留在缓存也不会恢复已过期的引用。协议及 Haskell 签名见[原语参考](PRIMITIVES.zh-CN.md)。
 
 每个 Core RPC 请求帧最多 256 MiB，读取端先检查长度再分配。协议、发行清单、CLI 和 Haskell 库配套更新。外部 CAS 独立使用 JSON Lines v2（详见 [CAS_ADAPTER.md](CAS_ADAPTER.md)）。
 
@@ -299,6 +299,9 @@ python3 scripts/build_all_demos.py --skip-rust-build --filter decal-visibility
 python3 -B scripts/run_stress.py
 python3 -B scripts/run_stress.py --full
 python3 -B scripts/run_stress.py --figure 3 --format svg --cold 5 --warm 2
+python3 -B scripts/run_stress.py --figure 14
+python3 -B scripts/run_stress.py --figure 14 --format svg
+python3 -B scripts/check_stroke_exports.py
 python3 -B scripts/merge_review_pdfs.py --run
 ```
 
@@ -319,7 +322,7 @@ python3 scripts/package_release.py
 python3 scripts/test_release.py
 ```
 
-发布验收脚本需要 Python 的 `msgpack` 包，用于连接临时安装的 daemon，执行 Core RPC 5 握手、建球、作用域与 SSI 请求。首发打包目标为 Linux x86-64。输出位于 `target/dist/`，包含运行时归档、Haskell 库源码归档和 SHA-256 清单。运行时包只分发生产程序、文档、最小 Cabal 模板、CAS 适配器示范及许可和清单。Giac、GHC、Cabal 和所选排版工具由目标环境提供。
+发布验收脚本需要 Python 的 `msgpack` 包，用于连接临时安装的 daemon，执行 Core RPC 6 握手、建球、作用域与 SSI 请求。首发打包目标为 Linux x86-64。输出位于 `target/dist/`，包含运行时归档、Haskell 库源码归档和 SHA-256 清单。运行时包只分发生产程序、文档、最小 Cabal 模板、CAS 适配器示范及许可和清单。Giac、GHC、Cabal 和所选排版工具由目标环境提供。
 
 安装器校验清单并写入版本化目录。`<prefix>/libexec/mathdraw/<version>/` 存放配套程序，`<prefix>/share/mathdraw/<version>/` 存放模板、库、文档和适配器。通过离线自检后切换 `bin/mathdraw`。升级用同一前缀，`python3 install.py --activate <version>` 可重新校验并切换版本，`--uninstall <version>` 校验后删除所属文件，改动过的文件会阻止卸载。切换后重启服务。
 
@@ -328,6 +331,8 @@ python3 scripts/test_release.py
 后续规划（CMYK、弹性胶水、四阅读器验证矩阵、SSI 降级可见性与 `MathDraw.Std` 路线）见 [ROADMAP.md](ROADMAP.md)。
 
 ### 内核实现约定
+
+**描边接口已重新冻结**（2026-12-20，Core RPC v6，CAS v2）。[修复计划](MATHDRAW_STROKE_CORE_FIX_PLAN.md)第 1 节获批的范围是 `LineJoin`、`LineCap`、`StrokeStyle` 三个字段和 `AssetFlattenSpec` 删除旧斜接参数。直接描边保留数学路径，PDF 与 SVG 共用几何语义。填充与描边透明度分开。矢量资产在局部坐标按虚线、轮廓展开、变换、填充规则合并、归一化的次序处理。投影视轮廓保留链边界，独立网格边按独立子路径绘制。物理端点和描边对齐留给 Plain 专题。未新增 Draw 原语、节点字段或请求种类。第 14 组 6 页及 Lab 09、透明度、资产、三维帧 6 页均已通过目视审核。Core-Gap-01 已关闭，后续变更按 AGENTS.md 第 8 条重新裁定。详见[验证与迁移记录](STROKE_IMPLEMENTATION_REPORT.md)。
 
 **原生文字与 PDF 接口已重新冻结**（2026-12-20）。从 `67aa0189df98aee076347ec52cbea028b3e184b4` 的 Core RPC v4 起，按[实施计划第 1.2 节](MATHDRAW_NATIVE_TEXT_AND_PDF_AGENT_PLAN.md#12-已裁定的接口变更)迁移至 v5。范围限于字体与单段塑形、字形度量和轮廓、语义文字资产及其资源引用，以及唯一的 `shipoutPdf` 策略与报告接口。普通文字的便捷构造和默认预设由 Plain 提供。原有 `assetSizePt`、`Label3D`、`StampedAsset2D`、`TexLabel`、SVG 和 GLB 调用形式保持不变。CAS 仍为 v2。本轮定向变更已结束，后续改动按 AGENTS.md 第 8 条重新裁定。[自动验证与人工审阅范围](TEXT_IMPLEMENTATION_REPORT.md)
 
@@ -338,4 +343,4 @@ Haskell 的 `MathDraw.Core` 原语已冻结。实体切分在提交结果前执�
 - **显式拓扑与边语义**：`TriMesh3D` 携带 `TopologyMap`（`Identity | Indexed`）与稀疏确定性 `EdgeTable`（`EdgeRole`、`EdgeConstraint`、`EdgeReconstruction`、`ViewEdgeOrigin`）。Manifold、LightCut 与视锥裁剪统一写入边语义与视图裁剪标记（`ViewEdgeOrigin::ViewClip`）；`visibility/silhouette.rs`、`scene/mesh.rs` 与 `geometry/rotation.rs` 直接消费拓扑和边表，仅对 `EdgeReconstruction::Verified` 的光滑交线子链执行 Bézier 拟合，`Locked` / `Discrete` 边严格保直。
 - **切分两半的共享界面与边界验证**：平面切分（Manifold 与 LightCut）只创建一份数学平面支撑（`support_id`），正负两半通过 `FaceSource.flipped` 记录相反定向；`boundary.rs` 对 Manifold 使用 27 邻桶双向唯一配对与反向片边界核对，对 LightCut 使用源边事件与有向截边检查。两条路径均检查双侧位移预算、一环法向、局部接触并原子回滚。Manifold 原始界面回滚后逐面检查双向覆盖，LightCut 在回投后共用一次封盖三角化；隐式切刀显式分类人工 AABB 闭合面并拒绝 `ARTIFICIAL_CLOSURE_INTERSECTION`。
 - **仿射变换、保留域与编译后的数值求值**：`AffinePlacement` 全链路可失败原子校验；`RetainedDomain` 取代布尔标记并显式拒绝 `UnresolvedTrim`；生产热路径统一使用编译态 `NumericFunction` + 可复用 `NumericWorkspace` 与尺度鲁棒 `normalize_implicit_eval`；`GridSurface` 明确双线性偏导契约。参数网格与平面求交只在参数可唯一恢复且局部横截成立时提交，移动限制在唯一来源单元内。已满足残差门槛的网格边界点逐个复核相邻单元及周期接缝，可原位提交。
-- **共享资源记账、作用域清理与协议版本**：`DaemonCache` 对网格共享定义按 `Arc` 分配身份跨条目去重，预留惰性格点索引预算，编译程序容量计入共享字节；Haskell `withScope` 以 `mask` + `onException` 保证异常安全与正常清理失败可见；CLI `--version`、安装 `manifest.json`、守护进程握手与 Haskell 客户端统一对齐 `Core RPC 5, CAS 2`。
+- **共享资源记账、作用域清理与协议版本**：`DaemonCache` 对网格共享定义按 `Arc` 分配身份跨条目去重，预留惰性格点索引预算，编译程序容量计入共享字节；Haskell `withScope` 以 `mask` + `onException` 保证异常安全与正常清理失败可见；CLI `--version`、安装 `manifest.json`、守护进程握手与 Haskell 客户端统一对齐 `Core RPC 6, CAS 2`。

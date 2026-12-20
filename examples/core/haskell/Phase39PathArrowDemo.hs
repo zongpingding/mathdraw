@@ -23,13 +23,13 @@ withAlpha :: Double -> Color -> Color
 withAlpha a (Color r g b _) = Color r g b a
 
 strokeSolid :: Color -> Double -> StrokeStyle
-strokeSolid c w = StrokeStyle c w []
+strokeSolid c w = StrokeStyle c w [] JoinRound CapRound 4
 
 strokeDashed :: Color -> Double -> Double -> Double -> StrokeStyle
-strokeDashed c w d g = StrokeStyle c w [d, g]
+strokeDashed c w d g = StrokeStyle c w [d, g] JoinRound CapRound 4
 
 defaultFlatten :: AssetFlattenSpec
-defaultFlatten = AssetFlattenSpec 8 0.15
+defaultFlatten = AssetFlattenSpec 8
 
 defaultTextLayout :: TextSpec
 defaultTextLayout = TextSpec (FontSpec BundledFont 0 []) (ShapingSpec [] Nothing Nothing Nothing) 10

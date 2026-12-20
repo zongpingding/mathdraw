@@ -91,13 +91,13 @@ buildVivianiPanel = do
   cyl <- meshCylinder (CylinderSpec (1.0, 0.0, 0.0) 1.0 (-2.4) 2.4 64 16 True)
 
   let sphMat = mkMaterial (withAlpha 0.42 cobalt) 0.25
-      sphSil = SilhouetteSpec (Just (StrokeStyle (Color 0.14 0.28 0.52 0.85) 0.75 [])) Nothing
+      sphSil = SilhouetteSpec (Just (StrokeStyle (Color 0.14 0.28 0.52 0.85) 0.75 [] JoinRound CapRound 4)) Nothing
 
       cylMat = mkMaterial (Color 0.90 0.52 0.22 0.45) 0.20
-      cylSil = SilhouetteSpec (Just (StrokeStyle (Color 0.55 0.28 0.10 0.80) 0.65 [])) Nothing
+      cylSil = SilhouetteSpec (Just (StrokeStyle (Color 0.55 0.28 0.10 0.80) 0.65 [] JoinRound CapRound 4)) Nothing
 
-      visStroke = StrokeStyle crimson 1.6 []
-      hidStroke = Just (StrokeStyle (withAlpha 0.75 crimson) 1.0 [1.15, 1.15])
+      visStroke = StrokeStyle crimson 1.6 [] JoinRound CapRound 4
+      hidStroke = Just (StrokeStyle (withAlpha 0.75 crimson) 1.0 [1.15, 1.15] JoinRound CapRound 4)
       ssiCurves = [CurveNode br visStroke hidStroke False Nothing [] | br <- branches]
 
       cam = CameraSpec (6.8, -6.2, 3.8) (0.2, 0.0, 0.0) 34.0 Nothing Nothing Nothing
@@ -135,10 +135,10 @@ buildSweepPanel = do
   ribbon <- meshSweep (SweepSpec False Nothing 1.0e-4) (arc2d 0.32 (-pi * 0.42) (pi * 0.42) 12) ribbonSpine
 
   let pipeMat = mkMaterial (Color 0.22 0.56 0.78 1.0) 0.32
-      pipeSil = SilhouetteSpec (Just (StrokeStyle (rgb 0.10 0.22 0.34) 0.75 [])) Nothing
+      pipeSil = SilhouetteSpec (Just (StrokeStyle (rgb 0.10 0.22 0.34) 0.75 [] JoinRound CapRound 4)) Nothing
 
       ribbonMat = mkMaterial (withAlpha 0.82 coral) 0.22
-      ribbonSil = SilhouetteSpec (Just (StrokeStyle (rgb 0.45 0.16 0.14) 0.65 [])) Nothing
+      ribbonSil = SilhouetteSpec (Just (StrokeStyle (rgb 0.45 0.16 0.14) 0.65 [] JoinRound CapRound 4)) Nothing
 
       cam = CameraSpec (5.7, -5.7, 3.0) (0.0, 0.0, 0.0) 34.0 Nothing Nothing Nothing
       view = ViewSpec cam defaultLighting defaultRender Nothing

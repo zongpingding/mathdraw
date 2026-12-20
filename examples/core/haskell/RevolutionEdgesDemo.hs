@@ -52,7 +52,7 @@ panel :: String -> Mesh3D -> Bool -> Double -> Draw Box2D
 panel label obj grid zoom = do
   heading <- title label
   let ink = rgb 0.08 0.17 0.30
-      edges = if grid then Just (StrokeStyle ink 0.3 []) else Nothing
+      edges = if grid then Just (StrokeStyle ink 0.3 [] JoinRound CapRound 4) else Nothing
       mat = MaterialSpec
         { matBaseColor      = cobalt
         , matBackColor      = Nothing
@@ -64,7 +64,7 @@ panel label obj grid zoom = do
         , matTransparency   = PerFacet
         , matShading        = Gouraud
         }
-      sil = SilhouetteSpec (Just (StrokeStyle ink 1.0 [])) Nothing
+      sil = SilhouetteSpec (Just (StrokeStyle ink 1.0 [] JoinRound CapRound 4)) Nothing
       z = if zoom < 1.0 then 1.8 else 1.07
       cam = CameraSpec (4.0, -5.0, z + 1.1) (0.0, 0.0, z) 35.0 (Just zoom) Nothing Nothing
       scene = mempty
@@ -93,7 +93,7 @@ construction = do
   spun <- meshRevolve (RevolveSpec True False) [(1.0, 0.0), (0.0, 2.0)] (0.0, 2.0 * pi) n
   lofted <- meshLoft (LoftSpec n 1 True False) [curvePoints ring, [(0.0, 0.0, 2.0)]]
   swept <- meshSweep (SweepSpec True Nothing 1.0e-4) (OpenProfile [(-1.0, -2.0), (0.0, 0.0)]) ring
-  sqReg <- regionFromPath FillNonZero (AssetFlattenSpec 10 0.35)
+  sqReg <- regionFromPath FillNonZero (AssetFlattenSpec 10)
     (case square of { [] -> []; (p:ps) -> MoveTo p : map LineTo ps ++ [ClosePath] })
   prism <- meshRegion (Just (ExtrudeSpec 2.0 1 True)) sqReg
   a <- panel "Revolve" spun False 1.5

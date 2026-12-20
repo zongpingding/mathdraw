@@ -216,7 +216,7 @@ buildCreaseBoolPanel = do
 
   let starD = "M 0 -10 L 3 -3 L 10 -3 L 4 2 L 6 10 L 0 5 L -6 10 L -4 2 L -10 -3 L -3 -3 Z"
   badge <- assetSvgPath
-    (AssetFlattenSpec 18 0.25)
+    (AssetFlattenSpec 18)
     starD
     (Just (rgb 0.92 0.65 0.12))
     (Just (strokeSolid (rgb 0.22 0.14 0.04) 1.0))

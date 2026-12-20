@@ -47,6 +47,7 @@ def list_source_files() -> list[str]:
 def shared_tolerance_errors() -> list[str]:
     # Only values with identical physical meaning and defaults are shared.
     pairs = {
+        "strokeMiterDefault": "STROKE_MITER_DEFAULT",
         "cutPlaneDefault": "LIGHTCUT_PLANE_EPS",
         "sweepClosureDefault": "SWEEP_CLOSURE_EPS",
         "hlrPierceDefault": "HLR_PIERCE_DEFAULT",

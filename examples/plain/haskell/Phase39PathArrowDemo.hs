@@ -5,7 +5,7 @@ import System.Directory (createDirectoryIfMissing)
 import System.Exit (exitFailure)
 
 fineFlatten :: AssetFlattenSpec
-fineFlatten = AssetFlattenSpec 8 0.15
+fineFlatten = AssetFlattenSpec 8
 
 panelLighting :: LightingSpec
 panelLighting = LightingSpec (1.2, 1.4, 2.2) 0.36 0.64

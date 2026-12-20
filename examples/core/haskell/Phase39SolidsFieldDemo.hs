@@ -55,13 +55,13 @@ withAlpha :: Double -> Color -> Color
 withAlpha a (Color r g b _) = Color r g b a
 
 strokeSolid :: Color -> Double -> StrokeStyle
-strokeSolid c w = StrokeStyle c w []
+strokeSolid c w = StrokeStyle c w [] JoinRound CapRound 4
 
 strokeDashed :: Color -> Double -> Double -> Double -> StrokeStyle
-strokeDashed c w d g = StrokeStyle c w [d, g]
+strokeDashed c w d g = StrokeStyle c w [d, g] JoinRound CapRound 4
 
 defaultFlatten :: AssetFlattenSpec
-defaultFlatten = AssetFlattenSpec 8 0.15
+defaultFlatten = AssetFlattenSpec 8
 
 defaultTextLayout :: TextSpec
 defaultTextLayout = TextSpec (FontSpec BundledFont 0 []) (ShapingSpec [] Nothing Nothing Nothing) 10
@@ -281,7 +281,7 @@ buildDemo = do
         | i <- [0 .. 20 :: Int]
         ]
   vase0 <- meshRevolve (RevolveSpec True False) vaseProf (0.0, 2.0 * pi) 40
-  starReg <- regionFromPath FillNonZero (AssetFlattenSpec 10 0.35)
+  starReg <- regionFromPath FillNonZero (AssetFlattenSpec 10)
     (case starProfile2D 6 0.56 0.28 of { [] -> []; (p:ps) -> MoveTo p : map LineTo ps ++ [ClosePath] })
   star0 <- meshRegion (Just (ExtrudeSpec 1.25 4 True)) starReg
   lbl3 <- panelTitle "polyhedron / revolve / extrude" 154.0

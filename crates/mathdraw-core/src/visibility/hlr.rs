@@ -17,6 +17,30 @@ pub struct CurveSegment2D {
     pub visible: bool,
 }
 
+impl CurveSegment2D {
+    /// Only changing RGB values require per-edge paint operations.
+    pub fn varying_color(&self) -> bool {
+        self.colors
+            .as_ref()
+            .is_some_and(|colors| colors.windows(2).any(|p| (p[0].r, p[0].g, p[0].b) != (p[1].r, p[1].g, p[1].b)))
+    }
+
+    pub fn needs_dash_expansion(&self, pen: &crate::StrokeStyle) -> bool {
+        !pen.dash_pt.is_empty()
+            && (pen.line_join != crate::LineJoin::Round || pen.line_cap != crate::LineCap::Round)
+            && self.varying_color()
+    }
+
+    pub fn dash_interval_bound(&self, pen: &crate::StrokeStyle) -> usize {
+        let period = pen.dash_pt.iter().copied().map(f64::from).sum::<f64>();
+        let length = self.points.windows(2).map(|pair| pair[0].distance(pair[1])).sum::<f64>();
+        if period <= 0. || !period.is_finite() || !length.is_finite() || pen.dash_pt.iter().any(|d| *d < 0.) {
+            return usize::MAX;
+        }
+        ((length / period).ceil() as usize).saturating_add(1).saturating_mul(pen.dash_pt.len())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct HlrCurveResult {
     pub polylines: Vec<CurveSegment2D>,

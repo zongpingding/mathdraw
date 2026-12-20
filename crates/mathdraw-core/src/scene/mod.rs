@@ -20,7 +20,7 @@ use crate::mesh::TriMesh3D;
 use crate::newell::tarjan_scc;
 use crate::path2d::Overlay2DLayer;
 use crate::raster_proj::{project_label_3d, Label3D, ProjectedRaster2D};
-use crate::silhouette::CubicBezier2D;
+use crate::silhouette::SilhouettePaths;
 use crate::types::{ColorRgba, MaterialSpec, ShadingMode, StrokeStyle, TuningSpec};
 use crate::{Decal, LineVisibility, Opacity, RenderSpec};
 use i_overlay::core::fill_rule::FillRule;
@@ -119,8 +119,8 @@ pub struct ProjectedMesh2D {
     pub front_clip_contours: Vec<ClipContour2D>,
     pub back_mesh_edges: Vec<ProjectedEdge2D>,
     pub front_mesh_edges: Vec<ProjectedEdge2D>,
-    pub smooth_silhouettes: Vec<CubicBezier2D>,
-    pub hidden_smooth_silhouettes: Vec<CubicBezier2D>,
+    pub smooth_silhouettes: SilhouettePaths,
+    pub hidden_smooth_silhouettes: SilhouettePaths,
     pub silhouette_stroke: Option<StrokeStyle>,
     pub hidden_silhouette_stroke: Option<StrokeStyle>,
     pub avg_depth: f64,
@@ -378,7 +378,7 @@ impl Scene3D {
         lap("cover");
         decal::render(&mut panel, &self.decals, &cover, &self.camera, self.tuning.raster_max_px);
         lap("decal");
-        stroke::render(&mut panel, &self.curves, &meshes, &vis_ctx, &cover, options.curve_visibility, translucent);
+        stroke::render(&mut panel, &self.curves, &meshes, &vis_ctx, &cover, options.curve_visibility, translucent)?;
         lap("hlr");
         meshes.iter_mut().for_each(order::finish);
         self.project_all_labels_and_markers(&mut panel, &vis_ctx, &cover);

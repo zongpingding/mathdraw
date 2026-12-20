@@ -6,7 +6,7 @@ use mathdraw_core::{
 use mathdraw_core::{GeomHandle, GeomInput};
 use serde::{Deserialize, Serialize};
 
-pub const CORE_RPC_VERSION: u32 = 5;
+pub const CORE_RPC_VERSION: u32 = 6;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub enum RpcSolver {
@@ -366,7 +366,7 @@ pub struct PdfSpec {
     pub tex_labels: Option<Vec<TexLabel>>,
 }
 
-/// Immediate Unix Domain Socket RPC request (MessagePack, Protocol v5).
+/// Immediate Unix Domain Socket RPC request (MessagePack, Protocol v6).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op")]
 pub enum RpcRequest {

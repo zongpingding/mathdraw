@@ -10,6 +10,8 @@
 
 MathDraw 采用「**后台几何守护进程 + Haskell 绘图客户端**」架构：守护进程负责几何计算、消隐与矢量导出，Haskell 程序负责描述场景并向守护进程发送指令。
 
+本手册使用 **Core RPC v6**。升级时请同时更新 Haskell 库和 daemon，并重启旧服务。只导入 `MathDraw.Plain` 即可使用下文的画笔助手和 Core 记录。
+
 ### 第 1 步：检查安装环境
 
 ```bash
@@ -161,9 +163,9 @@ import System.Exit (die)
 drawPlot :: Draw ()
 drawPlot = do
   let blue = rgb 0.12 0.22 0.92
-      gray = rgb 0.82 0.82 0.82
+      axisGray = rgb 0.82 0.82 0.82
       axis = Path2DItem [MoveTo (16, 24), LineTo (160, 24)]
-               Nothing (Just (strokeSolid gray 1.0))
+               Nothing (Just (strokeSolid axisGray 1.0))
       line = Path2DItem [MoveTo (16, 24), LineTo (145, 76)]
                Nothing (Just (strokeSolid (withAlpha 0.50 blue) 2.0))
       baseLayer = Overlay2DLayer Nothing [axis] []
@@ -194,6 +196,29 @@ main = do
 - `Overlay2DLayer` 自身没有 `Monoid` 实例。`overlayNode` 把每层包装成 `Scene3D`，再用 `mconcat` 按给定顺序合成，保留各层裁剪。这里的矢量底层先画，文字和蓝线所在上层后画。
 - `defaultView` 提供默认视图。两层记录更新分别设置 `viewTuning` 和 `tunPanelBorderWidthPt`，后者为 `0.0` 时隐藏边框。`renderScene` 返回布局盒，接下来可送给两个输出函数。
 - `main` 先创建相对于当前目录的 `review/`，再调用 `runMathDrawDefault`。`True` 允许目录已经存在，也允许按需创建父目录。
+
+#### 给第一张图加上一个尖角三角形
+
+原图只有单独的线段，只有端帽会影响它们的端点。要看到折角，把下面两段定义放在同一份 `FirstPlot.hs` 的导入之后、`drawPlot` 之前。再把 `[axis]` 改为 `[axis, triangle]`，重新运行 `cabal run --offline exe:first-plot`。
+
+```haskell
+geometryPen :: StrokeStyle
+geometryPen = (strokeSolid black 1.35)
+  { strokeLineJoin = JoinMiter
+  , strokeLineCap = CapButt
+  , strokeMiterLimit = 20
+  }
+
+triangle :: Path2DItem
+triangle = Path2DItem
+  [MoveTo (20, 68), LineTo (20, 94), LineTo (92, 68), ClosePath]
+  (Just (withAlpha 0.10 black))
+  (Just geometryPen)
+```
+
+`geometryPen` 和 `triangle` 是本例自定义的名称。`strokeSolid` 来自 Plain，默认圆角、圆帽、上限 4。`StrokeStyle`、`LineJoin`、`LineCap` 来自 Core。把 `JoinMiter` 改成 `JoinRound` 或 `JoinBevel` 可比较三个角。`ClosePath` 使首尾也按 join 相接。用 `LineTo (20, 68)` 代替它时首尾仍为开放端点，这时试试 `CapButt`、`CapRound`、`CapSquare`。换画笔保持数学顶点不动，斜接上限是无量纲比例。
+
+直接写 Core 构造器时，等价的画笔为 `StrokeStyle black 1.35 [] JoinMiter CapButt 20`，这里的 `black` 也来自 Plain。若要把三角形制成资产，在 `Draw` 中调用 `assetPath [triangle]`。若已有 SVG 路径字符串 `d`，则调用 `assetSvgPath defaultFlatten d Nothing (Just geometryPen)`，第一个参数为展平设置。Plain 的 `defaultFlatten` 等于 `AssetFlattenSpec 10`。详见[原语手册](PRIMITIVES.zh-CN.md#描边与版本迁移)。
 
 ### 3.2 运行综合二维示例
 

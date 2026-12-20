@@ -10,6 +10,8 @@ Start with a complete sphere program, then work through 2D overlays and 3D surfa
 
 MathDraw runs as a **background geometry daemon + Haskell client**: the daemon executes geometry, hidden-line removal, and PDF/SVG/GLB export, while your Haskell program describes the scene over a Unix socket.
 
+This guide uses **Core RPC v6**. Upgrade the Haskell library and daemon together and restart any running daemon. Importing `MathDraw.Plain` brings both the pen helpers and Core records into scope.
+
 ### Step 1: Verify your installation
 
 ```bash
@@ -161,9 +163,9 @@ import System.Exit (die)
 drawPlot :: Draw ()
 drawPlot = do
   let blue = rgb 0.12 0.22 0.92
-      gray = rgb 0.82 0.82 0.82
+      axisGray = rgb 0.82 0.82 0.82
       axis = Path2DItem [MoveTo (16, 24), LineTo (160, 24)]
-               Nothing (Just (strokeSolid gray 1.0))
+               Nothing (Just (strokeSolid axisGray 1.0))
       line = Path2DItem [MoveTo (16, 24), LineTo (145, 76)]
                Nothing (Just (strokeSolid (withAlpha 0.50 blue) 2.0))
       baseLayer = Overlay2DLayer Nothing [axis] []
@@ -194,6 +196,29 @@ Keep the daemon running, run `cabal run --offline exe:first-plot`, and open `rev
 - `Overlay2DLayer` has no `Monoid` instance. Use `overlayNode` on each layer and `mconcat` on the resulting `Scene3D` values. That preserves the layer order and separate clip paths. This example draws the vector base layer before the blue line and label in the top layer.
 - `defaultView` supplies the starting view. The nested record updates set `viewTuning` and make `tunPanelBorderWidthPt` zero to hide the border. `renderScene` returns a layout box that both export calls use.
 - `main` creates `review/` relative to the current directory before calling `runMathDrawDefault`. The `True` argument permits an existing directory and creates parents as needed.
+
+#### Add a sharp triangle to the first plot
+
+The original segments have free ends and no joins. To see the difference, put both definitions below after the imports and before `drawPlot` in `FirstPlot.hs`. Change `[axis]` to `[axis, triangle]` and run `cabal run --offline exe:first-plot` again.
+
+```haskell
+geometryPen :: StrokeStyle
+geometryPen = (strokeSolid black 1.35)
+  { strokeLineJoin = JoinMiter
+  , strokeLineCap = CapButt
+  , strokeMiterLimit = 20
+  }
+
+triangle :: Path2DItem
+triangle = Path2DItem
+  [MoveTo (20, 68), LineTo (20, 94), LineTo (92, 68), ClosePath]
+  (Just (withAlpha 0.10 black))
+  (Just geometryPen)
+```
+
+This example defines `geometryPen` and `triangle`. Plain supplies `strokeSolid` with round joins, round caps and a limit of 4. Core defines `StrokeStyle`, `LineJoin` and `LineCap`. Change `JoinMiter` to `JoinRound` or `JoinBevel` to compare corners. `ClosePath` also joins the seam. Replacing it with `LineTo (20, 68)` leaves two open ends. Try `CapButt`, `CapRound` and `CapSquare` there. Changing the pen leaves the vertices fixed. The miter limit is a dimensionless ratio.
+
+The equivalent Core constructor is `StrokeStyle black 1.35 [] JoinMiter CapButt 20`, where `black` also comes from Plain. Use `assetPath [triangle]` in a `Draw` action for a reusable asset. For an SVG path string `d`, use `assetSvgPath defaultFlatten d Nothing (Just geometryPen)`. Plain's `defaultFlatten` equals `AssetFlattenSpec 10`. See [stroke geometry and migration](PRIMITIVES.md#stroke-geometry-and-migration).
 
 ### 3.2 Run the comprehensive 2D demo
 

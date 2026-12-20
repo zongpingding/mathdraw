@@ -23,10 +23,10 @@ withAlpha :: Double -> Color -> Color
 withAlpha a (Color r g b _) = Color r g b a
 
 strokeSolid :: Color -> Double -> StrokeStyle
-strokeSolid col w = StrokeStyle col w []
+strokeSolid col w = StrokeStyle col w [] JoinRound CapRound 4
 
 strokeDashed :: Color -> Double -> Double -> Double -> StrokeStyle
-strokeDashed col w onPt offPt = StrokeStyle col w [onPt, offPt]
+strokeDashed col w onPt offPt = StrokeStyle col w [onPt, offPt] JoinRound CapRound 4
 
 defaultTuningNoBorder :: TuningSpec
 defaultTuningNoBorder = TuningSpec
@@ -187,7 +187,7 @@ buildVillarceau = do
         Nothing
     ]
   dotAsset <- assetSvgPath
-    (AssetFlattenSpec 10 0.35)
+    (AssetFlattenSpec 10)
     "M10 1 A9 9 0 1 0 10 19 A9 9 0 1 0 10 1 Z"
     (Just (rgb 0.06 0.06 0.06))
     Nothing

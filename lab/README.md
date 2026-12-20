@@ -58,7 +58,7 @@ python3 lab/scripts/check_lab.py --bench   # Compile, shared-split, watch, and 3
 - `lab/evidence/env.md` — toolchain & sandbox environment snapshot
 - `lab/evidence/figures.tsv` — index of all 16 works, commands, assertions, artifacts, and visual status
 - `lab/evidence/recipe.md` — Experiment A (`withSplit` vs `RecipeAst` RPC counts)
-- `lab/evidence/style.md` — Experiment B (`StyleSpec` Record vs `StyleFunc`) + `Core-Gap-01`
+- `lab/evidence/style.md` — Experiment B (`StyleSpec` Record vs `StyleFunc`) + `Core-Gap-01` (closed in Core RPC v6)
 - `lab/evidence/watch.md` — `--watch` cold/hot compile & save-to-PDF benchmarks
 - `lab/evidence/animation.md` — 300-frame single-session long run, out-of-order SHA & memory profiling
 - `lab/evidence/api.tsv` — symbol-level usage & classification table

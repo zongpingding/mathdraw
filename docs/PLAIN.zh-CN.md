@@ -209,7 +209,7 @@ defaultSsi        :: SsiSpec
 | `defaultImplicitCut` | `ImplicitCutSpec` | `implicitCutEdgeLength = Nothing`、`implicitCutLevel = 0.0`、`implicitCutTolerance = Nothing` |
 | `defaultBool` | `BoolSpec` | `boolSolver = SolverAuto`、`boolCreaseAngleDeg = 35.0` |
 | `defaultMeshImport` | `MeshImportSpec` | `importCreaseAngleDeg = 35.0`、`importRecomputeNormals = False`、`importNormalizeUnit = True` |
-| `defaultFlatten` | `AssetFlattenSpec` | `flattenCurveSteps = 10`、`flattenMiterMinCos = 0.35` |
+| `defaultFlatten` | `AssetFlattenSpec` | `flattenCurveSteps = 10` |
 | `defaultTextSpec` | `TextSpec` | `TextSpec (FontSpec BundledFont 0 []) (ShapingSpec [] Nothing Nothing Nothing) 10` |
 | `defaultPdfSpec` | `PdfSpec` | `PdfSpec PdfPreferEmbedded Nothing` |
 | `defaultWrap` | `WrapSpec` | `wrapLift = 0.015`、`wrapSubdivMax = 0.04` |
@@ -221,6 +221,18 @@ defaultSsi        :: SsiSpec
 `defaultSsi` 的 `ssiTimeoutMs = Nothing` 表示采用守护进程的 CAS 超时配置，`ssiRequireSymbolic = False` 允许在符号求解失败时使用数值回退。
 
 ### 2.5 画笔、轮廓与场景节点构造器（16）
+
+`strokeSolid`、`strokeDashed`、`strokeDotted` 默认圆角、圆帽和斜接上限 4。点线使用线宽作为短划长度。可以更新 Core 记录来选择其他样式。
+
+```haskell
+geometryPen :: StrokeStyle
+geometryPen = (strokeSolid black 1.35)
+  { strokeLineJoin = JoinMiter
+  , strokeLineCap = CapButt
+  , strokeMiterLimit = 20
+  }
+```
+
 
 ```haskell
 strokeSolid      :: Color -> Double -> StrokeStyle

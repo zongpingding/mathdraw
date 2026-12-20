@@ -143,7 +143,7 @@ buildStarBore = do
       cmds = case ring of
         []     -> []
         (p:ps) -> MoveTo p : map LineTo ps ++ [ClosePath]
-  reg <- regionFromPath FillEvenOdd (AssetFlattenSpec 10 0.35) cmds
+  reg <- regionFromPath FillEvenOdd (AssetFlattenSpec 10) cmds
   raw <- meshRegion (Just (ExtrudeSpec 4.8 4 True)) reg
   let xf = mulMat4 (translateMat4 (-0.08, -0.18, -0.18))
             (mulMat4 (rotZMat4 26.0) (mulMat4 (rotXMat4 64.0) (translateMat4 (0.0, 0.0, -2.4))))
@@ -223,8 +223,8 @@ buildLatticeBandAsset goldCol accentCol = do
         [ star4 (40.0 + 40.0 * fromIntegral i) (h / 2.0) 9.5 3.5
         | i <- [0 .. 4 :: Int]
         ]
-      thickPen = StrokeStyle goldCol 0.95 []
-      finePen  = StrokeStyle goldCol 0.55 []
+      thickPen = StrokeStyle goldCol 0.95 [] JoinRound CapRound 4
+      finePen  = StrokeStyle goldCol 0.55 [] JoinRound CapRound 4
   assetPath
     [ Path2DItem (rail 5.0 ++ rail 9.0 ++ rail (h - 9.0) ++ rail (h - 5.0)) Nothing (Just thickPen)
     , Path2DItem ticks Nothing (Just finePen)
@@ -246,10 +246,10 @@ buildDomeEmblemAsset inkCol = do
           in [MoveTo (40.0 + 23.0 * cos a, 40.0 + 23.0 * sin a), LineTo (40.0 + 34.0 * cos a, 40.0 + 34.0 * sin a)]
         | k <- [0 .. 7 :: Int]
         ]
-      pen = StrokeStyle inkCol 0.90 []
+      pen = StrokeStyle inkCol 0.90 [] JoinRound CapRound 4
   assetPath
     [ Path2DItem (circle 35.0 ++ circle 24.0) Nothing (Just pen)
-    , Path2DItem spokes Nothing (Just (StrokeStyle inkCol 0.65 []))
+    , Path2DItem spokes Nothing (Just (StrokeStyle inkCol 0.65 [] JoinRound CapRound 4))
     ]
 
 titleOverlay :: Double -> Double -> String -> Draw Scene3D
@@ -305,8 +305,8 @@ buildPanel headingText stampText bodyCol accentCol decalHost solidMesh bandAsset
         , matShading        = Gouraud
         }
       sil = SilhouetteSpec
-        (Just (StrokeStyle (rgb 0.09 0.13 0.20) 0.45 []))
-        (Just (StrokeStyle (withAlpha 0.70 goldInk) 0.35 [1.8, 1.5]))
+        (Just (StrokeStyle (rgb 0.09 0.13 0.20) 0.45 [] JoinRound CapRound 4))
+        (Just (StrokeStyle (withAlpha 0.70 goldInk) 0.35 [1.8, 1.5] JoinRound CapRound 4))
       cam = CameraSpec
         { camEye             = (5.4, -4.4, 3.0)
         , camTarget          = (0.0, 0.0, -0.05)

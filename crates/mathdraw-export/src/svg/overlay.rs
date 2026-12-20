@@ -14,15 +14,15 @@ fn cmds_to_svg_d_flipped(cmds: &[PathCmd], ox: f32, oy: f32, page_h: f32) -> Str
     for cmd in flat {
         match cmd {
             PathCmd::MoveTo { x, y } => {
-                let _ = write!(d, "M{:.2} {:.2} ", ox + x as f32, page_h - (oy + y as f32));
+                let _ = write!(d, "M{:.4} {:.4} ", ox + x as f32, page_h - (oy + y as f32));
             }
             PathCmd::LineTo { x, y } => {
-                let _ = write!(d, "L{:.2} {:.2} ", ox + x as f32, page_h - (oy + y as f32));
+                let _ = write!(d, "L{:.4} {:.4} ", ox + x as f32, page_h - (oy + y as f32));
             }
             PathCmd::CubicTo { x1, y1, x2, y2, x, y } => {
                 let _ = write!(
                     d,
-                    "C{:.2} {:.2} {:.2} {:.2} {:.2} {:.2} ",
+                    "C{:.4} {:.4} {:.4} {:.4} {:.4} {:.4} ",
                     ox + x1 as f32,
                     page_h - (oy + y1 as f32),
                     ox + x2 as f32,
@@ -75,21 +75,7 @@ pub(super) fn emit_layer(
             None => "fill=\"none\"".to_string(),
         };
         let stroke_str = match &item.stroke {
-            Some(st) => {
-                let dash = if st.dash_pt.is_empty() {
-                    String::new()
-                } else {
-                    let parts: Vec<String> = st.dash_pt.iter().map(|v| format!("{:.2}", v)).collect();
-                    format!(" stroke-dasharray=\"{}\"", parts.join(","))
-                };
-                format!(
-                    "stroke=\"{}\" stroke-opacity=\"{:.3}\" {} stroke-linecap=\"round\" stroke-linejoin=\"round\"{}",
-                    svg_hex(st.color),
-                    st.color.a,
-                    super::width_attrs(st.width_pt),
-                    dash
-                )
-            }
+            Some(st) => super::pen_attrs(st),
             None => "stroke=\"none\"".to_string(),
         };
         let _ = writeln!(out, "<path d=\"{}\" {} {}/>", d, fill_str, stroke_str);
@@ -157,7 +143,7 @@ fn emit_shapes(
                 let px = ox + (x + p[0] * w) as f32;
                 let py = page_h - (oy + (y + p[1] * h) as f32);
                 let cmd = ["L", "M"][usize::from(i == 0)];
-                let _ = write!(d, "{}{:.2} {:.2} ", cmd, px, py);
+                let _ = write!(d, "{}{:.4} {:.4} ", cmd, px, py);
             }
             d.push_str("Z ");
         };

@@ -19,6 +19,7 @@ import qualified KeplerDemo
 import qualified PerforatedCubeDemo
 import qualified MandelbrotDemo
 import qualified ObservatoryBuildDemo
+import qualified StrokeExtremesDemo
 import qualified DodecaNetDemo
 import qualified Region2Demo
 import qualified ChainedBoolDemo
@@ -119,6 +120,12 @@ catalog =
   , figureCase 12 "12" (ChainedBoolDemo.buildScene)
   , Case 13 ["13-build-video"] [Selected]
       [Output "mp4" "13-build-video.mp4" [] "" (\run dir path -> ObservatoryBuildDemo.runVideo run path dir)]
+  , figureCase 14 "14-matrix" StrokeExtremesDemo.matrix
+  , figureCase 14 "14-needles" StrokeExtremesDemo.needles
+  , figureCase 14 "14-caps" StrokeExtremesDemo.caps
+  , figureCase 14 "14-seams" StrokeExtremesDemo.seams
+  , figureCase 14 "14-torture" StrokeExtremesDemo.torture
+  , figureCase 14 "14-spikes" StrokeExtremesDemo.spikes
   ]
 
 extraCase :: [String] -> Maybe Case

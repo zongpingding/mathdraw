@@ -50,9 +50,9 @@ badgePoly2d =
 
 buildPanel :: Mesh3D -> Mesh3D -> Wrapped3D -> MaterialSpec -> Draw Box2D
 buildPanel cylLower cylUpper badge mat =
-  let sil = SilhouetteSpec (Just (StrokeStyle (Color 0.14 0.18 0.24 0.90) 0.75 [])) Nothing
-      vis = StrokeStyle (Color 0.80 0.12 0.18 1.0) 1.55 []
-      hid = StrokeStyle (Color 0.80 0.12 0.18 0.42) 1.10 [3.0, 2.2]
+  let sil = SilhouetteSpec (Just (StrokeStyle (Color 0.14 0.18 0.24 0.90) 0.75 [] JoinRound CapRound 4)) Nothing
+      vis = StrokeStyle (Color 0.80 0.12 0.18 1.0) 1.55 [] JoinRound CapRound 4
+      hid = StrokeStyle (Color 0.80 0.12 0.18 0.42) 1.10 [3.0, 2.2] JoinRound CapRound 4
       viviani = CurveNode (Curve3D (sampleViviani 240) []) vis (Just hid) False Nothing []
       scene = mempty
         { sceneMeshes =
@@ -87,7 +87,7 @@ buildBenchmark outPdf = do
         , matShininess      = 24.0
         , matCreaseAngleDeg = 32.0
         , matCelBands       = Nothing
-        , matMeshEdge       = Just (TriangleEdges (StrokeStyle (Color 0.28 0.36 0.46 0.36) 0.28 []))
+        , matMeshEdge       = Just (TriangleEdges (StrokeStyle (Color 0.28 0.36 0.46 0.36) 0.28 [] JoinRound CapRound 4))
         , matTransparency   = PerFacet
         , matShading        = Faceted
         }

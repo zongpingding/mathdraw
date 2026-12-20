@@ -183,11 +183,10 @@ pub fn build_curve_cone_mesh_from_base(
             shading: ShadingMode::Gouraud,
             cel_bands: None,
         },
-        silhouette_stroke: Some(StrokeStyle {
-            color: ColorRgba::new(color.r * 0.35, color.g * 0.35, color.b * 0.35, color.a),
-            width_pt: 0.45,
-            dash_pt: Vec::new(),
-        }),
+        silhouette_stroke: Some(StrokeStyle::solid(
+            ColorRgba::new(color.r * 0.35, color.g * 0.35, color.b * 0.35, color.a),
+            0.45,
+        )),
         hidden_silhouette_stroke: None,
     })
 }

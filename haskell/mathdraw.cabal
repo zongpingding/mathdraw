@@ -1,7 +1,7 @@
 cabal-version:      2.4
 name:               mathdraw
 version:            0.3.0.0
-synopsis:           Pure Haskell2010 microkernel client for mathdraw-daemon (Core RPC v5)
+synopsis:           Pure Haskell2010 microkernel client for mathdraw-daemon (Core RPC v6)
 license:            MIT
 build-type:         Simple
 

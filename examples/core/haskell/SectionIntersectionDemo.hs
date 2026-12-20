@@ -88,10 +88,10 @@ renderSplitPanel cam negCol posCol posShift cutRes =
       renderSpec = RenderSpec HiddenLine HiddenLine Nothing Nothing
       view       = ViewSpec cam lighting renderSpec Nothing
       negOutline = SilhouetteSpec
-        (Just (StrokeStyle (Color 0.08 0.16 0.30 0.92) 0.28 []))
-        (Just (StrokeStyle (Color 0.96 0.86 0.36 0.82) 0.24 [1.5, 1.1]))
+        (Just (StrokeStyle (Color 0.08 0.16 0.30 0.92) 0.28 [] JoinRound CapRound 4))
+        (Just (StrokeStyle (Color 0.96 0.86 0.36 0.82) 0.24 [1.5, 1.1] JoinRound CapRound 4))
       posOutline = SilhouetteSpec
-        (Just (StrokeStyle (Color 0.42 0.18 0.06 0.92) 0.28 []))
+        (Just (StrokeStyle (Color 0.42 0.18 0.06 0.92) 0.28 [] JoinRound CapRound 4))
         Nothing
       scene = mempty
         { sceneMeshes =

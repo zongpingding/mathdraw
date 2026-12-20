@@ -23,6 +23,8 @@ For everyday drawing, import `MathDraw.Plain`. It re-exports Core and defines th
 | `meshNode` | `Mesh3D -> MaterialSpec -> SilhouetteSpec -> Scene3D` | 生成含单个网格节点的场景。Build a scene containing one mesh node. |
 | `noSilhouette` | `SilhouetteSpec` | 同时关闭可见和隐藏轮廓。Disable both visible and hidden outlines. |
 
+`StrokeStyle`、`LineJoin`、`LineCap` 由 Core 定义，Plain 重新导出。Plain 的 `strokeSolid` 默认使用 `JoinRound`、`CapRound` 和上限 4。Core defines the pen records and enums. Plain re-exports them and supplies the defaults. [中文用法](PLAIN.zh-CN.md#25-画笔轮廓与场景节点构造器16) · [English](PLAIN.md#25-strokes-silhouettes--scene-node-builders-16)
+
 **`meshNode` 返回 `Scene3D`。** `MeshNode` 是 Core 导出的记录构造器。直接构造记录时，用 `MeshNode mesh transform material silhouette`，再放入场景的 `sceneMeshes` 字段。
 
 `Overlay2DLayer` 自身没有 `Monoid` 实例。用 `mconcat (map overlayNode layers)` 合成 `Scene3D`，场景保留列表顺序和每层独立的裁剪域。Core 中可直接设置 `sceneOverlays2d = layers`。

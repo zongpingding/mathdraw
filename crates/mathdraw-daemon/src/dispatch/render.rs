@@ -327,11 +327,10 @@ mod tests {
         let behind_scene = Scene3DRef {
             curves: vec![crate::protocol::Curve3DRef {
                 points: vec![[0.0, -8.0, 0.0], [0.0, 1.0, 0.0]],
-                visible_stroke: mathdraw_core::StrokeStyle {
-                    color: mathdraw_core::ColorRgba::new(0.0, 0.0, 0.0, 1.0),
-                    width_pt: 1.0,
-                    dash_pt: Vec::new(),
-                },
+                visible_stroke: mathdraw_core::StrokeStyle::solid(
+                    mathdraw_core::ColorRgba::new(0.0, 0.0, 0.0, 1.0),
+                    1.0,
+                ),
                 hidden_stroke: None,
                 engineering_lines: false,
                 vertex_colors: None,

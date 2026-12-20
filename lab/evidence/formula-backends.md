@@ -1,6 +1,6 @@
 # 定位字形与公式后端验收
 
-源码见 [Formula.hs](../src/MathDraw/Lab/Formula.hs)、[FormulaProof.hs](../scripts/FormulaProof.hs)、[桥接程序](../scripts/formula_bridge.py)与[独立检查器](../scripts/check_formula_backends.py)。使用主计划的 Core RPC v5。rtex 进程、Display List 和事件缓存只存在于 Lab。
+源码见 [Formula.hs](../src/MathDraw/Lab/Formula.hs)、[FormulaProof.hs](../scripts/FormulaProof.hs)、[桥接程序](../scripts/formula_bridge.py)与[独立检查器](../scripts/check_formula_backends.py)。原实验使用 Core RPC v5，当前客户端与 daemon 使用 v6。rtex 进程、Display List 和事件缓存只存在于 Lab。
 
 ## 复现
 

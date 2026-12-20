@@ -1,8 +1,8 @@
-# MathDraw Core Primitives Reference (Core / Protocol v5)
+# MathDraw Core Primitives Reference (Core / Protocol v6)
 
 > 中文版：[`PRIMITIVES.zh-CN.md`](PRIMITIVES.zh-CN.md)
 
-`MathDraw.Core` is a TeX-style irreducible microkernel for pure-vector 3D mathematical graphics, paired with `mathdraw-daemon` over Unix Domain Socket MessagePack RPC (Protocol v5).
+`MathDraw.Core` is a TeX-style irreducible microkernel for pure-vector 3D mathematical graphics, paired with `mathdraw-daemon` over Unix Domain Socket MessagePack RPC (Protocol v6).
 
 ## 1. Architecture & Module Surface
 
@@ -91,7 +91,7 @@ wrappedResource  :: Wrapped3D -> ResourceRef
 preparedResource :: PreparedScene -> ResourceRef
 ```
 
-- `runMathDraw` connects to the Unix socket and performs the Protocol v5 handshake. On session exit it attempts `EndSession` and closes the connection. Connection failures can raise an I/O exception.
+- `runMathDraw` connects to the Unix socket and performs the Protocol v6 handshake. On session exit it attempts `EndSession` and closes the connection. Connection failures can raise an I/O exception.
 - `withScope` brackets a lexical resource scope. `ReleaseAll` releases its references. `TransferToParent` selects references from the successful result and atomically transfers them one level outward. Invalid or expired references fail with `INVALID_HANDLE` even if the payload still resides in the LRU.
 - `boxResources` extracts panel references from a layout tree. For example, `withScope (TransferToParent boxResources) buildFigure` lets the caller export the resulting box. `meshResource`, `regionResource`, `assetResource`, `pdfDocResource`, `wrappedResource` and `preparedResource` are pure reference accessors.
 - `drawError`: Short-circuits `Draw` locally with a structured `DrawError`.
@@ -194,7 +194,8 @@ pdfDocPageCount :: PdfDoc -> Int
 - `assetFormula` compiles raw document-body markup at its natural 10pt typographic size (scale at placement time via `Label3D` / `StampedAsset2D` / `UVRect`), without wrapping input in implicit `$...$` math delimiters:
   - `FormulaLaTeX`: compiles inside `\documentclass[10pt]{article}` with `\usepackage{amsmath,amssymb,graphicx}` and `\pagestyle{empty}` (`latex -no-shell-escape` + `dvisvgm --no-fonts --exact-bbox`). Wrap math expressions explicitly in `$...$`; standard text and `graphicx` commands (such as `\textit{...}`, `\rotatebox{angle}{...}`, `\scalebox{...}{...}`) work directly.
   - `FormulaTypst`: compiles raw Typst markup at `10pt` on an `auto`-sized transparent page (`#set page(width:auto,height:auto,margin:0pt,fill:none)`). Wrap math expressions explicitly in `$...$`; Typst markup such as `#rotate(...)` works directly.
-- `assetPath`: uses mathematical Y-up 2D coordinates (`+X` right, `+Y` up). The daemon normalizes the resulting vector outlines to `[0, 1] x [0, 1]` over the tight path bounding box and caches the true physical `(widthPt, heightPt)` extent in `assetSizePt`.
+- `assetPath items` uses mathematical coordinates (Y up). `assetSvgPath opts d fill stroke` takes SVG path data (Y down). For a complete SVG file use `assetImport AssetSvg path`. Both path constructors expand the stroke, including caps and miter tips in the tight bounds. Stamp at `assetSizePt` to preserve widths. The stamp origin follows the tight bounds.
+- `AssetFlattenSpec` has a single field, `flattenCurveSteps`. The Haskell encoder `encFlattenSpec` sets a minimum of 2 steps. The same record also goes to `regionFromPath`. See [stroke geometry and migration](#stroke-geometry-and-migration).
 - `assetPixels` takes a row-major `RGB8` or `RGBA8` `ByteString`. The width and height must be positive. The buffer must match the dimensions at 3 or 4 bytes per pixel and be at most 128 MiB. Use the asset with `Overlay2DLayer` or `wrapOnto`.
 - `assetSizePt` and `pdfDocPageCount` are pure O(1) accessors reading metadata cached in the Haskell handle at creation time (zero RPCs).
 
@@ -300,9 +301,9 @@ regionClassify   :: Region2 -> [Pt2] -> Draw [PointClass]
 
 - **Known boundary**: The only uncovered combination is interior continuous `colorFunction` shading on an **arbitrary holed `Region2`** under a strict **"zero `/Subtype /Image` objects in PDF" (mandatory Type 4)** constraint. In practice, `Region2` vector clipping paired with `assetPixels` (`pixelInterpolate = True`) preserves the outer and hole boundaries as vectors. The interior remains a raster image, and gradient quality depends on image resolution and viewer interpolation.
 
-## 3. Daemon Protocol v5 (`RpcRequest`)
+## 3. Daemon Protocol v6 (`RpcRequest`)
 
-- **Session & Scope**: `RequireProtocol` (`version: 5`), `BeginScope`, `EndScope` (`transfer`), `EndSession`
+- **Session & Scope**: `RequireProtocol` (`version: 6`), `BeginScope`, `EndScope` (`transfer`), `EndSession`
 - **3D Mesh Construction**: `RegisterPrimitive` (`Cylinder` / `Sphere` / `Cone`), `RegisterParamSurface`, `RegisterPolyhedron`, `RegisterRevolve`, `RegisterLoft`, `RegisterRegion`, `Sweep`, `ImportMesh3D`, `BuildInstancedMesh`
 - **2D Regularized Regions**: `RegionFromPath`, `RegionFromAsset`, `RegionFromField`, `RegionBool`, `RegionComponents`, `RegionClassify`
 - **3D Mesh Ops & Queries**: `TransformMesh`, `SetVertexColors`, `Split`, `BoolOp`, `ProjectMesh`, `IntersectSurfaces`, `IntersectCurveSurface`, `BoundingBox`, `ProjectPoint`, `MeasureScene`
@@ -375,7 +376,12 @@ data SceneMeasure   = SceneMeasure
 ### 4.2 Appearance, Camera, Render & Tuning Records
 
 ```haskell
-data StrokeStyle      = StrokeStyle { strokeColor :: Color, strokeWidth :: Double, strokeDash :: [Double] }
+data LineJoin = JoinMiter | JoinRound | JoinBevel
+data LineCap = CapButt | CapRound | CapSquare
+data StrokeStyle = StrokeStyle
+  { strokeColor :: Color, strokeWidth :: Double, strokeDash :: [Double]
+  , strokeLineJoin :: LineJoin, strokeLineCap :: LineCap, strokeMiterLimit :: Double
+  }
 data TransparencyMode = PerFacet | PerSheetGroup | WholeObjectGroup
 data ShadingMode      = Faceted | Gouraud
 data MeshEdge         = TriangleEdges StrokeStyle | ParameterGrid StrokeStyle
@@ -408,6 +414,28 @@ data TuningSpec = TuningSpec
   , tunRasterMaxPx :: Int, tunAntiSeamBevelPt :: Double, tunPanelBorderWidthPt :: Double }
 ```
 
+#### Stroke geometry and migration
+
+See `StrokeStyle`, `LineJoin`, `LineCap`, and `AssetFlattenSpec` in [Core/Types.hs](../haskell/src/MathDraw/Core/Types.hs) and `encStroke` in [Core/Encode.hs](../haskell/src/MathDraw/Core/Encode.hs). Core RPC v6 requires `line_join` (Miter, Round, Bevel), `line_cap` (Butt, Round, Square), and `miter_limit`. Upgrade the v5 client and daemon together. CAS stays at v2.
+
+- Migrate a three-argument pen to `StrokeStyle c w ds JoinRound CapRound 4`. For sharp corners and flat ends use `StrokeStyle (Color 0 0 0 1) 1.35 [] JoinMiter CapButt 20`. Core requires every field.
+- Width and dash lengths are finite, nonnegative pt values representable in single precision. An empty list gives a solid stroke. A nonempty list needs a finite positive period. Odd lists repeat twice per period. Zero width gives a native hairline and leaves no stroke ink in path assets.
+- `ClosePath` joins the seam. Open ends, individual mesh edges and each dash use caps. Butt extends zero along the tangent. Round and Square extend half the width. Vertices and control points stay fixed. Fill and stroke have independent alpha.
+- The dimensionless limit must be finite, representable and at least 1. Only `JoinMiter` uses it. If the required ratio `1 / sin(θ/2)` for interior angle θ exceeds the limit, that corner becomes a bevel. Explicit dash expansion on curves with changing vertex colors has a budget of 2,000,000 pattern intervals per panel. Exceeding it fails rendering.
+- Replace `AssetFlattenSpec 10 0.35` with `AssetFlattenSpec 10`. Steps control curve flattening. The pen specifies the miter limit. Ordinary vector assets use the bounds of their outlines. Imported PDF pages keep page bounds. Flattening introduces its own approximation error.
+
+The example defines its own `strokeAssets` function using only `import MathDraw.Core`. Both constructors apply the same pen to a mathematical polyline and its SVG counterpart.
+
+```haskell
+strokeAssets :: Draw (Asset2D, Asset2D)
+strokeAssets = do
+  let pen = StrokeStyle (Color 0 0 0 1) 1.35 [] JoinMiter CapButt 20
+      cmds = [MoveTo (0, 0), LineTo (30, 20), LineTo (60, 0)]
+  a <- assetPath [Path2DItem cmds Nothing (Just pen)]
+  b <- assetSvgPath (AssetFlattenSpec 10) "M 0 20 L 30 0 L 60 20" Nothing (Just pen)
+  pure (a, b)
+```
+
 ### 4.3 2D Assets, UV Wrapping, Scene Nodes & Annotations
 
 ```haskell
@@ -415,7 +443,7 @@ data AssetImportKind  = AssetAuto | AssetSvg | AssetImage
 data FormulaBackend   = FormulaLaTeX | FormulaTypst
 data PixelFormat      = RGB8 | RGBA8
 data PixelSpec        = PixelSpec { pixelWidth :: Int, pixelHeight :: Int, pixelFormat :: PixelFormat, pixelInterpolate :: Bool }
-data AssetFlattenSpec = AssetFlattenSpec { flattenCurveSteps :: Int, flattenMiterMinCos :: Double }
+data AssetFlattenSpec = AssetFlattenSpec { flattenCurveSteps :: Int }
 data FontSource = BundledFont | FontFile FilePath
 
 data FontSpec = FontSpec

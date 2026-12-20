@@ -76,6 +76,16 @@ runPureMat4Tests = do
 runGroup3PureTests :: IO ()
 runGroup3PureTests = do
   putStrLn "Running Group 3 pure Diagnostic, Dual, Style, and Annotation tests..."
+  let theme = defaultTheme2D { stLineJoin = Set C.JoinMiter, stLineCap = Set C.CapSquare, stMiterLimit = Set 20 }
+      local = emptyStyle { stLineCap = Set C.CapButt }
+      cleared = emptyStyle { stLineJoin = Clear, stMiterLimit = Clear }
+      resolve s = rsStroke (resolveStyle theme s)
+  assertEq "inherit join and override cap" (Just (C.StrokeStyle inkBlack 1.2 [] C.JoinMiter C.CapButt 20)) (resolve local)
+  assertEq "clear join and limit" (Just ((strokeOf inkBlack 1.2) { C.strokeLineCap = C.CapSquare })) (resolve cleared)
+  assertTrue "reject invalid limit" (case validateStyle (theme {stMiterLimit = Set 0}) of
+    Left _ -> True
+    Right _ -> False)
+
   -- 1. Two identical calls on different lines report different source line numbers.
   let origA = captureOrigin "op"
       origB = captureOrigin "op"

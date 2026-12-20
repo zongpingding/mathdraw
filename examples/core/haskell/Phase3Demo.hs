@@ -101,8 +101,8 @@ buildBooleanAndShadowScene = do
         , matShading        = Gouraud
         }
       bodySil = SilhouetteSpec
-        (Just (StrokeStyle (Color 0.08 0.20 0.38 0.95) 0.85 []))
-        (Just (StrokeStyle (Color 0.96 0.86 0.35 0.92) 0.72 [2.3, 1.725]))
+        (Just (StrokeStyle (Color 0.08 0.20 0.38 0.95) 0.85 [] JoinRound CapRound 4))
+        (Just (StrokeStyle (Color 0.96 0.86 0.35 0.92) 0.72 [2.3, 1.725] JoinRound CapRound 4))
       orthoMat = MaterialSpec
         { matBaseColor      = Color 0.52 0.58 0.68 0.42
         , matBackColor      = Nothing
@@ -170,8 +170,8 @@ buildOrthoHlrPanel = do
         , matShading        = Gouraud
         }
       pipeSil = SilhouetteSpec
-        (Just (StrokeStyle (rgb 0.08 0.20 0.32) 0.80 []))
-        (Just (StrokeStyle (Color 0.98 0.92 0.45 0.95) 0.72 [2.2, 1.65]))
+        (Just (StrokeStyle (rgb 0.08 0.20 0.32) 0.80 [] JoinRound CapRound 4))
+        (Just (StrokeStyle (Color 0.98 0.92 0.45 0.95) 0.72 [2.2, 1.65] JoinRound CapRound 4))
       ribbonMat = MaterialSpec
         { matBaseColor      = withAlpha 0.84 coral
         , matBackColor      = Nothing
@@ -184,8 +184,8 @@ buildOrthoHlrPanel = do
         , matShading        = Gouraud
         }
       ribbonSil = SilhouetteSpec
-        (Just (StrokeStyle (rgb 0.45 0.16 0.14) 0.70 []))
-        (Just (StrokeStyle (Color 0.98 0.92 0.45 0.92) 0.68 [2.2, 1.65]))
+        (Just (StrokeStyle (rgb 0.45 0.16 0.14) 0.70 [] JoinRound CapRound 4))
+        (Just (StrokeStyle (Color 0.98 0.92 0.45 0.92) 0.68 [2.2, 1.65] JoinRound CapRound 4))
       cam = orthoCam (5.6, -5.6, 3.2) (0.0, 0.0, 0.0) 2.55
       scene = mempty
         { sceneMeshes =
@@ -209,8 +209,8 @@ buildTopDownOrthoPanel drilled branches = do
         , matTransparency   = PerSheetGroup
         , matShading        = Gouraud
         }
-      bodySil = SilhouetteSpec (Just (StrokeStyle (Color 0.08 0.20 0.38 0.95) 0.85 [])) Nothing
-      projStroke = StrokeStyle crimson 1.15 []
+      bodySil = SilhouetteSpec (Just (StrokeStyle (Color 0.08 0.20 0.38 0.95) 0.85 [] JoinRound CapRound 4)) Nothing
+      projStroke = StrokeStyle crimson 1.15 [] JoinRound CapRound 4
       projCurves =
         [ CurveNode (projectCurveOntoPlane (0.0, 0.0, 1.0, -1.75) br) projStroke Nothing False Nothing []
         | br <- branches
@@ -241,7 +241,7 @@ buildPhase3Demo outPdf outSvg outGlb = do
   botLeft  <- buildTopDownOrthoPanel drilled branches
 
   cylHost <- meshCylinder (CylinderSpec (1.0, 0.0, 0.0) 1.0 (-2.2) 2.2 48 12 True)
-  let uvStyle = StrokeStyle crimson 1.35 []
+  let uvStyle = StrokeStyle crimson 1.35 [] JoinRound CapRound 4
   botRight <- unwrapUV cylHost (Viewport 230.0 205.0) Nothing
     [UVCurve (CurveNode c uvStyle Nothing False Nothing []) | c <- branches]
 

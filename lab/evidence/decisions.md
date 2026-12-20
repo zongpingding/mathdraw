@@ -77,7 +77,9 @@ Compared against existing upstream `examples/plain/` demos without importing or 
 
 ## 6. Upstream Core Gaps Observed in Lab Usage
 
-### Core-Gap-01: `StrokeStyle` lacks `line_join`, `line_cap`, and `miter_limit`
+### Core-Gap-01 · Stroke joins, caps and miter limits · Closed in Core RPC v6
+
+The findings below describe the v5 baseline.
 - **Observed in**: Group 3 visual sign-off (`09_geometry_marks.pdf` acute polygonal corners rendered with rounded joins).
 - **Root cause verified in upstream repo (read-only audit, untouched by `lab/`)**:
   - `crates/mathdraw-core/src/geometry/types.rs` (`StrokeStyle`) and `haskell/src/MathDraw/Core/Types.hs` (`StrokeStyle`) expose only `color`, `width_pt` (`strokeWidth`), and `dash_pt` (`strokeDash`).
@@ -91,3 +93,9 @@ Compared against existing upstream `examples/plain/` demos without importing or 
 - **Most ergonomic APIs in real daily figures**: *[Reserved for maintainer input]*
 - **Most awkward line / friction point in real daily figures**: *[Reserved for maintainer input]*
 - **Final Plain / Std / Delete sign-off**: *[Reserved for maintainer input]*
+
+### Core-Gap-01 follow-up · Core RPC v6
+
+The audit above describes the v5 baseline. The new wire fields are required. Lab's `strokeOf` and `dashedStroke` retain round joins, round caps and a miter limit of 4. `StyleSpec` now resolves `stLineJoin`, `stLineCap` and `stMiterLimit` through the ordinary theme and override rules. GeometryMarks explicitly uses miter joins and limit 20 on its closed triangles. The same path now has independent fill and stroke opacity in PDF.
+
+All twelve sheets passed user review on 2026-12-20, including the six stress sheets and the Lab comparison, alpha, asset and prepared-frame proofs. Core-Gap-01 is closed. The approved Haskell Core interface is frozen again. See the [implementation report](../../docs/STROKE_IMPLEMENTATION_REPORT.md) and [comparison script](../../scripts/check_stroke_exports.py).

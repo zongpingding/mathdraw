@@ -22,7 +22,7 @@ module MathDraw.Lab.Style
 
 import GHC.Stack (HasCallStack)
 import qualified MathDraw.Core as C
-import MathDraw.Lab.Base (inkBlack)
+import MathDraw.Lab.Base (inkBlack, dashedStroke)
 import MathDraw.Lab.Internal.Diagnostic
 
 -- Three-state style setting:
@@ -49,6 +49,9 @@ data StyleSpec = StyleSpec
   , stStrokeWidth :: Setting Double
   , stOpacity     :: Setting Double
   , stDash        :: Setting [Double]
+  , stLineJoin    :: Setting C.LineJoin
+  , stLineCap     :: Setting C.LineCap
+  , stMiterLimit  :: Setting Double
   } deriving (Show, Eq)
 
 instance Semigroup StyleSpec where
@@ -58,6 +61,9 @@ instance Semigroup StyleSpec where
     , stStrokeWidth = stStrokeWidth a <> stStrokeWidth b
     , stOpacity     = stOpacity a <> stOpacity b
     , stDash        = stDash a <> stDash b
+    , stLineJoin    = stLineJoin a <> stLineJoin b
+    , stLineCap     = stLineCap a <> stLineCap b
+    , stMiterLimit  = stMiterLimit a <> stMiterLimit b
     }
 
 instance Monoid StyleSpec where
@@ -65,7 +71,7 @@ instance Monoid StyleSpec where
   mappend = (<>)
 
 emptyStyle :: StyleSpec
-emptyStyle = StyleSpec Inherit Inherit Inherit Inherit Inherit
+emptyStyle = StyleSpec Inherit Inherit Inherit Inherit Inherit Inherit Inherit Inherit
 
 fill :: C.Color -> StyleSpec
 fill col = emptyStyle { stFill = Set col }
@@ -123,6 +129,13 @@ validateStyle s = do
   case stOpacity s of
     Set a -> validateUnitRange "style.opacity" a >> Right ()
     _     -> Right ()
+  case stMiterLimit s of
+    Set m -> do
+      _ <- validateFinite "style.miterLimit" m
+      if m >= 1 then Right () else
+        Left (LabDiagnostic "LAB_INVALID_RANGE" "style.miterLimit" "miter limit below one"
+                "provide a value >= 1" (captureOrigin "validateStyle"))
+    _ -> Right ()
   case stDash s of
     Set ds -> mapM_ (validatePositive "style.dash") ds
     _      -> Right ()
@@ -148,7 +161,15 @@ resolveStyle theme local =
         Set ds -> ds
         _      -> []
       rStroke = case stStroke merged of
-        Set c -> Just (C.StrokeStyle (applyOpacityOverride mOp c) rWidth rDash)
+        Set c ->
+          let base = dashedStroke (applyOpacityOverride mOp c) rWidth rDash
+              pick (Set x) _ = x
+              pick _ x = x
+          in Just base
+               { C.strokeLineJoin = pick (stLineJoin merged) (C.strokeLineJoin base)
+               , C.strokeLineCap = pick (stLineCap merged) (C.strokeLineCap base)
+               , C.strokeMiterLimit = pick (stMiterLimit merged) (C.strokeMiterLimit base)
+               }
         _     -> Nothing
   in ResolvedStyle rFill rStroke
 

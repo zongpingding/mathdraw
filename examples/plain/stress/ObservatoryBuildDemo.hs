@@ -111,7 +111,7 @@ partState time (Part _ mat (x,y,z) (dx,dy,dz) (rx,ry,rz) start spin) =
 baseNode :: Part -> MeshNode
 baseNode part@(Part mesh _ _ _ _ _ _) =
   let (pose, mat) = partState 0 part
-  in MeshNode mesh pose mat (SilhouetteSpec (Just (StrokeStyle (Color 0.04 0.11 0.17 1) 0.40 [])) Nothing)
+  in MeshNode mesh pose mat (SilhouetteSpec (Just (StrokeStyle (Color 0.04 0.11 0.17 1) 0.40 [] JoinRound CapRound 4)) Nothing)
 
 frameView :: Double -> ViewSpec
 frameView t =

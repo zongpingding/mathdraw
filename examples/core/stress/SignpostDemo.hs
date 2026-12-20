@@ -25,10 +25,10 @@ rgb :: Double -> Double -> Double -> Color
 rgb r g b = Color r g b 1.0
 
 strokeSolid :: Color -> Double -> StrokeStyle
-strokeSolid c w = StrokeStyle c w []
+strokeSolid c w = StrokeStyle c w [] JoinRound CapRound 4
 
 strokeDashed :: Color -> Double -> Double -> Double -> StrokeStyle
-strokeDashed c w on off = StrokeStyle c w [on, off]
+strokeDashed c w on off = StrokeStyle c w [on, off] JoinRound CapRound 4
 
 matIdentity :: Mat4
 matIdentity =
@@ -220,7 +220,7 @@ buildRightPanel engineering external = do
     , cylCapped = True
     }
 
-  signReg <- regionFromPath FillNonZero (AssetFlattenSpec 10 0.35)
+  signReg <- regionFromPath FillNonZero (AssetFlattenSpec 10)
     [MoveTo (-0.25, -0.25), LineTo (4.0, -0.25), LineTo (4.0, 0.25), LineTo (-0.25, 0.25), ClosePath]
   signRaw <- meshRegion (Just (ExtrudeSpec 1.0 1 True)) signReg
 

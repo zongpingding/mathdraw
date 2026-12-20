@@ -48,6 +48,19 @@ labelCentered anchor (dx, dy) heightPt col asset =
 let dimLine = doubleArrowCurve (strokeSolid ink 0.7) Nothing arrowMk [pA, pB]
 ```
 
+### 锐角三角形与尺寸线
+
+闭合多边形用 `ClosePath`。对开放尺寸线，平帽能让墨迹在切向上止于指定端点。下例的 20 用于约 6° 的锐角。完整尖端距数学顶点为半线宽乘以斜接比例，若担心相邻标注被遮住，降低上限或用 `JoinBevel`。见[极限压测源码](../examples/plain/stress/StrokeExtremesDemo.hs)。
+
+```haskell
+geometryPen :: StrokeStyle
+geometryPen = (strokeSolid black 1.35)
+  { strokeLineJoin = JoinMiter
+  , strokeLineCap = CapButt
+  , strokeMiterLimit = 20
+  }
+```
+
 ## 4. 任意斜平面与多面体绕序排查
 
 - **任意斜平面**：给定平面上一点 `p` 与法向量 `n`，直接调用 `planeFromPointNormal p n` 即可得到 `Plane3D`（无需手动拼四元组）。若要在场景中画出该平面的有限矩形区域，取与 `n` 正交的两个单位基向量 `u, v`，用 `meshPolyhedron` 或 `sampleSurfaceNum` 构造即可。

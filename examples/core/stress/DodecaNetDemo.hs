@@ -228,7 +228,7 @@ poseScene meshes hinges t rotZ =
         , matTransparency   = PerFacet
         , matShading        = Faceted
         }
-      sil = SilhouetteSpec (Just (StrokeStyle (rgb 0.88 0.68 0.18) 0.85 [])) Nothing
+      sil = SilhouetteSpec (Just (StrokeStyle (rgb 0.88 0.68 0.18) 0.85 [] JoinRound CapRound 4)) Nothing
       nodes = [ MeshNode m xf mat sil | (xf, m) <- zip xfs meshes ]
   in Scene3D nodes [] [] [] [] []
 
@@ -344,8 +344,8 @@ buildNetOverlay hinges vp@(Viewport vw vh) = do
       polyCmds [] = []
       polyCmds (p : ps) = MoveTo p : map LineTo ps ++ [ClosePath]
       fillItems = [ Path2DItem (polyCmds poly) (Just (rgb 0.96 0.93 0.87)) Nothing | poly <- screenPolys ]
-      creaseStroke = StrokeStyle (rgb 0.22 0.38 0.64) 0.75 [3.5, 2.5]
-      cutStroke = StrokeStyle (rgb 0.11 0.14 0.19) 1.05 []
+      creaseStroke = StrokeStyle (rgb 0.22 0.38 0.64) 0.75 [3.5, 2.5] JoinRound CapRound 4
+      cutStroke = StrokeStyle (rgb 0.11 0.14 0.19) 1.05 [] JoinRound CapRound 4
       creaseItems = [ Path2DItem [MoveTo a, LineTo b] Nothing (Just creaseStroke) | (a, b) <- hingeSegs ]
       cutItems = [ Path2DItem [MoveTo a, LineTo b] Nothing (Just cutStroke) | (a, b) <- cutSegs ]
       txtSpec = TextSpec (FontSpec BundledFont 0 []) (ShapingSpec [] Nothing Nothing Nothing) 10

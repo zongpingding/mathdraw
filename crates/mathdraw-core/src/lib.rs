@@ -74,9 +74,9 @@ pub use surface::{
 pub use sweep::{sweep_profile, sweep_profile_with_tangents, Profile2D, SweepSpec};
 pub use tolerance::{ScreenTolerancePt, WorldTolerance};
 pub use types::{
-    Asset2D, AssetFlattenSpec, ColorRgba, GeomHandle, GeomInput, GeometrySolver, MaterialSpec, MeshEdge, PeriodicRange,
-    PrimitiveSpec, RasterImage2D, RevolveSpec, ShadingMode, StrokeStyle, TransparencyMode, TuningSpec, UVRect,
-    VectorShape2D,
+    Asset2D, AssetFlattenSpec, ColorRgba, GeomHandle, GeomInput, GeometrySolver, LineCap, LineJoin, MaterialSpec,
+    MeshEdge, PeriodicRange, PrimitiveSpec, RasterImage2D, RevolveSpec, ShadingMode, StrokeStyle, TransparencyMode,
+    TuningSpec, UVRect, VectorShape2D,
 };
 pub use visibility::FogSpec;
 pub use visibility::{LineVisibility, Opacity, RenderSpec};

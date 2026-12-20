@@ -113,8 +113,8 @@ buildTexWrapPanel = do
         , matShading        = Gouraud
         }
       cylSil = SilhouetteSpec
-        (Just (StrokeStyle (Color 0.14 0.22 0.32 0.92) 0.80 []))
-        (Just (StrokeStyle (Color 0.98 0.88 0.36 0.90) 0.68 [2.3, 1.725]))
+        (Just (StrokeStyle (Color 0.14 0.22 0.32 0.92) 0.80 [] JoinRound CapRound 4))
+        (Just (StrokeStyle (Color 0.98 0.88 0.36 0.90) 0.68 [2.3, 1.725] JoinRound CapRound 4))
       barMat = MaterialSpec
         { matBaseColor      = coral
         , matBackColor      = Nothing
@@ -126,7 +126,7 @@ buildTexWrapPanel = do
         , matTransparency   = PerSheetGroup
         , matShading        = Gouraud
         }
-      barSil = SilhouetteSpec (Just (StrokeStyle (rgb 0.45 0.16 0.14) 0.75 [])) Nothing
+      barSil = SilhouetteSpec (Just (StrokeStyle (rgb 0.45 0.16 0.14) 0.75 [] JoinRound CapRound 4)) Nothing
       cam = CameraSpec (5.4, -4.4, 2.2) (0.1, 0.0, 0.0) 34.0 Nothing Nothing Nothing
       scene = mempty
         { sceneMeshes =
@@ -168,7 +168,7 @@ buildTiltedPlaneProjPanel = do
         , matTransparency   = PerSheetGroup
         , matShading        = Gouraud
         }
-      knotSil = SilhouetteSpec (Just (StrokeStyle (Color 0.08 0.18 0.34 0.90) 0.75 [])) Nothing
+      knotSil = SilhouetteSpec (Just (StrokeStyle (Color 0.08 0.18 0.34 0.90) 0.75 [] JoinRound CapRound 4)) Nothing
       shadowMat = MaterialSpec
         { matBaseColor      = Color 0.48 0.54 0.64 0.42
         , matBackColor      = Nothing
@@ -181,7 +181,7 @@ buildTiltedPlaneProjPanel = do
         , matShading        = Faceted
         }
       noSil = SilhouetteSpec Nothing Nothing
-      obliqueStroke = StrokeStyle crimson 1.15 []
+      obliqueStroke = StrokeStyle crimson 1.15 [] JoinRound CapRound 4
       cam = CameraSpec (6.0, -5.5, 3.6) (0.0, 0.0, -0.35) 34.0 Nothing Nothing Nothing
       scene = mempty
         { sceneMeshes =

@@ -1,4 +1,4 @@
-"""v5 socket regression for snapshot ownership, placement and ordered raster stamps."""
+"""v6 socket regression for snapshot ownership, placement and ordered raster stamps."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
@@ -39,7 +39,7 @@ def svg(rpc, diagram, name):
 
 
 def leases(rpc, path):
-    reject(rpc,"RequireProtocol","PROTOCOL_MISMATCH",version=4)
+    reject(rpc,"RequireProtocol","PROTOCOL_MISMATCH",version=5)
     shutil.copyfile(FIXTURES / "Latin.ttf",path)
     source = font(path)
     rpc("BeginScope")
@@ -132,7 +132,7 @@ def check_order(svg_bytes, two_layers):
 
 def check(binary):
     DEST.mkdir(parents=True,exist_ok=True)
-    with TemporaryDirectory() as tmp, daemon(binary,5,DEST/"leases.log",8) as rpc:
+    with TemporaryDirectory() as tmp, daemon(binary,6,DEST/"leases.log",8) as rpc:
         handle = leases(rpc,Path(tmp)/"字体样本.ttf")
         ordered(rpc)
         address = rpc.conn.getpeername()
@@ -145,12 +145,12 @@ def check(binary):
             conn.connect(address)
             with conn.makefile("rb") as stream:
                 other = Session(conn,stream,rpc.pid)
-                other("RequireProtocol",version=5)
+                other("RequireProtocol",version=6)
                 reject(other,"Render2DOverlay",viewport_pt=[10.,10.],layer=dict(stamps=[
                     dict(x_pt=0.,y_pt=0.,width_pt=2.,height_pt=2.,asset=handle)]))
                 shape(other,"AV")
                 other("EndSession")
-    print("v5 lease, snapshot, ordered stamp and prepared scene checks passed")
+    print("v6 lease, snapshot, ordered stamp and prepared scene checks passed")
 
 
 if __name__ == "__main__":

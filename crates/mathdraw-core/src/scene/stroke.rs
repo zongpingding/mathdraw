@@ -1,5 +1,5 @@
 //! HLR clips centerlines. Limit the physical stroke at a visible-to-hidden
-//! transition so its round cap cannot overpaint the face or the rim of a foreground surface.
+//! transition so its cap cannot overpaint the face or the rim of a foreground surface.
 use super::*;
 use crate::tolerance::parametric;
 use i_overlay::mesh::float::{outline::offset::OutlineOffset, style::OutlineStyle};
@@ -73,6 +73,7 @@ pub(super) fn stroke_clip(
     heads: &[Boundary],
     curve: &Curve3D,
     segments: &[CurveSegment2D],
+    width_pt: f32,
     vp: (f64, f64),
 ) -> Vec<ClipContour2D> {
     if heads.is_empty() {
@@ -83,7 +84,7 @@ pub(super) fn stroke_clip(
         for head in heads.iter().filter(|h| on_rim(p, &h.rim)) {
             // Keep the correction local. A later part of the same curve can
             // legitimately run in front of the arrowhead.
-            let reach = DVec2::splat(f64::from(curve.visible_stroke.width_pt) + head.half_width);
+            let reach = DVec2::splat(f64::from(width_pt) + head.half_width);
             let window = rect(p - reach, p + reach);
             masks.extend(window.overlay(&head.ink, OverlayRule::Intersect, FillRule::NonZero).into_iter().flatten());
         }
@@ -103,7 +104,7 @@ impl RenderedScene2D {
     pub(crate) fn curve(&mut self, before: usize, mut curve: ProjectedCurve2D) {
         let ink = Ink::Curve(self.curves.len());
         let alpha = curve.visible_stroke.color.a;
-        // Color samples are separate strokes with overlapping round caps.
+        // Adjacent color samples can overlap at the join.
         // Composite the entire run before applying its opacity exactly once.
         let paint = if alpha < 1. && curve.segments.iter().any(|s| s.visible && s.colors.is_some()) {
             curve.visible_stroke.color.a = 1.;
@@ -125,7 +126,8 @@ pub(super) fn render(
     cover: &order::Cover,
     policy: LineVisibility,
     translucent: bool,
-) {
+) -> Result<(), crate::surface::TransformError> {
+    let mut remaining = crate::ScreenTolerancePt::MAX_COLOR_DASH_INTERVALS;
     let rims = std::sync::OnceLock::new();
     let mut foreground = Vec::new();
     for curve in curves {
@@ -139,10 +141,21 @@ pub(super) fn render(
             } else {
                 curve.visible_stroke.clone()
             };
+            for seg in segments.iter().filter(|s| s.needs_dash_expansion(&visible_stroke)) {
+                remaining = remaining
+                    .checked_sub(seg.dash_interval_bound(&visible_stroke))
+                    .ok_or(crate::surface::TransformError::ColorDashOverflow)?;
+            }
             let visible_clip = if contacts(curve, &segments).is_empty() {
                 vec![]
             } else {
-                stroke_clip(rims.get_or_init(|| boundaries(meshes, true)), curve, &segments, panel.viewport_pt)
+                stroke_clip(
+                    rims.get_or_init(|| boundaries(meshes, true)),
+                    curve,
+                    &segments,
+                    visible_stroke.width_pt,
+                    panel.viewport_pt,
+                )
             };
             let projected = ProjectedCurve2D { segments, visible_clip, visible_stroke };
             if before == cover.end && !hidden {
@@ -155,6 +168,7 @@ pub(super) fn render(
     for projected in foreground {
         panel.curve(cover.end, projected);
     }
+    Ok(())
 }
 
 type Layer = (usize, bool);

@@ -1,4 +1,4 @@
-use crate::tolerance::{angular, asset};
+use crate::tolerance::asset;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -8,9 +8,10 @@ use hayro_svg::hayro_interpret::InterpreterSettings;
 use hayro_svg::hayro_syntax::Pdf;
 use hayro_svg::{RenderCache, SvgRenderSettings};
 
-use usvg::tiny_skia_path::PathSegment;
+use crate::FillRule;
+use usvg::tiny_skia_path::{Path as VectorPath, PathSegment, PathStroker};
 
-use crate::types::{Asset2D, AssetFlattenSpec, ColorRgba, RasterImage2D, StrokeStyle, VectorShape2D};
+use crate::types::{Asset2D, AssetFlattenSpec, ColorRgba, RasterImage2D, VectorShape2D};
 
 pub(super) static DEFAULT_FONT_BYTES: &[u8] = include_bytes!("../../assets/LiberationSans-Regular.ttf");
 
@@ -21,98 +22,18 @@ pub struct PdfDocData {
     pub page_count: usize,
 }
 
-#[derive(Clone, Debug)]
-struct RawShape2D {
-    rings: Vec<(Vec<DVec2>, bool)>,
-    fill: Option<ColorRgba>,
-    stroke: Option<StrokeStyle>,
-}
-
-fn signed_area(ring: &[DVec2]) -> f64 {
-    if ring.len() < 3 {
-        return 0.0;
-    }
-    let mut sum = 0.0;
-    for i in 0..ring.len() {
-        let a = ring[i];
-        let b = ring[(i + 1) % ring.len()];
-        sum += a.x * b.y - b.x * a.y;
-    }
-    0.5 * sum
-}
-
-fn point_in_ring(pt: DVec2, ring: &[DVec2]) -> bool {
-    let mut inside = false;
-    let n = ring.len();
-    if n < 3 {
-        return false;
-    }
-    let mut j = n - 1;
-    for i in 0..n {
-        let a = ring[i];
-        let b = ring[j];
-        let crosses = (a.y > pt.y) != (b.y > pt.y);
-        if crosses {
-            let x_int = (b.x - a.x) * (pt.y - a.y) / (b.y - a.y) + a.x;
-            if pt.x < x_int {
-                inside = !inside;
-            }
-        }
-        j = i;
-    }
-    inside
-}
-
-/// Groups compound subpaths into (exterior, holes) pairs via nesting parity.
+/// Group compound subpaths by even-odd parity using the same regularizer as assets.
 pub fn group_rings_with_holes(rings: Vec<Vec<DVec2>>) -> Vec<(Vec<DVec2>, Vec<Vec<DVec2>>)> {
-    let valid: Vec<Vec<DVec2>> =
-        rings.into_iter().filter(|r| r.len() >= 3 && signed_area(r).abs() > asset::RING_AREA_MIN).collect();
-    if valid.is_empty() {
-        return Vec::new();
-    }
+    let points = |ring: Vec<[f64; 2]>| ring.into_iter().map(DVec2::from).collect();
+    regularize(rings, FillRule::EvenOdd)
+        .into_iter()
+        .map(|r| (points(r.outer), r.holes.into_iter().map(points).collect()))
+        .collect()
+}
 
-    let areas: Vec<f64> = valid.iter().map(|r| signed_area(r).abs()).collect();
-    let n = valid.len();
-    let mut parent: Vec<Option<usize>> = vec![None; n];
-    let mut depth: Vec<usize> = vec![0; n];
-
-    for i in 0..n {
-        let sample = valid[i][0];
-        let mut best_parent: Option<usize> = None;
-        let mut best_area = f64::INFINITY;
-        for j in 0..n {
-            if i == j || areas[j] <= areas[i] {
-                continue;
-            }
-            if !point_in_ring(sample, &valid[j]) {
-                continue;
-            }
-            depth[i] += 1;
-            if areas[j] < best_area {
-                best_area = areas[j];
-                best_parent = Some(j);
-            }
-        }
-        parent[i] = best_parent;
-    }
-
-    let mut out_map: Vec<Option<usize>> = vec![None; n];
-    let mut result: Vec<(Vec<DVec2>, Vec<Vec<DVec2>>)> = Vec::new();
-    for i in 0..n {
-        if depth[i].is_multiple_of(2) {
-            out_map[i] = Some(result.len());
-            result.push((valid[i].clone(), Vec::new()));
-        }
-    }
-    for i in 0..n {
-        if depth[i].is_multiple_of(2) {
-            continue;
-        }
-        if let Some(slot) = parent[i].and_then(|p| out_map[p]) {
-            result[slot].1.push(valid[i].clone());
-        }
-    }
-    result
+fn regularize(rings: Vec<Vec<DVec2>>, rule: FillRule) -> Vec<crate::ProfileRegion> {
+    let rings = rings.into_iter().map(|r| r.into_iter().map(|p| p.to_array()).collect()).collect::<Vec<_>>();
+    crate::region2::regularize_rings(&rings, rule).components
 }
 
 fn push_dedup(ring: &mut Vec<DVec2>, pt: DVec2) {
@@ -145,18 +66,18 @@ fn apply_usvg_xf(xf: usvg::Transform, x: f32, y: f32) -> DVec2 {
     DVec2::new(tx, ty)
 }
 
-fn extract_usvg_rings(path: &usvg::Path, xf: usvg::Transform, curve_steps: usize) -> Vec<(Vec<DVec2>, bool)> {
+fn extract_usvg_rings(path: &VectorPath, xf: usvg::Transform, curve_steps: usize) -> Vec<Vec<DVec2>> {
     let q_steps = curve_steps.max(2);
     let c_steps = curve_steps.max(2);
-    let mut rings: Vec<(Vec<DVec2>, bool)> = Vec::new();
+    let mut rings: Vec<Vec<DVec2>> = Vec::new();
     let mut cur: Vec<DVec2> = Vec::new();
     let mut last = DVec2::ZERO;
 
-    for seg in path.data().segments() {
+    for seg in path.segments() {
         match seg {
             PathSegment::MoveTo(p) => {
                 if cur.len() >= 2 {
-                    rings.push((std::mem::take(&mut cur), false));
+                    rings.push(std::mem::take(&mut cur));
                 } else {
                     cur.clear();
                 }
@@ -188,12 +109,12 @@ fn extract_usvg_rings(path: &usvg::Path, xf: usvg::Transform, curve_steps: usize
                 if cur.len() > 2 && cur.first().unwrap().distance(*cur.last().unwrap()) < asset::CONTOUR_CLOSE {
                     cur.pop();
                 }
-                rings.push((std::mem::take(&mut cur), true));
+                rings.push(std::mem::take(&mut cur));
             }
         }
     }
     if cur.len() >= 2 {
-        rings.push((cur, false));
+        rings.push(cur);
     }
     rings
 }
@@ -228,184 +149,130 @@ fn paint_to_rgba(paint: &usvg::Paint, opacity: f32) -> Option<ColorRgba> {
     }
 }
 
-fn collect_usvg_group(
-    group: &usvg::Group,
-    parent: usvg::Transform,
-    group_opacity: f32,
-    curve_steps: usize,
-    out: &mut Vec<RawShape2D>,
-) {
-    // usvg 0.45 caches the transform of a transformed <use> twice in abs_transform.
-    // Walk local transforms, just as an SVG renderer does, including the viewBox.
-    let xf = parent.pre_concat(group.transform());
-    let eff_op = group_opacity * group.opacity().get();
-    for node in group.children() {
-        match node {
-            usvg::Node::Group(g) => collect_usvg_group(g, xf, eff_op, curve_steps, out),
-            usvg::Node::Path(p) => {
-                if !p.is_visible() {
-                    continue;
-                }
-                let fill = p.fill().and_then(|f| paint_to_rgba(f.paint(), f.opacity().get() * eff_op));
-                let stroke = p.stroke().and_then(|s| {
-                    paint_to_rgba(s.paint(), s.opacity().get() * eff_op).map(|c| StrokeStyle::solid(c, s.width().get()))
-                });
-                if fill.is_none() && stroke.is_none() {
-                    continue;
-                }
-                let rings = extract_usvg_rings(p, xf, curve_steps);
-                if !rings.is_empty() {
-                    out.push(RawShape2D { rings, fill, stroke });
-                }
-            }
-            _ => {}
-        }
-    }
+struct VectorCollector {
+    shapes: Vec<VectorShape2D>,
+    steps: usize,
 }
 
-fn miter_offset(prev_dir: DVec2, next_dir: DVec2, half_w: f64, miter_min_cos: f64) -> DVec2 {
-    let n_prev = DVec2::new(-prev_dir.y, prev_dir.x);
-    let n_next = DVec2::new(-next_dir.y, next_dir.x);
-    let bis = n_prev + n_next;
-    if bis.length_squared() < angular::MITER_BISECTOR_LEN_SQ_MIN {
-        return n_prev * half_w;
-    }
-    let m = bis.normalize();
-    let denom = m.dot(n_prev).abs().max(miter_min_cos.clamp(0.05, 1.0));
-    m * (half_w / denom)
-}
-
-fn expand_stroke_shape(
-    pts: &[DVec2],
-    closed: bool,
-    half_w: f64,
-    miter_min_cos: f64,
-) -> Option<(Vec<DVec2>, Vec<Vec<DVec2>>)> {
-    let n = pts.len();
-    if n < 2 {
-        return None;
-    }
-    if closed && n >= 3 {
-        let mut left = Vec::with_capacity(n);
-        let mut right = Vec::with_capacity(n);
-        for i in 0..n {
-            let p_prev = pts[(i + n - 1) % n];
-            let p_cur = pts[i];
-            let p_next = pts[(i + 1) % n];
-            let d_prev = (p_cur - p_prev).normalize_or_zero();
-            let d_next = (p_next - p_cur).normalize_or_zero();
-            let off = miter_offset(d_prev, d_next, half_w, miter_min_cos);
-            left.push(p_cur + off);
-            right.push(p_cur - off);
-        }
-        return if signed_area(&left).abs() >= signed_area(&right).abs() {
-            Some((left, vec![right]))
-        } else {
-            Some((right, vec![left]))
-        };
-    }
-    let mut left = Vec::with_capacity(n);
-    let mut right = Vec::with_capacity(n);
-    for i in 0..n {
-        let off = if i == 0 {
-            let d = (pts[1] - pts[0]).normalize_or_zero();
-            DVec2::new(-d.y, d.x) * half_w
-        } else if i + 1 == n {
-            let d = (pts[i] - pts[i - 1]).normalize_or_zero();
-            DVec2::new(-d.y, d.x) * half_w
-        } else {
-            let d_prev = (pts[i] - pts[i - 1]).normalize_or_zero();
-            let d_next = (pts[i + 1] - pts[i]).normalize_or_zero();
-            miter_offset(d_prev, d_next, half_w, miter_min_cos)
-        };
-        left.push(pts[i] + off);
-        right.push(pts[i] - off);
-    }
-    right.reverse();
-    left.extend(right);
-    Some((left, Vec::new()))
-}
-
-fn normalize_raw_shapes(
-    raw_shapes: Vec<RawShape2D>,
-    fallback_w: f64,
-    fallback_h: f64,
-    page: bool,
-    miter_min_cos: f64,
-) -> Asset2D {
-    let mut min_x = f64::INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-    let mut max_stroke_pad = 0.0_f64;
-    for s in &raw_shapes {
-        if let Some(st) = &s.stroke {
-            max_stroke_pad = max_stroke_pad.max(st.width_pt as f64 * 1.45);
-        }
-        for (r, _) in &s.rings {
-            for p in r {
-                min_x = min_x.min(p.x);
-                min_y = min_y.min(p.y);
-                max_x = max_x.max(p.x);
-                max_y = max_y.max(p.y);
+impl VectorCollector {
+    fn group(&mut self, group: &usvg::Group, parent: usvg::Transform, opacity: f32) -> Result<(), String> {
+        // Compose local transforms once, including viewBox and nested use nodes.
+        let xf = parent.pre_concat(group.transform());
+        let alpha = opacity * group.opacity().get();
+        for node in group.children() {
+            match node {
+                usvg::Node::Group(g) => self.group(g, xf, alpha)?,
+                usvg::Node::Path(p) if p.is_visible() => self.path(p, xf, alpha)?,
+                _ => {}
             }
         }
-    }
-    if !min_x.is_finite() {
-        return Asset2D::Vector { width_pt: fallback_w.max(1.0), height_pt: fallback_h.max(1.0), shapes: Vec::new() };
+        Ok(())
     }
 
-    min_x -= max_stroke_pad;
-    min_y -= max_stroke_pad;
-    max_x += max_stroke_pad;
-    max_y += max_stroke_pad;
-    // Imported PDF pages have a physical origin and extent, including blank margins.
-    if page {
-        (min_x, min_y, max_x, max_y) = (0., 0., fallback_w, fallback_h);
-    }
-    let w = (max_x - min_x).max(asset::EXTENT_MIN);
-    let h = (max_y - min_y).max(asset::EXTENT_MIN);
-    let norm_pt = |p: DVec2| -> [f64; 2] {
-        let x = (p.x - min_x) / w;
-        let y = 1. - (p.y - min_y) / h;
-        if page {
-            [x, y]
-        } else {
-            [x.clamp(0., 1.), y.clamp(0., 1.)]
+    fn path(&mut self, p: &usvg::Path, xf: usvg::Transform, alpha: f32) -> Result<(), String> {
+        let first = self.shapes.len();
+        if let Some(fill) = p.fill() {
+            let rule = match fill.rule() {
+                usvg::FillRule::NonZero => FillRule::NonZero,
+                usvg::FillRule::EvenOdd => FillRule::EvenOdd,
+            };
+            let color = paint_to_rgba(fill.paint(), alpha * fill.opacity().get());
+            self.paint(p.data(), xf, rule, color);
         }
+        let split = self.shapes.len();
+        if let Some(stroke) = p.stroke() {
+            let color = paint_to_rgba(stroke.paint(), alpha * stroke.opacity().get());
+            if let Some(outline) = stroke_outline(p.data(), stroke, xf)? {
+                self.paint(&outline, xf, FillRule::NonZero, color);
+            }
+        }
+        if p.paint_order() == usvg::PaintOrder::StrokeAndFill {
+            self.shapes[first..].rotate_left(split - first);
+        }
+        Ok(())
+    }
+
+    fn paint(&mut self, path: &VectorPath, xf: usvg::Transform, rule: FillRule, fill: Option<ColorRgba>) {
+        if fill.is_none() {
+            return;
+        }
+        let rings = extract_usvg_rings(path, xf, self.steps);
+        self.shapes.extend(regularize(rings, rule).into_iter().map(|r| VectorShape2D {
+            exterior: r.outer,
+            holes: r.holes,
+            fill,
+            stroke: None,
+        }));
+    }
+
+    fn finish(mut self, size: usvg::Size, page: bool) -> Asset2D {
+        let canvas = DVec2::new(size.width().into(), size.height().into());
+        let mut lo = DVec2::ZERO;
+        let mut extent = canvas;
+        if !page && !self.shapes.is_empty() {
+            lo = DVec2::splat(f64::INFINITY);
+            let mut hi = -lo;
+            for p in self.shapes.iter().flat_map(|s| &s.exterior).copied().map(DVec2::from) {
+                lo = lo.min(p);
+                hi = hi.max(p);
+            }
+            extent = (hi - lo).max(DVec2::splat(asset::EXTENT_MIN));
+        }
+        for shape in &mut self.shapes {
+            for p in shape.exterior.iter_mut().chain(shape.holes.iter_mut().flatten()) {
+                let pos = (DVec2::from(*p) - lo) / extent;
+                *p = [pos.x, 1. - pos.y];
+            }
+        }
+        let shapes = if page { clip_page(self.shapes) } else { self.shapes };
+        Asset2D::Vector { width_pt: extent.x, height_pt: extent.y, shapes }
+    }
+}
+
+/// Dash and expand in local coordinates so a nonuniform transform acts on the entire ink.
+fn stroke_outline(path: &VectorPath, stroke: &usvg::Stroke, xf: usvg::Transform) -> Result<Option<VectorPath>, String> {
+    // With flat caps a pattern consisting solely of dots has no ink.
+    if stroke.linecap() == usvg::LineCap::Butt
+        && stroke.dasharray().is_some_and(|ds| ds.iter().step_by(2).all(|&d| d == 0.))
+    {
+        return Ok(None);
+    }
+    let mut pen = stroke.to_tiny_skia();
+    let scale = PathStroker::compute_resolution_scale(&xf);
+    let dashed;
+    let center = if let Some(pattern) = pen.dash.take() {
+        dashed = path.dash(&pattern, scale);
+        match &dashed {
+            Some(p) => p,
+            None if entirely_in_gap(path, stroke) => return Ok(None),
+            None => return Err("Cannot dash path within the vector expansion budget".into()),
+        }
+    } else {
+        path
     };
-
-    let mut shapes = Vec::new();
-    for s in raw_shapes {
-        if let Some(fill_col) = s.fill {
-            let plain_rings: Vec<Vec<DVec2>> = s.rings.iter().map(|(r, _)| r.clone()).collect();
-            let grouped = group_rings_with_holes(plain_rings);
-            for (ext, holes) in grouped {
-                shapes.push(VectorShape2D {
-                    exterior: ext.into_iter().map(norm_pt).collect(),
-                    holes: holes.into_iter().map(|hr| hr.into_iter().map(norm_pt).collect()).collect(),
-                    fill: Some(fill_col),
-                    stroke: None,
-                });
-            }
-        }
-        let Some(st) = s.stroke else { continue };
-        let half_w = f64::from(st.width_pt) * 0.5;
-        let half_w = if page { half_w } else { half_w.max(0.004 * w.max(h)) };
-        for (ring, closed) in &s.rings {
-            if let Some((ext, holes)) = expand_stroke_shape(ring, *closed, half_w, miter_min_cos) {
-                shapes.push(VectorShape2D {
-                    exterior: ext.into_iter().map(norm_pt).collect(),
-                    holes: holes.into_iter().map(|hr| hr.into_iter().map(norm_pt).collect()).collect(),
-                    fill: Some(st.color),
-                    stroke: None,
-                });
-            }
-        }
+    if let Some(outline) = center.stroke(&pen, scale) {
+        return Ok(Some(outline));
     }
+    if center.bounds().width() == 0. && center.bounds().height() == 0. {
+        return Ok(None);
+    }
+    Err("Could not expand vector stroke".into())
+}
 
-    let shapes = if page { clip_page(shapes) } else { shapes };
-    Asset2D::Vector { width_pt: w, height_pt: h, shapes }
+fn entirely_in_gap(path: &VectorPath, stroke: &usvg::Stroke) -> bool {
+    let Some(dashes) = stroke.dasharray() else { return false };
+    let mut phase = stroke.dashoffset().rem_euclid(dashes.iter().sum());
+    for (index, length) in dashes.iter().enumerate() {
+        if phase < *length {
+            let length_left = length - phase;
+            // The control polygon bounds arc length from above, including a closing edge.
+            let length = path.points().windows(2).map(|p| p[0].distance(p[1])).sum::<f32>();
+            let closed = path.verbs().contains(&usvg::tiny_skia_path::PathVerb::Close);
+            return index % 2 == 1 && length * if closed { 2. } else { 1. } <= length_left;
+        }
+        phase -= length;
+    }
+    false
 }
 
 // Clip crossings at the page edges without moving individual control vertices.
@@ -438,7 +305,7 @@ pub fn load_svg_bytes(bytes: &[u8]) -> Result<Asset2D, String> {
     load_svg_bytes_with(bytes, &AssetFlattenSpec::default())
 }
 
-/// Parses raw SVG bytes into a normalized Asset2D with explicit curve flattening and miter options.
+/// Parses raw SVG bytes into a normalized Asset2D with explicit curve flattening options.
 pub fn load_svg_bytes_with(bytes: &[u8], flatten: &AssetFlattenSpec) -> Result<Asset2D, String> {
     parse_vector(bytes, flatten, false)
 }
@@ -448,9 +315,9 @@ fn parse_vector(bytes: &[u8], flatten: &AssetFlattenSpec, page: bool) -> Result<
     opts.fontdb_mut().load_font_data(DEFAULT_FONT_BYTES.to_vec());
     let tree = usvg::Tree::from_data(bytes, &opts).map_err(|e| format!("usvg parse error: {}", e))?;
     let size = tree.size();
-    let mut raw = Vec::new();
-    collect_usvg_group(tree.root(), usvg::Transform::default(), 1.0, flatten.curve_steps, &mut raw);
-    Ok(normalize_raw_shapes(raw, size.width() as f64, size.height() as f64, page, flatten.miter_min_cos))
+    let mut collector = VectorCollector { shapes: Vec::new(), steps: flatten.curve_steps };
+    collector.group(tree.root(), usvg::Transform::default(), 1.)?;
+    Ok(collector.finish(size, page))
 }
 
 /// Loads an SVG file from disk into a normalized multi-color Vector Asset2D.
@@ -536,7 +403,7 @@ mod tests {
     fn svg_parser_preserves_multicolor_and_holes() {
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
             <rect x="0" y="0" width="100" height="100" fill="#2266aa"/>
-            <path d="M20,20 H80 V80 H20 Z M35,35 H65 V65 H35 Z" fill="#ee4422"/>
+            <path d="M20,20 H80 V80 H20 Z M35,35 H65 V65 H35 Z" fill="#ee4422" fill-rule="evenodd"/>
         </svg>"##;
         let asset = load_svg_bytes(svg.as_bytes()).unwrap();
         match asset {
@@ -559,8 +426,10 @@ mod tests {
         let Asset2D::Vector { shapes, .. } = parse_vector(svg, &Default::default(), true).unwrap() else { panic!() };
         assert_eq!(shapes.len(), 2);
         for s in shapes {
-            for (p, ref_pt) in s.exterior.iter().zip([[0.30, 0.40], [0.36, 0.40], [0.30, 0.50]]) {
-                assert!(DVec2::from(*p).distance(DVec2::from(ref_pt)) < 0.000001);
+            // Regularization can rotate and reverse the ring.
+            assert_eq!(s.exterior.len(), 3);
+            for ref_pt in [[0.30, 0.40], [0.36, 0.40], [0.30, 0.50]] {
+                assert!(s.exterior.iter().any(|p| DVec2::from(*p).distance(DVec2::from(ref_pt)) < 0.000001));
             }
         }
     }

@@ -198,7 +198,7 @@ orientation solid vs faces =
        _ -> ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 
 edgePen :: StrokeStyle
-edgePen = StrokeStyle (rgb 0.0 0.0 0.0) 0.0 []
+edgePen = StrokeStyle (rgb 0.0 0.0 0.0) 0.0 [] JoinRound CapRound 4
 
 -- PSTricks clamps diffuse intensity at one. Compensate for the renderer's
 -- 1.15 highlight headroom so a fully lit Gray8 still produces 80% gray.

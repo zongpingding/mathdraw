@@ -5,7 +5,7 @@ import System.Directory (createDirectoryIfMissing)
 import System.Exit (exitFailure)
 
 fineFlatten :: AssetFlattenSpec
-fineFlatten = AssetFlattenSpec 8 0.15
+fineFlatten = AssetFlattenSpec 8
 
 mat4FromPosDirScale :: Pt3 -> Vec3 -> Double -> Mat4
 mat4FromPosDirScale (px, py, pz) dir s =

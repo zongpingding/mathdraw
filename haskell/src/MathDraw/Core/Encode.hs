@@ -20,7 +20,17 @@ encStroke s = MpMap
   [ ("color", encColor (strokeColor s))
   , ("width_pt", MpFloat (strokeWidth s))
   , ("dash_pt", MpArr (map MpFloat (strokeDash s)))
+  , ("line_join", MpStr (joinName (strokeLineJoin s)))
+  , ("line_cap", MpStr (capName (strokeLineCap s)))
+  , ("miter_limit", MpFloat (strokeMiterLimit s))
   ]
+  where
+    joinName JoinMiter = "Miter"
+    joinName JoinRound = "Round"
+    joinName JoinBevel = "Bevel"
+    capName CapButt = "Butt"
+    capName CapRound = "Round"
+    capName CapSquare = "Square"
 
 encMaybe :: (a -> MpVal) -> Maybe a -> MpVal
 encMaybe _ Nothing  = MpNil
@@ -88,7 +98,6 @@ encTuning t = MpMap
 encFlattenSpec :: AssetFlattenSpec -> MpVal
 encFlattenSpec o = MpMap
   [ ("curve_steps", MpUInt (fromIntegral (max 2 (flattenCurveSteps o))))
-  , ("miter_min_cos", MpFloat (flattenMiterMinCos o))
   ]
 
 encBox2D :: Box2D -> MpVal

@@ -49,7 +49,7 @@ runAlgebraTests = do
   assertEq "Candidate A == Candidate B (Work 01/07 style)" candA candB
 
   let funcOrder = F.applyMod theme (F.stroke steelBlue >>> F.stroke forestGreen)
-  assertEq "Function >>> order applies left-to-right" (Just (C.StrokeStyle forestGreen 1.2 [])) (R.rsStroke funcOrder)
+  assertEq "Function >>> order applies left-to-right" (Just (C.StrokeStyle forestGreen 1.2 [] C.JoinRound C.CapRound 4)) (R.rsStroke funcOrder)
 
   -- Validation rejects non-finite / out-of-range inputs.
   case S.validateStyle (R.opacity 1.5) of

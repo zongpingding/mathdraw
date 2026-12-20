@@ -49,7 +49,7 @@ cube r = do
       frame ((x, y, z), (a, b, c), (u, v, w)) =
         ([a, b, c, 0.0, u, v, w, 0.0, b * w - c * v, c * u - a * w, a * v - b * u, 0.0, x, y, z, 1.0], Nothing)
   let ringCmds [] = []; ringCmds (p:ps) = MoveTo p : map LineTo ps ++ [ClosePath]
-  faceReg <- regionFromPath FillEvenOdd (AssetFlattenSpec 10 0.35) (ringCmds square ++ ringCmds hole)
+  faceReg <- regionFromPath FillEvenOdd (AssetFlattenSpec 10) (ringCmds square ++ ringCmds hole)
   face <- meshRegion Nothing faceReg
   meshInstanced face (map frame frames)
 
@@ -124,7 +124,7 @@ buildScene control = do
   let crimsonOut = rgb 0.86 0.08 0.24 -- Crimson
       crimsonIn  = rgb 0.52 0.04 0.14 -- Crimson!60!black
       lightGray  = rgb 0.83 0.83 0.83 -- LightGray
-      goldPen    = StrokeStyle (rgb 1.00 0.84 0.00) 1.0 []
+      goldPen    = StrokeStyle (rgb 1.00 0.84 0.00) 1.0 [] JoinRound CapRound 4
       goldSil    = SilhouetteSpec (Just goldPen) Nothing
 
       flatMat col = MaterialSpec

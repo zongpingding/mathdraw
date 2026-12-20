@@ -359,7 +359,7 @@ fn translucent_color_samples_share_one_stroke_opacity() {
         })
         .collect::<Vec<_>>();
     assert_eq!(streams.len(), 2);
-    let half = format!("/GS{} gs", 0.5_f32.to_bits());
+    let half = format!("/GS{0}_{0} gs", 0.5_f32.to_bits());
     assert!(!streams[0].contains(&half));
     assert_eq!(streams[0].matches(" RG").count(), 2);
     assert_eq!(streams[1].matches(&half).count(), 1);

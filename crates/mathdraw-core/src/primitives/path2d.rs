@@ -75,18 +75,18 @@ pub fn path_cmds_to_svg_d(cmds: &[PathCmd]) -> String {
     let mut d = String::new();
     for cmd in cmds {
         match cmd {
-            PathCmd::MoveTo { x, y } => d.push_str(&format!("M{:.4} {:.4} ", x, y)),
-            PathCmd::LineTo { x, y } => d.push_str(&format!("L{:.4} {:.4} ", x, y)),
+            PathCmd::MoveTo { x, y } => d.push_str(&format!("M{} {} ", x, y)),
+            PathCmd::LineTo { x, y } => d.push_str(&format!("L{} {} ", x, y)),
             PathCmd::CubicTo { x1, y1, x2, y2, x, y } => {
-                d.push_str(&format!("C{:.4} {:.4} {:.4} {:.4} {:.4} {:.4} ", x1, y1, x2, y2, x, y));
+                d.push_str(&format!("C{} {} {} {} {} {} ", x1, y1, x2, y2, x, y));
             }
             PathCmd::QuadTo { x1, y1, x, y } => {
-                d.push_str(&format!("Q{:.4} {:.4} {:.4} {:.4} ", x1, y1, x, y));
+                d.push_str(&format!("Q{} {} {} {} ", x1, y1, x, y));
             }
             PathCmd::ArcTo { rx, ry, x_rot_deg, large_arc, sweep, x, y } => {
                 let la = if *large_arc { 1 } else { 0 };
                 let sw = if *sweep { 1 } else { 0 };
-                d.push_str(&format!("A{:.4} {:.4} {:.4} {} {} {:.4} {:.4} ", rx, ry, x_rot_deg, la, sw, x, y));
+                d.push_str(&format!("A{} {} {} {} {} {} {} ", rx, ry, x_rot_deg, la, sw, x, y));
             }
             PathCmd::Close => d.push_str("Z "),
         }
@@ -101,6 +101,21 @@ fn color_to_hex(c: ColorRgba) -> String {
     format!("#{:02x}{:02x}{:02x}", r, g, b)
 }
 
+fn path_paint(fill: Option<ColorRgba>, stroke: Option<&StrokeStyle>) -> String {
+    let fill = fill.map_or_else(
+        || r#"fill="none""#.to_owned(),
+        |c| format!(r#"fill="{}" fill-opacity="{}""#, color_to_hex(c), c.a),
+    );
+    let Some(st) = stroke else { return fill };
+    format!(
+        r#"{fill} stroke="{}" stroke-opacity="{}" stroke-width="{}" {}"#,
+        color_to_hex(st.color),
+        st.color.a,
+        st.width_pt,
+        st.svg_pen_attrs()
+    )
+}
+
 /// Compiles structured PDF-native Path2D items into a normalized Asset2D (fills, holes, strokes).
 pub fn build_path2d_asset(items: &[Path2DItem]) -> Result<Asset2D, String> {
     if items.is_empty() {
@@ -109,24 +124,9 @@ pub fn build_path2d_asset(items: &[Path2DItem]) -> Result<Asset2D, String> {
     let mut svg = String::from("<svg xmlns=\"http://www.w3.org/2000/svg\">");
     for item in items {
         let d = path_cmds_to_svg_d(&item.cmds);
-        let (fill_attr, fill_op) = match item.fill {
-            Some(c) => (color_to_hex(c), c.a),
-            None => ("none".to_string(), 1.0),
-        };
-        let stroke_attrs = match &item.stroke {
-            Some(st) => format!(
-                "stroke=\"{}\" stroke-opacity=\"{:.3}\" stroke-width=\"{:.4}\" stroke-linejoin=\"round\" stroke-linecap=\"round\"",
-                color_to_hex(st.color),
-                st.color.a,
-                st.width_pt
-            ),
-            None => "stroke=\"none\"".to_string(),
-        };
-        // Flip Y when passing into usvg (SVG Y-down -> MathDraw Y-up) so Path2D stays Y-up!
-        svg.push_str(&format!(
-            "<path transform=\"scale(1,-1)\" d=\"{}\" fill=\"{}\" fill-opacity=\"{:.3}\" {}/>",
-            d, fill_attr, fill_op, stroke_attrs
-        ));
+        let paint = path_paint(item.fill, item.stroke.as_ref());
+        // Convert mathematical Y-up input to SVG Y-down.
+        svg.push_str(&format!(r#"<path transform="scale(1,-1)" d="{d}" {paint}/>"#));
     }
     svg.push_str("</svg>");
     load_svg_bytes(svg.as_bytes())
@@ -144,23 +144,8 @@ pub fn parse_svg_path_asset_with(
     stroke: Option<StrokeStyle>,
     flatten: &AssetFlattenSpec,
 ) -> Result<Asset2D, String> {
-    let (fill_attr, fill_op) = match fill {
-        Some(c) => (color_to_hex(c), c.a),
-        None => ("none".to_string(), 1.0),
-    };
-    let stroke_attrs = match &stroke {
-        Some(st) => format!(
-            "stroke=\"{}\" stroke-opacity=\"{:.3}\" stroke-width=\"{:.4}\" stroke-linejoin=\"round\" stroke-linecap=\"round\"",
-            color_to_hex(st.color),
-            st.color.a,
-            st.width_pt
-        ),
-        None => "stroke=\"none\"".to_string(),
-    };
-    let svg = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\"><path d=\"{}\" fill=\"{}\" fill-opacity=\"{:.3}\" {}/></svg>",
-        d, fill_attr, fill_op, stroke_attrs
-    );
+    let paint = path_paint(fill, stroke.as_ref());
+    let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg"><path d="{d}" {paint}/></svg>"#);
     load_svg_bytes_with(svg.as_bytes(), flatten)
 }
 
@@ -263,7 +248,8 @@ fn append_arc_lines(
         let ly = ry * sa;
         let wx = cp * lx - sp * ly + cx;
         let wy = sp * lx + cp * ly + cy;
-        out.push(PathCmd::LineTo { x: wx, y: wy });
+        let point = if i == segs { p1 } else { DVec2::new(wx, wy) };
+        out.push(PathCmd::LineTo { x: point.x, y: point.y });
     }
 }
 

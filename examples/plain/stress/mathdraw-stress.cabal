@@ -24,3 +24,4 @@ executable mathdraw-stress
     Region2Demo
     ChainedBoolDemo
     ObservatoryBuildDemo
+    StrokeExtremesDemo

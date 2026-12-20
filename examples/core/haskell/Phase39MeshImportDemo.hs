@@ -22,10 +22,10 @@ withAlpha :: Double -> Color -> Color
 withAlpha a (Color r g b _) = Color r g b a
 
 strokeSolid :: Color -> Double -> StrokeStyle
-strokeSolid col w = StrokeStyle col w []
+strokeSolid col w = StrokeStyle col w [] JoinRound CapRound 4
 
 strokeDashed :: Color -> Double -> Double -> Double -> StrokeStyle
-strokeDashed col w onPt offPt = StrokeStyle col w [onPt, offPt]
+strokeDashed col w onPt offPt = StrokeStyle col w [onPt, offPt] JoinRound CapRound 4
 
 defaultTextSpec :: TextSpec
 defaultTextSpec = TextSpec (FontSpec BundledFont 0 []) (ShapingSpec [] Nothing Nothing Nothing) 10

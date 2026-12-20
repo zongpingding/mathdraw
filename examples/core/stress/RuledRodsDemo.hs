@@ -19,7 +19,7 @@ rgb :: Double -> Double -> Double -> Color
 rgb r g b = Color r g b 1.0
 
 strokeSolid :: Color -> Double -> StrokeStyle
-strokeSolid c w = StrokeStyle c w []
+strokeSolid c w = StrokeStyle c w [] JoinRound CapRound 4
 
 matIdentity :: Mat4
 matIdentity =

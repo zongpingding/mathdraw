@@ -48,6 +48,19 @@ labelCentered anchor (dx, dy) heightPt col asset =
 let dimLine = doubleArrowCurve (strokeSolid ink 0.7) Nothing arrowMk [pA, pB]
 ```
 
+### Acute triangles and dimension lines
+
+Close a polygon with `ClosePath`. On open dimension lines, butt caps stop at the specified endpoints along the tangent. The limit of 20 below accommodates a corner of about 6°. The full tip extends half the width times the miter ratio. Lower the limit or choose `JoinBevel` to keep adjacent labels clear. See the [stress demo](../examples/plain/stress/StrokeExtremesDemo.hs).
+
+```haskell
+geometryPen :: StrokeStyle
+geometryPen = (strokeSolid black 1.35)
+  { strokeLineJoin = JoinMiter
+  , strokeLineCap = CapButt
+  , strokeMiterLimit = 20
+  }
+```
+
 ## 4. Oblique Planes & Polyhedron Winding
 
 - **Arbitrary tilted planes**: pass any point on the plane and its normal vector to `planeFromPointNormal p n` (no manual 4-tuple needed). To build a visible planar rectangle in 3D, use `meshPolyhedron` or `sampleSurfaceNum` spanning two orthonormal basis vectors `u, v` orthogonal to `n`.

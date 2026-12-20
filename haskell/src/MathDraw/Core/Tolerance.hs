@@ -1,5 +1,8 @@
 module MathDraw.Core.Tolerance where
 
+strokeMiterDefault :: Double
+strokeMiterDefault = 4
+
 -- World lengths and shared RPC defaults.
 arcLengthMin, cutPlaneDefault, sweepClosureDefault, hlrPierceDefault :: Double
 arcLengthMin = 1.0e-12

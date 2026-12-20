@@ -111,7 +111,7 @@ trianglePanel title (vw, vh) fr (a, b, c) (offAB, offAC) (lblAB, lblAC, lblHyp) 
       tri = C.Path2DItem
             [C.MoveTo sA, C.LineTo sB, C.LineTo sC, C.ClosePath]
             (Just (rgba 0.16 0.42 0.68 0.10))
-            (Just (strokeOf inkBlack 1.35))
+            (Just ((strokeOf inkBlack 1.35) { C.strokeLineJoin = C.JoinMiter, C.strokeMiterLimit = 20 }))
       rtMark = rightAngleMark fr a b c 0.42
       arcB = angleArcMark fr b a c 0.55 forestGreen
       arcC = angleArcMark fr c a b 0.50 warmAmber

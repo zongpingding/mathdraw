@@ -1,3 +1,4 @@
+mod colored;
 pub mod glb;
 pub mod pdf;
 pub mod svg;

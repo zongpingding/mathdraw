@@ -5,6 +5,7 @@ import TextSpec (testText, testTextSocket)
 import qualified Data.ByteString as BS
 import MathDraw.Core
 import MathDraw.Core.Types (Mesh3D (..), unDraw)
+import MathDraw.Core.Encode (encStroke)
 import MathDraw.Core.Session (rpcDraw)
 import MathDraw.Core.Wire (decodeSsiBackend, decodeSsiCompleteness)
 import MathDraw.Core.Dual
@@ -71,7 +72,7 @@ runLiveIntegration sockPath outDir = do
         , matTransparency   = PerSheetGroup
         , matShading        = Gouraud
         }
-      sil = SilhouetteSpec (Just (StrokeStyle (Color 0.1 0.1 0.1 1.0) 0.6 [])) Nothing
+      sil = SilhouetteSpec (Just (StrokeStyle (Color 0.1 0.1 0.1 1.0) 0.6 [] JoinRound CapRound 4)) Nothing
       view = ViewSpec
         { viewCamera   = CameraSpec (4.0, 3.0, 2.5) (0.0, 0.0, 0.0) 35.0 Nothing (Just 0.05) (Just 500.0)
         , viewLighting = LightingSpec (1.0, 1.0, 2.0) 0.35 0.65
@@ -240,6 +241,13 @@ testPlainLayer eps = do
 
 main :: IO ()
 main = do
+  let pen = (P.strokeSolid P.black 1.35) { strokeLineJoin = JoinBevel, strokeLineCap = CapSquare, strokeMiterLimit = 20 }
+  assertTrue "default stroke" (P.strokeSolid P.black 1 == StrokeStyle P.black 1 [] JoinRound CapRound 4)
+  case encStroke pen of
+    MpMap fields -> assertTrue "stroke wire values"
+      (lookup "line_join" fields == Just (MpStr "Bevel") && lookup "line_cap" fields == Just (MpStr "Square")
+        && lookup "miter_limit" fields == Just (MpFloat 20))
+    _ -> assertTrue "stroke wire map" False
   testText
   let eps = Tol.arcLengthMin
   -- 1. Dual Eq/Ord and pole protection.
@@ -289,7 +297,7 @@ main = do
   assertTrue "degenerate polar cross product" (pole == (0, 0, 0))
 
   -- 3. Pure Scene3D Monoid, CurveNode accessor, Box2D layout, and local Mat4 validation.
-  let cNode = CurveNode (Curve3D [(0, 0, 0), (1, 0, 0)] []) (StrokeStyle (Color 0 0 0 1) 0.5 []) Nothing False Nothing []
+  let cNode = CurveNode (Curve3D [(0, 0, 0), (1, 0, 0)] []) (StrokeStyle (Color 0 0 0 1) 0.5 [] JoinRound CapRound 4) Nothing False Nothing []
       s1 = mempty { sceneCurves = [cNode] }
       box = hcat [strutX 10.0, vcat [strutY 5.0]]
       dummyMat = MaterialSpec (Color 1 0 0 1) Nothing 0.2 24.0 32.0 Nothing Nothing PerSheetGroup Gouraud

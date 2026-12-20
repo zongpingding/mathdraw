@@ -354,7 +354,7 @@ fn flatten_path_to_rings(cmds: &[PathCmd], flatten: AssetFlattenSpec, scale: f64
     rings
 }
 
-fn regularize_rings(rings: &[Vec<[f64; 2]>], fill_rule: FillRule) -> Region2Data {
+pub(crate) fn regularize_rings(rings: &[Vec<[f64; 2]>], fill_rule: FillRule) -> Region2Data {
     let Some((lo, hi)) = bounds_of_rings(rings.iter().map(Vec::as_slice)) else {
         return Region2Data::empty();
     };

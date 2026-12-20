@@ -40,7 +40,7 @@ pub(super) struct PdfRenderCtx {
     pub(super) failure: Option<super::PdfError>,
     next_id: i32,
     scopes: Vec<HashMap<String, Ref>>,
-    alpha_map: HashMap<u32, (String, Ref)>,
+    alpha_map: HashMap<(u32, u32), (String, Ref)>,
     xobjects: Vec<FormXObjEntry>,
     images: Vec<ImageXObjEntry>,
     shadings: Vec<ShadingEntry>,
@@ -70,11 +70,16 @@ impl PdfRenderCtx {
     }
 
     pub(super) fn gs_name_for(&mut self, alpha: f32) -> String {
-        let key = alpha.clamp(0.0, 1.0).to_bits();
+        self.paint_state(alpha, alpha)
+    }
+
+    pub(super) fn paint_state(&mut self, fill: f32, stroke: f32) -> String {
+        let bits = |a: f32| a.clamp(0., 1.).to_bits();
+        let key = (bits(fill), bits(stroke));
         if let Some((name, _)) = self.alpha_map.get(&key) {
             return name.clone();
         }
-        let name = format!("GS{}", key);
+        let name = format!("GS{}_{}", key.0, key.1);
         let id = self.alloc_ref();
         self.alpha_map.insert(key, (name.clone(), id));
         name
@@ -217,11 +222,10 @@ pub(super) fn write_page_resources(
 }
 
 pub(super) fn write_pdf_indirect_objects(pdf: &mut Pdf, ctx: &PdfRenderCtx) {
-    for (&key, (_, gs_ref)) in &ctx.alpha_map {
-        let a = f32::from_bits(key);
+    for (&(fill, stroke), (_, gs_ref)) in &ctx.alpha_map {
         let mut gs = pdf.ext_graphics(*gs_ref);
-        gs.non_stroking_alpha(a);
-        gs.stroking_alpha(a);
+        gs.non_stroking_alpha(f32::from_bits(fill));
+        gs.stroking_alpha(f32::from_bits(stroke));
     }
     for sh in &ctx.shadings {
         write_mesh_shading(pdf, sh.obj_ref, &sh.data);

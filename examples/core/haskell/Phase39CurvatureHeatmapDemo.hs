@@ -25,7 +25,7 @@ withAlpha :: Double -> Color -> Color
 withAlpha a (Color r g b _) = Color r g b a
 
 strokeSolid :: Color -> Double -> StrokeStyle
-strokeSolid col w = StrokeStyle col w []
+strokeSolid col w = StrokeStyle col w [] JoinRound CapRound 4
 
 defaultTextSpec :: TextSpec
 defaultTextSpec = TextSpec (FontSpec BundledFont 0 []) (ShapingSpec [] Nothing Nothing Nothing) 10
@@ -288,7 +288,7 @@ buildDemo = do
     (0.0, 1.62) (-pi, pi) (36, 64) (False, True)
   ov4 <- panelOverlay Turbo "min V" "max V" "$V(x,y) = 0.38(r^2-1.25)^2 + 0.1x$" 11.5
   eqDot <- assetSvgPath
-    (AssetFlattenSpec 10 0.35)
+    (AssetFlattenSpec 10)
     "M8 1 A7 7 0 1 0 8 15 A7 7 0 1 0 8 1 Z"
     (Just (rgb 0.98 0.98 1.0))
     (Just (strokeSolid (rgb 0.08 0.12 0.20) 2.2))

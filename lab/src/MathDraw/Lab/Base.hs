@@ -48,11 +48,11 @@ rgba = C.Color
 
 -- Solid stroke helper.
 strokeOf :: C.Color -> Double -> C.StrokeStyle
-strokeOf col w = C.StrokeStyle col w []
+strokeOf col w = C.StrokeStyle col w [] C.JoinRound C.CapRound 4
 
 -- Dashed stroke helper.
 dashedStroke :: C.Color -> Double -> [Double] -> C.StrokeStyle
-dashedStroke = C.StrokeStyle
+dashedStroke col w ds = (strokeOf col w) { C.strokeDash = ds }
 
 inkBlack :: C.Color
 inkBlack = rgb 0.12 0.14 0.18

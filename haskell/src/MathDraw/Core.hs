@@ -1,4 +1,4 @@
--- TeX-style irreducible microkernel facade for MathDraw (Core / Protocol v5).
+-- TeX-style irreducible microkernel facade for MathDraw (Core / Protocol v6).
 -- Zero presets, zero defaults, zero syntax sugar, zero Std dependencies.
 module MathDraw.Core
   ( -- * Fundamental value types
@@ -150,6 +150,8 @@ module MathDraw.Core
   , unwrapUV
 
     -- * Pure scene assembly, view specification and 2D box layout (4 pure box ops)
+  , LineJoin (..)
+  , LineCap (..)
   , StrokeStyle (..)
   , TransparencyMode (..)
   , ShadingMode (..)

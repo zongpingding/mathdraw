@@ -434,7 +434,7 @@ defaultMeshImport :: MeshImportSpec
 defaultMeshImport = MeshImportSpec 35.0 False True
 
 defaultFlatten :: AssetFlattenSpec
-defaultFlatten = AssetFlattenSpec 10 0.35
+defaultFlatten = AssetFlattenSpec 10
 
 defaultPdfSpec :: PdfSpec
 defaultPdfSpec = PdfSpec PdfPreferEmbedded Nothing
@@ -465,13 +465,13 @@ defaultSsi = SsiSpec ((-2.5, -2.5, -2.5), (2.5, 2.5, 2.5)) 24 Nothing 12 Tol.ssi
 -- ---------------------------------------------------------------------------
 
 strokeSolid :: Color -> Double -> StrokeStyle
-strokeSolid c w = StrokeStyle c w []
+strokeSolid c w = StrokeStyle c w [] JoinRound CapRound Tol.strokeMiterDefault
 
 strokeDashed :: Color -> Double -> Double -> Double -> StrokeStyle
-strokeDashed c w dashOn dashOff = StrokeStyle c w [dashOn, dashOff]
+strokeDashed c w dashOn dashOff = (strokeSolid c w) { strokeDash = [dashOn, dashOff] }
 
 strokeDotted :: Color -> Double -> Double -> StrokeStyle
-strokeDotted c w gap = StrokeStyle c w [w, gap]
+strokeDotted c w gap = strokeDashed c w w gap
 
 silSolid :: StrokeStyle -> SilhouetteSpec
 silSolid s = SilhouetteSpec (Just s) Nothing
@@ -506,7 +506,7 @@ doubleArrowCurve vis hid mk pts = case mk of
   ConeMarker3D _ _ _ _ ->
     mempty { sceneCurves = [CurveNode (Curve3D pts []) vis hid False Nothing [CurveMarker 0.0 mk, CurveMarker 1.0 mk]] }
   _ ->
-    let ghost = StrokeStyle (Color 0.0 0.0 0.0 0.0) 0.0 []
+    let ghost = strokeSolid (Color 0.0 0.0 0.0 0.0) 0.0
         fwd = CurveNode (Curve3D pts []) vis hid False Nothing [CurveMarker 1.0 mk]
         rev = CurveNode (Curve3D (reverse pts) []) ghost Nothing False Nothing [CurveMarker 1.0 mk]
     in mempty { sceneCurves = [fwd, rev] }

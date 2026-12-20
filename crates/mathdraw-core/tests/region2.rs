@@ -255,7 +255,7 @@ fn curves_large_coordinates_dual_disk_boolean_and_error_handling() {
     ];
     let r_arc = region_from_path(FillRule::NonZero, fl, &arc_circle).unwrap();
     assert!((r_arc.signed_area() - 4.0 * PI).abs() < 0.06);
-    let fine = AssetFlattenSpec { curve_steps: 24, ..fl };
+    let fine = AssetFlattenSpec { curve_steps: 24 };
     let r_arc_fine = region_from_path(FillRule::NonZero, fine, &arc_circle).unwrap();
     assert!((r_arc_fine.signed_area() - 4.0 * PI).abs() < 0.01);
 

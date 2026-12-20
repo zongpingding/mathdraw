@@ -54,10 +54,16 @@ data NodeUpdate = NodeUpdate
 -- sRGB RGBA in [0, 1].
 data Color = Color Double Double Double Double deriving (Show, Eq)
 
+data LineJoin = JoinMiter | JoinRound | JoinBevel deriving (Show, Eq)
+data LineCap = CapButt | CapRound | CapSquare deriving (Show, Eq)
+
 data StrokeStyle = StrokeStyle
   { strokeColor :: Color
   , strokeWidth :: Double
   , strokeDash  :: [Double]
+  , strokeLineJoin :: LineJoin
+  , strokeLineCap :: LineCap
+  , strokeMiterLimit :: Double
   } deriving (Show, Eq)
 
 data TransparencyMode = PerFacet | PerSheetGroup | WholeObjectGroup deriving (Show, Eq)
@@ -187,7 +193,6 @@ data SilhouetteSpec = SilhouetteSpec
 
 data AssetFlattenSpec = AssetFlattenSpec
   { flattenCurveSteps  :: Int
-  , flattenMiterMinCos :: Double
   } deriving (Show, Eq)
 
 data FontSource = BundledFont | FontFile FilePath deriving (Show, Eq)

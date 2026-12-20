@@ -209,7 +209,7 @@ defaultSsi        :: SsiSpec
 | `defaultImplicitCut` | `ImplicitCutSpec` | `implicitCutEdgeLength = Nothing`, `implicitCutLevel = 0.0`, `implicitCutTolerance = Nothing` |
 | `defaultBool` | `BoolSpec` | `boolSolver = SolverAuto`, `boolCreaseAngleDeg = 35.0` |
 | `defaultMeshImport` | `MeshImportSpec` | `importCreaseAngleDeg = 35.0`, `importRecomputeNormals = False`, `importNormalizeUnit = True` |
-| `defaultFlatten` | `AssetFlattenSpec` | `flattenCurveSteps = 10`, `flattenMiterMinCos = 0.35` |
+| `defaultFlatten` | `AssetFlattenSpec` | `flattenCurveSteps = 10` |
 | `defaultTextSpec` | `TextSpec` | `TextSpec (FontSpec BundledFont 0 []) (ShapingSpec [] Nothing Nothing Nothing) 10` |
 | `defaultPdfSpec` | `PdfSpec` | `PdfSpec PdfPreferEmbedded Nothing` |
 | `defaultWrap` | `WrapSpec` | `wrapLift = 0.015`, `wrapSubdivMax = 0.04` |
@@ -221,6 +221,18 @@ defaultSsi        :: SsiSpec
 `defaultSsi` leaves `ssiTimeoutMs = Nothing` to use the daemon’s CAS timeout. `ssiRequireSymbolic = False` permits numerical fallback when symbolic solving fails.
 
 ### 2.5 Strokes, Silhouettes & Scene Node Builders (16)
+
+`strokeSolid`, `strokeDashed`, and `strokeDotted` use round joins, round caps and a miter limit of 4. Dotted strokes use the width as the dash length. Update the Core record to change these settings.
+
+```haskell
+geometryPen :: StrokeStyle
+geometryPen = (strokeSolid black 1.35)
+  { strokeLineJoin = JoinMiter
+  , strokeLineCap = CapButt
+  , strokeMiterLimit = 20
+  }
+```
+
 
 ```haskell
 strokeSolid      :: Color -> Double -> StrokeStyle

@@ -36,6 +36,7 @@ pub enum TransformError {
     CompositionIllConditioned,
     InstanceFailed { index: usize, reason: Box<TransformError> },
     TopologyOverflow,
+    ColorDashOverflow,
 }
 
 impl std::fmt::Display for TransformError {
@@ -47,6 +48,7 @@ impl std::fmt::Display for TransformError {
             Self::SingularOrIllConditioned => write!(f, "transform matrix is singular or ill-conditioned"),
             Self::CompositionIllConditioned => write!(f, "composed transform is singular or ill-conditioned"),
             Self::InstanceFailed { index, reason } => write!(f, "instance {index} transform failed: {reason}"),
+            Self::ColorDashOverflow => write!(f, "colored stroke exceeds dash expansion budget"),
             Self::TopologyOverflow => write!(f, "instanced mesh topological vertex count overflows u32"),
         }
     }

@@ -24,7 +24,7 @@ rgb :: Double -> Double -> Double -> Color
 rgb r g b = Color r g b 1.0
 
 strokeSolid :: Color -> Double -> StrokeStyle
-strokeSolid c w = StrokeStyle c w []
+strokeSolid c w = StrokeStyle c w [] JoinRound CapRound 4
 
 matIdentity :: Mat4
 matIdentity =
@@ -303,7 +303,7 @@ reliefScene = do
         , camNear            = Nothing
         , camFar             = Nothing
         }
-  panelReg <- regionFromPath FillNonZero (AssetFlattenSpec 10 0.35) panelCmds
+  panelReg <- regionFromPath FillNonZero (AssetFlattenSpec 10) panelCmds
   wall <- meshRegion (Just (ExtrudeSpec depth 1 True)) panelReg
   lettersReg <- regionFromAsset 1.0 asset
   letters <- meshRegion (Just (ExtrudeSpec 0.18 1 True)) lettersReg

@@ -2,7 +2,7 @@ use glam::DVec2;
 use mathdraw_core::clip_contour::ClipContour2D;
 use mathdraw_core::scene::{ProjectedEdge2D, ProjectedMesh2D, ProjectedTri2D};
 use mathdraw_core::{
-    ColorRgba, CubicBezier2D, ProjectedRaster2D, ScreenTolerancePt, ShadingMode, StrokeStyle, TransparencyMode,
+    ColorRgba, LineCap, LineJoin, ProjectedRaster2D, ScreenTolerancePt, ShadingMode, StrokeStyle, TransparencyMode,
 };
 use pdf_writer::types::{LineCapStyle, LineJoinStyle};
 use pdf_writer::{Content, Name, Rect, Ref};
@@ -54,10 +54,27 @@ fn draw_triangles_stream(
 
 fn apply_stroke_style(content: &mut Content, style: &StrokeStyle, gs_name: &str) {
     content.set_parameters(Name(gs_name.as_bytes()));
+    apply_pen(content, style);
+}
+
+pub(super) fn apply_pen(content: &mut Content, style: &StrokeStyle) {
     content.set_stroke_rgb(style.color.r, style.color.g, style.color.b);
+    apply_line_geometry(content, style);
+}
+
+fn apply_line_geometry(content: &mut Content, style: &StrokeStyle) {
     content.set_line_width(style.width_pt);
-    content.set_line_cap(LineCapStyle::RoundCap);
-    content.set_line_join(LineJoinStyle::RoundJoin);
+    content.set_line_cap(match style.line_cap {
+        LineCap::Butt => LineCapStyle::ButtCap,
+        LineCap::Round => LineCapStyle::RoundCap,
+        LineCap::Square => LineCapStyle::ProjectingSquareCap,
+    });
+    content.set_line_join(match style.line_join {
+        LineJoin::Miter => LineJoinStyle::MiterJoin,
+        LineJoin::Round => LineJoinStyle::RoundJoin,
+        LineJoin::Bevel => LineJoinStyle::BevelJoin,
+    });
+    content.set_miter_limit(style.miter_limit);
     if !style.dash_pt.is_empty() {
         content.set_dash_pattern(style.dash_pt.iter().copied(), 0.0);
     }
@@ -87,7 +104,7 @@ pub(super) fn draw_edges_stream(
 
 pub(super) fn draw_beziers_stream(
     content: &mut Content,
-    beziers: &[CubicBezier2D],
+    beziers: &mathdraw_core::silhouette::SilhouettePaths,
     style: &StrokeStyle,
     ox: f32,
     oy: f32,
@@ -99,21 +116,18 @@ pub(super) fn draw_beziers_stream(
     let gs = ctx.gs_name_for(style.color.a);
     content.save_state();
     apply_stroke_style(content, style, &gs);
-    let mut prev_end: Option<DVec2> = None;
-    for b in beziers {
-        let contiguous = prev_end.is_some_and(|e| e.distance_squared(b.p0) < ScreenTolerancePt::PDF_BEZIER_JOIN_SQ_PT2);
-        if !contiguous {
-            content.move_to(ox + b.p0.x as f32, oy + b.p0.y as f32);
+    for run in beziers.runs() {
+        content.move_to(ox + run[0].p0.x as f32, oy + run[0].p0.y as f32);
+        for b in run {
+            content.cubic_to(
+                ox + b.p1.x as f32,
+                oy + b.p1.y as f32,
+                ox + b.p2.x as f32,
+                oy + b.p2.y as f32,
+                ox + b.p3.x as f32,
+                oy + b.p3.y as f32,
+            );
         }
-        content.cubic_to(
-            ox + b.p1.x as f32,
-            oy + b.p1.y as f32,
-            ox + b.p2.x as f32,
-            oy + b.p2.y as f32,
-            ox + b.p3.x as f32,
-            oy + b.p3.y as f32,
-        );
-        prev_end = Some(b.p3);
     }
     content.stroke();
     content.restore_state();
@@ -356,32 +370,26 @@ pub(super) fn draw_colored_curve_segment(
     oy: f32,
     ctx: &mut PdfRenderCtx,
 ) {
-    let pts = &seg.points;
-    if pts.len() < 2 || cols.len() != pts.len() {
-        return;
-    }
     content.save_state();
     let gs = ctx.gs_name_for(style.color.a);
     content.set_parameters(Name(gs.as_bytes()));
-    content.set_line_width(style.width_pt);
-    content.set_line_cap(LineCapStyle::RoundCap);
-    content.set_line_join(LineJoinStyle::RoundJoin);
-    let mut offset = seg.dash_offset_pt;
-    for i in 0..(pts.len() - 1) {
-        if !style.dash_pt.is_empty() {
-            content.set_dash_pattern(style.dash_pt.iter().copied(), style.dash_phase(offset));
-            offset += pts[i].distance(pts[i + 1]);
+    let mut active_cap = None;
+    crate::colored::spans(seg, cols, style, |points, pen, offset| {
+        if active_cap != Some(pen.line_cap) {
+            apply_line_geometry(content, pen);
+            active_cap = Some(pen.line_cap);
         }
-        let c0 = cols[i];
-        let c1 = cols[i + 1];
-        let r = 0.5 * (c0.r + c1.r);
-        let g = 0.5 * (c0.g + c1.g);
-        let b = 0.5 * (c0.b + c1.b);
-        content.set_stroke_rgb(r, g, b);
-        content.move_to(ox + pts[i].x as f32, oy + pts[i].y as f32);
-        content.line_to(ox + pts[i + 1].x as f32, oy + pts[i + 1].y as f32);
+        if !pen.dash_pt.is_empty() {
+            content.set_dash_pattern(pen.dash_pt.iter().copied(), pen.dash_phase(offset));
+        }
+        let c = pen.color;
+        content.set_stroke_rgb(c.r, c.g, c.b);
+        content.move_to(ox + points[0].x as f32, oy + points[0].y as f32);
+        for p in &points[1..] {
+            content.line_to(ox + p.x as f32, oy + p.y as f32);
+        }
         content.stroke();
-    }
+    });
     content.restore_state();
 }
 

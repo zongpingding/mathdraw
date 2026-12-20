@@ -25,7 +25,7 @@ withAlpha :: Double -> Color -> Color
 withAlpha a (Color r g b _) = Color r g b a
 
 strokeSolid :: Color -> Double -> StrokeStyle
-strokeSolid c w = StrokeStyle c w []
+strokeSolid c w = StrokeStyle c w [] JoinRound CapRound 4
 
 withAlphaStroke :: Double -> StrokeStyle -> StrokeStyle
 withAlphaStroke a s = s { strokeColor = withAlpha a (strokeColor s) }

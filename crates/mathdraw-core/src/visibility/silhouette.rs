@@ -19,6 +19,63 @@ pub struct CubicBezier2D {
     pub p3: DVec2,
 }
 
+/// Ordered projected runs. Even coincident endpoints can belong to different chains.
+#[derive(Clone, Debug, Default)]
+pub struct SilhouettePaths {
+    segments: Vec<CubicBezier2D>,
+    ends: Vec<usize>,
+}
+
+impl SilhouettePaths {
+    fn push_run(&mut self, fit: impl FnOnce(&mut Vec<CubicBezier2D>)) {
+        let start = self.segments.len();
+        fit(&mut self.segments);
+        if self.segments.len() != start {
+            self.ends.push(self.segments.len());
+        }
+    }
+
+    pub(crate) fn append(&mut self, other: Self) {
+        let base = self.segments.len();
+        self.ends.extend(other.ends.into_iter().map(|end| base + end));
+        self.segments.extend(other.segments);
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.segments.clear();
+        self.ends.clear();
+    }
+
+    pub fn runs(&self) -> impl Iterator<Item = &[CubicBezier2D]> {
+        let mut start = 0;
+        self.ends.iter().map(move |&end| {
+            let run = &self.segments[start..end];
+            start = end;
+            run
+        })
+    }
+
+    pub fn heap_bytes(&self) -> usize {
+        self.segments.capacity() * std::mem::size_of::<CubicBezier2D>()
+            + self.ends.capacity() * std::mem::size_of::<usize>()
+    }
+}
+
+impl std::ops::Deref for SilhouettePaths {
+    type Target = [CubicBezier2D];
+    fn deref(&self) -> &Self::Target {
+        &self.segments
+    }
+}
+
+impl<'a> IntoIterator for &'a SilhouettePaths {
+    type Item = &'a CubicBezier2D;
+    type IntoIter = std::slice::Iter<'a, CubicBezier2D>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.segments.iter()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SampleKind {
     Smooth,
@@ -519,7 +576,8 @@ pub fn extract_smooth_silhouettes_hlr_with_tuning(
     let owned: Vec<_> =
         occluders.iter().map(|m| VisibilityContext::build(&[m], *camera, viewport_pt, *tuning)).collect();
     let refs = cached_blockers(mesh, occluders, &owned);
-    extract_smooth_silhouettes_hlr_with_tuning_cached(mesh, &refs, camera, viewport_pt, tuning)
+    let (visible, hidden) = extract_smooth_silhouettes_hlr_with_tuning_cached(mesh, &refs, camera, viewport_pt, tuning);
+    (visible.segments, hidden.segments)
 }
 
 pub(crate) fn extract_smooth_silhouettes_hlr_with_tuning_cached(
@@ -528,7 +586,7 @@ pub(crate) fn extract_smooth_silhouettes_hlr_with_tuning_cached(
     camera: &CameraSpec,
     viewport_pt: (f64, f64),
     tuning: &TuningSpec,
-) -> (Vec<CubicBezier2D>, Vec<CubicBezier2D>) {
+) -> (SilhouettePaths, SilhouettePaths) {
     if crate::geometry::rotation::straight_generators(mesh) {
         let horizon = collect_crease_segments_3d(mesh, 180., Some(camera), true);
         return project_edges(mesh, &horizon, bvhs, camera, viewport_pt, tuning);
@@ -546,8 +604,8 @@ pub(crate) fn extract_smooth_silhouettes_hlr_with_tuning_cached(
     }
 
     let chains_3d = chain_3d_segments(&segs_3d, crate::WorldTolerance::for_mesh(mesh).weld_eps);
-    let mut vis_beziers = Vec::new();
-    let mut hid_beziers = Vec::new();
+    let mut vis_beziers = SilhouettePaths::default();
+    let mut hid_beziers = SilhouettePaths::default();
     let corner_cos = tuning.sil_corner_split_deg.clamp(0.0, 180.0).to_radians().cos();
     let step_pt = tuning.sil_simplify_pt.max(0.0);
     for chain in &chains_3d {
@@ -555,12 +613,12 @@ pub(crate) fn extract_smooth_silhouettes_hlr_with_tuning_cached(
         for run in vis_runs {
             let run_2d: Vec<_> = run.iter().map(|k| k.point).collect();
             let cleaned = trim_cusp_hairpins(&run_2d, step_pt);
-            fit_catmull_rom_beziers(&cleaned, corner_cos, &mut vis_beziers);
+            vis_beziers.push_run(|out| fit_catmull_rom_beziers(&cleaned, corner_cos, out));
         }
         for run in hid_runs {
             let run_2d: Vec<_> = run.iter().map(|k| k.point).collect();
             let cleaned = simplify_micro_steps(&run_2d, step_pt);
-            fit_catmull_rom_beziers(&cleaned, corner_cos, &mut hid_beziers);
+            hid_beziers.push_run(|out| fit_catmull_rom_beziers(&cleaned, corner_cos, out));
         }
     }
     (vis_beziers, hid_beziers)
@@ -770,7 +828,9 @@ pub fn extract_crease_edges_hlr_with_tuning(
     let meshes = if occluders.is_empty() { &fallback } else { occluders };
     let owned: Vec<_> = meshes.iter().map(|m| VisibilityContext::build(&[m], *camera, viewport_pt, *tuning)).collect();
     let refs = cached_blockers(mesh, meshes, &owned);
-    extract_crease_edges_hlr_with_tuning_cached(mesh, &refs, camera, viewport_pt, crease_angle_deg, tuning, false)
+    let (visible, hidden) =
+        extract_crease_edges_hlr_with_tuning_cached(mesh, &refs, camera, viewport_pt, crease_angle_deg, tuning, false);
+    (visible.segments, hidden.segments)
 }
 
 pub(crate) fn extract_crease_edges_hlr_with_tuning_cached(
@@ -781,7 +841,7 @@ pub(crate) fn extract_crease_edges_hlr_with_tuning_cached(
     crease_angle_deg: f64,
     tuning: &TuningSpec,
     faceted: bool,
-) -> (Vec<CubicBezier2D>, Vec<CubicBezier2D>) {
+) -> (SilhouettePaths, SilhouettePaths) {
     let segs = collect_crease_segments_3d(mesh, crease_angle_deg, faceted.then_some(camera), false);
     project_edges(mesh, &segs, bvhs, camera, viewport_pt, tuning)
 }
@@ -835,6 +895,19 @@ fn chain_crease_segments_3d(segs: &[CreaseSeg3D], mesh: &TriMesh3D) -> Vec<(Vec<
     chains
 }
 
+fn fit_edge_run(run: &[Knot], smooth: bool, corner_cos: f64, out: &mut Vec<CubicBezier2D>) {
+    if smooth {
+        crate::visibility::crease_fit::fit_error_bounded_beziers(
+            run,
+            corner_cos,
+            ScreenTolerancePt::CREASE_FIT_ERR_PT,
+            out,
+        );
+    } else {
+        out.extend(polyline_to_linear_beziers(run));
+    }
+}
+
 fn project_edges(
     mesh: &TriMesh3D,
     segs: &[CreaseSeg3D],
@@ -842,38 +915,19 @@ fn project_edges(
     camera: &CameraSpec,
     viewport_pt: (f64, f64),
     tuning: &TuningSpec,
-) -> (Vec<CubicBezier2D>, Vec<CubicBezier2D>) {
+) -> (SilhouettePaths, SilhouettePaths) {
     if segs.is_empty() {
-        return (Vec::new(), Vec::new());
+        return Default::default();
     }
     let chains = chain_crease_segments_3d(segs, mesh);
     let corner_cos = tuning.sil_corner_split_deg.max(75.0).clamp(0.0, 180.0).to_radians().cos();
-    let mut vis_out = Vec::new();
-    let mut hid_out = Vec::new();
+    let mut vis_out = SilhouettePaths::default();
+    let mut hid_out = SilhouettePaths::default();
     for (chain, is_smooth) in &chains {
         let (vis_runs, hid_runs) = split_vis_hid_subchains(chain, bvhs, camera, viewport_pt, tuning);
-        for run in &vis_runs {
-            if *is_smooth {
-                crate::visibility::crease_fit::fit_error_bounded_beziers(
-                    run,
-                    corner_cos,
-                    ScreenTolerancePt::CREASE_FIT_ERR_PT,
-                    &mut vis_out,
-                );
-            } else {
-                vis_out.extend(polyline_to_linear_beziers(run));
-            }
-        }
-        for run in &hid_runs {
-            if *is_smooth {
-                crate::visibility::crease_fit::fit_error_bounded_beziers(
-                    run,
-                    corner_cos,
-                    ScreenTolerancePt::CREASE_FIT_ERR_PT,
-                    &mut hid_out,
-                );
-            } else {
-                hid_out.extend(polyline_to_linear_beziers(run));
+        for (runs, paths) in [(vis_runs, &mut vis_out), (hid_runs, &mut hid_out)] {
+            for run in runs {
+                paths.push_run(|out| fit_edge_run(&run, *is_smooth, corner_cos, out));
             }
         }
     }
@@ -884,6 +938,18 @@ fn project_edges(
 mod tests {
     use super::*;
     use crate::mesh::{CylinderSpec, TriMesh3D};
+    #[test]
+    fn separate_chains_survive_coincident_and_near_endpoints() {
+        let mut paths = SilhouettePaths::default();
+        for gap in [0., 0., 0.01] {
+            let mut run = SilhouettePaths::default();
+            let p = DVec2::new(gap, 0.);
+            run.push_run(|v| v.push(CubicBezier2D { p0: p, p1: DVec2::X, p2: DVec2::Y, p3: DVec2::ZERO }));
+            paths.append(run);
+        }
+        assert_eq!(paths.runs().map(|r| r.len()).collect::<Vec<_>>(), [1, 1, 1]);
+    }
+
     fn periodic_torus() -> TriMesh3D {
         use std::f64::consts::TAU;
         let (mut points, mut normals) = (Vec::new(), Vec::new());

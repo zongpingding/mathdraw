@@ -1,6 +1,6 @@
 use super::PdfRenderCtx;
 use mathdraw_core::StampContent;
-use mathdraw_core::{flatten_cmd_to_pdf_ops, Overlay2DLayer, PathCmd, StrokeStyle};
+use mathdraw_core::{flatten_cmd_to_pdf_ops, Overlay2DLayer, PathCmd};
 use pdf_writer::{Content, Name};
 
 pub(super) fn emit_pdf_path_cmds(content: &mut Content, cmds: &[PathCmd], ox: f32, oy: f32) {
@@ -56,12 +56,12 @@ pub(super) fn emit_layer(content: &mut Content, layer: &Overlay2DLayer, ox: f32,
         content.save_state();
         let fa = item.fill.map(|c| c.a).unwrap_or(1.0);
         let sa = item.stroke.as_ref().map(|s| s.color.a).unwrap_or(1.0);
-        set_alpha(content, ctx, fa.min(sa));
+        content.set_parameters(Name(ctx.paint_state(fa, sa).as_bytes()));
         if let Some(fill) = item.fill {
             content.set_fill_rgb(fill.r, fill.g, fill.b);
         }
         if let Some(ref st) = item.stroke {
-            apply_pdf_stroke(content, st);
+            super::drawing::apply_pen(content, st);
         }
         emit_pdf_path_cmds(content, &item.cmds, ox, oy);
         match (item.fill.is_some(), item.stroke.is_some()) {
@@ -150,14 +150,4 @@ fn emit_stamped_ring(content: &mut Content, ring: &[[f64; 2]], origin: (f32, f32
         }
     }
     content.close_path();
-}
-
-fn apply_pdf_stroke(content: &mut Content, st: &StrokeStyle) {
-    content.set_stroke_rgb(st.color.r, st.color.g, st.color.b);
-    content.set_line_width(st.width_pt);
-    content.set_line_cap(pdf_writer::types::LineCapStyle::RoundCap);
-    content.set_line_join(pdf_writer::types::LineJoinStyle::RoundJoin);
-    if !st.dash_pt.is_empty() {
-        content.set_dash_pattern(st.dash_pt.iter().copied(), 0.0);
-    }
 }

@@ -28,7 +28,7 @@ rgba :: Double -> Double -> Double -> Double -> Color
 rgba = Color
 
 strokeSolid :: Color -> Double -> StrokeStyle
-strokeSolid c w = StrokeStyle c w []
+strokeSolid c w = StrokeStyle c w [] JoinRound CapRound 4
 
 noSil :: SilhouetteSpec
 noSil = SilhouetteSpec Nothing Nothing
@@ -50,7 +50,7 @@ matTrans (tx, ty, tz) =
   ]
 
 flatSpec :: AssetFlattenSpec
-flatSpec = AssetFlattenSpec 10 0.35
+flatSpec = AssetFlattenSpec 10
 
 textSpec :: TextSpec
 textSpec = TextSpec (FontSpec BundledFont 0 []) (ShapingSpec [] Nothing Nothing Nothing) 10

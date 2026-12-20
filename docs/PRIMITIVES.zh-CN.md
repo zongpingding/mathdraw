@@ -1,8 +1,8 @@
-# MathDraw 核心原语参考（Core / Protocol v5）
+# MathDraw 核心原语参考（Core / Protocol v6）
 
 > English version: [`PRIMITIVES.md`](PRIMITIVES.md)
 
-`MathDraw.Core` 是一个类 TeX 风格的不可约纯矢量三维数学绘图微核，通过 Unix Domain Socket 上的 MessagePack RPC（Protocol v5）与 `mathdraw-daemon` 通信。
+`MathDraw.Core` 是一个类 TeX 风格的不可约纯矢量三维数学绘图微核，通过 Unix Domain Socket 上的 MessagePack RPC（Protocol v6）与 `mathdraw-daemon` 通信。
 
 ## 1. 架构与模块接口
 
@@ -91,7 +91,7 @@ wrappedResource  :: Wrapped3D -> ResourceRef
 preparedResource :: PreparedScene -> ResourceRef
 ```
 
-- `runMathDraw` 连接 Unix 套接字并执行 Protocol v5 握手。会话退出时尝试发送 `EndSession` 并关闭连接。连接失败等 I/O 异常可以由调用方捕获。
+- `runMathDraw` 连接 Unix 套接字并执行 Protocol v6 握手。会话退出时尝试发送 `EndSession` 并关闭连接。连接失败等 I/O 异常可以由调用方捕获。
 - `withScope` 创建词法资源作用域。`ReleaseAll` 释放本层引用。`TransferToParent` 从成功结果中选取资源引用，原子交接给直接父作用域。无效或过期引用返回 `INVALID_HANDLE`，对应数据即使仍在 LRU 中也一样。
 - `boxResources` 从排版树提取面板引用。例如 `withScope (TransferToParent boxResources) buildFigure` 将排版盒交给外层导出。`meshResource`、`regionResource`、`assetResource`、`pdfDocResource`、`wrappedResource` 和 `preparedResource` 是纯引用访问器。
 - `drawError`：在本地以结构化 `DrawError` 短路终止 `Draw` 计算。
@@ -193,7 +193,8 @@ pdfDocPageCount :: PdfDoc -> Int
 - `assetFormula` 以自然 10pt 排版字号编译原始文档正文标记（在放置时通过 `Label3D` / `StampedAsset2D` / `UVRect` 缩放），**不会**自动包裹 `$...$` 数学模式：
   - `FormulaLaTeX`：在 `\documentclass[10pt]{article}` + `\usepackage{amsmath,amssymb,graphicx}` + `\pagestyle{empty}` 环境下编译（`latex -no-shell-escape` + `dvisvgm --no-fonts --exact-bbox`）。数学公式需显式写 `$...$`，同时可直接使用文本与 `graphicx` 宏（如 `\textit{...}`、`\rotatebox{角度}{...}`、`\scalebox{...}{...}`）。
   - `FormulaTypst`：在 `auto` 尺寸透明页面与 `10pt` 字号下直接编译原始 Typst 标记（`#set page(width:auto,height:auto,margin:0pt,fill:none)`）。数学公式需显式写 `$...$`，同时可直接使用 `#rotate(...)` 等 Typst 标记。
-- `assetPath`：采用数学 Y 轴向上二维坐标系（`+X` 向右、`+Y` 向上）；守护进程将生成的矢量轮廓按紧凑包围盒归一化至 `[0, 1] x [0, 1]`，并将真实物理尺寸 `(widthPt, heightPt)` 缓存至 `assetSizePt`。
+- `assetPath items` 使用数学坐标（Y 向上）。`assetSvgPath opts d fill stroke` 接受 SVG 的路径数据字符串（Y 向下）。读取完整 SVG 文件用 `assetImport AssetSvg path`。两种路径构造都会展开画笔，紧凑外框包含端帽和斜接尖端。按 `assetSizePt` 的自然尺寸贴印可保留线宽，原路径坐标原点不会作为贴印原点保存。
+- `AssetFlattenSpec` 仅有 `flattenCurveSteps` 一个字段。Haskell 的 `encFlattenSpec` 将传入的步数下限设为 2。这个参数也用于 `regionFromPath`。画笔和旧版迁移见[描边与版本迁移](#描边与版本迁移)。
 - `assetPixels` 接受行主序的 `RGB8` 或 `RGBA8` `ByteString`。宽高须为正，每像素分别占 3 或 4 字节，缓冲区长度须与宽高和格式匹配，最多 128 MiB。生成的素材可用于 `Overlay2DLayer` 或 `wrapOnto`。
 - `assetSizePt` 与 `pdfDocPageCount` 为纯 $O(1)$ 访问器，直接读取创建时缓存在 Haskell 句柄中的元数据（零 RPC）。
 
@@ -283,9 +284,9 @@ regionClassify   :: Region2 -> [Pt2] -> Draw [PointClass]
 - `Region2` 为守护进程托管的不透明正则化二维点集句柄（数学 Y-up：外环 CCW、孔洞 CW，支持空集、多孤岛、孔中岛），自动纳入 `withScope` 词法释放与内容哈希缓存。
 - `regionFromPath` 为 Core 唯一路径构造入口，支持曲线自适应展平、未闭合子路径隐式闭合与 `FillNonZero`/`FillEvenOdd` 正则化；`regionFromAsset` 将矢量资产提取为 `Region2`；`regionFromField` 从行主序小端 `f64` 标量场提取 `f(x, y) <= level` 子水平集；`regionBool` 执行并/交/差/异或；`regionComponents` 与 `regionClassify` 提供分量读取与批量点内外/边界分类。
 
-## 3. 守护进程 Protocol v5（`RpcRequest`）
+## 3. 守护进程 Protocol v6（`RpcRequest`）
 
-- **会话与作用域**：`RequireProtocol`（`version: 5`）、`BeginScope`、`EndScope`（`transfer`）、`EndSession`
+- **会话与作用域**：`RequireProtocol`（`version: 6`）、`BeginScope`、`EndScope`（`transfer`）、`EndSession`
 - **三维网格构造**：`RegisterPrimitive`（`Cylinder` / `Sphere` / `Cone`）、`RegisterParamSurface`、`RegisterPolyhedron`、`RegisterRevolve`、`RegisterLoft`、`RegisterRegion`、`Sweep`、`ImportMesh3D`、`BuildInstancedMesh`
 - **二维正则化区域**：`RegionFromPath`、`RegionFromAsset`、`RegionFromField`、`RegionBool`、`RegionComponents`、`RegionClassify`
 - **三维网格算子与查询**：`TransformMesh`、`SetVertexColors`、`Split`、`BoolOp`、`ProjectMesh`、`IntersectSurfaces`、`IntersectCurveSurface`、`BoundingBox`、`ProjectPoint`、`MeasureScene`
@@ -358,7 +359,12 @@ data SceneMeasure   = SceneMeasure
 ### 4.2 外观、相机、渲染与调优记录
 
 ```haskell
-data StrokeStyle      = StrokeStyle { strokeColor :: Color, strokeWidth :: Double, strokeDash :: [Double] }
+data LineJoin = JoinMiter | JoinRound | JoinBevel
+data LineCap = CapButt | CapRound | CapSquare
+data StrokeStyle = StrokeStyle
+  { strokeColor :: Color, strokeWidth :: Double, strokeDash :: [Double]
+  , strokeLineJoin :: LineJoin, strokeLineCap :: LineCap, strokeMiterLimit :: Double
+  }
 data TransparencyMode = PerFacet | PerSheetGroup | WholeObjectGroup
 data ShadingMode      = Faceted | Gouraud
 data MeshEdge         = TriangleEdges StrokeStyle | ParameterGrid StrokeStyle
@@ -391,6 +397,28 @@ data TuningSpec = TuningSpec
   , tunRasterMaxPx :: Int, tunAntiSeamBevelPt :: Double, tunPanelBorderWidthPt :: Double }
 ```
 
+#### 描边与版本迁移
+
+声明见 [Core/Types.hs](../haskell/src/MathDraw/Core/Types.hs) 的 `StrokeStyle`、`LineJoin`、`LineCap`、`AssetFlattenSpec` 和 [Core/Encode.hs](../haskell/src/MathDraw/Core/Encode.hs) 的 `encStroke`。Core RPC v6 要求 `line_join`（Miter、Round、Bevel）、`line_cap`（Butt、Round、Square）和 `miter_limit`。v5 与 v6 的客户端及 daemon 需配套升级。CAS 仍为 v2。
+
+- 旧的三参数画笔按 `StrokeStyle c w ds JoinRound CapRound 4` 迁移。例子 `StrokeStyle (Color 0 0 0 1) 1.35 [] JoinMiter CapButt 20` 选择尖角和平帽。Core 构造器要求写齐所有字段。
+- 线宽与虚线以 pt 计，须有限、非负且能用后端单精度表示。空列表为实线，非空周期必须为正且有限。奇数项按两遍循环。直接绘制时零宽为发丝线，路径资产的零宽描边不产生墨迹。
+- `ClosePath` 的闭合处用 join。开放路径、独立网格边及每段虚线的端点用 cap。平帽沿切向外延为 0，圆帽与方帽各延伸半个线宽。数学顶点与控制点不移动。填充与描边各自使用自己的 alpha。
+- 斜接上限为可表示的有限无量纲数，最小为 1，仅影响 `JoinMiter`。当内角 θ 所需的 `1 / sin(θ/2)` 超过上限，该处改为斜切。逐顶点变色曲线需要显式展开虚线时，每面板最多预算 2,000,000 个模式区间，超出时渲染报错。
+- `AssetFlattenSpec 10 0.35` 迁移为 `AssetFlattenSpec 10`。步数控制曲线离散，斜接限制由画笔提供。普通矢量资产以实际轮廓定尺寸，PDF 页面保留页面范围。直接路径与资产几何的离散误差不能混为一谈。
+
+以下自定义函数 `strokeAssets` 仅需 `import MathDraw.Core`。两个入口使用同一支笔，把向上的数学折线和相应的 SVG 折线转成资产。
+
+```haskell
+strokeAssets :: Draw (Asset2D, Asset2D)
+strokeAssets = do
+  let pen = StrokeStyle (Color 0 0 0 1) 1.35 [] JoinMiter CapButt 20
+      cmds = [MoveTo (0, 0), LineTo (30, 20), LineTo (60, 0)]
+  a <- assetPath [Path2DItem cmds Nothing (Just pen)]
+  b <- assetSvgPath (AssetFlattenSpec 10) "M 0 20 L 30 0 L 60 20" Nothing (Just pen)
+  pure (a, b)
+```
+
 ### 4.3 二维资源、UV 贴图、场景节点与标注
 
 ```haskell
@@ -398,7 +426,7 @@ data AssetImportKind  = AssetAuto | AssetSvg | AssetImage
 data FormulaBackend   = FormulaLaTeX | FormulaTypst
 data PixelFormat      = RGB8 | RGBA8
 data PixelSpec        = PixelSpec { pixelWidth :: Int, pixelHeight :: Int, pixelFormat :: PixelFormat, pixelInterpolate :: Bool }
-data AssetFlattenSpec = AssetFlattenSpec { flattenCurveSteps :: Int, flattenMiterMinCos :: Double }
+data AssetFlattenSpec = AssetFlattenSpec { flattenCurveSteps :: Int }
 data FontSource = BundledFont | FontFile FilePath
 
 data FontSpec = FontSpec

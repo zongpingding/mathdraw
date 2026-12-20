@@ -111,15 +111,82 @@ impl ColorRgba {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LineJoin {
+    Miter,
+    Round,
+    Bevel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LineCap {
+    Butt,
+    Round,
+    Square,
+}
+
+fn read_width<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    let value = f64::deserialize(d)?;
+    let width = value as f32;
+    if !width.is_finite() || value < 0. || (value > 0. && width == 0.) {
+        return Err(serde::de::Error::custom("width_pt must be a finite nonnegative stroke width"));
+    }
+    Ok(width)
+}
+
+fn read_miter<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    let value = f64::deserialize(d)?;
+    if value < 1. || !(value as f32).is_finite() {
+        return Err(serde::de::Error::custom("miter_limit must be finite and at least one"));
+    }
+    Ok(value as f32)
+}
+
+fn read_dash<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<f32>, D::Error> {
+    let dash = Vec::<f32>::deserialize(d)?;
+    let period = dash.iter().sum::<f32>() * if dash.len().is_multiple_of(2) { 1. } else { 2. };
+    if !dash.is_empty() && (!period.is_finite() || period <= 0. || dash.iter().any(|v| *v < 0.)) {
+        return Err(serde::de::Error::custom("dash_pt requires nonnegative lengths and a finite positive period"));
+    }
+    Ok(dash)
+}
+
 /// Vector stroke style with all widths and dash lengths in physical pt.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StrokeStyle {
     pub color: ColorRgba,
+    #[serde(deserialize_with = "read_width")]
     pub width_pt: f32,
+    #[serde(deserialize_with = "read_dash")]
     pub dash_pt: Vec<f32>,
+    pub line_join: LineJoin,
+    pub line_cap: LineCap,
+    #[serde(deserialize_with = "read_miter")]
+    pub miter_limit: f32,
 }
 
 impl StrokeStyle {
+    /// Shared SVG attributes for native paths and vector asset construction.
+    pub fn svg_pen_attrs(&self) -> String {
+        let join = match self.line_join {
+            LineJoin::Miter => "miter",
+            LineJoin::Round => "round",
+            LineJoin::Bevel => "bevel",
+        };
+        let cap = match self.line_cap {
+            LineCap::Butt => "butt",
+            LineCap::Round => "round",
+            LineCap::Square => "square",
+        };
+        let mut attrs =
+            format!(r#"stroke-linecap="{cap}" stroke-linejoin="{join}" stroke-miterlimit="{}""#, self.miter_limit);
+        if !self.dash_pt.is_empty() {
+            let dash = self.dash_pt.iter().map(f32::to_string).collect::<Vec<_>>().join(" ");
+            attrs.push_str(&format!(r#" stroke-dasharray="{dash}""#));
+        }
+        attrs
+    }
+
     /// Distance into the dash cycle. Odd-length patterns repeat twice.
     pub fn dash_phase(&self, length_pt: f64) -> f32 {
         let period = self.dash_pt.iter().map(|&d| f64::from(d)).sum::<f64>()
@@ -132,11 +199,18 @@ impl StrokeStyle {
     }
 
     pub fn solid(color: ColorRgba, width_pt: f32) -> Self {
-        Self { color, width_pt, dash_pt: Vec::new() }
+        Self {
+            color,
+            width_pt,
+            dash_pt: Vec::new(),
+            line_join: LineJoin::Round,
+            line_cap: LineCap::Round,
+            miter_limit: crate::tolerance::asset::STROKE_MITER_DEFAULT as f32,
+        }
     }
 
     pub fn dashed(color: ColorRgba, width_pt: f32, on_pt: f32, off_pt: f32) -> Self {
-        Self { color, width_pt, dash_pt: vec![on_pt, off_pt] }
+        Self { dash_pt: vec![on_pt, off_pt], ..Self::solid(color, width_pt) }
     }
 }
 
@@ -214,17 +288,16 @@ impl Default for TuningSpec {
     }
 }
 
-/// Options controlling Bezier curve flattening and stroke miter clamping for 2D vector assets.
+/// Options controlling Bezier curve flattening for 2D vector assets.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AssetFlattenSpec {
     pub curve_steps: usize,
-    pub miter_min_cos: f64,
 }
 
 impl Default for AssetFlattenSpec {
     fn default() -> Self {
-        Self { curve_steps: 10, miter_min_cos: 0.35 }
+        Self { curve_steps: 10 }
     }
 }
 

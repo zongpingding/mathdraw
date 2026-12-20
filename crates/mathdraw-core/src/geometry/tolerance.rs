@@ -123,7 +123,6 @@ pub(crate) mod angular {
     pub(crate) const JACOBIAN_REL_DET_EPS: f64 = 1e-12;
     pub(crate) const DIRECTION_LEN_SQ_MIN: f64 = 1e-12;
     pub(crate) const DIRECTION_LEN_MIN: f64 = 1e-12;
-    pub(crate) const MITER_BISECTOR_LEN_SQ_MIN: f64 = 1e-10;
     pub(crate) const REVOLVE_SPAN_MIN_RAD: f64 = 1e-12;
     pub(crate) const RMF_REFLECTION_LEN_SQ_MIN: f64 = 1e-12;
     pub(crate) const MITER_BISECTOR_LEN_MIN: f64 = 1e-6;
@@ -160,7 +159,7 @@ pub mod scalar {
 /// Asset coordinates before normalization and placement in physical points.
 pub(crate) mod asset {
     pub(crate) const FORMULA_DEDUP: f64 = 1e-7;
-    pub(crate) const RING_AREA_MIN: f64 = 1e-10;
+    pub(crate) const STROKE_MITER_DEFAULT: f64 = 4.0;
     pub(crate) const RING_DEDUP_SQ: f64 = 1e-10;
     pub(crate) const CONTOUR_CLOSE: f64 = 1e-6;
     pub(crate) const EXTENT_MIN: f64 = 1e-6;
@@ -182,6 +181,8 @@ pub(crate) mod region2 {
 pub struct ScreenTolerancePt;
 
 impl ScreenTolerancePt {
+    /// Bound explicitly expanded colored intervals per panel. Native dashes stay compact.
+    pub const MAX_COLOR_DASH_INTERVALS: usize = 2_000_000;
     pub(crate) const CONTOUR_DEDUP_PT: f64 = 0.03;
     pub(crate) const CONTOUR_DOUBLE_AREA_MIN_PT2: f64 = 0.05;
     pub(crate) const CONTOUR_PROBE_RATIO: f64 = 0.05;
@@ -197,7 +198,6 @@ impl ScreenTolerancePt {
     pub(crate) const EDGE_LEN_MIN_PT: f64 = 1e-6;
     pub(crate) const SAMPLE_SNAP_SQ_PT2: f64 = 1e-4;
     pub(crate) const SEG_LEN_SQ_MIN_PT2: f64 = 1e-10;
-    pub const PDF_BEZIER_JOIN_SQ_PT2: f64 = 1e-3;
     pub const PDF_RASTER_MIN_PT: f32 = 1e-4;
     pub const PDF_SHADING_MIN_PT: f32 = 1e-3;
     pub(crate) const RASTER_SPAN_MIN_PT: f64 = 1e-6;
