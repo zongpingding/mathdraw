@@ -183,7 +183,7 @@ SurfaceGeometry (不可变数学定义: Plane / Sphere / Frustum / Implicit / Sa
 
 为解决旧 `ProfileRegion { outer, holes }` 仅能表达单个非空连通外环 + 若干严格内含孔、无法表达空集/多孤岛/孔中岛且不支持集合布尔的限制，同时避免在核心中引入采样策略或外部 Haskell 依赖，二维区域能力按以下边界分层：
 
-- **不透明正则化句柄 `Region2`（纳入 `DaemonCache` 与 `withScope`）**：Core 新增 6 个正交原语（`regionFromPath`、`regionFromAsset`、`regionFromField`、`regionBool`、`regionComponents`、`regionClassify`），并统一 `meshRegion :: Maybe ExtrudeSpec -> Region2 -> Draw Mesh3D`、移除特化原语 `meshExtrudeAsset`（由 `regionFromAsset` + `meshRegion` 正交组合替代，使公式/文字/SVG 在拉伸前也可先参与二维布尔或热图遮罩）。
+- **不透明正则化句柄 `Region2`（纳入 `DaemonCache` 与 `withScope`）**：Core 新增 7 个正交原语（`regionFromPath`、`regionFromAsset`、`regionFromField`、`regionBool`、`regionComponents`、`regionSign`、`regionSignedDistance`），并统一 `meshRegion :: Maybe ExtrudeSpec -> Region2 -> Draw Mesh3D`、移除特化原语 `meshExtrudeAsset`（由 `regionFromAsset` + `meshRegion` 正交组合替代，使公式/文字/SVG 在拉伸前也可先参与二维布尔或热图遮罩）。
 - **路径单一入口与局部原点去中心化**：Core 仅保留 `regionFromPath`（支持 `MoveTo`/`LineTo`/`CubicTo`/`QuadTo`/`ArcTo`/`ClosePath`，未闭合子路径按 PDF/SVG 规则隐式闭合，曲线按自适应弦高展平为折线）；`regionFromRings` 退为 `MathDraw.Plain` 的纯函数包装。`region_bool` 与 `region_from_path` 在调用 `i_overlay` 前先平移到包围盒中心、输出后再加回，消除大坐标平移（如 `(1e6, -1e6)`）造成的定点量化精度损失。
 - **标量场等值区方案 B 实测对比（纯 Haskell Marching Squares vs. Haskell `doubleLE` 打包 + Rust Core Marching Squares）**：针对测试场 `f(x, y) = (x^2 + y^2 - 1.1)^2 + 0.18 cos(5x) sin(5y) - 0.55 <= 0`（窗口 `[-2, 2]^2`，GHC `-O1 -XHaskell2010` 仅依赖 `base` + `bytestring` 对比 Rust `--release`），在四档分辨率下的真实端到端对比如下：
 
@@ -195,6 +195,17 @@ SurfaceGeometry (不可变数学定义: Plane / Sphere / Frustum / Implicit / Sa
 | **1000×1000**（1,002,001） | 求值 `129.98 ms` + MS `222.06 ms` = **`352.04 ms`**；IPC `71.6 KB`；RSS `70.7 MB` | 求值打包 `51.10 ms` + Rust `11.37 ms` = **`62.47 ms`**；IPC `8.02 MB`；RSS `18.3 / 16.5 MB` | 方案 B 快 **5.6×**，HS 内存省 **74%** |
 
 因此标量场子水平集最终定案为 **方案 B（`regionFromField` 二进制小端 `f64` 协议 + Rust Core Marching Squares，含双线性中心值鞍点消歧、窗口边界封口与 `NaN` 节点跳过）**，`MathDraw.Plain.regionFromScalarFn` 仅用流式 `Data.ByteString.Builder.doubleLE` 打包即可获得 5× 速度优势与 74% Haskell 内存节省，且保持零新增外部依赖。
+
+- **引入 `regionSignedDistance` 与 `regionSign`（原 `regionClassify`）的架构理由与 2D BVH 实测**：
+  - **为何需要精确带符号距离而非仅靠 `regionSign`**：`regionSign` 仅返回离散三态符号（`PtInside` / `PtBoundary` / `PtOutside`），用于黑盒非线性拉回并送入 `regionFromField` 时会将连续边界量化为阶跃场，使 Marching Squares 退化为一阶 $O(h)$ 锯齿误差；而 `regionSignedDistance :: Region2 -> [Pt2] -> Draw [Double]` 将任意多孔/字形 `Region2` 升级为 1-Lipschitz 连续标量场（内部为负、边界为零、外部为正，返回小端 `f64` 二进制流 `distances_le`），直接恢复 `regionFromField` 的 $O(h^2)$ 亚网格精度（同一 `'B'` 布尔场景漩涡波纹变换实测：`regionSign 224×224` 对称差误差 `1.76%`，而 `regionSignedDistance 160×160` 仅用一半采样点即降至 **`0.10%`**，精度提升 **17.4×**）。
+  - **极高组合杠杆，不污染内核边界**：相比引入特化的“非线性变形/膨胀/圆角/形变”重原语，单一纯只读查询 `regionSignedDistance` 与 `regionSign` 对称正交，配合现有 `regionFromField` 即可在纯 Haskell / `MathDraw.Lab` 层组合出精确等距膨胀与腐蚀（无尖角自交）、光滑布尔融合（`smin`）、等距地形轮廓线、最大内切圆中心（Pole of Inaccessibility）以及跨亏格拓扑形变动画。
+  - **为何下沉至 Rust Core（2D AABB-Tree BVH 实测）**：Haskell 侧若基于 `regionComponents` 暴力遍历线段，复杂度为 $O(Q \cdot |E|)$，在密集文字/公式场景下耗时数秒；Rust Core 直接对 `Region2` 边界线段构建轻量中位数切分 2D BVH（叶节点上限 8、零堆分配栈式遍历、零新增外部 crate），复杂度降至 $O(|E|\log|E| + Q\log|E|)$。在 `rustc -O` 下的实测加速比如下（与暴力真值误差均为 `0.00e0`）：
+
+| 场景规模（边界线段数 $|E|$） | 查询网格 $Q$ | 2D BVH 构建 + 查询总耗时 | 暴力遍历耗时 | 实测加速比 | 数值误差 |
+| --- | --- | --- | --- | --- | --- |
+| **单字形 `'B'`**（`E = 360`） | `160×160`（25,600） | `0.032 + 3.61 = 3.65 ms` | `30.62 ms` | **8.4×** | `0.00e0` |
+| **短语 / 公式**（`E = 3,600`） | `256×256`（65,536） | `0.377 + 13.03 = 13.41 ms` | `782.76 ms` | **58.4×** | `0.00e0` |
+| **密集文本轮廓**（`E = 14,400`） | `256×256`（65,536） | `1.603 + 16.21 = 17.82 ms` | `3,112.15 ms` | **174.7×** | `0.00e0` |
 
 
 ![方案 A（AABB）与方案 B（measureScene）自动取景效果对比](assets/fitview_A_vs_B_comparison.png)

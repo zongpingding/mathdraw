@@ -278,17 +278,18 @@ regionFromAsset  :: Double -> Asset2D -> Draw Region2
 regionFromField  :: Field2Spec -> Double -> ByteString -> Draw Region2
 regionBool       :: RegionOp -> Region2 -> Region2 -> Draw Region2
 regionComponents :: Region2 -> Draw [ProfileRegion]
-regionClassify   :: Region2 -> [Pt2] -> Draw [PointClass]
+regionSign         :: Region2 -> [Pt2] -> Draw [PointClass]
+regionSignedDistance :: Region2 -> [Pt2] -> Draw [Double]
 ```
 
 - `Region2` 为守护进程托管的不透明正则化二维点集句柄（数学 Y-up：外环 CCW、孔洞 CW，支持空集、多孤岛、孔中岛），自动纳入 `withScope` 词法释放与内容哈希缓存。
-- `regionFromPath` 为 Core 唯一路径构造入口，支持曲线自适应展平、未闭合子路径隐式闭合与 `FillNonZero`/`FillEvenOdd` 正则化；`regionFromAsset` 将矢量资产提取为 `Region2`；`regionFromField` 从行主序小端 `f64` 标量场提取 `f(x, y) <= level` 子水平集；`regionBool` 执行并/交/差/异或；`regionComponents` 与 `regionClassify` 提供分量读取与批量点内外/边界分类。
+- `regionFromPath` 为 Core 唯一路径构造入口，支持曲线自适应展平、未闭合子路径隐式闭合与 `FillNonZero`/`FillEvenOdd` 正则化；`regionFromAsset` 将矢量资产提取为 `Region2`；`regionFromField` 从行主序小端 `f64` 标量场提取 `f(x, y) <= level` 子水平集；`regionBool` 执行并/交/差/异或；`regionComponents`、`regionSign` 与 `regionSignedDistance` 提供分量读取、批量点内外/边界符号分类与基于 2D BVH 的精确带符号欧氏距离查询。
 
 ## 3. 守护进程 Protocol v6（`RpcRequest`）
 
 - **会话与作用域**：`RequireProtocol`（`version: 6`）、`BeginScope`、`EndScope`（`transfer`）、`EndSession`
 - **三维网格构造**：`RegisterPrimitive`（`Cylinder` / `Sphere` / `Cone`）、`RegisterParamSurface`、`RegisterPolyhedron`、`RegisterRevolve`、`RegisterLoft`、`RegisterRegion`、`Sweep`、`ImportMesh3D`、`BuildInstancedMesh`
-- **二维正则化区域**：`RegionFromPath`、`RegionFromAsset`、`RegionFromField`、`RegionBool`、`RegionComponents`、`RegionClassify`
+- **二维正则化区域**：`RegionFromPath`、`RegionFromAsset`、`RegionFromField`、`RegionBool`、`RegionComponents`、`RegionSign`、`RegionSignedDistance`
 - **三维网格算子与查询**：`TransformMesh`、`SetVertexColors`、`Split`、`BoolOp`、`ProjectMesh`、`IntersectSurfaces`、`IntersectCurveSurface`、`BoundingBox`、`ProjectPoint`、`MeasureScene`
 - **二维资源**：`ImportAsset`、`ImportPdfDoc`、`ExtractPdfPage`、`FormulaAsset`、`ShapeText`、`BuildPositionedGlyphRun`、`GetGlyphRunItems`、`BuildGlyphRunAsset`、`GetGlyphOutline`、`GetRunOutlines`、`BuildPath2D`、`ParseSvgPath`、`BuildPixelAsset`
 - **UV 映射与渲染**：`WrapWith`、`UnwrapItems`、`Render2DOverlay`、`RenderWith`

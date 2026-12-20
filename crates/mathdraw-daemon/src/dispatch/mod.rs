@@ -58,7 +58,8 @@ pub(super) fn dispatch_request(
         }
         RegionBool { region_op, a, b } => region2::bool_op(region_op, a, b, cache, pins),
         RegionComponents { region } => region2::components(region, cache),
-        RegionClassify { region, points } => region2::classify(region, &points, cache),
+        RegionSign { region, points } => region2::sign(region, &points, cache),
+        RegionSignedDistance { region, points } => region2::signed_distance(region, &points, cache),
         RegisterRegion { region, extrusion } => region2::register_region_mesh(region, extrusion, cache, pins),
         BuildInstancedMesh { target, instances } => geometry::build_instanced_mesh(&target, &instances, cache, pins),
         SetVertexColors { target, colors } => geometry::set_vertex_colors(&target, &colors, cache, pins),

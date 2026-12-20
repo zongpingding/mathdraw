@@ -123,7 +123,7 @@ runLiveIntegration sockPath outDir = do
       tmp <- meshSphere (SphereSpec (0, 0, 0) 0.5 12 6)
       meshBounds tmp
     hpClasses <- mapM
-      (\p -> P.regionHalfPlane p (1.0, 0.0) ((-1.0, -1.0), (1.0, 1.0)) >>= \r -> regionClassify r [(-0.5, 0.0), (0.5, 0.0)])
+      (\p -> P.regionHalfPlane p (1.0, 0.0) ((-1.0, -1.0), (1.0, 1.0)) >>= \r -> regionSign r [(-0.5, 0.0), (0.5, 0.0)])
       [(0.0, 0.0), (0.0, 100.0), (-100.0, 0.0)]
     fitSphere <- meshSphere (SphereSpec (1.0, 0.0, 0.0) 0.5 24 12)
     let fitSc = P.meshNode fitSphere P.defaultMaterial P.defaultSilhouette

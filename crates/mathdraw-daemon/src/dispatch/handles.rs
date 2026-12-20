@@ -103,7 +103,7 @@ pub(crate) fn request(req: &mut RpcRequest, map: &mut Map<'_>) -> Result<(), Eng
             map(a)?;
             map(b)
         }
-        RegionComponents { region } | RegionClassify { region, .. } | RegisterRegion { region, .. } => map(region),
+        RegionComponents { region } | RegionSign { region, .. } | RegionSignedDistance { region, .. } | RegisterRegion { region, .. } => map(region),
         MeasureScene { scene: s, .. }
         | RenderWith { scene: s, .. }
         | ExportGlb { scene: s, .. }
@@ -161,6 +161,7 @@ pub(crate) fn response(resp: &mut RpcResponse, map: &mut Map<'_>) -> Result<(), 
         | SceneMeasure { .. }
         | RegionComponents { .. }
         | PointClasses { .. }
+        | SignedDistances { .. }
         | Ok
         | Err { .. } => std::result::Result::Ok(()),
     }

@@ -2,7 +2,7 @@ use std::f64::consts::PI;
 
 use glam::{DVec2, DVec3};
 use mathdraw_core::{
-    boolean_meshes, is_watertight_mesh, mesh_from_region, project_mesh_onto_plane, region_bool, region_classify,
+    boolean_meshes, is_watertight_mesh, mesh_from_region, project_mesh_onto_plane, region_bool, region_sign, region_signed_distance,
     region_from_asset, region_from_field, region_from_path, split_mesh, unwrap_items, wrap_region_onto_host, Asset2D,
     AssetFlattenSpec, BoolOp, CameraSpec, ColorRgba, Cutter, CylinderSpec, ExtrudeSpec, Field2Spec, FillRule,
     MaterialSpec, PathCmd, PointClass, RasterImage2D, Region2Data, RegionOp, Scene3D, SceneMesh, ShadingMode,
@@ -116,7 +116,7 @@ fn empty_set_constructors_booleans_classify_and_3d_extrusion() {
     assert!((region_bool(RegionOp::Union, &e0, &a).signed_area() - 4.0).abs() < 1e-9);
     assert!((region_bool(RegionOp::Xor, &a, &e0).signed_area() - 4.0).abs() < 1e-9);
 
-    assert_eq!(region_classify(&e0, &[[0.0, 0.0], [1.0, 1.0]]), vec![PointClass::Outside, PointClass::Outside]);
+    assert_eq!(region_sign(&e0, &[[0.0, 0.0], [1.0, 1.0]]), vec![PointClass::Outside, PointClass::Outside]);
 
     let empty_sheet = mesh_from_region(&e0, None).unwrap();
     let empty_solid = mesh_from_region(&e0, Some(ExtrudeSpec::default())).unwrap();
@@ -141,7 +141,7 @@ fn multi_island_2d_booleans_classify_and_3d_extrusion() {
     assert_canonical_winding(&islands);
     assert!((islands.signed_area() - 12.0).abs() < 1e-9);
 
-    let cls = region_classify(&islands, &[[-4.0, 0.0], [-2.0, 0.0], [0.0, 0.0], [1.0, 0.0], [4.0, 0.0]]);
+    let cls = region_sign(&islands, &[[-4.0, 0.0], [-2.0, 0.0], [0.0, 0.0], [1.0, 0.0], [4.0, 0.0]]);
     assert_eq!(
         cls,
         vec![PointClass::Inside, PointClass::Outside, PointClass::Inside, PointClass::Boundary, PointClass::Inside]
@@ -202,7 +202,7 @@ fn island_in_hole_concentric_nesting_booleans_and_3d_pipeline() {
     // Classify every concentric radial band + boundaries.
     let pts = [[0.0, 0.0], [0.25, 0.0], [0.6, 0.0], [1.0, 0.0], [1.8, 0.0], [3.2, 0.0], [4.0, 0.0], [5.0, 0.0]];
     assert_eq!(
-        region_classify(&nested, &pts),
+        region_sign(&nested, &pts),
         vec![
             PointClass::Outside,
             PointClass::Boundary,
@@ -328,7 +328,7 @@ fn scalar_field_boundary_closure_saddle_holes_nan_and_3d_extrusion() {
     let r_nan = region_from_field(spec_nan, 0.0, &buf_nan).unwrap();
     assert_eq!(r_nan.components.len(), 1);
     assert_eq!(r_nan.components[0].holes.len(), 1);
-    assert_eq!(region_classify(&r_nan, &[[0.0, 0.0], [0.8, 0.8]]), vec![PointClass::Outside, PointClass::Inside]);
+    assert_eq!(region_sign(&r_nan, &[[0.0, 0.0], [0.8, 0.8]]), vec![PointClass::Outside, PointClass::Inside]);
 
     // 5. Invalid specs return Err.
     assert!(
@@ -672,7 +672,7 @@ fn region_from_asset_unions_overlapping_filled_shapes() {
     let reg = region_from_asset(2.0, &asset).unwrap();
     assert!((reg.signed_area() - 6.0).abs() < 1e-6, "expected union area 6.0, got {}", reg.signed_area());
     assert_eq!(
-        region_classify(&reg, &[[0.5, 1.0], [1.5, 1.0], [2.5, 1.0]]),
+        region_sign(&reg, &[[0.5, 1.0], [1.5, 1.0], [2.5, 1.0]]),
         vec![PointClass::Inside, PointClass::Inside, PointClass::Inside]
     );
 }
@@ -701,4 +701,31 @@ fn text_asset(text: &str, black: ColorRgba) -> mathdraw_core::Asset2D {
         .unwrap(),
     )
     .asset(black)
+}
+
+#[test]
+fn region_signed_distance_matches_exact_geometry_and_holes() {
+    let fl = AssetFlattenSpec::default();
+    let outer = region_from_path(FillRule::NonZero, fl, &rect_cmds(0.0, 0.0, 4.0, 4.0)).unwrap();
+    let hole = region_from_path(FillRule::NonZero, fl, &rect_cmds(1.0, 1.0, 3.0, 3.0)).unwrap();
+    let frame = region_bool(RegionOp::Difference, &outer, &hole);
+
+    let pts = [
+        [2.0, 2.0],   // center of hole (Outside, dist = +1.0)
+        [0.5, 2.0],   // middle of left bar (Inside, dist = -0.5)
+        [0.0, 2.0],   // outer boundary (Boundary, dist = 0.0)
+        [1.0, 2.0],   // inner hole boundary (Boundary, dist = 0.0)
+        [5.0, 2.0],   // outside right (Outside, dist = +1.0)
+        [-3.0, -4.0], // outside bottom-left corner (Outside, dist = +5.0)
+    ];
+    let ds = region_signed_distance(&frame, &pts);
+    let expected = [1.0, -0.5, 0.0, 0.0, 1.0, 5.0];
+    for (got, exp) in ds.iter().zip(expected.iter()) {
+        assert!((got - exp).abs() < 1e-10, "expected {exp}, got {got}");
+    }
+
+    let empty = Region2Data::empty();
+    let d_empty = region_signed_distance(&empty, &[[0.0, 0.0], [f64::NAN, 0.0]]);
+    assert!(d_empty[0].is_infinite() && d_empty[0].is_sign_positive());
+    assert!(d_empty[1].is_nan());
 }

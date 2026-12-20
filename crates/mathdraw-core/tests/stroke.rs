@@ -25,7 +25,7 @@ fn physical_caps_and_thin_strokes_use_ink_bounds() {
     for (cap, corner) in [(LineCap::Round, Outside), (LineCap::Square, Inside)] {
         let asset = path(line, StrokeStyle { line_cap: cap, ..pen() });
         extent(&asset, 104., 4.);
-        assert_eq!(region_classify(&region(&asset), &[[0.1, 0.1], [0.1, 2.]]), [corner, Inside]);
+        assert_eq!(region_sign(&region(&asset), &[[0.1, 0.1], [0.1, 2.]]), [corner, Inside]);
     }
     extent(&path("M0 0 L1000 0", StrokeStyle { width_pt: 0.2, ..pen() }), 1000., 0.2);
 }
@@ -41,7 +41,7 @@ fn path_and_svg_dashes_preserve_gaps_and_caps() {
         let r = region(&ink);
         assert_eq!(r.components.len(), 6);
         assert_eq!(
-            region_classify(&r, &[[1., 2.], [13., 2.], [18., 2.], [84., 2.], [96., 2.]]),
+            region_sign(&r, &[[1., 2.], [13., 2.], [18., 2.], [84., 2.], [96., 2.]]),
             [Inside, Outside, Inside, Outside, Inside]
         );
     }
@@ -92,7 +92,7 @@ fn import_expands_before_transform_and_honors_paint_order() {
     assert_eq!(fill.fill.unwrap().r, 1.);
     assert!(fill.holes.is_empty());
     let d = svg(r#"d="M0 0 H100" stroke="red" stroke-dasharray="12 5" stroke-dashoffset="5" fill="none""#);
-    assert_eq!(region_classify(&region(&d), &[[8., 0.5], [13., 0.5]]), [PointClass::Outside, PointClass::Inside]);
+    assert_eq!(region_sign(&region(&d), &[[8., 0.5], [13., 0.5]]), [PointClass::Outside, PointClass::Inside]);
 }
 
 #[test]

@@ -68,7 +68,8 @@ module MathDraw.Core
   , regionFromField
   , regionBool
   , regionComponents
-  , regionClassify
+  , regionSign
+  , regionSignedDistance
 
     -- * 3D mesh transforms, attributes and spatial operators (6)
   , GeometrySolver (..)

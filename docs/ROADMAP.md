@@ -39,7 +39,7 @@ Core 支持 `prepareScene`、持久网格节点 ID、`measurePreparedFrame` 和 
 ### 3.3 二维区域与渐变着色
 
 - **当前支持**：
-  - **区域求解与布尔**：`Region2` 已在 Core 层统一多孤岛、孔中岛、空集、标量场子水平集（`regionFromField`，支持与 `regionBool` 组合求解多不等式区域 `f(x, y) <= 0 ∧ g(x, y) >= 0`）、矢量字形（`regionFromAsset`）、路径正则化（`regionFromPath`）、分量提取（`regionComponents`）与点分类（`regionClassify`）。面积、质心、包围盒与周长等区域度量可直接基于 `regionComponents` 在 Haskell 侧计算，无需下沉至 Core。
+  - **区域求解与布尔**：`Region2` 已在 Core 层统一多孤岛、孔中岛、空集、标量场子水平集（`regionFromField`，支持与 `regionBool` 组合求解多不等式区域 `f(x, y) <= 0 ∧ g(x, y) >= 0`）、矢量字形（`regionFromAsset`）、路径正则化（`regionFromPath`）、分量提取（`regionComponents`）、点符号分类（`regionSign`）与精确带符号距离查询（`regionSignedDistance`）。面积、质心、包围盒与周长等区域度量可直接基于 `regionComponents` 在 Haskell 侧计算，无需下沉至 Core。
   - **2D / 1D / 3D `colorFunction` 标准组合模式**（完整对照表见 `docs/PRIMITIVES.md` / `docs/PRIMITIVES.zh-CN.md`）：
     - **2D 区域热力图**：走 `Region2` 矢量裁切（`Overlay2DLayer.overlayClip`）+ `assetPixels`（平滑插值 `pixelInterpolate = True`，PDF `/Subtype /Image` + `/Interpolate true`，SVG `<image>` + `<clipPath>`），见 `examples/core/stress/Region2Demo.hs` Panel 2；规则参数域亦可走 $z=0$ `meshParamSurface` + `meshSetVertexColors` + `Gouraud`（见 `09-gouraud-300-512`）。
     - **1D 曲线**：2D 走分段 `Path2DItem` 描边（每段可单独指定颜色），3D 走 `CurveNode.curveColors`，均为 100% 纯矢量。

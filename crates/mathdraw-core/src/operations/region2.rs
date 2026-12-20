@@ -692,7 +692,7 @@ fn classify_single_point(region: &Region2Data, p: DVec2, lo: DVec2, hi: DVec2, e
 }
 
 /// Batch-classifies 2D points as `Inside`, `Boundary`, or `Outside` relative to a `Region2Data`.
-pub fn region_classify(region: &Region2Data, points: &[[f64; 2]]) -> Vec<PointClass> {
+pub fn region_sign(region: &Region2Data, points: &[[f64; 2]]) -> Vec<PointClass> {
     if region.is_empty() {
         return vec![PointClass::Outside; points.len()];
     }
@@ -703,6 +703,176 @@ pub fn region_classify(region: &Region2Data, points: &[[f64; 2]]) -> Vec<PointCl
     let hi = DVec2::from_array(hi_arr);
     let eps = (hi - lo).length().max(1.0) * tol::BOUNDARY_REL_EPS;
     points.iter().map(|&xy| classify_single_point(region, DVec2::from_array(xy), lo, hi, eps)).collect()
+}
+
+#[derive(Clone, Copy)]
+struct Seg2 {
+    a: DVec2,
+    b: DVec2,
+    min: DVec2,
+    max: DVec2,
+    mid: DVec2,
+}
+
+#[derive(Clone, Copy)]
+struct BvhNode2 {
+    min: DVec2,
+    max: DVec2,
+    first: usize,
+    second: usize,
+    is_leaf: bool,
+}
+
+#[inline]
+fn aabb_dist_sq(p: DVec2, min: DVec2, max: DVec2) -> f64 {
+    let dx = (min.x - p.x).max(0.0).max(p.x - max.x);
+    let dy = (min.y - p.y).max(0.0).max(p.y - max.y);
+    dx * dx + dy * dy
+}
+
+fn build_seg_bvh(segs: &mut [Seg2], start: usize, end: usize, nodes: &mut Vec<BvhNode2>) -> usize {
+    const LEAF_MAX: usize = 8;
+    let mut bmin = DVec2::splat(f64::INFINITY);
+    let mut bmax = DVec2::splat(f64::NEG_INFINITY);
+    for seg in &segs[start..end] {
+        bmin = bmin.min(seg.min);
+        bmax = bmax.max(seg.max);
+    }
+    let count = end - start;
+    let idx = nodes.len();
+    if count <= LEAF_MAX {
+        nodes.push(BvhNode2 { min: bmin, max: bmax, first: start, second: end, is_leaf: true });
+        return idx;
+    }
+    let extent = bmax - bmin;
+    let split_x = extent.x >= extent.y;
+    let mid_idx = start + count / 2;
+    segs[start..end].select_nth_unstable_by(mid_idx - start, |u, v| {
+        let ku = if split_x { u.mid.x } else { u.mid.y };
+        let kv = if split_x { v.mid.x } else { v.mid.y };
+        ku.total_cmp(&kv)
+    });
+    nodes.push(BvhNode2 { min: bmin, max: bmax, first: 0, second: 0, is_leaf: false });
+    let left = build_seg_bvh(segs, start, mid_idx, nodes);
+    let right = build_seg_bvh(segs, mid_idx, end, nodes);
+    nodes[idx].first = left;
+    nodes[idx].second = right;
+    idx
+}
+
+fn bvh_min_dist_sq(segs: &[Seg2], nodes: &[BvhNode2], p: DVec2) -> f64 {
+    if nodes.is_empty() {
+        return f64::INFINITY;
+    }
+    let mut best = f64::INFINITY;
+    let mut stack = [0usize; 64];
+    let mut sp = 1usize;
+    stack[0] = 0;
+    while sp > 0 {
+        sp -= 1;
+        let node = nodes[stack[sp]];
+        if aabb_dist_sq(p, node.min, node.max) >= best {
+            continue;
+        }
+        if node.is_leaf {
+            for seg in &segs[node.first..node.second] {
+                let d2 = dist_sq_point_segment(p, seg.a, seg.b);
+                if d2 < best {
+                    best = d2;
+                }
+            }
+        } else {
+            let dl = aabb_dist_sq(p, nodes[node.first].min, nodes[node.first].max);
+            let dr = aabb_dist_sq(p, nodes[node.second].min, nodes[node.second].max);
+            // Push farther child first so closer child is popped first
+            if dl < dr {
+                if dr < best && sp < stack.len() {
+                    stack[sp] = node.second;
+                    sp += 1;
+                }
+                if dl < best && sp < stack.len() {
+                    stack[sp] = node.first;
+                    sp += 1;
+                }
+            } else {
+                if dl < best && sp < stack.len() {
+                    stack[sp] = node.first;
+                    sp += 1;
+                }
+                if dr < best && sp < stack.len() {
+                    stack[sp] = node.second;
+                    sp += 1;
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Batch-evaluates the exact signed Euclidean distance from 2D query points to a `Region2Data`
+/// boundary (negative inside, zero on boundary, positive outside; `+inf` for empty regions, `NaN`
+/// for non-finite query points). Uses a 2D AABB-tree BVH for O(log |E|) per-point queries.
+pub fn region_signed_distance(region: &Region2Data, points: &[[f64; 2]]) -> Vec<f64> {
+    if region.is_empty() {
+        return points
+            .iter()
+            .map(|&[x, y]| if x.is_finite() && y.is_finite() { f64::INFINITY } else { f64::NAN })
+            .collect();
+    }
+    let Some((lo_arr, hi_arr)) = bounds_of_rings(region.components.iter().map(|c| c.outer.as_slice())) else {
+        return points
+            .iter()
+            .map(|&[x, y]| if x.is_finite() && y.is_finite() { f64::INFINITY } else { f64::NAN })
+            .collect();
+    };
+    let mut segs = Vec::new();
+    for comp in &region.components {
+        for ring in std::iter::once(&comp.outer).chain(&comp.holes) {
+            let n = ring.len();
+            if n < 2 {
+                continue;
+            }
+            for i in 0..n {
+                let a = DVec2::from_array(ring[i]);
+                let b = DVec2::from_array(ring[(i + 1) % n]);
+                segs.push(Seg2 { a, b, min: a.min(b), max: a.max(b), mid: (a + b) * 0.5 });
+            }
+        }
+    }
+    if segs.is_empty() {
+        return points
+            .iter()
+            .map(|&[x, y]| if x.is_finite() && y.is_finite() { f64::INFINITY } else { f64::NAN })
+            .collect();
+    }
+    let seg_count = segs.len();
+    let mut nodes = Vec::with_capacity(seg_count / 2 + 1);
+    build_seg_bvh(&mut segs, 0, seg_count, &mut nodes);
+
+    let lo = DVec2::from_array(lo_arr);
+    let hi = DVec2::from_array(hi_arr);
+    let eps = (hi - lo).length().max(1.0) * tol::BOUNDARY_REL_EPS;
+    let eps_sq = eps * eps;
+
+    points
+        .iter()
+        .map(|&xy| {
+            let p = DVec2::from_array(xy);
+            if !p.is_finite() {
+                return f64::NAN;
+            }
+            let d2 = bvh_min_dist_sq(&segs, &nodes, p);
+            if d2 <= eps_sq {
+                return 0.0;
+            }
+            let dist = d2.sqrt();
+            match classify_single_point(region, p, lo, hi, eps) {
+                PointClass::Inside => -dist,
+                PointClass::Boundary => 0.0,
+                PointClass::Outside => dist,
+            }
+        })
+        .collect()
 }
 
 fn check_mesh_budget(vertices: usize) -> Result<(), String> {

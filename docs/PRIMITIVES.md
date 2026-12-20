@@ -279,7 +279,8 @@ regionFromAsset  :: Double -> Asset2D -> Draw Region2
 regionFromField  :: Field2Spec -> Double -> ByteString -> Draw Region2
 regionBool       :: RegionOp -> Region2 -> Region2 -> Draw Region2
 regionComponents :: Region2 -> Draw [ProfileRegion]
-regionClassify   :: Region2 -> [Pt2] -> Draw [PointClass]
+regionSign         :: Region2 -> [Pt2] -> Draw [PointClass]
+regionSignedDistance :: Region2 -> [Pt2] -> Draw [Double]
 ```
 
 - `Region2` is an opaque daemon-cached handle representing a canonicalized 2D point set (math Y-up: CCW outer rings, CW hole rings; supports empty sets, multiple disjoint islands, and islands nested inside holes) with lexical `withScope` lifetime management.
@@ -287,7 +288,7 @@ regionClassify   :: Region2 -> [Pt2] -> Draw [PointClass]
 - `regionFromAsset heightWorld asset` extracts all filled vector contours of a vector `Asset2D` scaled to `heightWorld` (preserving holes and multi-island glyphs); raster assets return `INVALID_ASSET`.
 - `regionFromField spec level valuesLe` extracts the closed regularized sublevel set `f(x, y) <= level` from a row-major little-endian `f64` grid (`cols * rows * 8` bytes, max `128 MiB`) using Marching Squares with bilinear saddle disambiguation, domain boundary closure, and `NaN` exclusion.
 - `regionBool op a b` computes exact `RegionUnion`, `RegionIntersect`, `RegionDifference`, or `RegionXor` in local-origin coordinates to preserve precision under large translations.
-- `regionComponents` returns canonical `[ProfileRegion]` components; `regionClassify` batch-classifies 2D query points as `PtInside`, `PtBoundary`, or `PtOutside`.
+- `regionComponents` returns canonical `[ProfileRegion]` components; `regionSign` batch-classifies 2D query points as `PtInside`, `PtBoundary`, or `PtOutside`; `regionSignedDistance` returns exact signed Euclidean distances (negative inside, zero on boundary, positive outside) via a 2D BVH.
 
 ### Canonical `colorFunction` Composition Patterns (3D / 2D / 1D)
 
@@ -305,7 +306,7 @@ regionClassify   :: Region2 -> [Pt2] -> Draw [PointClass]
 
 - **Session & Scope**: `RequireProtocol` (`version: 6`), `BeginScope`, `EndScope` (`transfer`), `EndSession`
 - **3D Mesh Construction**: `RegisterPrimitive` (`Cylinder` / `Sphere` / `Cone`), `RegisterParamSurface`, `RegisterPolyhedron`, `RegisterRevolve`, `RegisterLoft`, `RegisterRegion`, `Sweep`, `ImportMesh3D`, `BuildInstancedMesh`
-- **2D Regularized Regions**: `RegionFromPath`, `RegionFromAsset`, `RegionFromField`, `RegionBool`, `RegionComponents`, `RegionClassify`
+- **2D Regularized Regions**: `RegionFromPath`, `RegionFromAsset`, `RegionFromField`, `RegionBool`, `RegionComponents`, `RegionSign`, `RegionSignedDistance`
 - **3D Mesh Ops & Queries**: `TransformMesh`, `SetVertexColors`, `Split`, `BoolOp`, `ProjectMesh`, `IntersectSurfaces`, `IntersectCurveSurface`, `BoundingBox`, `ProjectPoint`, `MeasureScene`
 - **2D Assets**: `ImportAsset`, `ImportPdfDoc`, `ExtractPdfPage`, `FormulaAsset`, `ShapeText`, `BuildPositionedGlyphRun`, `GetGlyphRunItems`, `BuildGlyphRunAsset`, `GetGlyphOutline`, `GetRunOutlines`, `BuildPath2D`, `ParseSvgPath`, `BuildPixelAsset`
 - **UV Mapping & Rendering**: `WrapWith`, `UnwrapItems`, `Render2DOverlay`, `RenderWith`

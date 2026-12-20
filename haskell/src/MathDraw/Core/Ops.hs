@@ -13,7 +13,8 @@ module MathDraw.Core.Ops
   , regionFromField
   , regionBool
   , regionComponents
-  , regionClassify
+  , regionSign
+  , regionSignedDistance
   , meshImport
   , meshTransform
   , meshInstanced
@@ -35,7 +36,10 @@ module MathDraw.Core.Ops
   , wrapOnto
   ) where
 
+import Data.Bits (shiftL, (.|.))
 import qualified Data.ByteString as BS
+import Data.Word (Word64)
+import GHC.Float (castWord64ToDouble)
 import System.Directory (makeAbsolute)
 import MathDraw.Core.Encode
 import MathDraw.Core.Layout (Viewport (..))
@@ -255,10 +259,10 @@ decodePointClassCode 1 = Right PtBoundary
 decodePointClassCode 2 = Right PtInside
 decodePointClassCode _ = Left "invalid PointClass tag"
 
-regionClassify :: Region2 -> [Pt2] -> Draw [PointClass]
-regionClassify (Region2 h) pts =
+regionSign :: Region2 -> [Pt2] -> Draw [PointClass]
+regionSign (Region2 h) pts =
   let req = MpMap
-        [ ("op", MpStr "RegionClassify")
+        [ ("op", MpStr "RegionSign")
         , ("region", MpUInt h)
         , ("points", MpArr (map encPt2 pts))
         ]
@@ -268,6 +272,41 @@ regionClassify (Region2 h) pts =
           MpBin bs -> mapM decodePointClassCode (BS.unpack bs)
           MpArr xs -> mapM (\v -> expectUInt v >>= decodePointClassCode) xs
           _        -> Left "expected classes array or binary"
+  in rpcDraw req parse
+
+decodeDoublesLE :: BS.ByteString -> Either String [Double]
+decodeDoublesLE bs
+  | BS.length bs `mod` 8 /= 0 = Left "distances_le byte length is not a multiple of 8"
+  | otherwise = Right (go 0)
+  where
+    len = BS.length bs
+    go i
+      | i >= len = []
+      | otherwise =
+          let b k = fromIntegral (BS.index bs (i + k)) :: Word64
+              w = b 0
+                .|. (b 1 `shiftL` 8)
+                .|. (b 2 `shiftL` 16)
+                .|. (b 3 `shiftL` 24)
+                .|. (b 4 `shiftL` 32)
+                .|. (b 5 `shiftL` 40)
+                .|. (b 6 `shiftL` 48)
+                .|. (b 7 `shiftL` 56)
+          in castWord64ToDouble w : go (i + 8)
+
+regionSignedDistance :: Region2 -> [Pt2] -> Draw [Double]
+regionSignedDistance (Region2 h) pts =
+  let req = MpMap
+        [ ("op", MpStr "RegionSignedDistance")
+        , ("region", MpUInt h)
+        , ("points", MpArr (map encPt2 pts))
+        ]
+      parse kvs = do
+        raw <- lookupKey "distances_le" kvs
+        case raw of
+          MpBin bs -> decodeDoublesLE bs
+          MpArr xs -> mapM expectDouble xs
+          _        -> Left "expected distances_le binary or array"
   in rpcDraw req parse
 
 meshImport :: MeshImportSpec -> FilePath -> Draw Mesh3D

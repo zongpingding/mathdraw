@@ -534,7 +534,11 @@ pub enum RpcRequest {
     RegionComponents {
         region: GeomHandle,
     },
-    RegionClassify {
+    RegionSign {
+        region: GeomHandle,
+        points: Vec<[f64; 2]>,
+    },
+    RegionSignedDistance {
         region: GeomHandle,
         points: Vec<[f64; 2]>,
     },
@@ -678,6 +682,10 @@ pub enum RpcResponse {
     },
     PointClasses {
         classes: Vec<u8>,
+    },
+    SignedDistances {
+        #[serde(with = "binary")]
+        distances_le: Vec<u8>,
     },
     Diagram {
         diagram: Diagram2DRef,

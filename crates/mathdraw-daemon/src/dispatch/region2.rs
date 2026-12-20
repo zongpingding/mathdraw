@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use mathdraw_core::{
-    mesh_from_region, region_bool, region_classify, region_from_asset, region_from_field, region_from_path,
+    mesh_from_region, region_bool, region_from_asset, region_from_field, region_from_path, region_sign, region_signed_distance,
     AssetFlattenSpec, ExtrudeSpec, Field2Spec, FillRule, GeomHandle, PathCmd, Region2Data, RegionOp,
 };
 
@@ -133,12 +133,24 @@ pub(super) fn components(region: GeomHandle, cache: &mut DaemonCache) -> RpcResp
     RpcResponse::RegionComponents { components: r.components.clone() }
 }
 
-pub(super) fn classify(region: GeomHandle, points: &[[f64; 2]], cache: &mut DaemonCache) -> RpcResponse {
+pub(super) fn sign(region: GeomHandle, points: &[[f64; 2]], cache: &mut DaemonCache) -> RpcResponse {
     let Some(r) = cache.get_region2(region) else {
         return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "unknown Region2 handle") };
     };
-    let classes = region_classify(r, points).into_iter().map(|c| c.to_u8()).collect();
+    let classes = region_sign(r, points).into_iter().map(|c| c.to_u8()).collect();
     RpcResponse::PointClasses { classes }
+}
+
+pub(super) fn signed_distance(region: GeomHandle, points: &[[f64; 2]], cache: &mut DaemonCache) -> RpcResponse {
+    let Some(r) = cache.get_region2(region) else {
+        return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "unknown Region2 handle") };
+    };
+    let dists = region_signed_distance(r, points);
+    let mut distances_le = Vec::with_capacity(dists.len() * 8);
+    for d in dists {
+        distances_le.extend_from_slice(&d.to_le_bytes());
+    }
+    RpcResponse::SignedDistances { distances_le }
 }
 
 pub(super) fn register_region_mesh(
@@ -215,7 +227,7 @@ mod tests {
         assert_eq!(comps.len(), 2);
 
         let RpcResponse::PointClasses { classes } =
-            classify(h_nested, &[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0], [5.0, 0.0]], &mut cache)
+            sign(h_nested, &[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0], [5.0, 0.0]], &mut cache)
         else {
             panic!("expected PointClasses");
         };
