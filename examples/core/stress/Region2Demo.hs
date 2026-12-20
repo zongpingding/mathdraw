@@ -52,8 +52,8 @@ matTrans (tx, ty, tz) =
 flatSpec :: AssetFlattenSpec
 flatSpec = AssetFlattenSpec 10 0.35
 
-textSpec :: TextLayoutSpec
-textSpec = TextLayoutSpec flatSpec Nothing
+textSpec :: TextSpec
+textSpec = TextSpec (FontSpec BundledFont 0 []) (ShapingSpec [] Nothing Nothing Nothing) 10
 
 baseMat :: Color -> ShadingMode -> MaterialSpec
 baseMat col sh = MaterialSpec
@@ -104,7 +104,7 @@ mapCompToPt x0 y0 sx sy (ProfileRegion o hs) =
 
 titleBanner :: String -> Draw Overlay2DLayer
 titleBanner txt = do
-  lbl <- assetText textSpec txt 9.0 (rgb 0.12 0.15 0.22)
+  lbl <- shapeText (textSpec { textSizePt = 9.0 }) txt >>= assetGlyphRun (rgb 0.12 0.15 0.22)
   let (w0, h0) = assetSizePt lbl
       h = 9.5
       w = h * (w0 / max 1.0 h0)
@@ -155,7 +155,7 @@ buildFieldStencil = do
                    | c <- [0 .. cols - 1] ]
       bytes = BL.toStrict (BSB.toLazyByteString (mconcat [rowB r | r <- [0 .. rows - 1]]))
   regField <- regionFromField (Field2Spec cols rows (x0, y0) (x1, y1)) 0.0 bytes
-  glyph <- assetText textSpec "M" 32.0 (rgb 0.0 0.0 0.0)
+  glyph <- shapeText (textSpec { textSizePt = 32.0 }) "M" >>= assetGlyphRun (rgb 0.0 0.0 0.0)
   regGlyph0 <- regionFromAsset 0.52 glyph
   gComps <- regionComponents regGlyph0
   let gPts = concatMap (\c -> profileOuter c ++ concat (profileHoles c)) gComps
@@ -251,7 +251,7 @@ panel2FieldHeatmap regFinal = do
       ptComps = map (mapCompToPt x0 y0 sx sy) comps
       cmds = compsToCmds ptComps
   hm <- assetPixels (PixelSpec 96 96 RGBA8 True) (heatmapBytes 96 96)
-  lbl <- assetText textSpec "2. Field + Glyph + Masked Heatmap" 9.0 (rgb 0.12 0.15 0.22)
+  lbl <- shapeText (textSpec { textSizePt = 9.0 }) "2. Field + Glyph + Masked Heatmap" >>= assetGlyphRun (rgb 0.12 0.15 0.22)
   let (w0, h0) = assetSizePt lbl
       lh = 9.5
       lw = lh * (w0 / max 1.0 h0)

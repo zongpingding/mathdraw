@@ -194,7 +194,7 @@ pub(super) fn unwrap(
     });
     let panel = unwrap_items(host, &resolved, viewport.into(), observation)
         .map_err(|code| EngineError::new(code, "unable to recover target UV on this host"))?;
-    let handle = cache.insert_panel(panel, params_hash, pins);
+    let handle = cache.insert_panel(panel, params_hash, pins)?;
     cache.insert_op_result(key, vec![handle]);
     Ok(response(handle))
 }

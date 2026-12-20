@@ -65,7 +65,7 @@ buildWallNode reverseU (WallSeg (x0, y0) (x1, y1) col mirrored txt) = do
     (1, 1)
     (False, False)
 
-  txtAsset <- assetText defaultTextSpec txt 14.0 textInk
+  txtAsset <- assetText (defaultTextSpec { textSizePt = 14.0 }) textInk txt
   let (w0, h0) = assetSizePt txtAsset
       asp = w0 / max 1.0 h0
       maxU = segLen * 0.90
@@ -112,7 +112,7 @@ buildScene reverseU = do
       gridY = [seg3d gridPen Nothing (x, -8.0, 0.008) (x, 8.0, 0.008) | x <- gridVals]
 
   -- 2. Two floor titles wrapped flat onto the floor corridors
-  mollyAsset <- assetText defaultTextSpec "le monologue de Molly" 16.0 textInk
+  mollyAsset <- assetText (defaultTextSpec { textSizePt = 16.0 }) textInk "le monologue de Molly"
   let (mW0, mH0) = assetSizePt mollyAsset
       mAsp = mW0 / max 1.0 mH0
       mH   = 0.90
@@ -126,7 +126,7 @@ buildScene reverseU = do
 
   -- Right corridor vertical title ("dans Ulysse de James Joyce") running along +y
   ulyssePatch <- sampleSurfaceNum (\u v -> (5.1 - v, u, 0.0)) (-4.2, 5.4) (-0.7, 0.7) (1, 1) (False, False)
-  ulysseAsset <- assetText defaultTextSpec "dans Ulysse de James Joyce" 16.0 textInk
+  ulysseAsset <- assetText (defaultTextSpec { textSizePt = 16.0 }) textInk "dans Ulysse de James Joyce"
   let (uW0, uH0) = assetSizePt ulysseAsset
       uAsp = uW0 / max 1.0 uH0
       uH   = 0.90
@@ -167,7 +167,7 @@ buildScene reverseU = do
 -- separate so the GLB can be inspected edge-on and recolored independently.
 reliefScene :: Draw (Scene3D, ViewSpec)
 reliefScene = do
-  asset <- assetText defaultTextSpec "la mer \233carlate" 36.0 textInk
+  asset <- assetText (defaultTextSpec { textSizePt = 36.0 }) textInk "la mer \233carlate"
   let (w0, h0) = assetSizePt asset
       width = w0 / h0
       x = width / 2.0 + 0.38

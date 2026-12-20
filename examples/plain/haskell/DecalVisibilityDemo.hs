@@ -23,7 +23,7 @@ sceneLighting = LightingSpec (1.0, 1.0, 2.0) 0.35 0.65
 title :: String -> Draw Scene3D
 title txt = do
   let inkCol = rgb 0.10 0.16 0.24
-  a <- assetText defaultTextSpec txt 9.0 inkCol
+  a <- assetText (defaultTextSpec { textSizePt = 9.0 }) inkCol txt
   let (aw, ah) = assetSizePt a
       w = 9.0 * aw / max 1.0e-6 ah
       label = StampedAsset2D ((200.0 - w) / 2.0) 153.0 w 9.0 a (Just inkCol)
@@ -67,7 +67,7 @@ example = do
   upper <- row svg "SVG" walls
   lower <- row png "PNG" walls
   let page = vcat [upper, lower]
-  shipoutPdf "review/decal_visibility.pdf" Nothing page
+  pdf "review/decal_visibility.pdf" page
   shipoutSvg "review/decal_visibility.svg" page
 
 main :: IO ()

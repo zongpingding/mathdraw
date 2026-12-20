@@ -1,8 +1,8 @@
-# MathDraw Core Primitives Reference (Core / Protocol v4)
+# MathDraw Core Primitives Reference (Core / Protocol v5)
 
 > 中文版：[`PRIMITIVES.zh-CN.md`](PRIMITIVES.zh-CN.md)
 
-`MathDraw.Core` is a TeX-style irreducible microkernel for pure-vector 3D mathematical graphics, paired with `mathdraw-daemon` over Unix Domain Socket MessagePack RPC (Protocol v4).
+`MathDraw.Core` is a TeX-style irreducible microkernel for pure-vector 3D mathematical graphics, paired with `mathdraw-daemon` over Unix Domain Socket MessagePack RPC (Protocol v5).
 
 ## 1. Architecture & Module Surface
 
@@ -34,7 +34,8 @@ Mesh constructors such as `meshLoft`, `meshSweep`, and `meshRevolve` take their 
 | `Draw a` | Daemon session computation with lexical `withScope` memory control |
 | `Mesh3D` | Opaque remote handle to an oriented triangle mesh (`TriMesh3D`) |
 | `Curve3D` | Pure 3D polyline points with optional analytical tangent vectors |
-| `Asset2D` / `PdfDoc` | Single 2D vector/raster asset handle (with cached `pt` size) / cached multi-page PDF handle |
+| `Asset2D` / `PdfDoc` | Vector, raster or text asset handle with cached dimensions / multi-page PDF handle |
+| `GlyphRun` | Single glyph run with cached metrics for measurement, outline queries and repeated stamps |
 | `Wrapped3D` | Surface-bound 3D decal handle attached to a `SurfaceInstance` with `ChartDomain` |
 | `Scene3D` | Pure associative node list (`Monoid` = list concatenation), decoupled from camera and lighting |
 | `ViewSpec` | Camera, lighting, render visibility/fog, and optional `TuningSpec` |
@@ -90,7 +91,7 @@ wrappedResource  :: Wrapped3D -> ResourceRef
 preparedResource :: PreparedScene -> ResourceRef
 ```
 
-- `runMathDraw` connects to the Unix socket and performs the Protocol v4 handshake. On session exit it attempts `EndSession` and closes the connection. Connection failures can raise an I/O exception.
+- `runMathDraw` connects to the Unix socket and performs the Protocol v5 handshake. On session exit it attempts `EndSession` and closes the connection. Connection failures can raise an I/O exception.
 - `withScope` brackets a lexical resource scope. `ReleaseAll` releases its references. `TransferToParent` selects references from the successful result and atomically transfers them one level outward. Invalid or expired references fail with `INVALID_HANDLE` even if the payload still resides in the LRU.
 - `boxResources` extracts panel references from a layout tree. For example, `withScope (TransferToParent boxResources) buildFigure` lets the caller export the resulting box. `meshResource`, `regionResource`, `assetResource`, `pdfDocResource`, `wrappedResource` and `preparedResource` are pure reference accessors.
 - `drawError`: Short-circuits `Draw` locally with a structured `DrawError`.
@@ -166,14 +167,21 @@ measureScene          :: CameraSpec -> Viewport -> Scene3D -> Draw (Maybe SceneM
   - `smBehindCamera` is `True` when a perspective sample has depth at or below the near-zero threshold.
 - `MathDraw.Plain` uses the measurements to fit a camera, choose margins, and set clip planes. See the [auto-framing reference](PLAIN.md#28-camera-auto-framing-3).
 
-### 2.5 2D Asset Constructors, Import & Accessors (8 + 2)
+### 2.5 2D Asset Constructors, Import & Accessors
 
 ```haskell
 assetImport     :: AssetImportKind -> FilePath -> Draw Asset2D
 pdfDocOpen      :: FilePath -> Draw PdfDoc
 pdfDocPage      :: Int -> PdfDoc -> Draw Asset2D
 assetFormula    :: FormulaBackend -> String -> Draw Asset2D
-assetText       :: TextLayoutSpec -> String -> Double -> Color -> Draw Asset2D
+shapeText :: TextSpec -> String -> Draw GlyphRun
+glyphRunFromPositioned :: PositionedRunSpec -> [PositionedGlyph] -> Draw GlyphRun
+glyphRunMetrics :: GlyphRun -> TextMetrics
+glyphRunResource :: GlyphRun -> ResourceRef
+glyphRunItems :: GlyphRun -> Draw [PositionedGlyph]
+assetGlyphRun :: Color -> GlyphRun -> Draw Asset2D
+glyphOutline :: FontSpec -> GlyphId -> Draw [PathCmd]
+glyphRunOutlines :: GlyphRun -> Draw [[PathCmd]]
 assetPath       :: [Path2DItem] -> Draw Asset2D
 assetSvgPath    :: AssetFlattenSpec -> String -> Maybe Color -> Maybe StrokeStyle -> Draw Asset2D
 assetPixels     :: PixelSpec -> ByteString -> Draw Asset2D
@@ -186,7 +194,6 @@ pdfDocPageCount :: PdfDoc -> Int
 - `assetFormula` compiles raw document-body markup at its natural 10pt typographic size (scale at placement time via `Label3D` / `StampedAsset2D` / `UVRect`), without wrapping input in implicit `$...$` math delimiters:
   - `FormulaLaTeX`: compiles inside `\documentclass[10pt]{article}` with `\usepackage{amsmath,amssymb,graphicx}` and `\pagestyle{empty}` (`latex -no-shell-escape` + `dvisvgm --no-fonts --exact-bbox`). Wrap math expressions explicitly in `$...$`; standard text and `graphicx` commands (such as `\textit{...}`, `\rotatebox{angle}{...}`, `\scalebox{...}{...}`) work directly.
   - `FormulaTypst`: compiles raw Typst markup at `10pt` on an `auto`-sized transparent page (`#set page(width:auto,height:auto,margin:0pt,fill:none)`). Wrap math expressions explicitly in `$...$`; Typst markup such as `#rotate(...)` works directly.
-- `assetText` renders plain text at an explicit `fontSizePt`.
 - `assetPath`: uses mathematical Y-up 2D coordinates (`+X` right, `+Y` up). The daemon normalizes the resulting vector outlines to `[0, 1] x [0, 1]` over the tight path bounding box and caches the true physical `(widthPt, heightPt)` extent in `assetSizePt`.
 - `assetPixels` takes a row-major `RGB8` or `RGBA8` `ByteString`. The width and height must be positive. The buffer must match the dimensions at 3 or 4 bytes per pixel and be at most 128 MiB. Use the asset with `Overlay2DLayer` or `wrapOnto`.
 - `assetSizePt` and `pdfDocPageCount` are pure O(1) accessors reading metadata cached in the Haskell handle at creation time (zero RPCs).
@@ -223,13 +230,26 @@ strutY :: Double -> Box2D
 ```haskell
 renderScene   :: ViewSpec -> Viewport -> Scene3D -> Draw Box2D
 renderOverlay :: Viewport -> Overlay2DLayer -> Draw Box2D
-shipoutPdf    :: FilePath -> Maybe [TexLabel] -> Box2D -> Draw ()
+shipoutPdf    :: FilePath -> PdfSpec -> Box2D -> Draw PdfReport
 shipoutSvg    :: FilePath -> Box2D -> Draw ()
 shipoutGlb    :: FilePath -> Scene3D -> Draw ()
 ```
 
-- `Label3D` places an `Asset2D` billboard anchored in 3D space (rendered into PDF/SVG geometry): the asset's **bottom-left corner `(0, 0)`** is placed at `project(labelAnchor) + labelOffsetPt` in PostScript `pt` coordinates (`+X` right, `+Y` up). By contrast, `TexLabel` in `shipoutPdf` emits a `.pdf_tex` sidecar overlay for external LaTeX compilation.
+- `Label3D` places an `Asset2D` billboard anchored in 3D space: the asset's **bottom-left corner `(0, 0)`** is placed at `project(labelAnchor) + labelOffsetPt` in PostScript `pt` coordinates (`+X` right, `+Y` up). By contrast, `TexLabel` in `shipoutPdf` emits a `.pdf_tex` sidecar overlay for external LaTeX compilation.
 - `shipoutGlb` exports `sceneMeshes` only, applying `nodeTransform` to the exported mesh positions and normals (2D overlays, curves, and labels are not exported to `.glb`).
+
+
+### Text runs and PDF policy
+
+The public facade is `haskell/src/MathDraw/Core.hs`. See `Core/Text.hs` for run operations, `Core/Types.hs` for records and `Core/Scene.hs` for export. The [executable proof](../scripts/text_audit/TextProof.hs) transfers a panel across a scope. The [multiline example](../haskell/test/TextSpec.hs) preserves blank lines and trailing breaks.
+
+- `shapeText` uses bundled Liberation Sans or a file, a zero-based collection face and design-space axes. A run has one direction. Empty features preserve standard kerning and ligatures. Language, four-letter script and direction are optional. Missing glyphs, control characters, line breaks, invalid faces and unknown axes fail explicitly. There is no automatic font fallback. Limits are 65,536 characters and 65,536 glyphs per run, 256 KiB of UTF-8 and 64 MiB per font file.
+- Coordinates are PostScript points, right and up positive. Size must be finite and positive. The baseline starts at (0,0), descent is nonpositive and `inkBounds` gives optional (left,bottom,right,top) extents. Whitespace may advance without ink. An empty asset has a nominal one-em square size. Other assets use tight ink bounds. At natural size, add the lower-left ink offset to the baseline. For a resized stamp, scale each component of that offset by the corresponding axis scale. `glyphRunMetrics` and `glyphRunResource` are local. Transfer a run, asset or box one scope at a time as needed.
+- `glyphOutline` returns one-em curves for a GID. `glyphRunOutlines` returns positioned point coordinates grouped by glyph, including empty paths, quadratics and cubics. Boolean operations and extrusion consume geometry. The geometry consumer selects flattening precision.
+- `glyphRunFromPositioned` accepts one instance and final origins in a batch and bypasses shaping. Apply (a x+c y,b x+d y) to the sized local point, then add its origin. Use finite invertible matrices. Offsets are already included. Supply total logical advance separately. Preserve the returned fingerprint to detect a changed font. Optional source mapping uses zero-based half-open UTF-8 byte ranges. Repeated ranges share a cluster. Unique ranges must partition the source. Supply Nothing for both source and all ranges when unknown. Errors include `INVALID_CLUSTER`, `INVALID_GLYPH`, `FONT_MISMATCH` and `TEXT_LIMIT`.
+- `PdfOutlines` emits geometry. `PdfPreferEmbedded` tries subsetting and reports any permitted outline fallback. `PdfRequireEmbedded` requires embedding semantic stamps and billboards included in export preflight. Glyphs without reliable Unicode mappings can still embed and count toward `pdfUnmappedGlyphs`. Reports count entire runs for partially clipped stamps. Conflicting, restricted, no-subsetting and bitmap-only permissions fail conservatively. Verified formats include static TrueType, CFF, TTC and static instances of variable TrueType. Formula paths, imported pages, UV decals, solids and hand-drawn paths remain geometry. Check `pdfEmbeddedGlyphs`, `pdfUnmappedGlyphs` and actual extraction separately.
+- `pdfTexLabels = Nothing` writes PDF alone. `Just []` writes the companion file even without labels. TexLabel takes a zero-based panel, a panel-local baseline and trusted LaTeX. For a sidecar, the PDF basename must use ASCII letters, digits, dots, underscores or hyphens and end in `.pdf`. Load `graphicx` and `trimclip` in LaTeX and call `\input{plot.pdf_tex}` where LaTeX can find the referenced PDF. Reports contain font instances, subset bytes, occurrences and fallback reasons. A failure preserves the previous PDF.
+- PDF imports retain page margins. `pdfDocPage` is one-based. Conversion rebuilds graphics and cannot preserve arbitrary fonts, images or effects. Normal and prepared scenes paint layers in order, with items followed by stamps in list order within each layer.
 
 ### 2.9 Prepared scene frames
 
@@ -280,20 +300,22 @@ regionClassify   :: Region2 -> [Pt2] -> Draw [PointClass]
 
 - **Known boundary**: The only uncovered combination is interior continuous `colorFunction` shading on an **arbitrary holed `Region2`** under a strict **"zero `/Subtype /Image` objects in PDF" (mandatory Type 4)** constraint. In practice, `Region2` vector clipping paired with `assetPixels` (`pixelInterpolate = True`) preserves the outer and hole boundaries as vectors. The interior remains a raster image, and gradient quality depends on image resolution and viewer interpolation.
 
-## 3. Daemon Protocol v4 (`RpcRequest`)
+## 3. Daemon Protocol v5 (`RpcRequest`)
 
-- **Session & Scope**: `RequireProtocol` (`version: 4`), `BeginScope`, `EndScope` (`transfer`), `EndSession`
+- **Session & Scope**: `RequireProtocol` (`version: 5`), `BeginScope`, `EndScope` (`transfer`), `EndSession`
 - **3D Mesh Construction**: `RegisterPrimitive` (`Cylinder` / `Sphere` / `Cone`), `RegisterParamSurface`, `RegisterPolyhedron`, `RegisterRevolve`, `RegisterLoft`, `RegisterRegion`, `Sweep`, `ImportMesh3D`, `BuildInstancedMesh`
 - **2D Regularized Regions**: `RegionFromPath`, `RegionFromAsset`, `RegionFromField`, `RegionBool`, `RegionComponents`, `RegionClassify`
 - **3D Mesh Ops & Queries**: `TransformMesh`, `SetVertexColors`, `Split`, `BoolOp`, `ProjectMesh`, `IntersectSurfaces`, `IntersectCurveSurface`, `BoundingBox`, `ProjectPoint`, `MeasureScene`
-- **2D Assets**: `ImportAsset`, `ImportPdfDoc`, `ExtractPdfPage`, `FormulaAsset`, `TextLayout`, `BuildPath2D`, `ParseSvgPath`, `BuildPixelAsset`
+- **2D Assets**: `ImportAsset`, `ImportPdfDoc`, `ExtractPdfPage`, `FormulaAsset`, `ShapeText`, `BuildPositionedGlyphRun`, `GetGlyphRunItems`, `BuildGlyphRunAsset`, `GetGlyphOutline`, `GetRunOutlines`, `BuildPath2D`, `ParseSvgPath`, `BuildPixelAsset`
 - **UV Mapping & Rendering**: `WrapWith`, `UnwrapItems`, `Render2DOverlay`, `RenderWith`
 - **Prepared scenes**: `PrepareScene`, `MeasurePreparedFrame`, `RenderPreparedFrame`
 - **Export**: `ExportPdf`, `ExportSvg`, `ExportGlb`
 
+`ExportPdf` takes `path`, `diagram` and `pdf_spec`. Set `text_mode` and nullable `tex_labels` inside `pdf_spec`. Success has `status: PdfReport` and carries the result in `report`. See [protocol.rs](../crates/mathdraw-daemon/src/protocol.rs) for the wire fields.
+
 ## 4. Core Data Types & Record Fields Appendix
 
-All types below are exported with constructors and field accessors by `MathDraw.Core` (except `TuningSpec`, exported by `MathDraw.Core.Tuning`).
+The declarations below show the public constructors and fields of `MathDraw.Core`. Import `TuningSpec` from `MathDraw.Core.Tuning`, `Word8` from `Data.Word` and `ByteString` from `Data.ByteString`. `GlyphRun` is opaque.
 
 ### 4.1 Geometry & Spec Records
 
@@ -394,7 +416,97 @@ data FormulaBackend   = FormulaLaTeX | FormulaTypst
 data PixelFormat      = RGB8 | RGBA8
 data PixelSpec        = PixelSpec { pixelWidth :: Int, pixelHeight :: Int, pixelFormat :: PixelFormat, pixelInterpolate :: Bool }
 data AssetFlattenSpec = AssetFlattenSpec { flattenCurveSteps :: Int, flattenMiterMinCos :: Double }
-data TextLayoutSpec   = TextLayoutSpec { textFlatten :: AssetFlattenSpec, textFontPath :: Maybe FilePath }
+data FontSource = BundledFont | FontFile FilePath
+
+data FontSpec = FontSpec
+  { fontSource :: FontSource
+  , fontFaceIndex :: Int
+  , fontVariations :: [(String, Double)]
+  }
+
+data TextDirection = LeftToRight | RightToLeft
+
+data ShapingSpec = ShapingSpec
+  { shapeFeatures :: [(String, Int)]
+  , shapeLanguage :: Maybe String
+  , shapeScript :: Maybe String
+  , shapeDirection :: Maybe TextDirection
+  }
+
+data TextSpec = TextSpec
+  { textFont :: FontSpec
+  , textShaping :: ShapingSpec
+  , textSizePt :: Double
+  }
+
+data TextMetrics = TextMetrics
+  { textAdvancePt :: Pt2
+  , inkBounds :: Maybe (Double, Double, Double, Double)
+  , ascentPt :: Double
+  , descentPt :: Double
+  , lineGapPt :: Double
+  , baselinePt :: Pt2
+  }
+
+type GlyphId = Int
+newtype TextMapping = TextMapping String
+-- GlyphRun is opaque
+
+data GlyphTransform = GlyphTransform Double Double Double Double
+
+data PositionedGlyph = PositionedGlyph
+  { glyphId :: GlyphId
+  , glyphOriginPt :: Pt2
+  , glyphAdvancePt :: Pt2
+  , glyphTransform :: GlyphTransform
+  , glyphOffsetPt :: Pt2
+  , glyphCluster :: Maybe (Int, Int)
+  , glyphFontId :: Maybe [Word8]
+  }
+
+data PositionedRunSpec = PositionedRunSpec
+  { runFont :: FontSpec
+  , runSizePt :: Double
+  , runAdvancePt :: Pt2
+  , runTextMap :: Maybe TextMapping
+  }
+
+data PdfTextMode = PdfOutlines | PdfPreferEmbedded | PdfRequireEmbedded
+
+data PdfSpec = PdfSpec
+  { pdfTextMode :: PdfTextMode
+  , pdfTexLabels :: Maybe [TexLabel]
+  }
+
+data PdfFont = PdfFont
+  { pdfFontInstance :: String
+  , pdfSubsetName :: String
+  , pdfSubsetGlyphs :: Int
+  , pdfSubsetBytes :: Int
+  , pdfFontFormat :: String
+  , pdfFontPermission :: String
+  }
+
+data PdfOccurrence = PdfOccurrence
+  { pdfPanelIndex :: Int
+  , pdfLayerIndex :: Int
+  , pdfStampIndex :: Int
+  , pdfInstance :: String
+  , pdfGlyphCount :: Int
+  , pdfHasMapping :: Bool
+  , pdfIsEmbedded :: Bool
+  , pdfFallback :: Maybe String
+  }
+
+data PdfReport = PdfReport
+  { pdfFonts :: [PdfFont]
+  , pdfOccurrences :: [PdfOccurrence]
+  , pdfEmbeddedGlyphs :: Int
+  , pdfOutlinedGlyphs :: Int
+  , pdfMappedGlyphs :: Int
+  , pdfUnmappedGlyphs :: Int
+  , pdfTexWritten :: Bool
+  }
 
 data PathCmd
   = MoveTo Pt2 | LineTo Pt2 | CubicTo Pt2 Pt2 Pt2 | QuadTo Pt2 Pt2

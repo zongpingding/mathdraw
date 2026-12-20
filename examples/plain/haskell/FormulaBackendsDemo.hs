@@ -48,7 +48,7 @@ example = do
   left  <- panel cobalt leftAsset leftTitle
   right <- panel coral rightAsset rightTitle
   let page = hcat [left, right]
-  shipoutPdf "review/formula_backends.pdf" Nothing page
+  pdf "review/formula_backends.pdf" page
   shipoutSvg "review/formula_backends.svg" page
 
 main :: IO ()

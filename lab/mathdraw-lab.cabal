@@ -23,6 +23,7 @@ library
     MathDraw.Lab.Topology
     MathDraw.Lab.Animation
     MathDraw.Lab.Runner
+    MathDraw.Lab.Formula
   other-modules:
     MathDraw.Lab.Internal.Diagnostic
     MathDraw.Lab.Internal.Plot2D
@@ -30,6 +31,7 @@ library
     MathDraw.Lab.Internal.Eval3D
   build-depends:
     base >= 4.14 && < 5,
+    process >= 1.6 && < 1.7,
     mathdraw >= 0.3.0.0 && < 0.4
 
 test-suite lab-test
@@ -51,11 +53,13 @@ test-suite lab-test
     MathDraw.Lab.Topology
     MathDraw.Lab.Animation
     MathDraw.Lab.Runner
+    MathDraw.Lab.Formula
     MathDraw.Lab.Internal.Diagnostic
     MathDraw.Lab.Internal.Plot2D
     MathDraw.Lab.Internal.Mat4
     MathDraw.Lab.Internal.Eval3D
   build-depends:
     base >= 4.14 && < 5,
+    process >= 1.6 && < 1.7,
     directory >= 1.3,
     mathdraw >= 0.3.0.0 && < 0.4

@@ -1,5 +1,6 @@
 module Main (main, renderPreview) where
 
+import Control.Monad (void)
 import Data.Maybe (fromMaybe)
 import MathDraw.Core
 import MathDraw.Core.Dual (Dual, constD, evalSurfaceWithNormal, evalWithDeriv)
@@ -29,8 +30,8 @@ strokeSolid col w = StrokeStyle col w []
 strokeDashed :: Color -> Double -> Double -> Double -> StrokeStyle
 strokeDashed col w onPt offPt = StrokeStyle col w [onPt, offPt]
 
-defaultTextSpec :: TextLayoutSpec
-defaultTextSpec = TextLayoutSpec (AssetFlattenSpec 10 0.35) Nothing
+defaultTextSpec :: TextSpec
+defaultTextSpec = TextSpec (FontSpec BundledFont 0 []) (ShapingSpec [] Nothing Nothing Nothing) 10
 
 defaultRender :: RenderSpec
 defaultRender = RenderSpec HiddenLine OpaqueOnly Nothing Nothing
@@ -154,10 +155,10 @@ colorbarOverlay pal loTxt hiTxt titleTxt subTxt = do
   let inkTick  = rgb 0.18 0.22 0.28
       inkTitle = rgb 0.10 0.16 0.24
       inkSub   = rgb 0.36 0.42 0.50
-  aLo  <- assetText defaultTextSpec loTxt 6.8 inkTick
-  aHi  <- assetText defaultTextSpec hiTxt 6.8 inkTick
-  aTit <- assetText defaultTextSpec titleTxt 9.0 inkTitle
-  aSub <- assetText defaultTextSpec subTxt 7.2 inkSub
+  aLo  <- shapeText (defaultTextSpec { textSizePt = 6.8 }) loTxt >>= assetGlyphRun inkTick
+  aHi  <- shapeText (defaultTextSpec { textSizePt = 6.8 }) hiTxt >>= assetGlyphRun inkTick
+  aTit <- shapeText (defaultTextSpec { textSizePt = 9.0 }) titleTxt >>= assetGlyphRun inkTitle
+  aSub <- shapeText (defaultTextSpec { textSizePt = 7.2 }) subTxt >>= assetGlyphRun inkSub
   let x0 = 198.0
       y0 = 24.0
       bw = 7.5
@@ -260,7 +261,7 @@ buildDemo = do
   p2 <- renderScene view2 vp sc2
 
   let page = hcat [p1, strutX 12.0, p2]
-  shipoutPdf "review/phase39_colorfunction_demo.pdf" Nothing page
+  void (shipoutPdf "review/phase39_colorfunction_demo.pdf" (PdfSpec PdfOutlines Nothing) page)
   shipoutSvg "review/phase39_colorfunction_demo.svg" page
 
 renderPreview :: IO ()

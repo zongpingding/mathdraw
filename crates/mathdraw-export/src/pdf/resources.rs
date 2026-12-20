@@ -1,13 +1,14 @@
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
 use pdf_writer::{Filter, Name, Pdf, Rect, Ref};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use super::mesh_shading::MeshShadingStream;
 use std::io::Write;
 
 struct FormXObjEntry {
     panel: bool,
+    fonts: BTreeMap<String, Ref>,
     name: String,
     obj_ref: Ref,
     bbox: Rect,
@@ -34,6 +35,9 @@ struct ShadingEntry {
 }
 
 pub(super) struct PdfRenderCtx {
+    pub(super) text: super::text::TextPlan,
+    pub(super) used_fonts: BTreeMap<String, Ref>,
+    pub(super) failure: Option<super::PdfError>,
     next_id: i32,
     scopes: Vec<HashMap<String, Ref>>,
     alpha_map: HashMap<u32, (String, Ref)>,
@@ -47,6 +51,9 @@ impl PdfRenderCtx {
     pub(super) fn new(first_dynamic_id: i32) -> Self {
         Self {
             next_id: first_dynamic_id,
+            text: Default::default(),
+            used_fonts: BTreeMap::new(),
+            failure: None,
             scopes: Vec::new(),
             alpha_map: HashMap::new(),
             xobjects: Vec::new(),
@@ -56,7 +63,7 @@ impl PdfRenderCtx {
         }
     }
 
-    fn alloc_ref(&mut self) -> Ref {
+    pub(super) fn alloc_ref(&mut self) -> Ref {
         let id = Ref::new(self.next_id);
         self.next_id += 1;
         id
@@ -87,12 +94,14 @@ impl PdfRenderCtx {
     pub(super) fn panel_form(&mut self, bbox: Rect, draw: impl FnOnce(&mut Self) -> Vec<u8>) -> String {
         let start = self.shadings.len();
         self.begin_group();
+        let page_fonts = std::mem::take(&mut self.used_fonts);
         let bytes = draw(self);
         let name = self.finish_group(bbox, bytes);
         let panel = self.xobjects.last_mut().unwrap();
         // A translated panel is a plain form. Its internal groups already
         // implement the requested transparency and blending semantics.
         panel.panel = true;
+        panel.fonts = std::mem::replace(&mut self.used_fonts, page_fonts);
         for sh in self.shadings[start..].iter_mut().filter(|s| s.page_level) {
             panel.shading_refs.push((sh.name.clone(), sh.obj_ref));
             sh.page_level = false;
@@ -108,6 +117,7 @@ impl PdfRenderCtx {
         }
         self.xobjects.push(FormXObjEntry {
             panel: false,
+            fonts: BTreeMap::new(),
             name: name.clone(),
             obj_ref,
             bbox,
@@ -177,6 +187,12 @@ pub(super) fn write_page_resources(
     page.media_box(page_rect);
     page.contents(content_id);
     let mut resources = page.resources();
+    if !ctx.used_fonts.is_empty() {
+        let mut fonts = resources.fonts();
+        for (name, id) in &ctx.used_fonts {
+            fonts.pair(Name(name.as_bytes()), *id);
+        }
+    }
     {
         let mut ext_gs = resources.ext_g_states();
         for (name, gs_ref) in ctx.alpha_map.values() {
@@ -242,6 +258,12 @@ pub(super) fn write_pdf_indirect_objects(pdf: &mut Pdf, ctx: &PdfRenderCtx) {
             form.group().transparency().isolated(true);
         }
         let mut res = form.resources();
+        if !xo.fonts.is_empty() {
+            let mut fonts = res.fonts();
+            for (name, id) in &xo.fonts {
+                fonts.pair(Name(name.as_bytes()), *id);
+            }
+        }
         if xo.panel || xo.shading_refs.is_empty() {
             let mut objects = res.x_objects();
             for (name, id) in &xo.children {

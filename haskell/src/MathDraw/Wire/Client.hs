@@ -79,6 +79,7 @@ callRpc (EngineConn sock) req = do
       hdrRes <- recvExact sock 4
       case hdrRes of
         Left err -> pure (Left err)
+        Right hdr | decodeLenBe32 hdr > 256 * 1024 * 1024 -> pure (Left "Response exceeds 256 MiB")
         Right hdr -> do
           bodyRes <- recvExact sock (decodeLenBe32 hdr)
           case profile of

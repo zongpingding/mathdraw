@@ -1,5 +1,6 @@
 module Main where
 
+import Control.Monad (void)
 import Control.Exception (finally)
 import Data.List (find, intercalate)
 import Data.Maybe (fromMaybe)
@@ -39,8 +40,8 @@ makeCase figure args profiles output =
   Case figure args profiles [output fmt (intercalate "-" args <.> fmt) | fmt <- ["pdf", "svg"]]
 
 writePanel :: String -> FilePath -> Box2D -> Draw ()
-writePanel "svg" path = shipoutSvg path
-writePanel _ path = shipoutPdf path Nothing
+writePanel "svg" path box = shipoutSvg path box
+writePanel _ path box = void (shipoutPdf path (PdfSpec PdfOutlines Nothing) box)
 
 runDraw :: Run -> Draw () -> IO ()
 runDraw run draw = run draw >>= either (die . show) pure
@@ -53,7 +54,8 @@ publication "pdf" name =
   Output "pdf" name ["04-publication.pdf", "04-publication.pdf_tex"] "tex-proof" $ \run root path -> runDraw run $ do
     SignpostDemo.buildScene True >>= writePanel "pdf" path
     (base, labels) <- SignpostDemo.panels True True
-    shipoutPdf (root </> "04-publication.pdf") (Just labels) base
+    report <- shipoutPdf (root </> "04-publication.pdf") (PdfSpec PdfOutlines (Just labels)) base
+    if pdfTexWritten report then pure () else error "missing publication overlay"
 publication fmt name = panel (SignpostDemo.buildScene True) fmt name
 
 relief :: String -> FilePath -> Output

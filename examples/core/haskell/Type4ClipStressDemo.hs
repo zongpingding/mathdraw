@@ -1,5 +1,6 @@
 module Main (main, renderPreview) where
 
+import Control.Monad (void)
 import Data.Maybe (fromMaybe)
 import MathDraw.Core
 import MathDraw.Core.Dual (Dual, constD, evalSurfaceWithNormal)
@@ -50,8 +51,8 @@ rgb r g b = Color r g b 1.0
 withAlpha :: Double -> Color -> Color
 withAlpha a (Color r g b _) = Color r g b a
 
-defaultTextLayout :: TextLayoutSpec
-defaultTextLayout = TextLayoutSpec (AssetFlattenSpec 8 0.15) Nothing
+defaultTextLayout :: TextSpec
+defaultTextLayout = TextSpec (FontSpec BundledFont 0 []) (ShapingSpec [] Nothing Nothing Nothing) 10
 
 defaultRenderSpec :: RenderSpec
 defaultRenderSpec = RenderSpec HiddenLine OpaqueOnly Nothing Nothing
@@ -148,7 +149,7 @@ buildDemo = do
         [StampedAsset2D 10.0 168.0 200.0 9.5 a (Just ink)]
 
   -- Panel 1: Smooth sphere & cone (no stroke, antialiased clip)
-  t1 <- assetText defaultTextLayout "1. Smooth Sphere & Cone (No Stroke, Antialiased Clip)" 8.2 ink
+  t1 <- shapeText (defaultTextLayout { textSizePt = 8.2 }) "1. Smooth Sphere & Cone (No Stroke, Antialiased Clip)" >>= assetGlyphRun ink
   coarseCone <- meshCone (ConeSpec (0.85, 0.0, -0.55) 0.65 0.0 1.45 48 2 True 1.0e-4)
   coarseSph  <- meshSphere (SphereSpec (-0.85, 0.0, 0.05) 0.72 56 36)
   let cam1 = CameraSpec (3.8, 3.2, 2.1) (0.0, 0.0, 0.1) 34.0 Nothing Nothing Nothing
@@ -162,7 +163,7 @@ buildDemo = do
   p1 <- renderScene (ViewSpec cam1 lit defaultRenderSpec Nothing) vp s1
 
   -- Panel 2: Translucent torus with inner hole (PerSheetGroup + Back/Front sheets)
-  t2 <- assetText defaultTextLayout "2. Translucent Torus (Inner Hole + Back/Front Clip)" 8.2 ink
+  t2 <- shapeText (defaultTextLayout { textSizePt = 8.2 }) "2. Translucent Torus (Inner Hole + Back/Front Clip)" >>= assetGlyphRun ink
   coarseTorus <- buildParamMesh (torusSurf 1.05 0.42) (0.0, 2.0 * pi) (0.0, 2.0 * pi) (72, 36) (True, True)
   let cam2 = CameraSpec (4.0, 3.6, 2.8) (0.0, 0.0, 0.0) 34.0 Nothing Nothing Nothing
       s2 = mempty
@@ -173,7 +174,7 @@ buildDemo = do
   p2 <- renderScene (ViewSpec cam2 lit defaultRenderSpec Nothing) vp s2
 
   -- Panel 3: Sharp C0 polyhedron corners vs open curved saddle sheet
-  t3 <- assetText defaultTextLayout "3. Sharp C0 Cube Corners + Open Curved Saddle" 8.2 ink
+  t3 <- shapeText (defaultTextLayout { textSizePt = 8.2 }) "3. Sharp C0 Cube Corners + Open Curved Saddle" >>= assetGlyphRun ink
   boxRaw <- cubeGeo 0.52
   sadRaw <- buildParamMesh saddleSurf (-0.95, 0.95) (-0.95, 0.95) (36, 36) (False, False)
   let cam3 = CameraSpec (4.2, 3.4, 2.6) (0.0, 0.0, 0.0) 34.0 Nothing Nothing Nothing
@@ -187,7 +188,7 @@ buildDemo = do
   p3 <- renderScene (ViewSpec cam3 lit defaultRenderSpec Nothing) vp s3
 
   -- Panel 4: Extreme grazing needle cones (sharp apex + narrow elliptical bases)
-  t4 <- assetText defaultTextLayout "4. Extreme Grazing Needle Cones (InstancedMesh)" 8.2 ink
+  t4 <- shapeText (defaultTextLayout { textSizePt = 8.2 }) "4. Extreme Grazing Needle Cones (InstancedMesh)" >>= assetGlyphRun ink
   needleProto <- meshCone (ConeSpec (0.0, 0.0, 0.0) 0.14 0.0 0.85 32 2 True 1.0e-4)
   let cam4 = CameraSpec (3.6, 3.2, 2.2) (0.0, 0.0, 0.0) 34.0 Nothing Nothing Nothing
       insts =
@@ -214,7 +215,7 @@ buildDemo = do
   let topRow = hcat [p1, strutX 10.0, p2]
       botRow = hcat [p3, strutX 10.0, p4]
       page   = vcat [topRow, strutY 10.0, botRow]
-  shipoutPdf "review/type4_clip_stress_demo.pdf" Nothing page
+  void (shipoutPdf "review/type4_clip_stress_demo.pdf" (PdfSpec PdfOutlines Nothing) page)
   shipoutSvg "review/type4_clip_stress_demo.svg" page
 
 renderPreview :: IO ()

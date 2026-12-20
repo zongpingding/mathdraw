@@ -160,7 +160,7 @@ buildSugarBox = do
       scene = cubeNodes <> boxNodes
 
   diag <- renderScene view (Viewport 340.0 245.0) scene
-  shipoutPdf "review/luadraw_sugar_box.pdf" Nothing diag
+  pdf "review/luadraw_sugar_box.pdf" diag
   shipoutSvg "review/luadraw_sugar_box.svg" diag
 
 renderPreview :: IO ()

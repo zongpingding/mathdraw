@@ -96,6 +96,7 @@ pub(crate) fn request(req: &mut RpcRequest, map: &mut Map<'_>) -> Result<(), Eng
                 WrapSource::Polygon { .. } => Ok(()),
             }
         }
+        GetGlyphRunItems { run } | GetRunOutlines { run } | BuildGlyphRunAsset { run, .. } => map(run),
         ExtractPdfPage { doc, .. } => map(doc),
         RegionFromAsset { asset, .. } => map(asset),
         RegionBool { a, b, .. } => {
@@ -117,7 +118,9 @@ pub(crate) fn request(req: &mut RpcRequest, map: &mut Map<'_>) -> Result<(), Eng
         | RegisterPrimitive { .. }
         | RegisterParamSurface { .. }
         | FormulaAsset { .. }
-        | TextLayout { .. }
+        | ShapeText { .. }
+        | BuildPositionedGlyphRun { .. }
+        | GetGlyphOutline { .. }
         | ImportAsset { .. }
         | ImportPdfDoc { .. }
         | Sweep { .. }
@@ -138,15 +141,20 @@ pub(crate) fn request(req: &mut RpcRequest, map: &mut Map<'_>) -> Result<(), Eng
 pub(crate) fn response(resp: &mut RpcResponse, map: &mut Map<'_>) -> Result<(), EngineError> {
     use RpcResponse::*;
     match resp {
-        Handle { handle } | AssetInfo { handle, .. } | PdfDocInfo { handle, .. } | Prepared { handle, .. } => {
-            map(handle)
-        }
+        GlyphRunInfo { handle, .. }
+        | Handle { handle }
+        | AssetInfo { handle, .. }
+        | PdfDocInfo { handle, .. }
+        | Prepared { handle, .. } => map(handle),
         SplitHandles { negative, positive } => {
             map(negative)?;
             map(positive)
         }
         Diagram { diagram: d } => diagram(d, map),
-        CurveBranches { .. }
+        PdfReport { .. }
+        | GlyphItems { .. }
+        | GlyphPaths { .. }
+        | CurveBranches { .. }
         | Points3D { .. }
         | BBox { .. }
         | ProjectedPt { .. }

@@ -28,25 +28,46 @@ pub struct Path2DItem {
     pub stroke: Option<StrokeStyle>,
 }
 
-/// Pure-vector 2D overlay layer rendered directly on top of a Diagram2D viewport.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// Paths followed by ordered stamps in a common clip.
+#[derive(Clone, Debug, Default)]
 pub struct Overlay2DLayer {
-    #[serde(default)]
     pub clip_cmds: Option<Vec<PathCmd>>,
-    #[serde(default)]
     pub items: Vec<Path2DItem>,
-    #[serde(default)]
     pub stamped_assets: Vec<StampedAsset2D>,
 }
 
-/// An Asset2D (e.g. textLayout, texAsset, svgPath) placed at physical pt coordinates in a 2D overlay.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug)]
+pub enum StampContent {
+    Vector(Vec<VectorShape2D>),
+    Text(crate::text::TextAsset),
+    Raster(Box<crate::ProjectedRaster2D>),
+}
+
+#[derive(Clone, Debug)]
 pub struct StampedAsset2D {
-    pub x_pt: f64,
-    pub y_pt: f64,
-    pub width_pt: f64,
-    pub height_pt: f64,
-    pub shapes: Vec<VectorShape2D>,
+    pub rect: [f64; 4],
+    pub content: StampContent,
+}
+
+impl StampedAsset2D {
+    pub fn from_asset(asset: &Asset2D, rect: [f64; 4], color: Option<ColorRgba>) -> Self {
+        let content = match asset {
+            Asset2D::Text(text) => {
+                StampContent::Text(crate::text::TextAsset { run: text.run.clone(), color: color.unwrap_or(text.color) })
+            }
+            Asset2D::Vector { shapes, .. } => {
+                let mut v = shapes.clone();
+                for shape in &mut v {
+                    shape.fill = shape.fill.map(|c| color.unwrap_or(c));
+                }
+                StampContent::Vector(v)
+            }
+            Asset2D::Raster { image, .. } => {
+                StampContent::Raster(Box::new(crate::raster_proj::project_stamp(image, rect)))
+            }
+        };
+        Self { rect, content }
+    }
 }
 
 /// Formats a list of PathCmd into an SVG `d` string so usvg can handle arcs, strokes, and holes.

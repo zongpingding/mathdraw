@@ -35,7 +35,8 @@ def installed_rpc(path, symbolic):
         stream.settimeout(15)
         stream.connect(str(path))
         with stream.makefile("rb") as incoming:
-            assert request("RequireProtocol", version=4)["status"] == "Ok"
+            assert request("RequireProtocol", version=4)["error"]["code"] == "PROTOCOL_MISMATCH"
+            assert request("RequireProtocol", version=5)["status"] == "Ok"
             assert request("BeginScope")["status"] == "Ok"
             sphere = dict(center=[0., 0., 0.], radius=1., u_segs=24, v_segs=12)
             mesh = request("RegisterPrimitive", spec={"Sphere": sphere})
@@ -126,6 +127,8 @@ def check_quickstart(share, root, env):
         pdf = project / "review" / f"{output}.pdf"
         svg = pdf.with_suffix(".svg")
         assert pdf.read_bytes().startswith(b"%PDF-")
+        if target=="quickstart-2d-demo":
+            assert b"/FontFile2" in pdf.read_bytes() and b"/ToUnicode" in pdf.read_bytes()
         assert ElementTree.parse(svg).getroot().tag == "{http://www.w3.org/2000/svg}svg"
 
 

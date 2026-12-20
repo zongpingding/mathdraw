@@ -1,5 +1,6 @@
 module Main (main) where
 
+import Control.Monad (void)
 import Data.Maybe (fromMaybe)
 import MathDraw.Core
 import System.Directory (createDirectoryIfMissing)
@@ -42,8 +43,8 @@ baseMaterial col spec sh = MaterialSpec
   , matShading        = sh
   }
 
-defaultTextSpec :: TextLayoutSpec
-defaultTextSpec = TextLayoutSpec (AssetFlattenSpec 10 0.35) Nothing
+defaultTextSpec :: TextSpec
+defaultTextSpec = TextSpec (FontSpec BundledFont 0 []) (ShapingSpec [] Nothing Nothing Nothing) 10
 
 defaultWrapSpec :: WrapSpec
 defaultWrapSpec = WrapSpec 0.015 0.05
@@ -60,7 +61,7 @@ defaultRender = RenderSpec HiddenLine OpaqueOnly Nothing Nothing
 title :: String -> Draw Scene3D
 title txt = do
   let inkCol = rgb 0.10 0.16 0.24
-  a <- assetText defaultTextSpec txt 9.0 inkCol
+  a <- shapeText (defaultTextSpec { textSizePt = 9.0 }) txt >>= assetGlyphRun inkCol
   let (aw, ah) = assetSizePt a
       w = 9.0 * aw / max 1.0e-6 ah
       label = StampedAsset2D ((200.0 - w) / 2.0) 153.0 w 9.0 a (Just inkCol)
@@ -104,7 +105,7 @@ example = do
   upper <- row svg "SVG" walls
   lower <- row png "PNG" walls
   let page = vcat [upper, lower]
-  shipoutPdf "review/decal_visibility.pdf" Nothing page
+  void (shipoutPdf "review/decal_visibility.pdf" (PdfSpec PdfOutlines Nothing) page)
   shipoutSvg "review/decal_visibility.svg" page
 
 main :: IO ()

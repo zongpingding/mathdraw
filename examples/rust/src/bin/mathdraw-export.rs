@@ -150,7 +150,10 @@ fn main() {
             ViewportPanel { offset_x_pt: margin, offset_y_pt: margin, scene: &rendered_left },
             ViewportPanel { offset_x_pt: margin + 200.0 + gap, offset_y_pt: margin, scene: &rendered_right },
         ],
-    );
+        mathdraw_export::PdfTextMode::PdfOutlines,
+    )
+    .expect("PDF export")
+    .0;
 
     if let Some(parent) = out_path.parent() {
         if !parent.as_os_str().is_empty() {

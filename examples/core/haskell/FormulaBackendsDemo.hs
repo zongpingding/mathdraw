@@ -1,5 +1,6 @@
 module Main (main) where
 
+import Control.Monad (void)
 import Data.Maybe (fromMaybe)
 import MathDraw.Core
 import System.Directory (createDirectoryIfMissing)
@@ -68,7 +69,7 @@ example = do
   left  <- panel cobalt leftAsset leftTitle
   right <- panel coral rightAsset rightTitle
   let page = hcat [left, right]
-  shipoutPdf "review/formula_backends.pdf" Nothing page
+  void (shipoutPdf "review/formula_backends.pdf" (PdfSpec PdfOutlines Nothing) page)
   shipoutSvg "review/formula_backends.svg" page
 
 main :: IO ()

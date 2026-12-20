@@ -5,7 +5,7 @@ use mathdraw_core::{AffinePlacement, GeomHandle, GeomInput, MaterialSpec, MeshEd
 use std::collections::HashSet;
 use std::mem::size_of;
 
-use super::render::{append_overlay_rasters, measure_nodes};
+use super::render::measure_nodes;
 use super::scene::{build_scene_from_nodes, scene_inputs, validate_node};
 
 pub(crate) struct PreparedScene {
@@ -214,10 +214,9 @@ fn render_frame(
     }
     let (prepared, nodes) = frame(h, updates, cache)?;
     let scene = build_scene_from_nodes(&prepared.scene, &nodes, Some(view), cache, &prepared.meshes)?;
-    let mut panel = scene
+    let panel = scene
         .render_with((vp[0], vp[1]), view.render)
         .map_err(|e| EngineError::new("INVALID_TRANSFORM", e.to_string()))?;
-    append_overlay_rasters(&mut panel, &prepared.scene.overlays_2d, cache);
     let h = cache.insert_frame_panel(panel, pins)?;
     Ok(Diagram2DRef::Panel { id: h.0, width_pt: vp[0], height_pt: vp[1] })
 }

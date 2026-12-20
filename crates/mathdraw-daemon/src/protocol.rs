@@ -1,3 +1,4 @@
+use mathdraw_core::text::{FontSpec, PositionedGlyph, PositionedRunSpec, TextMetrics, TextSpec};
 use mathdraw_core::{
     AssetFlattenSpec, BoolOp, ColorRgba, FillRule, GeometrySolver, MaterialSpec, MeshImportSpec, Path2DItem, PathCmd,
     PrimitiveSpec, Profile2D, ProfileRegion, RegionOp, RevolveSpec, StrokeStyle, SweepSpec, TuningSpec, UVRect,
@@ -5,7 +6,7 @@ use mathdraw_core::{
 use mathdraw_core::{GeomHandle, GeomInput};
 use serde::{Deserialize, Serialize};
 
-pub const CORE_RPC_VERSION: u32 = 4;
+pub const CORE_RPC_VERSION: u32 = 5;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub enum RpcSolver {
@@ -359,7 +360,13 @@ pub struct TexLabel {
     pub latex: String,
 }
 
-/// Immediate Unix Domain Socket RPC request (MessagePack, Protocol v4).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PdfSpec {
+    pub text_mode: mathdraw_export::PdfTextMode,
+    pub tex_labels: Option<Vec<TexLabel>>,
+}
+
+/// Immediate Unix Domain Socket RPC request (MessagePack, Protocol v5).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op")]
 pub enum RpcRequest {
@@ -417,14 +424,27 @@ pub enum RpcRequest {
         backend: mathdraw_core::FormulaBackend,
         source: String,
     },
-    TextLayout {
+    ShapeText {
+        text_spec: TextSpec,
         text: String,
-        font_size_pt: f64,
-        #[serde(default)]
-        font_path: Option<String>,
+    },
+    BuildPositionedGlyphRun {
+        spec: PositionedRunSpec,
+        items: Vec<PositionedGlyph>,
+    },
+    GetGlyphRunItems {
+        run: GeomHandle,
+    },
+    BuildGlyphRunAsset {
+        run: GeomHandle,
         color: ColorRgba,
-        #[serde(default)]
-        flatten_opts: Option<AssetFlattenSpec>,
+    },
+    GetGlyphOutline {
+        font: FontSpec,
+        gid: u16,
+    },
+    GetRunOutlines {
+        run: GeomHandle,
     },
     ImportAsset {
         path: String,
@@ -575,7 +595,7 @@ pub enum RpcRequest {
     ExportPdf {
         path: String,
         diagram: Diagram2DRef,
-        tex_labels: Option<Vec<TexLabel>>,
+        pdf_spec: PdfSpec,
     },
     ExportSvg {
         path: String,
@@ -592,6 +612,9 @@ pub enum RpcRequest {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "status")]
 pub enum RpcResponse {
+    PdfReport {
+        report: mathdraw_export::PdfReport,
+    },
     Handle {
         handle: GeomHandle,
     },
@@ -630,6 +653,16 @@ pub enum RpcResponse {
         z_min: f64,
         z_max: f64,
         behind_camera: bool,
+    },
+    GlyphRunInfo {
+        handle: GeomHandle,
+        metrics: TextMetrics,
+    },
+    GlyphItems {
+        items: Vec<PositionedGlyph>,
+    },
+    GlyphPaths {
+        paths: Vec<Vec<PathCmd>>,
     },
     AssetInfo {
         handle: GeomHandle,

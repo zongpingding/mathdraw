@@ -3,7 +3,7 @@ pub mod pdf;
 pub mod svg;
 
 pub use glb::write_scene_glb;
-pub use pdf::write_vector_pdf;
+pub use pdf::{write_vector_pdf, PdfError, PdfReport, PdfTextMode};
 pub use svg::write_vector_svg;
 
 use mathdraw_core::scene::RenderedScene2D;

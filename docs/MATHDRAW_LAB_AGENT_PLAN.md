@@ -25,7 +25,7 @@ Lab 服务日常绘图。它可以很大、存在重复设计、随时破坏兼�
 | 核查点 | 实施含义 |
 |---|---|
 | `haskell/mathdraw.cabal` | `mathdraw-0.3.0.0` 同时暴露 Core 和 Plain。依赖图只能证明依赖包，需另查模块导入。允许的 MathDraw 上游模块只有 `MathDraw.Core`、`MathDraw.Core.Dual`、`MathDraw.Core.Tuning` |
-| `H/Core.hs`、`H/Core/Session.hs` | 实际握手是 RPC v4，Cabal synopsis 内 v3 为旧描述。使用 `runMathDraw` 自带握手，Lab 不硬编码版本。`Draw`、`Box2D`、资源句柄不透明 |
+| `H/Core.hs`、`H/Core/Session.hs` | 当前握手为 RPC v5。使用 `runMathDraw` 自带握手，Lab 不硬编码版本。`Draw`、`Box2D`、资源句柄不透明 |
 | `H/Core/Types.hs`、`H/Core/Session.hs` | `withScope :: ScopeExit a -> Draw a -> Draw a`。成功只向直接父层转移明确选中的资源。不可沿用旧版自动保留 Panel 的假设 |
 | `H/Core/Layout.hs`、`H/Core/Scene.hs` | `hcat/vcat` 组合成品盒，`strutX/strutY` 加间距。无公开任意 Box 解构器。`renderOverlay` 输出二维面板，`renderScene` 输出三维投影面板 |
 | `H/Core/Ops.hs` | `meshSweep`、`meshBool`、`meshSplit`、`wrapOnto` 已有。不要从 Plain 示例复制其函数名当成 Core 原语。没有可直接假定存在的 `toVectorPaths` 公共接口 |
@@ -118,9 +118,9 @@ hstackM fs = C.hcat <$> traverse panelScope fs
 
 - `>>>` 可从 `Control.Arrow` 精选重导出。避免同时引入多个方向相近的自定义操作符。先用 `render2d` 与 `render3d`，等调用点稳定再比较统一 `render`。不要为两个例子先造 Renderable 层。
 - plot 持有函数和区间，独立实现区间检查、有限采样、分段、数据到物理点的变换、裁剪和路径生成。已知断点优先切区间。自适应细分用投影误差、深度和样本预算，无法确认连续时断开并记录原因。空数据、常数函数、无穷值、非法区间和过密刻度均须有测试。不要承诺仅靠有限采样识别所有奇点。
-- 以 `C.MoveTo/LineTo/CubicTo/ClosePath`、`C.Path2DItem`、`C.Overlay2DLayer` 构建内容，`C.renderOverlay viewport layer` 得盒。把绘图区裁剪与标签区分开，避免同一个 overlayClip 把轴标题一起切掉。可先在数据投影时裁线。文字通过 `assetFormula` 或 `assetText` 取得，`assetSizePt` 测量，`StampedAsset2D` 放置。
+- 以 `C.MoveTo/LineTo/CubicTo/ClosePath`、`C.Path2DItem`、`C.Overlay2DLayer` 构建内容，`C.renderOverlay viewport layer` 得盒。把绘图区裁剪与标签区分开，避免同一个 overlayClip 把轴标题一起切掉。可先在数据投影时裁线。文字通过 `assetFormula` 或 `shapeText spec source >>= assetGlyphRun color` 取得，`assetSizePt` 测量，`StampedAsset2D` 放置。
 - hstack/vstack 的纯版本复用 `C.hcat/vcat`。加入间距时在相邻盒之间插入 `strutX/strutY`。gridM 先支持等尺寸面板，制定列数非正、空输入和尾行规则。需要尺寸时在 Lab 保存已知 viewport 或测量结果，不能解构不透明 Box。拼版必须在同一会话完成。组合和 shipout 分离。
-- 建立 `Figure → PDF/SVG` 最小 Runner。渲染一次取得 box，同一会话执行 `C.shipoutPdf pdf Nothing box` 和 `C.shipoutSvg svg box`。不能从 runMathDraw 返回 box 再开新会话导出。若只在子作用域内写出文件，用 `C.withScope C.ReleaseAll` 包住渲染和所有写出。外层需持有面板才交接。嵌套两层时逐层交接。
+- 建立 `Figure → PDF/SVG` 最小 Runner。渲染一次取得 box，同一会话执行 `C.shipoutPdf pdf (C.PdfSpec C.PdfPreferEmbedded Nothing) box` 和 `C.shipoutSvg svg box`。不能从 runMathDraw 返回 box 再开新会话导出。若只在子作用域内写出文件，用 `C.withScope C.ReleaseAll` 包住渲染和所有写出。外层需持有面板才交接。嵌套两层时逐层交接。
 
 **退出检查**　无 main 的三个文件经第 6 节单次命令编译。默认目标、指定顶层目标及多图拼版均成功。自动检查坐标端点、轴交点、标注在画幅内、两种后端尺寸和曲线分段。单独用小测试验证未交接的句柄确实失效，已交接的多层组合盒仍可输出。
 
@@ -264,7 +264,7 @@ forM_ samples $ \sample ->
   C.withScope C.ReleaseAll $ do
     let updates = updatesAt ids sample
     box <- C.renderPreparedFrame prepared (viewAt sample) viewport updates
-    C.shipoutPdf (pdfAt sample) Nothing box
+    _ <- C.shipoutPdf (pdfAt sample) (C.PdfSpec C.PdfPreferEmbedded Nothing) box
     C.shipoutSvg (svgAt sample) box
 ```
 

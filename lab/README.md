@@ -63,3 +63,7 @@ python3 lab/scripts/check_lab.py --bench   # Compile, shared-split, watch, and 3
 - `lab/evidence/animation.md` — 300-frame single-session long run, out-of-order SHA & memory profiling
 - `lab/evidence/api.tsv` — symbol-level usage & classification table
 - `lab/evidence/decisions.md` — final Group 6 architectural decisions, 6 deletion experiments, and 3 `MathDraw.Plain` comparisons
+
+## Text studies
+
+[Typography and region layout](evidence/text-studies.md) provides two runnable demos and six individual checks. [Formula backends](evidence/formula-backends.md) compares LaTeX, Typst and an optional live rtex session. The Lab uses public Core operations and its own Cabal project.

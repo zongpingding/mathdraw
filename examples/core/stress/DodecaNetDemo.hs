@@ -4,6 +4,7 @@ module DodecaNetDemo
   , packageAnim
   ) where
 
+import Control.Monad (void)
 import Data.List (foldl', isPrefixOf, nub, sortBy)
 import Data.Ord (comparing)
 import MathDraw.Core
@@ -347,9 +348,9 @@ buildNetOverlay hinges vp@(Viewport vw vh) = do
       cutStroke = StrokeStyle (rgb 0.11 0.14 0.19) 1.05 []
       creaseItems = [ Path2DItem [MoveTo a, LineTo b] Nothing (Just creaseStroke) | (a, b) <- hingeSegs ]
       cutItems = [ Path2DItem [MoveTo a, LineTo b] Nothing (Just cutStroke) | (a, b) <- cutSegs ]
-      txtSpec = TextLayoutSpec (AssetFlattenSpec 10 0.35) Nothing
+      txtSpec = TextSpec (FontSpec BundledFont 0 []) (ShapingSpec [] Nothing Nothing Nothing) 10
 
-  labelAssets <- mapM (\i -> assetText txtSpec (show i) 9.0 (rgb 0.22 0.24 0.28))
+  labelAssets <- mapM (\i -> shapeText (txtSpec { textSizePt = 9.0 }) (show i) >>= assetGlyphRun (rgb 0.22 0.24 0.28))
                       [0 .. length dodecaFaces - 1]
   let stamps =
         [ let (aw, ah) = assetSizePt ast
@@ -407,7 +408,7 @@ renderAnimFrames tmpDir fmt = do
         let path = tmpDir </> printf "frame-%03d" k <.> fmt
         if fmt == "svg"
           then shipoutSvg path panel
-          else shipoutPdf path Nothing panel
+          else void (shipoutPdf path (PdfSpec PdfOutlines Nothing) panel)
   mapM_ exportFrame (zip [0 :: Int ..] changes)
 
 packageAnim :: FilePath -> String -> FilePath -> IO ()

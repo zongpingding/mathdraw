@@ -2,12 +2,12 @@ use std::f64::consts::PI;
 
 use glam::{DVec2, DVec3};
 use mathdraw_core::{
-    boolean_meshes, is_watertight_mesh, layout_plain_text, mesh_from_region, project_mesh_onto_plane, region_bool,
-    region_classify, region_from_asset, region_from_field, region_from_path, split_mesh, unwrap_items,
-    wrap_region_onto_host, Asset2D, AssetFlattenSpec, BoolOp, CameraSpec, ColorRgba, Cutter, CylinderSpec, ExtrudeSpec,
-    Field2Spec, FillRule, MaterialSpec, PathCmd, PointClass, RasterImage2D, Region2Data, RegionOp, Scene3D, SceneMesh,
-    ShadingMode, SphereSpec, StrokeStyle, SurfaceInstance, TransparencyMode, TriMesh3D, UVItem, UVRect, WrapSpec,
-    WrapStyle, WrappedAsset3D,
+    boolean_meshes, is_watertight_mesh, mesh_from_region, project_mesh_onto_plane, region_bool, region_classify,
+    region_from_asset, region_from_field, region_from_path, split_mesh, unwrap_items, wrap_region_onto_host, Asset2D,
+    AssetFlattenSpec, BoolOp, CameraSpec, ColorRgba, Cutter, CylinderSpec, ExtrudeSpec, Field2Spec, FillRule,
+    MaterialSpec, PathCmd, PointClass, RasterImage2D, Region2Data, RegionOp, Scene3D, SceneMesh, ShadingMode,
+    SphereSpec, StrokeStyle, SurfaceInstance, TransparencyMode, TriMesh3D, UVItem, UVRect, WrapSpec, WrapStyle,
+    WrappedAsset3D,
 };
 
 fn rect_cmds(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<PathCmd> {
@@ -340,7 +340,7 @@ fn scalar_field_boundary_closure_saddle_holes_nan_and_3d_extrusion() {
 #[test]
 fn region_from_asset_glyph_boolean_punchout_and_watertight_extrusion() {
     let black = ColorRgba::new(0.0, 0.0, 0.0, 1.0);
-    let glyph = layout_plain_text("B O", 32.0, None, black).unwrap();
+    let glyph = text_asset("B O", black);
     let r_glyph = region_from_asset(2.0, &glyph).unwrap();
     assert!(r_glyph.components.len() >= 2);
     assert!(r_glyph.components.iter().map(|c| c.holes.len()).sum::<usize>() >= 3);
@@ -557,7 +557,7 @@ fn build_centered_m_solid() -> (Region2Data, TriMesh3D) {
     let r_hol = region_from_path(FillRule::NonZero, flat, &disk_cmds(0.0, 0.0, 0.96, 48)).unwrap();
     let r_isl = region_from_path(FillRule::NonZero, flat, &disk_cmds(0.0, 0.0, 0.52, 48)).unwrap();
     let disk = region_bool(RegionOp::Union, &region_bool(RegionOp::Difference, &r_out, &r_hol), &r_isl);
-    let glyph = layout_plain_text("M", 32.0, None, ColorRgba::rgb(0.0, 0.0, 0.0)).unwrap();
+    let glyph = text_asset("M", ColorRgba::rgb(0.0, 0.0, 0.0));
     let g0 = region_from_asset(0.52, &glyph).unwrap();
     let (mut gx0, mut gx1, mut gy0, mut gy1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
     for c in &g0.components {
@@ -690,4 +690,15 @@ fn region_from_field_edge_interpolation_is_scale_invariant() {
             reg.signed_area()
         );
     }
+}
+
+fn text_asset(text: &str, black: ColorRgba) -> mathdraw_core::Asset2D {
+    std::sync::Arc::new(
+        mathdraw_core::text::shape_text(
+            &mathdraw_core::text::TextSpec { size_pt: 32., font: Default::default(), shaping: Default::default() },
+            text,
+        )
+        .unwrap(),
+    )
+    .asset(black)
 }

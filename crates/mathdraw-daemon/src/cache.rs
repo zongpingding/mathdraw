@@ -1,8 +1,11 @@
 use crate::dispatch::prepared::PreparedScene;
 use crate::protocol::EngineError;
+use mathdraw_core::text::{FontInstance, FontSpec, GlyphRun};
+use mathdraw_core::StampContent;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Weak};
 
 use mathdraw_core::scene::RenderedScene2D;
 use mathdraw_core::{Asset2D, GeomHandle, PdfDocData, Region2Data, TriMesh3D, WrappedAsset3D, WrappedPolygon3D};
@@ -53,6 +56,7 @@ pub struct CachedCurveBranches {
 }
 
 pub enum CachedPayload {
+    Run(Arc<GlyphRun>),
     Mesh(std::sync::Arc<TriMesh3D>),
     WrappedAsset(std::sync::Arc<mathdraw_core::Decal>),
     Asset2D(Asset2D),
@@ -70,6 +74,8 @@ pub struct DaemonCache {
     tick: u64,
     own_bytes_total: usize,
     shared_bytes_total: usize,
+    font_pool: HashMap<[u8; 32], Weak<FontInstance>>,
+    recent_file: Weak<FontInstance>,
     shared_ledger: HashMap<usize, SharedResourceEntry>,
     entries: HashMap<GeomHandle, CachedPayload>,
     meta: HashMap<GeomHandle, CacheEntryMeta>,
@@ -127,6 +133,7 @@ fn estimate_wrapped_asset_bytes(wa: &WrappedAsset3D) -> usize {
 
 fn estimate_asset_bytes(a: &Asset2D) -> usize {
     match a {
+        Asset2D::Text(_) => size_of::<Asset2D>(),
         Asset2D::Vector { shapes, .. } => shapes_bytes(shapes).max(256),
         Asset2D::Raster { image, .. } => image.rgba.len().max(256),
     }
@@ -211,13 +218,115 @@ fn estimate_panel_bytes(p: &RenderedScene2D) -> usize {
             size += bytes(&item.cmds);
         }
         for stamp in &layer.stamped_assets {
-            size += shapes_bytes(&stamp.shapes);
+            size += match &stamp.content {
+                StampContent::Vector(v) => shapes_bytes(v),
+                StampContent::Text(_) => 0,
+                StampContent::Raster(r) => {
+                    size_of_val(&**r)
+                        + r.rgb.len()
+                        + r.alpha.len()
+                        + bytes(&r.clip_rings)
+                        + r.clip_rings.iter().map(bytes).sum::<usize>()
+                }
+            };
         }
     }
     size.max(256)
 }
 
+fn shared_run(run: &Arc<GlyphRun>, shared: &mut HashMap<usize, usize>) {
+    let font = &run.font;
+    let key = Arc::as_ptr(run) as usize;
+    let alloc = size_of::<GlyphRun>() + bytes(&run.items) + run.text.as_ref().map_or(0, String::capacity);
+    shared.insert(key, alloc);
+    shared.insert(Arc::as_ptr(font) as usize, size_of::<FontInstance>() + bytes(&font.key().axes));
+    shared.insert(font.bytes().as_ptr() as usize, font.bytes().len());
+}
+
+fn shared_panel(panel: &RenderedScene2D) -> HashMap<usize, usize> {
+    let mut shared = HashMap::new();
+    for stamp in panel.overlays_2d.iter().flat_map(|l| &l.stamped_assets) {
+        if let StampContent::Text(t) = &stamp.content {
+            shared_run(&t.run, &mut shared);
+        }
+    }
+    shared
+}
+
 impl DaemonCache {
+    pub fn font(&mut self, spec: &FontSpec) -> Result<Arc<FontInstance>, EngineError> {
+        let previous = self.recent_file.upgrade();
+        let font = FontInstance::load_reusing(spec, previous.as_deref())?;
+        let shared = self.intern_font(font);
+        if spec.path.is_some() {
+            self.recent_file = Arc::downgrade(&shared);
+        }
+        Ok(shared)
+    }
+
+    fn intern_font(&mut self, font: FontInstance) -> Arc<FontInstance> {
+        let id = font.key().fingerprint();
+        if let Some(existing) = self.font_pool.get(&id).and_then(Weak::upgrade) {
+            return existing;
+        }
+        self.font_pool.retain(|_, weak| weak.strong_count() > 0);
+        let shared = self.font_pool.values().filter_map(Weak::upgrade).find(|f| f.key().digest == font.key().digest);
+        let font = Arc::new(font.share_bytes(shared.as_deref()));
+        self.font_pool.insert(id, Arc::downgrade(&font));
+        font
+    }
+
+    pub fn run(&self, h: GeomHandle) -> Result<Arc<GlyphRun>, EngineError> {
+        match self.entries.get(&h) {
+            Some(CachedPayload::Run(r)) => Ok(r.clone()),
+            _ => Err(EngineError::new("INVALID_HANDLE", "expected live GlyphRun")),
+        }
+    }
+
+    fn insert_budgeted(
+        &mut self,
+        payload: CachedPayload,
+        own: usize,
+        shared: HashMap<usize, usize>,
+        hash: u64,
+        pins: &mut HashSet<GeomHandle>,
+    ) -> Result<GeomHandle, EngineError> {
+        // Evicting the last older owner may change the incremental cost.
+        loop {
+            let extra =
+                shared.iter().filter(|(k, _)| !self.shared_ledger.contains_key(*k)).map(|(_, b)| *b).sum::<usize>();
+            let need = own.saturating_add(extra);
+            if self.total_bytes().saturating_add(need) <= self.config.max_bytes {
+                break;
+            }
+            self.reserve(need)?;
+        }
+        Ok(self.insert_payload_with_shared(payload, own, shared.into_iter().collect(), hash, pins))
+    }
+
+    pub fn insert_run(
+        &mut self,
+        run: Arc<GlyphRun>,
+        hash: u64,
+        pins: &mut HashSet<GeomHandle>,
+    ) -> Result<GeomHandle, EngineError> {
+        let mut shared = HashMap::new();
+        shared_run(&run, &mut shared);
+        self.insert_budgeted(CachedPayload::Run(run), size_of::<CachedPayload>(), shared, hash, pins)
+    }
+
+    pub fn insert_text_asset(
+        &mut self,
+        run: &Arc<GlyphRun>,
+        color: mathdraw_core::ColorRgba,
+        hash: u64,
+        pins: &mut HashSet<GeomHandle>,
+    ) -> Result<GeomHandle, EngineError> {
+        let mut shared = HashMap::new();
+        shared_run(run, &mut shared);
+        self.insert_budgeted(CachedPayload::Asset2D(run.asset(color)), size_of::<CachedPayload>(), shared, hash, pins)
+    }
+
     pub fn new(config: DaemonCacheConfig) -> Self {
         Self {
             config,
@@ -225,6 +334,8 @@ impl DaemonCache {
             tick: 0,
             own_bytes_total: 0,
             shared_bytes_total: 0,
+            font_pool: HashMap::new(),
+            recent_file: Weak::new(),
             shared_ledger: HashMap::new(),
             entries: HashMap::new(),
             meta: HashMap::new(),
@@ -419,9 +530,14 @@ impl DaemonCache {
         panel: RenderedScene2D,
         content_hash: u64,
         session_pins: &mut HashSet<GeomHandle>,
-    ) -> GeomHandle {
+    ) -> Result<GeomHandle, EngineError> {
         let bytes = estimate_panel_bytes(&panel);
-        self.insert_payload(CachedPayload::RenderedPanel(Box::new(panel)), bytes, content_hash, session_pins)
+        let shared = shared_panel(&panel);
+        let payload = CachedPayload::RenderedPanel(Box::new(panel));
+        if shared.is_empty() {
+            return Ok(self.insert_payload(payload, bytes, content_hash, session_pins));
+        }
+        self.insert_budgeted(payload, bytes, shared, content_hash, session_pins)
     }
 
     pub fn insert_region2(
@@ -493,8 +609,8 @@ impl DaemonCache {
         pins: &mut HashSet<GeomHandle>,
     ) -> Result<GeomHandle, EngineError> {
         let bytes = estimate_panel_bytes(&panel);
-        self.reserve(bytes)?;
-        Ok(self.insert_payload(CachedPayload::FramePanel(Box::new(panel)), bytes, 0, pins))
+        let shared = shared_panel(&panel);
+        self.insert_budgeted(CachedPayload::FramePanel(Box::new(panel)), bytes, shared, 0, pins)
     }
 
     fn insert_payload(

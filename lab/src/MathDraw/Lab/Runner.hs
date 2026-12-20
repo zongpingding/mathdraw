@@ -7,6 +7,7 @@ module MathDraw.Lab.Runner
   , runFigure
   ) where
 
+import Control.Monad (void)
 import Control.Exception (IOException, try)
 import Data.List (isPrefixOf, isSuffixOf)
 import qualified MathDraw.Core as C
@@ -27,14 +28,14 @@ exportFigure sockPath outPath fig =
       box <- fig
       if ".svg" `isSuffixOf` outPath
         then C.shipoutSvg outPath box
-        else C.shipoutPdf outPath Nothing box
+        else void (C.shipoutPdf outPath (C.PdfSpec C.PdfPreferEmbedded Nothing) box)
 
 exportFigureBoth :: FilePath -> FilePath -> FilePath -> Figure -> IO (Either C.DrawError ())
 exportFigureBoth sockPath pdfPath svgPath fig =
   C.runMathDraw sockPath $
     C.withScope C.ReleaseAll $ do
       box <- fig
-      C.shipoutPdf pdfPath Nothing box
+      void (C.shipoutPdf pdfPath (C.PdfSpec C.PdfPreferEmbedded Nothing) box)
       C.shipoutSvg svgPath box
 
 runFigure :: FilePath -> Maybe FilePath -> Figure -> IO ()

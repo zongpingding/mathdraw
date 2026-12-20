@@ -1,5 +1,6 @@
 module Main (main, renderPreview) where
 
+import Control.Monad (void)
 import Data.Maybe (fromMaybe)
 import MathDraw.Core
 import MathDraw.Core.Dual (Dual, constD, evalSurfaceWithNormal)
@@ -26,8 +27,8 @@ withAlpha a (Color r g b _) = Color r g b a
 strokeSolid :: Color -> Double -> StrokeStyle
 strokeSolid col w = StrokeStyle col w []
 
-defaultTextSpec :: TextLayoutSpec
-defaultTextSpec = TextLayoutSpec (AssetFlattenSpec 10 0.35) Nothing
+defaultTextSpec :: TextSpec
+defaultTextSpec = TextSpec (FontSpec BundledFont 0 []) (ShapingSpec [] Nothing Nothing Nothing) 10
 
 defaultRender :: RenderSpec
 defaultRender = RenderSpec HiddenLine OpaqueOnly Nothing Nothing
@@ -172,8 +173,8 @@ panelOverlay :: Colormap -> String -> String -> String -> Double -> Draw Overlay
 panelOverlay pal loTxt hiTxt texTitle texH = do
   let inkTick = rgb 0.18 0.22 0.28
       inkTex  = rgb 0.10 0.16 0.24
-  aLo  <- assetText defaultTextSpec loTxt 6.8 inkTick
-  aHi  <- assetText defaultTextSpec hiTxt 6.8 inkTick
+  aLo  <- shapeText (defaultTextSpec { textSizePt = 6.8 }) loTxt >>= assetGlyphRun inkTick
+  aHi  <- shapeText (defaultTextSpec { textSizePt = 6.8 }) hiTxt >>= assetGlyphRun inkTick
   aTex <- assetFormula FormulaLaTeX texTitle
   let x0 = 188.0
       y0 = 26.0
@@ -319,7 +320,7 @@ buildDemo = do
         , strutY 10.0
         , hcat [p3, strutX 10.0, p4]
         ]
-  shipoutPdf "review/phase39_curvature_heatmap_demo.pdf" Nothing page
+  void (shipoutPdf "review/phase39_curvature_heatmap_demo.pdf" (PdfSpec PdfOutlines Nothing) page)
   shipoutSvg "review/phase39_curvature_heatmap_demo.svg" page
 
 renderPreview :: IO ()

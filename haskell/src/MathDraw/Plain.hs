@@ -72,7 +72,10 @@ module MathDraw.Plain
   , defaultBool
   , defaultMeshImport
   , defaultFlatten
+  , defaultPdfSpec
+  , pdf
   , defaultTextSpec
+  , assetText
   , defaultWrap
   , defaultWrapStyle
   , defaultSsi
@@ -433,8 +436,20 @@ defaultMeshImport = MeshImportSpec 35.0 False True
 defaultFlatten :: AssetFlattenSpec
 defaultFlatten = AssetFlattenSpec 10 0.35
 
-defaultTextSpec :: TextLayoutSpec
-defaultTextSpec = TextLayoutSpec defaultFlatten Nothing
+defaultPdfSpec :: PdfSpec
+defaultPdfSpec = PdfSpec PdfPreferEmbedded Nothing
+
+pdf :: FilePath -> Box2D -> Draw ()
+pdf path box = do
+  _ <- shipoutPdf path defaultPdfSpec box
+  pure ()
+
+defaultTextSpec :: TextSpec
+defaultTextSpec = TextSpec (FontSpec BundledFont 0 []) (ShapingSpec [] Nothing Nothing Nothing) 10
+
+assetText :: TextSpec -> Color -> String -> Draw Asset2D
+assetText spec col str = withScope (TransferToParent (\a -> [assetResource a])) $
+  shapeText spec str >>= assetGlyphRun col
 
 defaultWrap :: WrapSpec
 defaultWrap = WrapSpec 0.015 0.04

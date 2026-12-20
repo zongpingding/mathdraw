@@ -85,26 +85,63 @@ fn tex_source(
     Ok(tex)
 }
 
+fn stage(path: &Path, bytes: &[u8]) -> std::io::Result<tempfile::NamedTempFile> {
+    use std::io::Write;
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    fs::create_dir_all(dir)?;
+    if path.exists() && !path.is_file() {
+        return Err(std::io::Error::other("expected a regular output file"));
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    Ok(tmp)
+}
+
+fn publish(path: &str, bytes: &[u8], tex: Option<&str>) -> std::io::Result<()> {
+    let target = Path::new(path);
+    let pdf = stage(target, bytes)?;
+    let Some(source) = tex else {
+        pdf.persist(target)?;
+        return Ok(());
+    };
+    let sidecar = format!("{path}_tex");
+    let labels = stage(Path::new(&sidecar), source.as_bytes())?;
+    // Keep a same-directory link to the previous sidecar until the PDF rename succeeds.
+    let backup = if Path::new(&sidecar).try_exists()? {
+        let dir = tempfile::tempdir_in(labels.path().parent().unwrap_or(Path::new(".")))?;
+        fs::hard_link(&sidecar, dir.path().join("previous"))?;
+        Some(dir)
+    } else {
+        None
+    };
+    labels.persist(&sidecar)?;
+    if let Err(error) = pdf.persist(target) {
+        match backup {
+            Some(dir) => fs::rename(dir.path().join("previous"), sidecar)?,
+            None => fs::remove_file(sidecar)?,
+        }
+        return Err(error.error);
+    }
+    Ok(())
+}
+
 pub(super) fn pdf(
     path: &str,
     diagram: &Diagram2DRef,
-    labels: Option<&[TexLabel]>,
+    spec: &crate::protocol::PdfSpec,
     cache: &mut DaemonCache,
 ) -> RpcResponse {
-    let (page_w, page_h, panels) = match collect_layout_panels(diagram, cache) {
-        Ok(v) => v,
-        Err(error) => return RpcResponse::Err { error },
+    let mut attempt = || -> Result<RpcResponse, EngineError> {
+        let (w, h, panels) = collect_layout_panels(diagram, cache)?;
+        let tex = spec.tex_labels.as_ref().map(|labels| tex_source(path, w, h, &panels, labels)).transpose()?;
+        let (bytes, mut report) =
+            write_vector_pdf(w, h, &panels, spec.text_mode).map_err(|e| EngineError::new(e.0, e.1))?;
+        publish(path, &bytes, tex.as_deref()).map_err(|e| EngineError::new("IO_ERROR", e.to_string()))?;
+        report.tex_written = tex.is_some();
+        Ok(RpcResponse::PdfReport { report })
     };
-    let tex = match labels.map(|ls| tex_source(path, page_w, page_h, &panels, ls)).transpose() {
-        Ok(t) => t,
-        Err(error) => return RpcResponse::Err { error },
-    };
-    let bytes = write_vector_pdf(page_w, page_h, &panels);
-    let result = write_output_bytes(path, &bytes);
-    if let (RpcResponse::Ok, Some(source)) = (&result, tex) {
-        return write_output_bytes(&format!("{path}_tex"), source.as_bytes());
-    }
-    result
+    attempt().unwrap_or_else(|error| RpcResponse::Err { error })
 }
 
 pub(super) fn svg(path: &str, diagram: &Diagram2DRef, cache: &mut DaemonCache) -> RpcResponse {

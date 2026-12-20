@@ -67,7 +67,7 @@ pub(super) fn from_asset(
     cache_region_with_key(
         "RegionFromAsset",
         vec![hash],
-        hash_serde(&height_world),
+        hash_serde(&(height_world, mathdraw_core::AssetFlattenSpec::default())),
         "INVALID_ASSET",
         |c| {
             let source = c.asset_ref(asset).ok_or("expected a vector asset")?;

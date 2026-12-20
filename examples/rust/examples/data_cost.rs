@@ -58,7 +58,7 @@ fn instances(n: usize) {
     let rendered = scene.render_2d((400., 400.)).unwrap();
     let project = t.elapsed();
     let panels = [ViewportPanel { scene: &rendered, offset_x_pt: 0., offset_y_pt: 0. }];
-    let pdf = write_vector_pdf(400., 400., &panels);
+    let pdf = write_vector_pdf(400., 400., &panels, mathdraw_export::PdfTextMode::PdfOutlines).expect("PDF export").0;
     let svg = write_vector_svg(400., 400., &panels);
     let glb = write_scene_glb(&scene);
     println!(
@@ -90,7 +90,8 @@ fn repeated_panels(scene: &Scene3D) {
                 offset_y_pt: (i / 10) as f32 * 90. + 5.,
             })
             .collect();
-        let pdf = write_vector_pdf(900., 900., &placed);
+        let pdf =
+            write_vector_pdf(900., 900., &placed, mathdraw_export::PdfTextMode::PdfOutlines).expect("PDF export").0;
         let svg = write_vector_svg(900., 900., &placed);
         let mode = if unique { "copies" } else { "shared" };
         println!("panels {mode} pdf={} svg={}", pdf.len(), svg.len());

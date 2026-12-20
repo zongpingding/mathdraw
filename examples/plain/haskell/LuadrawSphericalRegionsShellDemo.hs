@@ -221,7 +221,7 @@ renderPreviewWith useTwoRings = do
         |> withRender ((defaultRender |> withBgColor (Just white)) { outlineVisibility = HiddenLine })
       vp = Viewport 320.0 320.0
   panel <- renderScene view vp scene
-  shipoutPdf "review/luadraw_spherical_regions_shell_demo.pdf" Nothing panel
+  pdf "review/luadraw_spherical_regions_shell_demo.pdf" panel
   shipoutSvg "review/luadraw_spherical_regions_shell_demo.svg" panel
 
 renderPreview :: Draw ()

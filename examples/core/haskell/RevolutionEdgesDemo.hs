@@ -1,5 +1,6 @@
 module Main (main) where
 
+import Control.Monad (void)
 import Data.Maybe (fromMaybe)
 import MathDraw.Core
 import MathDraw.Core.Dual (Dual, constD, evalWithDeriv)
@@ -21,8 +22,8 @@ rgb r g b = Color r g b 1.0
 cobalt :: Color
 cobalt = rgb 0.18 0.42 0.72
 
-defaultTextLayout :: TextLayoutSpec
-defaultTextLayout = TextLayoutSpec (AssetFlattenSpec 8 0.15) Nothing
+defaultTextLayout :: TextSpec
+defaultTextLayout = TextSpec (FontSpec BundledFont 0 []) (ShapingSpec [] Nothing Nothing Nothing) 10
 
 defaultLightingSpec :: LightingSpec
 defaultLightingSpec = LightingSpec (1.2, 1.4, 2.2) 0.36 0.64
@@ -41,7 +42,7 @@ sampleCurve f (t0, t1) n =
 title :: String -> Draw Overlay2DLayer
 title txt = do
   let ink = rgb 0.10 0.16 0.24
-  a <- assetText defaultTextLayout txt 9.0 ink
+  a <- shapeText (defaultTextLayout { textSizePt = 9.0 }) txt >>= assetGlyphRun ink
   let (aw, ah) = assetSizePt a
       w = 9.0 * aw / ah
       label = StampedAsset2D ((200.0 - w) / 2.0) 153.0 w 9.0 a (Just ink)
@@ -107,7 +108,7 @@ example = do
   high <- row 48
   methods <- construction
   let page = vcat [low, high, methods]
-  shipoutPdf "review/revolution_edges.pdf" Nothing page
+  void (shipoutPdf "review/revolution_edges.pdf" (PdfSpec PdfOutlines Nothing) page)
   shipoutSvg "review/revolution_edges.svg" page
 
 main :: IO ()

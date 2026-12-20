@@ -152,6 +152,7 @@ hidden-modules:
     MathDraw.Core.Ops
     MathDraw.Core.Scene
     MathDraw.Core.Session
+    MathDraw.Core.Text
     MathDraw.Core.Tolerance
     MathDraw.Core.Types
     MathDraw.Core.Wire
@@ -191,7 +192,7 @@ depends: {", ".join(dep_ids)}
     lab_objs = sorted(str(p) for p in lab_build.rglob("*.o"))
     subprocess.run(["ar", "rcs", str(lab_build / "libHSmathdraw-lab-0.1.0.0.a"), *lab_objs], check=True)
 
-    lab_dep_ids = [resolve_sys_pkg_id("base"), "mathdraw-0.3.0.0"]
+    lab_dep_ids = [resolve_sys_pkg_id("base"), resolve_sys_pkg_id("process"), "mathdraw-0.3.0.0"]
     lab_conf = f"""name: mathdraw-lab
 version: 0.1.0.0
 id: mathdraw-lab-0.1.0.0
@@ -210,6 +211,7 @@ exposed-modules:
     MathDraw.Lab.Topology
     MathDraw.Lab.Animation
     MathDraw.Lab.Runner
+    MathDraw.Lab.Formula
 hidden-modules:
     MathDraw.Lab.Internal.Diagnostic
     MathDraw.Lab.Internal.Plot2D

@@ -18,7 +18,7 @@ python3 -B scripts/run_stress.py --figure 10 --format svg
 
 `mathdraw` Haskell 库遵循类 TeX 的分层设计，共暴露四个纯 Haskell2010 模块：
 
-- **`MathDraw.Core`**（搭配 `MathDraw.Core.Tuning`、`MathDraw.Core.Dual`）：不可约微核层，提供 `Draw` 原语与纯二维盒排版（Core RPC 4），零默认参数、零语法糖。详参 [PRIMITIVES.zh-CN.md](docs/PRIMITIVES.zh-CN.md)。
+- **`MathDraw.Core`**（搭配 `MathDraw.Core.Tuning`、`MathDraw.Core.Dual`）：不可约微核层，提供 `Draw` 原语与纯二维盒排版（Core RPC 5），零默认参数、零语法糖。详参 [PRIMITIVES.zh-CN.md](docs/PRIMITIVES.zh-CN.md)。
 - **`MathDraw.Plain`**：直接构建在 `MathDraw.Core` 之上的单文件日常格式库（类比 `plain.tex`），自动重导出 `Core` / `Tuning` / `Dual`，提供与 Rust 内核对齐的 `default*` 默认记录、管道符 `(|>)`、`with*` 记录修改器、三维向量/平面/矩阵代数、解析采样和二维盒排版组合子。详参 [PLAIN.zh-CN.md](docs/PLAIN.zh-CN.md)。
 
 ## 最小示例
@@ -37,13 +37,19 @@ example = do
   let mat   = defaultMaterial |> withShading Gouraud
       scene = meshNode ball mat defaultSilhouette
   page <- renderScene defaultView (Viewport 144.0 144.0) scene
-  shipoutPdf "sphere.pdf" Nothing page
+  pdf "sphere.pdf" page
   shipoutSvg "sphere.svg" page
   shipoutGlb "sphere.glb" scene
 
 main :: IO ()
 main = runMathDrawDefault example >>= either (die . show) pure
 ```
+
+## 文字与字形几何
+
+普通文字可以直接输出带子集字体的 PDF，无需安装 TeX。需要修改位置、沿路径排字或挤出立体字时，可复用同一段文字的度量和曲线。导入页、公式路径和曲面贴花按图形输出。[文字与 PDF 原语](docs/PRIMITIVES.zh-CN.md#单段文字与-pdf-策略)
+
+两个独立的 Lab 示例展示了六种用法。[字形与曲面](lab/demos/TypographyDemo.hs)组合曲线排字、可变字体及立体字。[区域排版](lab/demos/RegionTypesettingDemo.hs)比较裁剪、布尔求交与保留完整字形的排版，再演示带孔分栏和字形填充。[运行方法与样张](lab/evidence/text-studies.md)
 
 ## 离线动画与视频导出
 
@@ -107,3 +113,5 @@ cabal run --offline exe:mathdraw-example
 - 三维实体布尔运算与切分使用 Manifold 的 Rust 移植。[Manifold](https://github.com/elalish/manifold) · [manifold-rust](https://github.com/larsbrubaker/manifold-rust)
 - 二维区域布尔运算与裁剪使用 iOverlay，多边形三角剖分使用 earcutr。[iOverlay（`i_overlay`）](https://github.com/iShape-Rust/iOverlay) · [earcutr](https://github.com/frewsxcv/earcutr)
 - 三维空间查询与消隐中的射线测试使用 Parry，PDF 文件写出使用 pdf-writer。[Parry](https://github.com/dimforge/parry) · [pdf-writer](https://github.com/typst/pdf-writer)
+- 普通文字使用 Rustybuzz 做 OpenType 塑形，PDF 字体嵌入使用 subsetter 生成子集。[Rustybuzz](https://github.com/harfbuzz/rustybuzz) · [subsetter](https://github.com/typst/subsetter)
+- 字体解析与曲线度量分别使用 ttf-parser 和 kurbo，内置字体为 Liberation Sans。

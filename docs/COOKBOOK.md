@@ -74,10 +74,16 @@ The dodecahedron stress example bundles 70 vector frames into one SVG, plays the
 ```haskell
 let spec = Field2Spec 160 160 (-2.2, -2.2) (2.2, 2.2)
 regField <- regionFromScalarFn spec 0.0 (\x y -> min (abs (sqrt (x*x + y*y) - 1.35) - 0.42) (sqrt (x*x + y*y) - 0.45))
-glyph    <- assetText defaultTextSpec "M" 32.0 black
+glyph    <- assetText (defaultTextSpec { textSizePt = 32.0 }) black "M"
 regGlyph <- regionFromAsset 0.55 glyph
 regFinal <- regionBool RegionDifference regField regGlyph
 comps    <- regionComponents regFinal
 -- 2D masked heatmap via clipByRegion + outline via paintRegion, and 3D solid via meshRegion:
 solid    <- meshRegion (Just (defaultExtrude { extrudeHeight = 0.65 })) regFinal
 ```
+
+### Text and publication
+
+In `MathDraw.Plain`, `assetText (defaultTextSpec { textSizePt = 12 }) black "AV"` transfers only the asset to its parent. Reuse a `shapeText` result for measurement, curves or multiple colors. At natural size, add the lower-left ink offset to the baseline when stamping. The default is 10 bp with standard kerning and ligatures. Missing glyphs fail explicitly. Spaces contribute to advance. Place separate lines on explicit baselines as in the [multiline example](../haskell/test/TextSpec.hs).
+
+`pdf "plot.pdf" panel` prefers embedding and discards the success report. For auditing, use `report <- shipoutPdf "plot.pdf" (PdfSpec PdfRequireEmbedded Nothing) panel`. See [text runs and PDF policy](PRIMITIVES.md#text-runs-and-pdf-policy).

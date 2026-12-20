@@ -224,7 +224,8 @@ fn main() {
         ViewportPanel { offset_x_pt: margin + vp.0 as f32 + gap, offset_y_pt: margin, scene: &right_2d },
     ];
 
-    let pdf_bytes = write_vector_pdf(page_w, page_h, &panels);
+    let pdf_bytes =
+        write_vector_pdf(page_w, page_h, &panels, mathdraw_export::PdfTextMode::PdfOutlines).expect("PDF export").0;
     let out_path = Path::new(&out_arg);
     if let Some(parent) = out_path.parent() {
         if !parent.as_os_str().is_empty() {

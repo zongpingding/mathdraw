@@ -40,7 +40,7 @@ main = runMathDrawDefault work >>= either (error . show) pure
                <> meshNode tri defaultMaterial (silSolid (strokeSolid ink 0.8))
                <> meshNode ball defaultMaterial noSilhouette
       panel <- renderScene defaultView (Viewport (mm 80) (mm 60)) scene
-      shipoutPdf "first.pdf" Nothing panel
+      pdf "first.pdf" panel
 ```
 
 ### 完整示例：平面剖切与管道组合
@@ -69,7 +69,7 @@ build outPdf = do
         |> withTuning (Just defaultTuning { tunPanelBorderWidthPt = 0.0 })
 
   panel <- renderScene view (Viewport (mm 80) (mm 90)) scene
-  shipoutPdf outPdf Nothing panel
+  pdf outPdf panel
 
 main :: IO ()
 main = do
@@ -179,7 +179,10 @@ defaultImplicitCut :: ImplicitCutSpec
 defaultBool       :: BoolSpec
 defaultMeshImport :: MeshImportSpec
 defaultFlatten    :: AssetFlattenSpec
-defaultTextSpec   :: TextLayoutSpec
+defaultTextSpec   :: TextSpec
+assetText         :: TextSpec -> Color -> String -> Draw Asset2D
+defaultPdfSpec    :: PdfSpec
+pdf               :: FilePath -> Box2D -> Draw ()
 defaultWrap       :: WrapSpec
 defaultWrapStyle  :: WrapStyle
 defaultSsi        :: SsiSpec
@@ -207,7 +210,8 @@ defaultSsi        :: SsiSpec
 | `defaultBool` | `BoolSpec` | `boolSolver = SolverAuto`、`boolCreaseAngleDeg = 35.0` |
 | `defaultMeshImport` | `MeshImportSpec` | `importCreaseAngleDeg = 35.0`、`importRecomputeNormals = False`、`importNormalizeUnit = True` |
 | `defaultFlatten` | `AssetFlattenSpec` | `flattenCurveSteps = 10`、`flattenMiterMinCos = 0.35` |
-| `defaultTextSpec` | `TextLayoutSpec` | `textFlatten = defaultFlatten`、`textFontPath = Nothing` |
+| `defaultTextSpec` | `TextSpec` | `TextSpec (FontSpec BundledFont 0 []) (ShapingSpec [] Nothing Nothing Nothing) 10` |
+| `defaultPdfSpec` | `PdfSpec` | `PdfSpec PdfPreferEmbedded Nothing` |
 | `defaultWrap` | `WrapSpec` | `wrapLift = 0.015`、`wrapSubdivMax = 0.04` |
 | `defaultWrapStyle` | `WrapStyle` | `wrapOpacity = 1.0`、`wrapTint = Nothing`、`wrapBack = HideBack` |
 | `defaultSsi` | `SsiSpec` | `ssiBbox = ((-2.5, -2.5, -2.5), (2.5, 2.5, 2.5))`、`ssiGridRes = 24`、`ssiTimeoutMs = Nothing`、`ssiMaxNewtonIters = 12`、`ssiTol = 1.0e-10`、`ssiMaxTraceSteps = 4000`、`ssiRequireSymbolic = False` |
@@ -246,7 +250,7 @@ overlayNode      :: Overlay2DLayer -> Scene3D
 
 **注意：`meshNode` 与 `meshNodeAt` 返回 `Scene3D`，不是 `MeshNode` 记录。需要记录时使用 `MeshNode` 构造器。**
 
-`Overlay2DLayer` 没有 `Monoid` 实例。用 `mconcat (map overlayNode layers)` 合成场景，场景保留列表顺序和每层独立的裁剪域。PDF 与 SVG 先绘制位图贴片，再绘制矢量叠层。[符号速查](SYMBOLS.md)
+`Overlay2DLayer` 没有 `Monoid` 实例。用 `mconcat (map overlayNode layers)` 合成场景，场景保留列表顺序和每层独立的裁剪域。PDF 和 SVG 逐层绘制，层内先画 items，再按 stamps 顺序绘制矢量、文字和位图。[符号速查](SYMBOLS.md)
 
 ### 2.6 记录修改器（14）
 
@@ -344,3 +348,9 @@ extrudeAsset       :: ExtrudeSpec -> Double -> Asset2D -> Draw Mesh3D
 
 - `examples/core/{haskell,stress}`：纯 `MathDraw.Core` 实现，不依赖 `MathDraw.Plain`。
 - `examples/plain/{haskell,stress}`：基于 `MathDraw.Plain` 的等价实现。
+
+### 文字和出版
+
+`MathDraw.Plain` 中的 `assetText (defaultTextSpec { textSizePt = 12 }) black "AV"` 只向外层交接资产。相同文字需要度量、轮廓或多种颜色时，直接复用 `shapeText` 的结果。按自然尺寸贴印时，将墨迹框左下角偏移加到基线。默认字号 10 bp，采用标准字偶距和连字，缺字会报错。空格会改变前进量。多行按基线分开排版，见[多行布局测试](../haskell/test/TextSpec.hs)。
+
+`pdf "plot.pdf" panel` 采用首选嵌入模式，丢弃成功报告。需要核对嵌入和映射时，用 `report <- shipoutPdf "plot.pdf" (PdfSpec PdfRequireEmbedded Nothing) panel`。详见[原语手册](PRIMITIVES.zh-CN.md#单段文字与-pdf-策略)。

@@ -61,11 +61,8 @@ defaultRender = RenderSpec
   , renderFog         = Nothing
   }
 
-defaultTextSpec :: TextLayoutSpec
-defaultTextSpec = TextLayoutSpec
-  { textFlatten  = AssetFlattenSpec 10 0.35
-  , textFontPath = Nothing
-  }
+defaultTextSpec :: TextSpec
+defaultTextSpec = TextSpec (FontSpec BundledFont 0 []) (ShapingSpec [] Nothing Nothing Nothing) 10
 
 saddleFn :: Dual -> Dual -> (Dual, Dual, Dual)
 saddleFn u v = (u, v, u * v)
@@ -204,7 +201,7 @@ mkTexLabel pos tex hPt col = do
 
 mkTextLabel :: Pt3 -> String -> Double -> Color -> Draw Scene3D
 mkTextLabel pos txt hPt col = do
-  a <- assetText defaultTextSpec txt hPt col
+  a <- shapeText (defaultTextSpec { textSizePt = hPt }) txt >>= assetGlyphRun col
   let (w0, h0) = assetSizePt a
       wPt = if h0 > 1.0e-6 then hPt * (w0 / h0) else hPt
   pure (mempty { sceneLabels = [Label3D pos (0.0, 0.0) a wPt hPt (Just col)] })

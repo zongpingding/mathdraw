@@ -5,8 +5,8 @@ use crate::protocol::{
 };
 use glam::{DMat4, DVec2, DVec3, DVec4};
 use mathdraw_core::{
-    Asset2D, CameraSpec, Curve3D, CurveMarker, GeomHandle, Label3D, LightingSpec, Marker3D, MarkerKind, Overlay2DLayer,
-    Scene3D, SceneMesh, StampedAsset2D, TriMesh3D, TuningSpec,
+    CameraSpec, Curve3D, CurveMarker, GeomHandle, Label3D, LightingSpec, Marker3D, MarkerKind, Overlay2DLayer, Scene3D,
+    SceneMesh, StampedAsset2D, TriMesh3D, TuningSpec,
 };
 use std::collections::HashSet;
 
@@ -200,22 +200,14 @@ fn assemble_scene_3d(
 }
 
 pub(super) fn resolve_overlay_layer(layer_ref: &Overlay2DLayerRef, cache: &mut DaemonCache) -> Overlay2DLayer {
-    let mut stamped_assets = Vec::new();
-    for st in &layer_ref.stamps {
-        if let Some(Asset2D::Vector { shapes, .. }) = cache.get_asset(st.asset) {
-            let mut cloned = shapes.clone();
-            for sh in &mut cloned {
-                sh.fill = sh.fill.map(|v| st.color_override.unwrap_or(v));
-            }
-            stamped_assets.push(StampedAsset2D {
-                x_pt: st.x_pt,
-                y_pt: st.y_pt,
-                width_pt: st.width_pt,
-                height_pt: st.height_pt,
-                shapes: cloned,
-            });
-        }
-    }
+    let stamped_assets = layer_ref
+        .stamps
+        .iter()
+        .filter_map(|st| {
+            let asset = cache.get_asset(st.asset)?;
+            Some(StampedAsset2D::from_asset(asset, [st.x_pt, st.y_pt, st.width_pt, st.height_pt], st.color_override))
+        })
+        .collect();
     Overlay2DLayer { clip_cmds: layer_ref.clip_cmds.clone(), items: layer_ref.items.clone(), stamped_assets }
 }
 

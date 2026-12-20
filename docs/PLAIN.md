@@ -40,7 +40,7 @@ main = runMathDrawDefault work >>= either (error . show) pure
                <> meshNode tri defaultMaterial (silSolid (strokeSolid ink 0.8))
                <> meshNode ball defaultMaterial noSilhouette
       panel <- renderScene defaultView (Viewport (mm 80) (mm 60)) scene
-      shipoutPdf "first.pdf" Nothing panel
+      pdf "first.pdf" panel
 ```
 
 ### Complete Example: Plane Cut & Pipeline
@@ -69,7 +69,7 @@ build outPdf = do
         |> withTuning (Just defaultTuning { tunPanelBorderWidthPt = 0.0 })
 
   panel <- renderScene view (Viewport (mm 80) (mm 90)) scene
-  shipoutPdf outPdf Nothing panel
+  pdf outPdf panel
 
 main :: IO ()
 main = do
@@ -179,7 +179,10 @@ defaultImplicitCut :: ImplicitCutSpec
 defaultBool       :: BoolSpec
 defaultMeshImport :: MeshImportSpec
 defaultFlatten    :: AssetFlattenSpec
-defaultTextSpec   :: TextLayoutSpec
+defaultTextSpec   :: TextSpec
+assetText         :: TextSpec -> Color -> String -> Draw Asset2D
+defaultPdfSpec    :: PdfSpec
+pdf               :: FilePath -> Box2D -> Draw ()
 defaultWrap       :: WrapSpec
 defaultWrapStyle  :: WrapStyle
 defaultSsi        :: SsiSpec
@@ -207,7 +210,8 @@ defaultSsi        :: SsiSpec
 | `defaultBool` | `BoolSpec` | `boolSolver = SolverAuto`, `boolCreaseAngleDeg = 35.0` |
 | `defaultMeshImport` | `MeshImportSpec` | `importCreaseAngleDeg = 35.0`, `importRecomputeNormals = False`, `importNormalizeUnit = True` |
 | `defaultFlatten` | `AssetFlattenSpec` | `flattenCurveSteps = 10`, `flattenMiterMinCos = 0.35` |
-| `defaultTextSpec` | `TextLayoutSpec` | `textFlatten = defaultFlatten`, `textFontPath = Nothing` |
+| `defaultTextSpec` | `TextSpec` | `TextSpec (FontSpec BundledFont 0 []) (ShapingSpec [] Nothing Nothing Nothing) 10` |
+| `defaultPdfSpec` | `PdfSpec` | `PdfSpec PdfPreferEmbedded Nothing` |
 | `defaultWrap` | `WrapSpec` | `wrapLift = 0.015`, `wrapSubdivMax = 0.04` |
 | `defaultWrapStyle` | `WrapStyle` | `wrapOpacity = 1.0`, `wrapTint = Nothing`, `wrapBack = HideBack` |
 | `defaultSsi` | `SsiSpec` | `ssiBbox = ((-2.5, -2.5, -2.5), (2.5, 2.5, 2.5))`, `ssiGridRes = 24`, `ssiTimeoutMs = Nothing`, `ssiMaxNewtonIters = 12`, `ssiTol = 1.0e-10`, `ssiMaxTraceSteps = 4000`, `ssiRequireSymbolic = False` |
@@ -246,7 +250,7 @@ overlayNode      :: Overlay2DLayer -> Scene3D
 
 **Note. `meshNode` and `meshNodeAt` return `Scene3D`. Use the `MeshNode` constructor for a node record.**
 
-`Overlay2DLayer` has no `Monoid` instance. Combine layers as `mconcat (map overlayNode layers)`. The resulting scene preserves list order and each layer’s clip. PDF and SVG draw raster stamps before the vector overlay pass. See the [symbol index](SYMBOLS.md).
+`Overlay2DLayer` has no `Monoid` instance. Combine layers as `mconcat (map overlayNode layers)`. The resulting scene preserves list order and each layer’s clip. PDF and SVG paint each layer’s items before its stamps, preserving the order of vector, text and raster stamps. See the [symbol index](SYMBOLS.md).
 
 ### 2.6 Record Modifiers (14)
 
@@ -345,3 +349,9 @@ The repository maintains parallel implementations of the complete demo and stres
 
 - `examples/core/{haskell,stress}`: Pure `MathDraw.Core` implementations with zero `MathDraw.Plain` dependency.
 - `examples/plain/{haskell,stress}`: Equivalent implementations built on `MathDraw.Plain`.
+
+### Text and publication
+
+In `MathDraw.Plain`, `assetText (defaultTextSpec { textSizePt = 12 }) black "AV"` transfers only the asset to its parent. Reuse a `shapeText` result for measurement, curves or multiple colors. At natural size, add the lower-left ink offset to the baseline when stamping. The default is 10 bp with standard kerning and ligatures. Missing glyphs fail explicitly. Spaces contribute to advance. Place separate lines on explicit baselines as in the [multiline example](../haskell/test/TextSpec.hs).
+
+`pdf "plot.pdf" panel` prefers embedding and discards the success report. For auditing, use `report <- shipoutPdf "plot.pdf" (PdfSpec PdfRequireEmbedded Nothing) panel`. See [text runs and PDF policy](PRIMITIVES.md#text-runs-and-pdf-policy).

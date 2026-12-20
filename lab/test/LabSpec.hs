@@ -1,6 +1,7 @@
 -- Unit and live-daemon integration tests for MathDraw.Lab (Groups 1, 2, and 3).
 module Main (main) where
 
+import Control.Monad (void)
 import Control.Monad (unless)
 import Data.List (isInfixOf)
 import qualified MathDraw.Core as C
@@ -107,7 +108,7 @@ runLiveDaemonTests sock = do
   resReleased <- C.runMathDraw sock $ do
     staleBox <- C.withScope C.ReleaseAll $
       plot sin (-1.0, 1.0) |> withViewport 120.0 90.0 |> render2d
-    C.shipoutPdf "/tmp/lab_stale_should_fail.pdf" Nothing staleBox
+    void (C.shipoutPdf "/tmp/lab_stale_should_fail.pdf" (C.PdfSpec C.PdfPreferEmbedded Nothing) staleBox)
   case resReleased of
     Left _ -> putStrLn "  [PASS] untransferred ReleaseAll handle rejected outside scope"
     Right () -> hPutStrLn stderr "  [FAIL] untransferred ReleaseAll handle unexpectedly succeeded" >> exitFailure

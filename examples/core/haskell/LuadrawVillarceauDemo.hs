@@ -1,5 +1,6 @@
 module Main (main, renderPreview) where
 
+import Control.Monad (void)
 import Data.Maybe (fromMaybe)
 import MathDraw.Core
 import MathDraw.Core.Dual (Dual, constD, evalSurfaceWithNormal, evalWithDeriv)
@@ -319,7 +320,7 @@ buildVillarceau = do
         <> lblX <> lblY <> lblZ <> lblR1 <> lblR2 <> lblMr <> lblPr
 
   diag <- renderScene view (Viewport 340.0 275.0) scene
-  shipoutPdf "review/luadraw_villarceau.pdf" Nothing diag
+  void (shipoutPdf "review/luadraw_villarceau.pdf" (PdfSpec PdfOutlines Nothing) diag)
   shipoutSvg "review/luadraw_villarceau.svg" diag
 
 renderPreview :: IO ()

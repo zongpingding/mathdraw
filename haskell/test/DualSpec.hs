@@ -1,5 +1,7 @@
 module Main (main) where
 
+import Control.Monad (void)
+import TextSpec (testText, testTextSocket)
 import qualified Data.ByteString as BS
 import MathDraw.Core
 import MathDraw.Core.Types (Mesh3D (..), unDraw)
@@ -54,6 +56,7 @@ translateMat4 (tx, ty, tz) =
 
 runLiveIntegration :: FilePath -> FilePath -> IO ()
 runLiveIntegration sockPath outDir = do
+  testTextSocket sockPath outDir
   let pdfPath = outDir ++ "/core_v3_test.pdf"
       svgPath = outDir ++ "/core_v3_test.svg"
       glbPath = outDir ++ "/core_v3_test.glb"
@@ -101,7 +104,7 @@ runLiveIntegration sockPath outDir = do
         ovLayer = Overlay2DLayer Nothing [] [stamp]
     panel2d <- renderOverlay (Viewport 48.0 28.0) ovLayer
     let composed = hcat [panel3d, strutX 8.0, vcat [panel2d, strutY 4.0]]
-    shipoutPdf pdfPath Nothing composed
+    void (shipoutPdf pdfPath (PdfSpec PdfOutlines Nothing) composed)
     shipoutSvg svgPath composed
     shipoutGlb glbPath scene
     ssiStrict <- intersectSurfaces
@@ -237,6 +240,7 @@ testPlainLayer eps = do
 
 main :: IO ()
 main = do
+  testText
   let eps = Tol.arcLengthMin
   -- 1. Dual Eq/Ord and pole protection.
   assertTrue "Dual Eq ignores derivative" (Dual pi 1.0 == Dual pi 0.0)

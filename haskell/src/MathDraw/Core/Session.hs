@@ -38,7 +38,7 @@ runMathDraw sockPath action =
 
 requireProtocol :: Draw ()
 requireProtocol = Draw $ \conn -> do
-  let request = MpMap [("op", MpStr "RequireProtocol"), ("version", MpUInt 4)]
+  let request = MpMap [("op", MpStr "RequireProtocol"), ("version", MpUInt 5)]
   result <- unDraw (rpcDraw request (const (Right ()))) conn
   pure $ case result of
     Left (DrawError "DECODE_ERROR" _) ->

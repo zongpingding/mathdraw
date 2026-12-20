@@ -16,9 +16,6 @@ mat4FromPosDirScale (px, py, pz) dir s =
      , px,     py,     pz,     1.0
      ]
 
-textLayout :: TextLayoutSpec
-textLayout = defaultTextSpec { textFlatten = AssetFlattenSpec 8 0.15 }
-
 plasmaRgb :: Double -> (Double, Double, Double)
 plasmaRgb rawT =
   let t = max 0.0 (min 1.0 rawT)
@@ -72,7 +69,7 @@ buildDemo = do
         [StampedAsset2D 10.0 168.0 200.0 9.5 a (Just titleInk)]
 
   -- Panel 1: Smooth sphere & cone (no stroke, antialiased clip)
-  t1 <- assetText textLayout "1. Smooth Sphere & Cone (No Stroke, Antialiased Clip)" 8.2 titleInk
+  t1 <- assetText (defaultTextSpec { textSizePt = 8.2 }) titleInk "1. Smooth Sphere & Cone (No Stroke, Antialiased Clip)"
   coarseCone <- meshCone
     (defaultCone { coneCenter = (0.85, 0.0, -0.55), coneBottomRadius = 0.65, coneHeight = 1.45, coneVSegs = 2, coneApexEpsRatio = 1.0e-4 })
   coarseSph  <- meshSphere
@@ -86,7 +83,7 @@ buildDemo = do
   p1 <- renderScene (mkView cam1) vp s1
 
   -- Panel 2: Translucent torus with inner hole (PerSheetGroup + Back/Front sheets)
-  t2 <- assetText textLayout "2. Translucent Torus (Inner Hole + Back/Front Clip)" 8.2 titleInk
+  t2 <- assetText (defaultTextSpec { textSizePt = 8.2 }) titleInk "2. Translucent Torus (Inner Hole + Back/Front Clip)"
   coarseTorus <- sampleSurface (torusSurf 1.05 0.42) (0.0, 2.0 * pi) (0.0, 2.0 * pi) (72, 36) (True, True)
   let cam2 = defaultCamera { camEye = (4.0, 3.6, 2.8), camTarget = (0.0, 0.0, 0.0), camFovDeg = 34.0 }
       s2 = meshNode coarseTorus (gouraudMat (withAlpha 0.72 (rgb 0.18 0.58 0.56))) noSilhouette
@@ -94,7 +91,7 @@ buildDemo = do
   p2 <- renderScene (mkView cam2) vp s2
 
   -- Panel 3: Sharp C0 polyhedron corners vs open curved saddle sheet
-  t3 <- assetText textLayout "3. Sharp C0 Cube Corners + Open Curved Saddle" 8.2 titleInk
+  t3 <- assetText (defaultTextSpec { textSizePt = 8.2 }) titleInk "3. Sharp C0 Cube Corners + Open Curved Saddle"
   boxRaw <- cubeGeo 0.52
   sadRaw <- sampleSurface saddleSurf (-0.95, 0.95) (-0.95, 0.95) (36, 36) (False, False)
   let cam3 = defaultCamera { camEye = (4.2, 3.4, 2.6), camTarget = (0.0, 0.0, 0.0), camFovDeg = 34.0 }
@@ -106,7 +103,7 @@ buildDemo = do
   p3 <- renderScene (mkView cam3) vp s3
 
   -- Panel 4: Extreme grazing needle cones (sharp apex + narrow elliptical bases)
-  t4 <- assetText textLayout "4. Extreme Grazing Needle Cones (InstancedMesh)" 8.2 titleInk
+  t4 <- assetText (defaultTextSpec { textSizePt = 8.2 }) titleInk "4. Extreme Grazing Needle Cones (InstancedMesh)"
   needleProto <- meshCone
     (defaultCone { coneBottomRadius = 0.14, coneHeight = 0.85, coneUSegs = 32, coneVSegs = 2, coneApexEpsRatio = 1.0e-4 })
   let cam4 = defaultCamera { camEye = (3.6, 3.2, 2.2), camTarget = (0.0, 0.0, 0.0), camFovDeg = 34.0 }
@@ -129,7 +126,7 @@ buildDemo = do
   p4 <- renderScene (mkView cam4) vp s4
 
   let page = grid2D 10.0 10.0 [[p1, p2], [p3, p4]]
-  shipoutPdf "review/type4_clip_stress_demo.pdf" Nothing page
+  pdf "review/type4_clip_stress_demo.pdf" page
   shipoutSvg "review/type4_clip_stress_demo.svg" page
 
 renderPreview :: IO ()

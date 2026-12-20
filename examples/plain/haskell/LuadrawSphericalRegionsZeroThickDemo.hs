@@ -346,7 +346,7 @@ renderPreview = do
               |> withRender (defaultRender |> withBgColor (Just white))
             vp = Viewport 320.0 320.0
         panel <- renderScene view vp scene
-        shipoutPdf "review/luadraw_spherical_regions_zero_thick_demo.pdf" Nothing panel
+        pdf "review/luadraw_spherical_regions_zero_thick_demo.pdf" panel
         shipoutSvg "review/luadraw_spherical_regions_zero_thick_demo.svg" panel
   res <- runMathDrawDefault drawAction `finally` cleanup
   case res of

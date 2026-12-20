@@ -1,5 +1,6 @@
 module Main (main, renderPreview) where
 
+import Control.Monad (void)
 import Data.Maybe (fromMaybe)
 import MathDraw.Core
 import MathDraw.Core.Dual (Dual, constD, evalWithDeriv)
@@ -247,7 +248,7 @@ buildPhase3Demo outPdf outSvg outGlb = do
   let row1 = hcat [topLeft, strutX 12.0, topRight]
       row2 = hcat [botLeft, strutX 12.0, botRight]
       page = vcat [row1, strutY 12.0, row2]
-  shipoutPdf outPdf Nothing page
+  void (shipoutPdf outPdf (PdfSpec PdfOutlines Nothing) page)
   shipoutSvg outSvg page
   shipoutGlb outGlb boolScene
 

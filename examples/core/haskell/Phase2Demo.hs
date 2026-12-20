@@ -1,5 +1,6 @@
 module Main (main, renderPreview) where
 
+import Control.Monad (void)
 import Data.Maybe (fromMaybe)
 import MathDraw.Core
 import MathDraw.Core.Dual (Dual, constD, evalWithDeriv)
@@ -154,7 +155,7 @@ buildPhase2Demo :: FilePath -> Draw ()
 buildPhase2Demo outPdf = do
   leftPanel  <- buildVivianiPanel
   rightPanel <- buildSweepPanel
-  shipoutPdf outPdf Nothing (hcat [leftPanel, strutX 14.0, rightPanel])
+  void (shipoutPdf outPdf (PdfSpec PdfOutlines Nothing) (hcat [leftPanel, strutX 14.0, rightPanel]))
 
 -- Zero-argument entry point for ghcid hot-reload: ghcid --test=renderPreview
 renderPreview :: IO ()

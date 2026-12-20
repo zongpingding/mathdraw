@@ -1,7 +1,7 @@
 cabal-version:      2.4
 name:               mathdraw
 version:            0.3.0.0
-synopsis:           Pure Haskell2010 microkernel client for mathdraw-daemon (Core v3)
+synopsis:           Pure Haskell2010 microkernel client for mathdraw-daemon (Core RPC v5)
 license:            MIT
 build-type:         Simple
 
@@ -20,6 +20,7 @@ library
     MathDraw.Core.Ops
     MathDraw.Core.Scene
     MathDraw.Core.Session
+    MathDraw.Core.Text
     MathDraw.Core.Tolerance
     MathDraw.Core.Types
     MathDraw.Core.Wire
@@ -38,6 +39,7 @@ test-suite mathdraw-test
   default-language: Haskell2010
   ghc-options:      -Wall
   other-modules:
+    TextSpec
     MathDraw.Core
     MathDraw.Core.Dual
     MathDraw.Core.Encode
@@ -45,6 +47,7 @@ test-suite mathdraw-test
     MathDraw.Core.Ops
     MathDraw.Core.Scene
     MathDraw.Core.Session
+    MathDraw.Core.Text
     MathDraw.Core.Tolerance
     MathDraw.Core.Types
     MathDraw.Core.Tuning

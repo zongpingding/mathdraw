@@ -1,6 +1,6 @@
 # MathDraw 原生文字、字形几何与 PDF 字体子集化实施计划
 
-执行对象为负责 MathDraw 的 AGENT。制定日期为 2026-12-20。依据 `mathdraw-main.zip`，SHA-256 为 `f92b2e99ec501ec3a9d46f746f64b2e13b36aecfdc58a178b859a74ef6255851`。
+执行对象为负责 MathDraw 的 AGENT。制定日期为 2026-12-20。依据 main 分支提交基线 67aa0189df98aee076347ec52cbea028b3e184b4
 
 > **修订版 2 · 已批准破坏性迁移。** 本版取代上一版保留旧签名和双 PDF 入口的设计。维护者已同意针对文字与 PDF 定向解冻，完成全仓迁移后重新冻结。下文描述目标状态，当前快照尚未实现这些变更。
 >
@@ -363,7 +363,7 @@ pdftoppm -r 300 -png -singlefile "$out/outlines.pdf" "$out/outlines"
 
 ## 6. Lab · 以真实作品检验接口是否够用
 
-快照没有 `lab/`。执行时已有 Lab 则接入现有 Runner 和证据目录。尚未落地时在 `lab/` 自建最小独立 Cabal 项目引用 `../haskell`，单独运行作品和测试，不改变根项目包清单。沿用 `figure :: Figure` 与 `Draw Box2D`，由 Runner 负责会话及写出。实验仅使用公开 Core，禁止导入 Plain、隐藏模块或直接发 RPC。每图交付源文件、PDF、SVG、测量结果和复现命令。 如果已有 Lab 任务书仍使用旧 `assetText` 或旧 `shipoutPdf`，仅针对本轮变更按本文迁移。Lab 的 Runner 自行显式构造 `PdfSpec` 并接收报告。
+审查基线没有 `lab/`。执行时已有 Lab 则接入现有 Runner 和证据目录。尚未落地时在 `lab/` 自建最小独立 Cabal 项目引用 `../haskell`，单独运行作品和测试，不改变根项目包清单。沿用 `figure :: Figure` 与 `Draw Box2D`，由 Runner 负责会话及写出。实验仅使用公开 Core，禁止导入 Plain、隐藏模块或直接发 RPC。每图交付源文件、PDF、SVG、测量结果和复现命令。 如果已有 Lab 任务书仍使用旧 `assetText` 或旧 `shipoutPdf`，仅针对本轮变更按本文迁移。Lab 的 Runner 自行显式构造 `PdfSpec` 并接收报告。
 
 | 作品 | 实现路径 | 自动验收 |
 |---|---|---|

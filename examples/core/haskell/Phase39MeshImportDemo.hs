@@ -1,5 +1,6 @@
 module Main (main, renderPreview) where
 
+import Control.Monad (void)
 import Data.Maybe (fromMaybe)
 import MathDraw.Core
 import System.Directory (createDirectoryIfMissing)
@@ -26,8 +27,8 @@ strokeSolid col w = StrokeStyle col w []
 strokeDashed :: Color -> Double -> Double -> Double -> StrokeStyle
 strokeDashed col w onPt offPt = StrokeStyle col w [onPt, offPt]
 
-defaultTextSpec :: TextLayoutSpec
-defaultTextSpec = TextLayoutSpec (AssetFlattenSpec 10 0.35) Nothing
+defaultTextSpec :: TextSpec
+defaultTextSpec = TextSpec (FontSpec BundledFont 0 []) (ShapingSpec [] Nothing Nothing Nothing) 10
 
 defaultRender :: RenderSpec
 defaultRender = RenderSpec HiddenLine OpaqueOnly Nothing Nothing
@@ -47,8 +48,8 @@ panelTitle :: String -> String -> Draw Overlay2DLayer
 panelTitle mainTxt subTxt = do
   let inkMain = rgb 0.10 0.16 0.24
       inkSub  = rgb 0.36 0.42 0.50
-  aMain <- assetText defaultTextSpec mainTxt 9.0 inkMain
-  aSub  <- assetText defaultTextSpec subTxt 7.2 inkSub
+  aMain <- shapeText (defaultTextSpec { textSizePt = 9.0 }) mainTxt >>= assetGlyphRun inkMain
+  aSub  <- shapeText (defaultTextSpec { textSizePt = 7.2 }) subTxt >>= assetGlyphRun inkSub
   let (mw, mh) = assetSizePt aMain
       (sw, sh) = assetSizePt aSub
       wMain = 9.5 * mw / max 1.0e-3 mh
@@ -115,7 +116,7 @@ buildDemo = do
   p2 <- renderScene view2 vp sc2
 
   let page = hcat [p1, strutX 12.0, p2]
-  shipoutPdf "review/phase39_mesh_import_demo.pdf" Nothing page
+  void (shipoutPdf "review/phase39_mesh_import_demo.pdf" (PdfSpec PdfOutlines Nothing) page)
   shipoutSvg "review/phase39_mesh_import_demo.svg" page
 
 renderPreview :: IO ()

@@ -83,7 +83,7 @@ def stage(folder, meta, version):
         shutil.copy2(ROOT / "examples/plain/haskell" / filename, template)
     shutil.copy2(ROOT / "packaging/install.py", folder)
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    readme = re.sub(r"\]\(((?:review|examples)/[^\s)]+)\)", lambda m: f"]({source_url(m[1])})", readme)
+    readme = re.sub(r"\]\(((?:review|examples|lab)/[^\s)]+)\)", lambda m: f"]({source_url(m[1])})", readme)
     (share / "README.md").write_text(readme, encoding="utf-8")
     animations = Path("assets/animations")
     shutil.copytree(ROOT / animations, share / animations)

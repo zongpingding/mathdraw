@@ -3,6 +3,7 @@ module ChainedBoolDemo (buildScene) where
 import Data.List (nub, sortBy)
 import Data.Ord (comparing)
 import MathDraw.Core
+import MathDraw.Plain (assetText, defaultTextSpec)
 import MathDraw.Core.Tuning
 
 mm :: Double -> Double
@@ -255,8 +256,8 @@ buildDomeEmblemAsset inkCol = do
 titleOverlay :: Double -> Double -> String -> Draw Scene3D
 titleOverlay vpW vpH txt = do
   let inkCol = rgb 0.10 0.16 0.24
-      tSpec = TextLayoutSpec (AssetFlattenSpec 10 0.35) Nothing
-  a <- assetText tSpec txt 8.5 inkCol
+      tSpec = defaultTextSpec
+  a <- assetText (tSpec { textSizePt = 8.5 }) inkCol txt
   let (aw, ah) = assetSizePt a
       w = 8.5 * aw / max 1.0e-6 ah
       label = StampedAsset2D ((vpW - w) / 2.0) (vpH - 16.5) w 8.5 a (Just inkCol)
@@ -280,13 +281,13 @@ buildPanel headingText stampText bodyCol accentCol decalHost solidMesh bandAsset
       wrapSpec = WrapSpec 0.012 0.045
       frontStyle = WrapStyle 0.95 Nothing HideBack
       sideStyle  = WrapStyle 0.80 Nothing (FadeBack 0.45)
-      tSpec = TextLayoutSpec (AssetFlattenSpec 10 0.35) Nothing
+      tSpec = defaultTextSpec
 
   -- Wrap equatorial compass-lattice band onto the front hemisphere (crossed & split by the wavy ring).
   bandDecal <- wrapOnto decalHost (UVRect (-1.60) 0.25 1.02 1.52) wrapSpec frontStyle (WrapAsset bandAsset)
   -- Wrap circular emblem & stage stamp onto the upper-front curved dome.
   emblemDecal <- wrapOnto decalHost (UVRect (-1.08) (-0.38) 0.42 0.92) wrapSpec frontStyle (WrapAsset emblemAsset)
-  badgeTextAsset <- assetText tSpec stampText 10.0 ivoryInk
+  badgeTextAsset <- assetText (tSpec { textSizePt = 10.0 }) ivoryInk stampText
   stampDecal <- wrapOnto decalHost (UVRect (-0.98) (-0.48) 0.77 0.57) (WrapSpec 0.016 0.045) frontStyle (WrapAsset badgeTextAsset)
   -- Secondary lattice band on the right-upper flank for multi-decal depth & shading contrast.
   sideDecal <- wrapOnto decalHost (UVRect 0.35 1.45 0.62 1.05) wrapSpec sideStyle (WrapAsset bandAsset)

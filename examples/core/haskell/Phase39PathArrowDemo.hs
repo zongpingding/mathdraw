@@ -1,5 +1,6 @@
 module Main (main, renderPreview) where
 
+import Control.Monad (void)
 import Data.Maybe (fromMaybe)
 import MathDraw.Core
 import MathDraw.Core.Dual (Dual, constD, evalWithDeriv)
@@ -30,8 +31,8 @@ strokeDashed c w d g = StrokeStyle c w [d, g]
 defaultFlatten :: AssetFlattenSpec
 defaultFlatten = AssetFlattenSpec 8 0.15
 
-defaultTextLayout :: TextLayoutSpec
-defaultTextLayout = TextLayoutSpec defaultFlatten Nothing
+defaultTextLayout :: TextSpec
+defaultTextLayout = TextSpec (FontSpec BundledFont 0 []) (ShapingSpec [] Nothing Nothing Nothing) 10
 
 defaultRenderSpec :: RenderSpec
 defaultRenderSpec = RenderSpec HiddenLine OpaqueOnly Nothing Nothing
@@ -135,10 +136,10 @@ buildDemo = do
     Nothing
 
   -- Panel 1: Pure 2D vector sheet demonstrating PDF PathCmds, clip, and svgPath stamps
-  titleL  <- assetText defaultTextLayout "PDF Path2D + clipBy2d + svgPath" 9.5 inkDark
-  lblCub  <- assetText defaultTextLayout "cubicTo / quadTo" 7.8 (rgb 0.14 0.36 0.56)
-  lblClip <- assetText defaultTextLayout "clipBy2d (arcTo)" 7.8 (rgb 0.12 0.28 0.46)
-  lblSvg  <- assetText defaultTextLayout "svgPath d=\"...\"" 7.8 (rgb 0.22 0.26 0.34)
+  titleL  <- shapeText (defaultTextLayout { textSizePt = 9.5 }) "PDF Path2D + clipBy2d + svgPath" >>= assetGlyphRun inkDark
+  lblCub  <- shapeText (defaultTextLayout { textSizePt = 7.8 }) "cubicTo / quadTo" >>= assetGlyphRun (rgb 0.14 0.36 0.56)
+  lblClip <- shapeText (defaultTextLayout { textSizePt = 7.8 }) "clipBy2d (arcTo)" >>= assetGlyphRun (rgb 0.12 0.28 0.46)
+  lblSvg  <- shapeText (defaultTextLayout { textSizePt = 7.8 }) "svgPath d=\"...\"" >>= assetGlyphRun (rgb 0.22 0.26 0.34)
 
   let clipCircle =
         [ MoveTo (62.0, 118.0)
@@ -221,8 +222,8 @@ buildDemo = do
 
   sph <- meshSphere (SphereSpec (0.0, 0.0, 0.0) 0.92 60 40)
   mProj <- projectPoint camR vp calloutAnchor3D
-  calloutTxt <- assetText defaultTextLayout "projectPoint + overlay2d" 7.8 (rgb 0.10 0.24 0.42)
-  titleR     <- assetText defaultTextLayout "Custom 2D/3D Arrows + Callout" 9.5 inkDark
+  calloutTxt <- shapeText (defaultTextLayout { textSizePt = 7.8 }) "projectPoint + overlay2d" >>= assetGlyphRun (rgb 0.10 0.24 0.42)
+  titleR     <- shapeText (defaultTextLayout { textSizePt = 9.5 }) "Custom 2D/3D Arrows + Callout" >>= assetGlyphRun inkDark
 
   let titleOverlay = Overlay2DLayer Nothing []
         [StampedAsset2D 18.0 172.0 165.0 11.0 titleR (Just inkDark)]
@@ -273,7 +274,7 @@ buildDemo = do
   pRight <- renderScene rightView vp rightScene
 
   let page = hcat [pLeft, strutX 12.0, pRight]
-  shipoutPdf "review/phase39_path_arrow_demo.pdf" Nothing page
+  void (shipoutPdf "review/phase39_path_arrow_demo.pdf" (PdfSpec PdfOutlines Nothing) page)
   shipoutSvg "review/phase39_path_arrow_demo.svg" page
 
 renderPreview :: IO ()

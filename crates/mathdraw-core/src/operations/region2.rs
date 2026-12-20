@@ -382,6 +382,9 @@ pub fn region_from_path(
 
 /// Extracts filled vector contours of a vector `Asset2D` scaled to `height_world` as a `Region2Data`.
 pub fn region_from_asset(height_world: f64, asset: &Asset2D) -> Result<Region2Data, String> {
+    if let Asset2D::Text(text) = asset {
+        return region_from_asset(height_world, &text.geometry(AssetFlattenSpec::default())?);
+    }
     let Asset2D::Vector { width_pt, height_pt, shapes } = asset else {
         return Err("raster assets have no vector contours".into());
     };

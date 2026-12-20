@@ -14,7 +14,7 @@ MathDraw runs as a **background geometry daemon + Haskell client**: the daemon e
 
 ```bash
 mathdraw --check
-# If you also plan to render LaTeX (with dvisvgm) and Typst formulas:
+# Treat optional check warnings as failures, including LaTeX (with dvisvgm) and Typst
 mathdraw --check --strict
 ```
 
@@ -54,7 +54,7 @@ example = do
   let mat   = defaultMaterial |> withShading Gouraud
       scene = meshNode ball mat defaultSilhouette
   page <- renderScene defaultView (Viewport 144.0 144.0) scene
-  shipoutPdf "sphere.pdf" Nothing page
+  pdf "sphere.pdf" page
   shipoutSvg "sphere.svg" page
   shipoutGlb "sphere.glb" scene
 
@@ -129,7 +129,7 @@ When you see a parameter type such as `ShadingMode`, `PathCmd`, or `MaterialSpec
     | ArcTo Double Double Double Bool Bool Pt2
     | ClosePath
   ```
-  From this declaration you immediately know `withShading` accepts `Faceted` or `Gouraud`, and 2D paths are built from `MoveTo`, `LineTo`, `CubicTo`, `ClosePath`, etc.
+  `withShading` accepts `Faceted` or `Gouraud`. The material field `matCelBands` controls stepped shading. Build 2D paths from constructors such as `MoveTo`, `LineTo`, `CubicTo` and `ClosePath`.
 - **Record types**: the `{ ... }` block lists every field and its type. Rather than filling out every field by hand, start from a `default*` helper in `PLAIN` (`defaultMaterial`, `defaultView`, `defaultTuning`) and override only the fields you need using record update syntax:
   ```haskell
   let noBorder = defaultTuning { tunPanelBorderWidthPt = 0.0 }
@@ -168,7 +168,7 @@ drawPlot = do
                Nothing (Just (strokeSolid (withAlpha 0.50 blue) 2.0))
       baseLayer = Overlay2DLayer Nothing [axis] []
 
-  label <- assetText defaultTextSpec "y = x" 10 black
+  label <- assetText (defaultTextSpec { textSizePt = 10 }) black "y = x"
   let (wPt, hPt) = assetSizePt label
       stamp = StampedAsset2D 115 82 wPt hPt label Nothing
       topLayer = Overlay2DLayer Nothing [line] [stamp]
@@ -176,7 +176,7 @@ drawPlot = do
       view = defaultView
         { viewTuning = Just (defaultTuning { tunPanelBorderWidthPt = 0.0 }) }
   panel <- renderScene view (Viewport 180 108) scene
-  shipoutPdf "review/first_plot.pdf" Nothing panel
+  pdf "review/first_plot.pdf" panel
   shipoutSvg "review/first_plot.svg" panel
 
 main :: IO ()
@@ -271,9 +271,9 @@ In `buildDemo`, use `let` for color values and `<-` to bind the text assets retu
       blueCol = rgb 0.12 0.22 0.92
       blueSoft = withAlpha 0.50 blueCol
 
-  aO  <- assetText defaultTextSpec "O = (0, 0)"       9.5 black
-  aA1 <- assetText defaultTextSpec "A1 = (-4cm, 4em)" 9.5 redCol
-  aA2 <- assetText defaultTextSpec "A2 = (-4cm, 4cm)" 9.5 blueCol
+  aO  <- assetText (defaultTextSpec { textSizePt = 9.5 }) black "O = (0, 0)"
+  aA1 <- assetText (defaultTextSpec { textSizePt = 9.5 }) redCol "A1 = (-4cm, 4em)"
+  aA2 <- assetText (defaultTextSpec { textSizePt = 9.5 }) blueCol "A2 = (-4cm, 4cm)"
 ```
 
 > For mathematical typesetting, use `assetFormula FormulaLaTeX "$p_1$"` (requires LaTeX and dvisvgm) or `assetFormula FormulaTypst "$p_1$"` (requires Typst). These return an `Asset2D` you can place in an overlay.
@@ -336,7 +336,7 @@ These are the final lines of `buildDemo`. `baseLayer` draws the grid and axes. T
       viewSpec = defaultView { viewTuning = Just (defaultTuning { tunPanelBorderWidthPt = 0.0 }) }
 
   panel <- renderScene viewSpec vp scene
-  shipoutPdf "review/quickstart_2d_demo.pdf" Nothing panel
+  pdf "review/quickstart_2d_demo.pdf" panel
   shipoutSvg "review/quickstart_2d_demo.svg" panel
 ```
 
@@ -450,7 +450,7 @@ buildDemo :: [(Pt3, FilePath, [(Double, Double, Double)])] -> Draw ()
 buildDemo specs = do
   panels <- mapM (\(cam, p, cols) -> renderChmutovPanel cam p cols) specs
   let page = hcatSep 36.0 panels
-  shipoutPdf "review/chmutov_surface_demo.pdf" Nothing page
+  pdf "review/chmutov_surface_demo.pdf" page
   shipoutSvg "review/chmutov_surface_demo.svg" page
 
 renderPreview :: IO ()
@@ -486,3 +486,9 @@ See the full [ChmutovSurfaceDemo.hs](../examples/plain/haskell/ChmutovSurfaceDem
 - Build solids directly with built-in parametric surfaces (`meshParamSurface`), revolutions (`meshRevolve`), sweeps (`meshSweep`), and CSG booleans (`meshBool`): see [`docs/PLAIN.md`](PLAIN.md).
 - Wrap formula assets onto 3D surfaces (`wrapOnto`), configure visible and hidden outlines (`silBoth`), and lay out orthographic textbook figures: see [`docs/COOKBOOK.md`](COOKBOOK.md).
 - Look up every record field and sum-type constructor: see [`docs/PRIMITIVES.md`](PRIMITIVES.md).
+
+### Text and publication
+
+In `MathDraw.Plain`, `assetText (defaultTextSpec { textSizePt = 12 }) black "AV"` transfers only the asset to its parent. Reuse a `shapeText` result for measurement, curves or multiple colors. At natural size, add the lower-left ink offset to the baseline when stamping. The default is 10 bp with standard kerning and ligatures. Missing glyphs fail explicitly. Spaces contribute to advance. Place separate lines on explicit baselines as in the [multiline example](../haskell/test/TextSpec.hs).
+
+`pdf "plot.pdf" panel` prefers embedding and discards the success report. For auditing, use `report <- shipoutPdf "plot.pdf" (PdfSpec PdfRequireEmbedded Nothing) panel`. See [text runs and PDF policy](PRIMITIVES.md#text-runs-and-pdf-policy).

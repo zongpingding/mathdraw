@@ -8,14 +8,14 @@ pub mod visibility;
 
 // Re-export module aliases so internal and downstream paths remain 100% compatible.
 pub use geometry::{mesh, mesh_io, surface, tolerance, types};
-pub use mapping::{asset, formula, raster_proj, wrap};
+pub use mapping::{asset, formula, raster_proj, text, wrap};
 pub use operations::{boolean, lightcut, project, region2, split, ssi};
 pub use primitives::{expr, markers, path2d, solids, sweep};
 pub use visibility::{camera, clip_contour, context, hlr, newell, silhouette};
 
 pub use asset::{
-    extract_pdf_page, group_rings_with_holes, layout_plain_text, layout_plain_text_with, load_asset_auto, load_pdf_doc,
-    load_raster_image, load_svg_bytes, load_svg_bytes_with, load_svg_file, PdfDocData,
+    extract_pdf_page, group_rings_with_holes, load_asset_auto, load_pdf_doc, load_raster_image, load_svg_bytes,
+    load_svg_bytes_with, load_svg_file, PdfDocData,
 };
 pub use boolean::{boolean_meshes, boolean_meshes_checked, boolean_meshes_with, is_watertight_mesh, BoolOp, BoolSpec};
 pub use camera::{CameraSpec, Projection};
@@ -41,7 +41,7 @@ pub use newell::{sort_newell_scc, tarjan_scc, NewellTri};
 pub use operations::unwrap::{unwrap_items, UVItem, UVView};
 pub use path2d::{
     build_path2d_asset, flatten_cmd_to_pdf_ops, parse_svg_path_asset, parse_svg_path_asset_with, path_cmds_to_svg_d,
-    Overlay2DLayer, Path2DItem, PathCmd, StampedAsset2D,
+    Overlay2DLayer, Path2DItem, PathCmd, StampContent, StampedAsset2D,
 };
 pub use primitives::region::{ExtrudeSpec, ProfileRegion};
 pub use project::{project_curve_onto_plane, project_mesh_onto_plane};

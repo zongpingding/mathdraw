@@ -1,9 +1,9 @@
 use crate::cache::{hash_bytes, hash_serde, DaemonCache, OpCacheKey};
 use crate::protocol::{AssetImportKind, EngineError, RpcResponse};
 use mathdraw_core::{
-    build_path2d_asset, layout_plain_text, layout_plain_text_with, load_asset_auto, load_mesh_file, load_pdf_doc,
-    load_raster_image, load_svg_file, parse_svg_path_asset_with, Asset2D, AssetFlattenSpec, ColorRgba, FormulaBackend,
-    GeomHandle, MeshImportSpec, Path2DItem, StrokeStyle,
+    build_path2d_asset, load_asset_auto, load_mesh_file, load_pdf_doc, load_raster_image, load_svg_file,
+    parse_svg_path_asset_with, Asset2D, AssetFlattenSpec, ColorRgba, FormulaBackend, GeomHandle, MeshImportSpec,
+    Path2DItem, StrokeStyle,
 };
 use std::collections::HashSet;
 use std::fs;
@@ -103,42 +103,6 @@ pub(super) fn extract_pdf_page(
             RpcResponse::AssetInfo { handle, width_pt, height_pt }
         }
         Err(msg) => RpcResponse::Err { error: EngineError::new("PDF_PAGE_ERROR", msg) },
-    }
-}
-
-pub(super) fn text_layout(
-    text: &str,
-    font_size_pt: f64,
-    font_path: Option<&str>,
-    color: ColorRgba,
-    flatten_opts: Option<AssetFlattenSpec>,
-    cache: &mut DaemonCache,
-    pins: &mut HashSet<GeomHandle>,
-) -> RpcResponse {
-    let key = OpCacheKey {
-        op_name: "text_layout",
-        input_hashes: Vec::new(),
-        params_hash: hash_serde(&(text, font_size_pt, font_path, color, flatten_opts)),
-    };
-    if let Some(cached) = cache.lookup_op(&key, pins) {
-        if let Some(asset) = cache.get_asset(cached[0]) {
-            let (width_pt, height_pt) = asset.size_pt();
-            return RpcResponse::AssetInfo { handle: cached[0], width_pt, height_pt };
-        }
-    }
-    let res = match flatten_opts {
-        Some(opts) => layout_plain_text_with(text, font_size_pt, font_path.map(Path::new), color, &opts),
-        None => layout_plain_text(text, font_size_pt, font_path.map(Path::new), color),
-    };
-    match res {
-        Ok(asset) => {
-            let (width_pt, height_pt) = asset.size_pt();
-            let ch = key.params_hash ^ key.input_hashes.first().copied().unwrap_or(0);
-            let handle = cache.insert_asset(asset, ch, pins);
-            cache.insert_op_result(key, vec![handle]);
-            RpcResponse::AssetInfo { handle, width_pt, height_pt }
-        }
-        Err(msg) => RpcResponse::Err { error: EngineError::new("TEXT_LAYOUT_ERROR", msg) },
     }
 }
 

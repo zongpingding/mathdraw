@@ -14,7 +14,7 @@ MathDraw 采用「**后台几何守护进程 + Haskell 绘图客户端**」架�
 
 ```bash
 mathdraw --check
-# 同时验证 LaTeX（含 dvisvgm）与 Typst 时：
+# 将可选检查的警告也视为失败，包括 LaTeX（含 dvisvgm）与 Typst
 mathdraw --check --strict
 ```
 
@@ -54,7 +54,7 @@ example = do
   let mat   = defaultMaterial |> withShading Gouraud
       scene = meshNode ball mat defaultSilhouette
   page <- renderScene defaultView (Viewport 144.0 144.0) scene
-  shipoutPdf "sphere.pdf" Nothing page
+  pdf "sphere.pdf" page
   shipoutSvg "sphere.svg" page
   shipoutGlb "sphere.glb" scene
 
@@ -168,7 +168,7 @@ drawPlot = do
                Nothing (Just (strokeSolid (withAlpha 0.50 blue) 2.0))
       baseLayer = Overlay2DLayer Nothing [axis] []
 
-  label <- assetText defaultTextSpec "y = x" 10 black
+  label <- assetText (defaultTextSpec { textSizePt = 10 }) black "y = x"
   let (wPt, hPt) = assetSizePt label
       stamp = StampedAsset2D 115 82 wPt hPt label Nothing
       topLayer = Overlay2DLayer Nothing [line] [stamp]
@@ -176,7 +176,7 @@ drawPlot = do
       view = defaultView
         { viewTuning = Just (defaultTuning { tunPanelBorderWidthPt = 0.0 }) }
   panel <- renderScene view (Viewport 180 108) scene
-  shipoutPdf "review/first_plot.pdf" Nothing panel
+  pdf "review/first_plot.pdf" panel
   shipoutSvg "review/first_plot.svg" panel
 
 main :: IO ()
@@ -271,9 +271,9 @@ squareMarker col halfPt (mx, my) =
       blueCol = rgb 0.12 0.22 0.92
       blueSoft = withAlpha 0.50 blueCol
 
-  aO  <- assetText defaultTextSpec "O = (0, 0)"       9.5 black
-  aA1 <- assetText defaultTextSpec "A1 = (-4cm, 4em)" 9.5 redCol
-  aA2 <- assetText defaultTextSpec "A2 = (-4cm, 4cm)" 9.5 blueCol
+  aO  <- assetText (defaultTextSpec { textSizePt = 9.5 }) black "O = (0, 0)"
+  aA1 <- assetText (defaultTextSpec { textSizePt = 9.5 }) redCol "A1 = (-4cm, 4em)"
+  aA2 <- assetText (defaultTextSpec { textSizePt = 9.5 }) blueCol "A2 = (-4cm, 4cm)"
 ```
 
 > 如需排版公式，可用 `assetFormula FormulaLaTeX "$p_1$"`（需要 LaTeX 和 dvisvgm）或 `assetFormula FormulaTypst "$p_1$"`（需要 Typst）。返回的 `Asset2D` 可继续放入叠层。
@@ -285,7 +285,7 @@ squareMarker col halfPt (mx, my) =
    - 绿色指数曲线 $y = x e^{-x}$ 在 $[-1.5, 7.5]$ 上均匀采样 320 点。
    - 黑色高频振荡曲线 $y = 3\sin(1/x)$ 在 $x = 0$ 处有奇点，因此拆成 $[-7, -0.018]$ 与 $[0.018, 7.8]$ 两段各采样 750 点（总计 1500 点），避免在原点处错误连线。
 3. **参数曲线**：红色椭圆 $(7\sin t, 4\cos t)$ 在 $t \in [0, 2\pi]$ 上采样 240 点闭合。
-4. **纯 Haskell 数值求交**：写一个 6 行二分法 `bisectRoot`，即可把 $p_1 \sim p_4$ 以及橙色直线与椭圆的两个交点精确求出来，无需手工硬编码坐标：
+4. **纯 Haskell 数值求交**：写一个 6 行二分法 `bisectRoot`，即可数值求出 $p_1 \sim p_4$ 以及橙色直线与椭圆的两个交点，无需手工硬编码坐标：
 
 ```haskell
 bisectRoot :: (Double -> Double) -> Double -> Double -> Double
@@ -336,7 +336,7 @@ bisectRoot f = go (50 :: Int)
       viewSpec = defaultView { viewTuning = Just (defaultTuning { tunPanelBorderWidthPt = 0.0 }) }
 
   panel <- renderScene viewSpec vp scene
-  shipoutPdf "review/quickstart_2d_demo.pdf" Nothing panel
+  pdf "review/quickstart_2d_demo.pdf" panel
   shipoutSvg "review/quickstart_2d_demo.svg" panel
 ```
 
@@ -451,7 +451,7 @@ buildDemo :: [(Pt3, FilePath, [(Double, Double, Double)])] -> Draw ()
 buildDemo specs = do
   panels <- mapM (\(cam, p, cols) -> renderChmutovPanel cam p cols) specs
   let page = hcatSep 36.0 panels
-  shipoutPdf "review/chmutov_surface_demo.pdf" Nothing page
+  pdf "review/chmutov_surface_demo.pdf" page
   shipoutSvg "review/chmutov_surface_demo.svg" page
 
 renderPreview :: IO ()
@@ -487,3 +487,9 @@ main = renderPreview
 - 想用内置参数曲面（`meshParamSurface`）、旋转体（`meshRevolve`）、扫掠（`meshSweep`）或布尔运算（`meshBool`）直接构造几何体？翻阅 [`docs/PLAIN.zh-CN.md`](PLAIN.zh-CN.md)。
 - 想在三维曲面表面贴 LaTeX 公式（`wrapOnto`）、画虚实消隐空间曲线（`silBoth`）或绘制带正交投影的教材插图？翻阅 [`docs/COOKBOOK.zh-CN.md`](COOKBOOK.zh-CN.md)。
 - 想查阅任意记录字段与构造子的完整定义？直接搜索 [`docs/PRIMITIVES.zh-CN.md`](PRIMITIVES.zh-CN.md)。
+
+### 文字和出版
+
+`MathDraw.Plain` 中的 `assetText (defaultTextSpec { textSizePt = 12 }) black "AV"` 只向外层交接资产。相同文字需要度量、轮廓或多种颜色时，直接复用 `shapeText` 的结果。按自然尺寸贴印时，将墨迹框左下角偏移加到基线。默认字号 10 bp，采用标准字偶距和连字，缺字会报错。空格会改变前进量。多行按基线分开排版，见[完整示例](../haskell/test/TextSpec.hs)。
+
+`pdf "plot.pdf" panel` 采用首选嵌入模式，丢弃成功报告。需要核对嵌入和映射时，用 `report <- shipoutPdf "plot.pdf" (PdfSpec PdfRequireEmbedded Nothing) panel`。详见[原语手册](PRIMITIVES.zh-CN.md#单段文字与-pdf-策略)。

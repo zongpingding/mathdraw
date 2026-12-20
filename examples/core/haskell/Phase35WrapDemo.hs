@@ -1,5 +1,6 @@
 module Main (main, renderPreview) where
 
+import Control.Monad (void)
 import Data.Maybe (fromMaybe)
 import MathDraw.Core
 import MathDraw.Core.Dual (Dual, constD, evalSurfaceWithNormal, evalWithDeriv)
@@ -48,8 +49,8 @@ strokeSolid col w = StrokeStyle col w []
 strokeDashed :: Color -> Double -> Double -> Double -> StrokeStyle
 strokeDashed col w onPt offPt = StrokeStyle col w [onPt, offPt]
 
-defaultTextSpec :: TextLayoutSpec
-defaultTextSpec = TextLayoutSpec (AssetFlattenSpec 10 0.35) Nothing
+defaultTextSpec :: TextSpec
+defaultTextSpec = TextSpec (FontSpec BundledFont 0 []) (ShapingSpec [] Nothing Nothing Nothing) 10
 
 defaultWrapStyle :: WrapStyle
 defaultWrapStyle = WrapStyle 1.0 Nothing HideBack
@@ -103,7 +104,7 @@ arc2d r a0 a1 n =
 
 mkTextLabel3d :: Pt3 -> String -> Double -> Color -> Draw Scene3D
 mkTextLabel3d anchor txt heightPt col = do
-  a <- assetText defaultTextSpec txt heightPt col
+  a <- shapeText (defaultTextSpec { textSizePt = heightPt }) txt >>= assetGlyphRun col
   let (aw, ah) = assetSizePt a
       w = heightPt * aw / max 1.0e-6 ah
   pure (mempty { sceneLabels = [Label3D anchor (0.0, 0.0) a w heightPt (Just col)] })
@@ -294,7 +295,7 @@ buildDemo = do
         , strutY 10.0
         , hcat [p3, strutX 10.0, p4]
         ]
-  shipoutPdf "review/phase35_wrap_demo.pdf" Nothing page
+  void (shipoutPdf "review/phase35_wrap_demo.pdf" (PdfSpec PdfOutlines Nothing) page)
   shipoutSvg "review/phase35_wrap_demo.svg" page
 
 renderPreview :: IO ()

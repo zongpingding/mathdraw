@@ -311,7 +311,7 @@ buildDemo :: [(Pt3, FilePath, [(Double, Double, Double)])] -> Draw ()
 buildDemo specs = do
   panels <- mapM (\(cam, p, cols) -> renderChmutovPanel cam p cols) specs
   let page = hcatSep 36.0 panels
-  shipoutPdf "review/chmutov_surface_demo.pdf" Nothing page
+  pdf "review/chmutov_surface_demo.pdf" page
   shipoutSvg "review/chmutov_surface_demo.svg" page
 
 renderPreview :: IO ()

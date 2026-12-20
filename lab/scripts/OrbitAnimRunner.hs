@@ -1,6 +1,7 @@
 -- Animation sequence runner and contract verifier for Work 16 (OrbitMotion).
 module Main (main) where
 
+import Control.Monad (void)
 import Control.Monad (forM_)
 import Data.Maybe (fromMaybe)
 import qualified MathDraw.Core as C
@@ -19,7 +20,7 @@ exportFrame rig tl outDir idx =
         pdfPath = outDir ++ "/" ++ printf "frame_%03d.pdf" idx
         svgPath = outDir ++ "/" ++ printf "frame_%03d.svg" idx
     box <- renderRigFrame rig (orbitViewAt t) orbitViewport (orbitUpdatesAt t)
-    C.shipoutPdf pdfPath Nothing box
+    void (C.shipoutPdf pdfPath (C.PdfSpec C.PdfPreferEmbedded Nothing) box)
     C.shipoutSvg svgPath box
 
 runVerify :: String -> FilePath -> IO ()

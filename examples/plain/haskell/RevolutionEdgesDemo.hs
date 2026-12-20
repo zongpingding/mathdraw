@@ -7,16 +7,13 @@ import System.Exit (die)
 cobalt :: Color
 cobalt = rgb 0.18 0.42 0.72
 
-textLayout :: TextLayoutSpec
-textLayout = defaultTextSpec { textFlatten = AssetFlattenSpec 8 0.15 }
-
 demoLighting :: LightingSpec
 demoLighting = LightingSpec (1.2, 1.4, 2.2) 0.36 0.64
 
 title :: String -> Draw Overlay2DLayer
 title txt = do
   let titleInk = rgb 0.10 0.16 0.24
-  a <- assetText textLayout txt 9.0 titleInk
+  a <- assetText (defaultTextSpec { textSizePt = 9.0 }) titleInk txt
   let (aw, ah) = assetSizePt a
       w = 9.0 * aw / ah
       label = StampedAsset2D ((200.0 - w) / 2.0) 153.0 w 9.0 a (Just titleInk)
@@ -73,7 +70,7 @@ example = do
   high <- row 48
   methods <- construction
   let page = vcat [low, high, methods]
-  shipoutPdf "review/revolution_edges.pdf" Nothing page
+  pdf "review/revolution_edges.pdf" page
   shipoutSvg "review/revolution_edges.svg" page
 
 main :: IO ()

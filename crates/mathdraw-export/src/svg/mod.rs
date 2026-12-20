@@ -340,22 +340,26 @@ fn define_raster(out: &mut String, panel_idx: usize, rasters: &[ProjectedRaster2
     let first = raster_source(rasters, index);
     let id = format!("img_{panel_idx}_{first}");
     if first == index {
-        let rgba =
-            wr.rgb.as_chunks::<3>().0.iter().zip(wr.alpha.iter()).flat_map(|(c, &a)| [c[0], c[1], c[2], a]).collect();
-        let Some(img) = RgbaImage::from_raw(wr.width, wr.height, rgba) else {
-            return;
-        };
-        let mut bytes = Vec::new();
-        if img.write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png).is_err() {
-            return;
-        }
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        let mode = if wr.interpolate { "auto" } else { "pixelated" };
-        let _ = writeln!(
-            out,
-            r#"<defs><image id="{id}" image-rendering="{mode}" width="1" height="1" preserveAspectRatio="none" href="data:image/png;base64,{b64}"/></defs>"#
-        );
+        define_image(out, wr, &id);
     }
+}
+
+fn define_image(out: &mut String, wr: &ProjectedRaster2D, id: &str) {
+    let rgba =
+        wr.rgb.as_chunks::<3>().0.iter().zip(wr.alpha.iter()).flat_map(|(c, &a)| [c[0], c[1], c[2], a]).collect();
+    let Some(img) = RgbaImage::from_raw(wr.width, wr.height, rgba) else {
+        return;
+    };
+    let mut bytes = Vec::new();
+    if img.write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png).is_err() {
+        return;
+    }
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let mode = if wr.interpolate { "auto" } else { "pixelated" };
+    let _ = writeln!(
+        out,
+        r#"<defs><image id="{id}" image-rendering="{mode}" width="1" height="1" preserveAspectRatio="none" href="data:image/png;base64,{b64}"/></defs>"#
+    );
 }
 
 fn emit_svg_wrapped_rasters(

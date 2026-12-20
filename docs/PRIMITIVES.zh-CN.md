@@ -1,8 +1,8 @@
-# MathDraw 核心原语参考（Core / Protocol v4）
+# MathDraw 核心原语参考（Core / Protocol v5）
 
 > English version: [`PRIMITIVES.md`](PRIMITIVES.md)
 
-`MathDraw.Core` 是一个类 TeX 风格的不可约纯矢量三维数学绘图微核，通过 Unix Domain Socket 上的 MessagePack RPC（Protocol v4）与 `mathdraw-daemon` 通信。
+`MathDraw.Core` 是一个类 TeX 风格的不可约纯矢量三维数学绘图微核，通过 Unix Domain Socket 上的 MessagePack RPC（Protocol v5）与 `mathdraw-daemon` 通信。
 
 ## 1. 架构与模块接口
 
@@ -34,7 +34,8 @@
 | `Draw a` | 带词法 `withScope` 内存控制的守护进程会话计算 |
 | `Mesh3D` | 指向远端有向三角网格（`TriMesh3D`）的不透明句柄 |
 | `Curve3D` | 纯三维折线点列及可选的解析切向量列表 |
-| `Asset2D` / `PdfDoc` | 单个二维矢量/位图资源句柄（含缓存的 `pt` 尺寸）/ 缓存的多页 PDF 句柄 |
+| `Asset2D` / `PdfDoc` | 矢量、位图或文字资产句柄（缓存物理尺寸）/ 多页 PDF 句柄 |
+| `GlyphRun` | 带缓存度量的单段字形句柄，支持度量、轮廓查询和重复贴印 |
 | `Wrapped3D` | 附着在带 `ChartDomain` 的 `SurfaceInstance` 曲面上的三维贴图句柄 |
 | `Scene3D` | 纯结合性节点列表（`Monoid` 即列表拼接），与相机和光照完全解耦 |
 | `ViewSpec` | 相机、光照、渲染可见性/雾效与可选的 `TuningSpec` |
@@ -90,7 +91,7 @@ wrappedResource  :: Wrapped3D -> ResourceRef
 preparedResource :: PreparedScene -> ResourceRef
 ```
 
-- `runMathDraw` 连接 Unix 套接字并执行 Protocol v4 握手。会话退出时尝试发送 `EndSession` 并关闭连接。连接失败等 I/O 异常可以由调用方捕获。
+- `runMathDraw` 连接 Unix 套接字并执行 Protocol v5 握手。会话退出时尝试发送 `EndSession` 并关闭连接。连接失败等 I/O 异常可以由调用方捕获。
 - `withScope` 创建词法资源作用域。`ReleaseAll` 释放本层引用。`TransferToParent` 从成功结果中选取资源引用，原子交接给直接父作用域。无效或过期引用返回 `INVALID_HANDLE`，对应数据即使仍在 LRU 中也一样。
 - `boxResources` 从排版树提取面板引用。例如 `withScope (TransferToParent boxResources) buildFigure` 将排版盒交给外层导出。`meshResource`、`regionResource`、`assetResource`、`pdfDocResource`、`wrappedResource` 和 `preparedResource` 是纯引用访问器。
 - `drawError`：在本地以结构化 `DrawError` 短路终止 `Draw` 计算。
@@ -165,14 +166,21 @@ measureScene          :: CameraSpec -> Viewport -> Scene3D -> Draw (Maybe SceneM
   - `smBehindCamera` 表示透视投影下存在深度不超过近零阈值的采样点。
 - 自动取景由 `MathDraw.Plain` 根据 `measureScene` 的结果计算，包含边距、居中和裁剪面设置。[自动取景接口](PLAIN.zh-CN.md#28-相机自动取景3)
 
-### 2.5 二维资源构造、导入与访问器（8 + 2）
+### 2.5 二维资源构造、导入与访问器
 
 ```haskell
 assetImport     :: AssetImportKind -> FilePath -> Draw Asset2D
 pdfDocOpen      :: FilePath -> Draw PdfDoc
 pdfDocPage      :: Int -> PdfDoc -> Draw Asset2D
 assetFormula    :: FormulaBackend -> String -> Draw Asset2D
-assetText       :: TextLayoutSpec -> String -> Double -> Color -> Draw Asset2D
+shapeText :: TextSpec -> String -> Draw GlyphRun
+glyphRunFromPositioned :: PositionedRunSpec -> [PositionedGlyph] -> Draw GlyphRun
+glyphRunMetrics :: GlyphRun -> TextMetrics
+glyphRunResource :: GlyphRun -> ResourceRef
+glyphRunItems :: GlyphRun -> Draw [PositionedGlyph]
+assetGlyphRun :: Color -> GlyphRun -> Draw Asset2D
+glyphOutline :: FontSpec -> GlyphId -> Draw [PathCmd]
+glyphRunOutlines :: GlyphRun -> Draw [[PathCmd]]
 assetPath       :: [Path2DItem] -> Draw Asset2D
 assetSvgPath    :: AssetFlattenSpec -> String -> Maybe Color -> Maybe StrokeStyle -> Draw Asset2D
 assetPixels     :: PixelSpec -> ByteString -> Draw Asset2D
@@ -185,7 +193,6 @@ pdfDocPageCount :: PdfDoc -> Int
 - `assetFormula` 以自然 10pt 排版字号编译原始文档正文标记（在放置时通过 `Label3D` / `StampedAsset2D` / `UVRect` 缩放），**不会**自动包裹 `$...$` 数学模式：
   - `FormulaLaTeX`：在 `\documentclass[10pt]{article}` + `\usepackage{amsmath,amssymb,graphicx}` + `\pagestyle{empty}` 环境下编译（`latex -no-shell-escape` + `dvisvgm --no-fonts --exact-bbox`）。数学公式需显式写 `$...$`，同时可直接使用文本与 `graphicx` 宏（如 `\textit{...}`、`\rotatebox{角度}{...}`、`\scalebox{...}{...}`）。
   - `FormulaTypst`：在 `auto` 尺寸透明页面与 `10pt` 字号下直接编译原始 Typst 标记（`#set page(width:auto,height:auto,margin:0pt,fill:none)`）。数学公式需显式写 `$...$`，同时可直接使用 `#rotate(...)` 等 Typst 标记。
-- `assetText` 按显式指定的 `fontSizePt` 渲染纯文本。
 - `assetPath`：采用数学 Y 轴向上二维坐标系（`+X` 向右、`+Y` 向上）；守护进程将生成的矢量轮廓按紧凑包围盒归一化至 `[0, 1] x [0, 1]`，并将真实物理尺寸 `(widthPt, heightPt)` 缓存至 `assetSizePt`。
 - `assetPixels` 接受行主序的 `RGB8` 或 `RGBA8` `ByteString`。宽高须为正，每像素分别占 3 或 4 字节，缓冲区长度须与宽高和格式匹配，最多 128 MiB。生成的素材可用于 `Overlay2DLayer` 或 `wrapOnto`。
 - `assetSizePt` 与 `pdfDocPageCount` 为纯 $O(1)$ 访问器，直接读取创建时缓存在 Haskell 句柄中的元数据（零 RPC）。
@@ -222,13 +229,26 @@ strutY :: Double -> Box2D
 ```haskell
 renderScene   :: ViewSpec -> Viewport -> Scene3D -> Draw Box2D
 renderOverlay :: Viewport -> Overlay2DLayer -> Draw Box2D
-shipoutPdf    :: FilePath -> Maybe [TexLabel] -> Box2D -> Draw ()
+shipoutPdf    :: FilePath -> PdfSpec -> Box2D -> Draw PdfReport
 shipoutSvg    :: FilePath -> Box2D -> Draw ()
 shipoutGlb    :: FilePath -> Scene3D -> Draw ()
 ```
 
-- `Label3D` 将 `Asset2D` 公告牌锚定在三维空间中（直接渲染进 PDF/SVG 几何）：资源的**左下角 `(0, 0)`** 对齐至 `project(labelAnchor) + labelOffsetPt`，偏移采用 PostScript `pt` 坐标系（`+X` 向右、`+Y` 向上）。相比之下，`shipoutPdf` 中的 `TexLabel` 会输出配套的 `.pdf_tex` 叠层文件供外部 LaTeX 编译。
+- `Label3D` 将 `Asset2D` 公告牌锚定在三维空间中：资源的**左下角 `(0, 0)`** 对齐至 `project(labelAnchor) + labelOffsetPt`，偏移采用 PostScript `pt` 坐标系（`+X` 向右、`+Y` 向上）。相比之下，`shipoutPdf` 中的 `TexLabel` 会输出配套的 `.pdf_tex` 叠层文件供外部 LaTeX 编译。
 - `shipoutGlb` 仅导出 `sceneMeshes`，并将 `nodeTransform` 应用到导出的网格顶点和法向（二维叠层、曲线与标注不导出至 `.glb`）。
+
+
+### 单段文字与 PDF 策略
+
+公开入口在 `haskell/src/MathDraw/Core.hs`。字形操作、类型和写出分别见 `Core/Text.hs`、`Core/Types.hs`、`Core/Scene.hs`。完整程序见 [TextProof.hs](../scripts/text_audit/TextProof.hs)，[多行示例](../haskell/test/TextSpec.hs)保留空行与末尾换行。
+
+- `shapeText` 使用内置 Liberation Sans 或指定文件。TTC face 从 0 开始，轴采用字体设计坐标。单一方向，特性留空沿用标准字偶距和连字。可显式给出语言、四字母脚本和方向。缺字、控制字符、换行、非法 face 或未知轴报错，无自动字体回退。每段至多 65,536 个字符和 65,536 个字形、256 KiB UTF-8，字体文件上限 64 MiB。
+- 物理单位为 PostScript pt，右上为正。字号有限且大于零。基线原点为 (0,0)，下降量为非正数。`inkBounds` 是可选的 (左,下,右,上)。空白可有 advance，纯空白无墨迹，空资产尺寸为一 em 见方。常规资产按墨迹框定尺寸，按自然尺寸贴印时，将墨迹框左、下坐标加到基线。若贴印宽高与自然尺寸不同，先按各轴的缩放比例调整这两个偏移。`glyphRunMetrics` 与 `glyphRunResource` 为本地操作，退出作用域时按需逐层移交 run、资产或布局盒。
+- `glyphOutline` 给出单个 GID 的一 em 曲线。`glyphRunOutlines` 返回已定位的物理 pt 曲线，按字形分组，保留二次、三次曲线和空列表。进入布尔或挤出后得到几何，展平精度由消费者决定。
+- `glyphRunFromPositioned` 批量接收同一实例的最终原点和二维前进量，不再次塑形。对字号缩放后的局部点 (x,y) 应用 (a x+c y,b x+d y)，再加原点。矩阵有限可逆，offset 已计入原点，逻辑总 advance 单独给出。保留查询返回的实例指纹可检测字体变更。可选原文配合从 0 开始的 UTF-8 半开区间，重复区间表示同一 cluster，去重后必须完整覆盖原文。没有可靠映射时原文和所有区间都传 Nothing。`INVALID_CLUSTER`、`INVALID_GLYPH`、`FONT_MISMATCH`、`TEXT_LIMIT` 等通过 DrawError 返回。
+- `PdfOutlines` 输出轮廓，`PdfPreferEmbedded` 首选子集，允许时降级并报告原因，`PdfRequireEmbedded` 要求参与导出预检的语义文字贴印和公告牌成功嵌入。缺少 Unicode 映射仍允许嵌入，报告将对应字形计入 `pdfUnmappedGlyphs`。裁剪相交的文字段按整段统计。权限冲突、限制嵌入、禁止子集或仅位图都保守拒绝。静态 TrueType、CFF、TTC、可变 TrueType 静态化已验证。公式路径、导入 PDF、UV 贴花、挤出和手绘路径保持几何。检查 `pdfEmbeddedGlyphs`、`pdfUnmappedGlyphs` 和实际提取结果，严格嵌入本身不保证可复制。
+- `pdfTexLabels = Nothing` 只写 PDF，`Just []` 也写空标签叠层。TexLabel 依次指定从 0 开始的面板、面板内基线坐标与受信任的 LaTeX 文本。请求叠层时，PDF 文件名只允许 ASCII 字母、数字、点、连字符和下划线，且需以 `.pdf` 结尾。LaTeX 文档需加载 `graphicx` 和 `trimclip`，再从能解析底层 PDF 文件名的位置 `\input{plot.pdf_tex}`。报告记录本次输出的实例、子集字节、位置和降级情况。失败不会用空文件替换旧 PDF。
+- PDF 导入按页框保留留白，`pdfDocPage` 从 1 开始。导入会重建矢量图形，不能保证保留字体、图片及任意效果。普通和准备场景均按图层顺序绘制，每层先 items，再按 stamps 列表顺序贴印。
 
 ### 2.9 准备场景与帧
 
@@ -263,20 +283,22 @@ regionClassify   :: Region2 -> [Pt2] -> Draw [PointClass]
 - `Region2` 为守护进程托管的不透明正则化二维点集句柄（数学 Y-up：外环 CCW、孔洞 CW，支持空集、多孤岛、孔中岛），自动纳入 `withScope` 词法释放与内容哈希缓存。
 - `regionFromPath` 为 Core 唯一路径构造入口，支持曲线自适应展平、未闭合子路径隐式闭合与 `FillNonZero`/`FillEvenOdd` 正则化；`regionFromAsset` 将矢量资产提取为 `Region2`；`regionFromField` 从行主序小端 `f64` 标量场提取 `f(x, y) <= level` 子水平集；`regionBool` 执行并/交/差/异或；`regionComponents` 与 `regionClassify` 提供分量读取与批量点内外/边界分类。
 
-## 3. 守护进程 Protocol v4（`RpcRequest`）
+## 3. 守护进程 Protocol v5（`RpcRequest`）
 
-- **会话与作用域**：`RequireProtocol`（`version: 4`）、`BeginScope`、`EndScope`（`transfer`）、`EndSession`
+- **会话与作用域**：`RequireProtocol`（`version: 5`）、`BeginScope`、`EndScope`（`transfer`）、`EndSession`
 - **三维网格构造**：`RegisterPrimitive`（`Cylinder` / `Sphere` / `Cone`）、`RegisterParamSurface`、`RegisterPolyhedron`、`RegisterRevolve`、`RegisterLoft`、`RegisterRegion`、`Sweep`、`ImportMesh3D`、`BuildInstancedMesh`
 - **二维正则化区域**：`RegionFromPath`、`RegionFromAsset`、`RegionFromField`、`RegionBool`、`RegionComponents`、`RegionClassify`
 - **三维网格算子与查询**：`TransformMesh`、`SetVertexColors`、`Split`、`BoolOp`、`ProjectMesh`、`IntersectSurfaces`、`IntersectCurveSurface`、`BoundingBox`、`ProjectPoint`、`MeasureScene`
-- **二维资源**：`ImportAsset`、`ImportPdfDoc`、`ExtractPdfPage`、`FormulaAsset`、`TextLayout`、`BuildPath2D`、`ParseSvgPath`、`BuildPixelAsset`
+- **二维资源**：`ImportAsset`、`ImportPdfDoc`、`ExtractPdfPage`、`FormulaAsset`、`ShapeText`、`BuildPositionedGlyphRun`、`GetGlyphRunItems`、`BuildGlyphRunAsset`、`GetGlyphOutline`、`GetRunOutlines`、`BuildPath2D`、`ParseSvgPath`、`BuildPixelAsset`
 - **UV 映射与渲染**：`WrapWith`、`UnwrapItems`、`Render2DOverlay`、`RenderWith`
 - **准备场景**：`PrepareScene`、`MeasurePreparedFrame`、`RenderPreparedFrame`
 - **导出**：`ExportPdf`、`ExportSvg`、`ExportGlb`
 
+`ExportPdf` 请求含 `path`、`diagram` 和 `pdf_spec`。在 `pdf_spec` 中设置 `text_mode` 和可为 nil 的 `tex_labels`。成功响应为 `status: PdfReport`，结果位于 `report`。线协议字段见 [protocol.rs](../crates/mathdraw-daemon/src/protocol.rs)。
+
 ## 4. 核心数据类型与完整字段附录
 
-以下全部类型及其构造子、字段访问器均由 `MathDraw.Core` 导出（`TuningSpec` 由 `MathDraw.Core.Tuning` 导出）。
+下列数据声明展示 `MathDraw.Core` 导出的构造子与字段，`TuningSpec` 从 `MathDraw.Core.Tuning` 导入。`GlyphRun` 是不透明句柄。`Word8` 和 `ByteString` 分别来自 `Data.Word` 和 `Data.ByteString`。
 
 ### 4.1 几何与空间算子规格记录
 
@@ -377,7 +399,97 @@ data FormulaBackend   = FormulaLaTeX | FormulaTypst
 data PixelFormat      = RGB8 | RGBA8
 data PixelSpec        = PixelSpec { pixelWidth :: Int, pixelHeight :: Int, pixelFormat :: PixelFormat, pixelInterpolate :: Bool }
 data AssetFlattenSpec = AssetFlattenSpec { flattenCurveSteps :: Int, flattenMiterMinCos :: Double }
-data TextLayoutSpec   = TextLayoutSpec { textFlatten :: AssetFlattenSpec, textFontPath :: Maybe FilePath }
+data FontSource = BundledFont | FontFile FilePath
+
+data FontSpec = FontSpec
+  { fontSource :: FontSource
+  , fontFaceIndex :: Int
+  , fontVariations :: [(String, Double)]
+  }
+
+data TextDirection = LeftToRight | RightToLeft
+
+data ShapingSpec = ShapingSpec
+  { shapeFeatures :: [(String, Int)]
+  , shapeLanguage :: Maybe String
+  , shapeScript :: Maybe String
+  , shapeDirection :: Maybe TextDirection
+  }
+
+data TextSpec = TextSpec
+  { textFont :: FontSpec
+  , textShaping :: ShapingSpec
+  , textSizePt :: Double
+  }
+
+data TextMetrics = TextMetrics
+  { textAdvancePt :: Pt2
+  , inkBounds :: Maybe (Double, Double, Double, Double)
+  , ascentPt :: Double
+  , descentPt :: Double
+  , lineGapPt :: Double
+  , baselinePt :: Pt2
+  }
+
+type GlyphId = Int
+newtype TextMapping = TextMapping String
+-- GlyphRun is opaque
+
+data GlyphTransform = GlyphTransform Double Double Double Double
+
+data PositionedGlyph = PositionedGlyph
+  { glyphId :: GlyphId
+  , glyphOriginPt :: Pt2
+  , glyphAdvancePt :: Pt2
+  , glyphTransform :: GlyphTransform
+  , glyphOffsetPt :: Pt2
+  , glyphCluster :: Maybe (Int, Int)
+  , glyphFontId :: Maybe [Word8]
+  }
+
+data PositionedRunSpec = PositionedRunSpec
+  { runFont :: FontSpec
+  , runSizePt :: Double
+  , runAdvancePt :: Pt2
+  , runTextMap :: Maybe TextMapping
+  }
+
+data PdfTextMode = PdfOutlines | PdfPreferEmbedded | PdfRequireEmbedded
+
+data PdfSpec = PdfSpec
+  { pdfTextMode :: PdfTextMode
+  , pdfTexLabels :: Maybe [TexLabel]
+  }
+
+data PdfFont = PdfFont
+  { pdfFontInstance :: String
+  , pdfSubsetName :: String
+  , pdfSubsetGlyphs :: Int
+  , pdfSubsetBytes :: Int
+  , pdfFontFormat :: String
+  , pdfFontPermission :: String
+  }
+
+data PdfOccurrence = PdfOccurrence
+  { pdfPanelIndex :: Int
+  , pdfLayerIndex :: Int
+  , pdfStampIndex :: Int
+  , pdfInstance :: String
+  , pdfGlyphCount :: Int
+  , pdfHasMapping :: Bool
+  , pdfIsEmbedded :: Bool
+  , pdfFallback :: Maybe String
+  }
+
+data PdfReport = PdfReport
+  { pdfFonts :: [PdfFont]
+  , pdfOccurrences :: [PdfOccurrence]
+  , pdfEmbeddedGlyphs :: Int
+  , pdfOutlinedGlyphs :: Int
+  , pdfMappedGlyphs :: Int
+  , pdfUnmappedGlyphs :: Int
+  , pdfTexWritten :: Bool
+  }
 
 data PathCmd
   = MoveTo Pt2 | LineTo Pt2 | CubicTo Pt2 Pt2 Pt2 | QuadTo Pt2 Pt2

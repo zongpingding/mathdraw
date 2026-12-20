@@ -1,5 +1,6 @@
 module Main (main, renderPreview) where
 
+import Control.Monad (void)
 import Data.Maybe (fromMaybe)
 import MathDraw.Core
 import MathDraw.Core.Dual (Dual, constD, evalSurfaceWithNormal, evalWithDeriv)
@@ -90,8 +91,8 @@ strokeSolid col w = StrokeStyle col w []
 strokeDashed :: Color -> Double -> Double -> Double -> StrokeStyle
 strokeDashed col w onPt offPt = StrokeStyle col w [onPt, offPt]
 
-defaultTextSpec :: TextLayoutSpec
-defaultTextSpec = TextLayoutSpec (AssetFlattenSpec 10 0.35) Nothing
+defaultTextSpec :: TextSpec
+defaultTextSpec = TextSpec (FontSpec BundledFont 0 []) (ShapingSpec [] Nothing Nothing Nothing) 10
 
 defaultRender :: RenderSpec
 defaultRender = RenderSpec HiddenLine OpaqueOnly Nothing Nothing
@@ -160,7 +161,7 @@ evalCurveAtArc frac c =
 
 mkTextLabel3d :: Pt3 -> String -> Double -> Color -> Draw Scene3D
 mkTextLabel3d anchor txt heightPt col = do
-  a <- assetText defaultTextSpec txt heightPt col
+  a <- shapeText (defaultTextSpec { textSizePt = heightPt }) txt >>= assetGlyphRun col
   let (aw, ah) = assetSizePt a
       w = heightPt * aw / max 1.0e-6 ah
   pure (mempty { sceneLabels = [Label3D anchor (0.0, 0.0) a w heightPt (Just col)] })
@@ -292,7 +293,7 @@ buildDemo = do
 
   -- Panel 2: 1x1 planar paramSurface (planar fast-path) + compound-hole text & TeX wrapping
   planePatch <- sampleParamSurface tiltedPlane (-1.45, 1.45) (-1.0, 1.0) (1, 1) (False, False)
-  plainTxt <- assetText defaultTextSpec "MATHDRAW OA0" 14.0 (rgb 0.10 0.18 0.34)
+  plainTxt <- shapeText (defaultTextSpec { textSizePt = 14.0 }) "MATHDRAW OA0" >>= assetGlyphRun (rgb 0.10 0.18 0.34)
   texEq    <- assetFormula FormulaLaTeX "$\\iint K\\,dA = 2\\pi\\chi$"
   svgBadge <- assetImport AssetAuto "assets/p35_samples/badge_multicolor.svg"
 
@@ -336,7 +337,7 @@ buildDemo = do
   pRight <- renderScene rightView vp rightScene
 
   let page = hcat [pLeft, strutX 12.0, pRight]
-  shipoutPdf "review/phase35_primitives_demo.pdf" Nothing page
+  void (shipoutPdf "review/phase35_primitives_demo.pdf" (PdfSpec PdfOutlines Nothing) page)
   shipoutSvg "review/phase35_primitives_demo.svg" page
 
 renderPreview :: IO ()

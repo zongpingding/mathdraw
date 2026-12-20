@@ -1,4 +1,4 @@
--- TeX-style irreducible microkernel facade for MathDraw (Core / Protocol v4).
+-- TeX-style irreducible microkernel facade for MathDraw (Core / Protocol v5).
 -- Zero presets, zero defaults, zero syntax sugar, zero Std dependencies.
 module MathDraw.Core
   ( -- * Fundamental value types
@@ -100,11 +100,22 @@ module MathDraw.Core
   , projectPoint
   , measureScene
 
-    -- * 2D asset constructors, import and pure accessors (8 + 2)
+    -- * 2D assets, text runs, import and pure accessors
   , AssetImportKind (..)
   , FormulaBackend (..)
   , AssetFlattenSpec (..)
-  , TextLayoutSpec (..)
+  , FontSource (..)
+  , FontSpec (..)
+  , TextDirection (..)
+  , ShapingSpec (..)
+  , TextSpec (..)
+  , TextMetrics (..)
+  , GlyphId
+  , GlyphRun
+  , GlyphTransform (..)
+  , PositionedGlyph (..)
+  , TextMapping (..)
+  , PositionedRunSpec (..)
   , PathCmd (..)
   , Path2DItem (..)
   , PixelFormat (..)
@@ -113,7 +124,14 @@ module MathDraw.Core
   , pdfDocOpen
   , pdfDocPage
   , assetFormula
-  , assetText
+  , shapeText
+  , glyphRunFromPositioned
+  , glyphRunMetrics
+  , glyphRunItems
+  , glyphRunResource
+  , assetGlyphRun
+  , glyphOutline
+  , glyphRunOutlines
   , assetPath
   , assetSvgPath
   , assetPixels
@@ -170,6 +188,11 @@ module MathDraw.Core
 
     -- * Rendering and shipout (5)
   , TexLabel (..)
+  , PdfTextMode (..)
+  , PdfSpec (..)
+  , PdfReport (..)
+  , PdfFont (..)
+  , PdfOccurrence (..)
   , renderScene
   , renderOverlay
   , shipoutPdf
@@ -181,4 +204,5 @@ import MathDraw.Core.Layout
 import MathDraw.Core.Ops
 import MathDraw.Core.Scene
 import MathDraw.Core.Session
+import MathDraw.Core.Text
 import MathDraw.Core.Types

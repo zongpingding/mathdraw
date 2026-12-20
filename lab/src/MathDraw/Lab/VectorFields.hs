@@ -423,14 +423,14 @@ buildFieldTicks bnds rect xs ys =
 
 buildFieldStamps :: FieldPlot2D -> PlotBounds -> PlotRect -> [Double] -> [Double] -> C.Draw [C.StampedAsset2D]
 buildFieldStamps fp bnds rect xs ys = do
-  let spec = C.TextLayoutSpec (C.AssetFlattenSpec 6 0.5) Nothing
+  let spec = C.TextSpec (C.FontSpec C.BundledFont 0 []) (C.ShapingSpec [] Nothing Nothing Nothing) 10
       mkTxt sz col txt x y = do
-        a <- C.assetText spec txt sz col
+        a <- C.shapeText (spec { C.textSizePt = sz }) txt >>= C.assetGlyphRun col
         let (w, h) = C.assetSizePt a
         pure (C.StampedAsset2D (x - 0.5 * w) (y - 0.5 * h) w h a (Just col))
   xSt <- mapM (\x -> mkTxt 7.5 inkBlack (formatTick x) (fst (dataToScreen bnds rect (x, pbYMin bnds))) (prY0 rect - 10.5)) xs
   ySt <- mapM (\y -> do
-        a <- C.assetText spec (formatTick y) 7.5 inkBlack
+        a <- C.shapeText (spec { C.textSizePt = 7.5 }) (formatTick y) >>= C.assetGlyphRun inkBlack
         let (w, h) = C.assetSizePt a
             sy = snd (dataToScreen bnds rect (pbXMin bnds, y))
         pure (C.StampedAsset2D (prX0 rect - w - 6.0) (sy - 0.5 * h) w h a (Just inkBlack))) ys
@@ -448,7 +448,7 @@ buildFieldStamps fp bnds rect xs ys = do
       let bx = prX0 rect + prW rect + 30.0
           vMid = 0.5 * (vMin + vMax)
           mkLeft txt y = do
-            a <- C.assetText spec txt 7.0 inkBlack
+            a <- C.shapeText (spec { C.textSizePt = 7.0 }) txt >>= C.assetGlyphRun inkBlack
             let (w, h) = C.assetSizePt a
             pure (C.StampedAsset2D bx (y - 0.5 * h) w h a (Just inkBlack))
       s0 <- mkLeft (formatTick vMin) (prY0 rect + 3.0)

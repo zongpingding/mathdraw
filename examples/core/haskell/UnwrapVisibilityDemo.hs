@@ -1,5 +1,6 @@
 module Main (main) where
 
+import Control.Monad (void)
 import Data.Maybe (fromMaybe)
 import MathDraw.Core
 import System.Directory (createDirectoryIfMissing)
@@ -26,8 +27,8 @@ cobalt = rgb 0.18 0.42 0.72
 coral :: Color
 coral = rgb 0.90 0.42 0.36
 
-defaultTextLayout :: TextLayoutSpec
-defaultTextLayout = TextLayoutSpec (AssetFlattenSpec 8 0.15) Nothing
+defaultTextLayout :: TextSpec
+defaultTextLayout = TextSpec (FontSpec BundledFont 0 []) (ShapingSpec [] Nothing Nothing Nothing) 10
 
 defaultLightingSpec :: LightingSpec
 defaultLightingSpec = LightingSpec (1.2, 1.4, 2.2) 0.36 0.64
@@ -38,7 +39,7 @@ defaultRenderSpec = RenderSpec HiddenLine OpaqueOnly Nothing Nothing
 title :: String -> Draw Overlay2DLayer
 title txt = do
   let ink = rgb 0.10 0.16 0.24
-  a <- assetText defaultTextLayout txt 9.0 ink
+  a <- shapeText (defaultTextLayout { textSizePt = 9.0 }) txt >>= assetGlyphRun ink
   let (aw, ah) = assetSizePt a
       w = 9.0 * aw / ah
       label = StampedAsset2D ((200.0 - w) / 2.0) 153.0 w 9.0 a (Just ink)
@@ -93,7 +94,7 @@ row host ink shift = do
 caption :: String -> Draw Box2D
 caption txt = do
   let ink = rgb 0.1 0.16 0.24
-  asset <- assetText defaultTextLayout txt 10.0 ink
+  asset <- shapeText (defaultTextLayout { textSizePt = 10.0 }) txt >>= assetGlyphRun ink
   let (aw, ah) = assetSizePt asset
       w = 10.0 * aw / ah
       stamp = StampedAsset2D ((200.0 - w) / 2.0) 6.0 w 10.0 asset (Just ink)
@@ -111,7 +112,7 @@ example = do
   upper <- row host ink (-0.55)
   lower <- row host ink 0.38
   let page = vcat [hcat [a, b, c], upper, lower]
-  shipoutPdf "review/unwrap_visibility.pdf" Nothing page
+  void (shipoutPdf "review/unwrap_visibility.pdf" (PdfSpec PdfOutlines Nothing) page)
   shipoutSvg "review/unwrap_visibility.svg" page
 
 main :: IO ()

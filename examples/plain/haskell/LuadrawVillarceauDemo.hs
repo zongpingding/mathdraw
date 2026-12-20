@@ -223,7 +223,7 @@ buildVillarceau = do
         ]
 
   diag <- renderScene view (Viewport 340.0 275.0) scene
-  shipoutPdf "review/luadraw_villarceau.pdf" Nothing diag
+  pdf "review/luadraw_villarceau.pdf" diag
   shipoutSvg "review/luadraw_villarceau.svg" diag
 
 renderPreview :: IO ()

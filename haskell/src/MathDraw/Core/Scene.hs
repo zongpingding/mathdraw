@@ -12,13 +12,14 @@ module MathDraw.Core.Scene
   , shipoutGlb
   ) where
 
+import Control.Monad ((>=>))
 import System.Directory (makeAbsolute)
 import MathDraw.Core.Encode
 import MathDraw.Core.Layout (Box2D (..), Viewport (..))
 import MathDraw.Core.Session (rpcDraw)
-import MathDraw.Core.Wire (decodePoint2)
+import MathDraw.Core.Wire (decodePoint2, expectArr)
 import MathDraw.Core.Types
-import MathDraw.Wire.MsgPack (MpVal (..), expectDouble, expectMap, expectUInt, lookupKey)
+import MathDraw.Wire.MsgPack (MpVal (..), expectDouble, expectMap, expectStr, expectUInt, lookupKey)
 
 invalidSceneTransform :: Scene3D -> Bool
 invalidSceneTransform scene = any (\node -> length (nodeTransform node) /= 16) (sceneMeshes scene)
@@ -135,8 +136,31 @@ renderOverlay (Viewport vw vh) ov = panelRequest
   ]
 
 -- Resolves relative output paths against the client CWD before sending to mathdraw-daemon.
-shipoutPdf :: FilePath -> Maybe [TexLabel] -> Box2D -> Draw ()
-shipoutPdf path labels box = Draw $ \conn -> do
+parsePdfReport :: [(String,MpVal)] -> Either String PdfReport
+parsePdfReport fields = do
+  r <- lookupKey "report" fields >>= expectMap
+  let objects k parse = lookupKey k r >>= expectArr >>= mapM (expectMap >=> parse)
+  PdfReport <$> objects "fonts" font <*> objects "occurrences" site
+            <*> number r "embedded" <*> number r "outlined"
+            <*> number r "mapped" <*> number r "unmapped" <*> bool r "tex_written"
+  where
+    number m k = fromIntegral <$> (lookupKey k m >>= expectUInt)
+    str m k = lookupKey k m >>= expectStr
+    bool m k = do
+      b <- lookupKey k m
+      case b of
+        MpBool x -> Right x
+        _ -> Left "Expected boolean PDF report flag"
+    reason MpNil = Right Nothing
+    reason v = Just <$> expectStr v
+    font m = PdfFont <$> str m "instance" <*> str m "name" <*> number m "glyphs"
+                     <*> number m "bytes" <*> str m "format" <*> str m "permission"
+    site m = PdfOccurrence <$> number m "panel" <*> number m "layer" <*> number m "stamp"
+                          <*> str m "instance" <*> number m "glyphs" <*> bool m "mapped"
+                          <*> bool m "embedded" <*> (lookupKey "fallback" m >>= reason)
+
+shipoutPdf :: FilePath -> PdfSpec -> Box2D -> Draw PdfReport
+shipoutPdf path (PdfSpec mode labels) box = Draw $ \conn -> do
   absPath <- makeAbsolute path
   let encode (TexLabel i (x, y) tex) = MpMap
         [ ("panel", MpInt i)
@@ -147,9 +171,10 @@ shipoutPdf path labels box = Draw $ \conn -> do
         [ ("op", MpStr "ExportPdf")
         , ("path", MpStr absPath)
         , ("diagram", encBox2D box)
-        , ("tex_labels", encMaybe (MpArr . map encode) labels)
+        , ("pdf_spec", MpMap [("text_mode",MpStr (show mode))
+                             ,("tex_labels",encMaybe (MpArr . map encode) labels)])
         ]
-  unDraw (rpcDraw req (\_ -> Right ())) conn
+  unDraw (rpcDraw req parsePdfReport) conn
 
 shipoutSvg :: FilePath -> Box2D -> Draw ()
 shipoutSvg path box = Draw $ \conn -> do

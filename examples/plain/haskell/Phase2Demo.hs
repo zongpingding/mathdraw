@@ -123,7 +123,7 @@ buildPhase2Demo :: FilePath -> Draw ()
 buildPhase2Demo outPdf = do
   leftPanel  <- buildVivianiPanel
   rightPanel <- buildSweepPanel
-  shipoutPdf outPdf Nothing (hcatSep 14.0 [leftPanel, rightPanel])
+  pdf outPdf (hcatSep 14.0 [leftPanel, rightPanel])
 
 -- Zero-argument entry point for ghcid hot-reload: ghcid --test=renderPreview
 renderPreview :: IO ()

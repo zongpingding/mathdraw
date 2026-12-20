@@ -109,7 +109,7 @@ mkTexLabel pos tex hPt col = do
 
 mkTextLabel :: Pt3 -> String -> Double -> Color -> Draw Scene3D
 mkTextLabel pos txt hPt col = do
-  a <- assetText defaultTextSpec txt hPt col
+  a <- assetText (defaultTextSpec { textSizePt = hPt }) col txt
   let (w0, h0) = assetSizePt a
       wPt = if h0 > 1.0e-6 then hPt * (w0 / h0) else hPt
   pure (labelNode (Label3D pos (0.0, 0.0) a wPt hPt (Just col)))

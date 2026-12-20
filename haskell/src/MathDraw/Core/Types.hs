@@ -1,7 +1,7 @@
--- Core v3 data types (monomorphic Double, physical pt, radians, zero sugar).
+-- Core data types (monomorphic Double, physical pt, radians, zero sugar).
 module MathDraw.Core.Types where
 
-import Data.Word (Word64)
+import Data.Word (Word8, Word64)
 import MathDraw.Core.Layout (Viewport (..))
 import MathDraw.Core.Tuning (TuningSpec (..))
 import MathDraw.Wire.Client (EngineConn)
@@ -190,9 +190,59 @@ data AssetFlattenSpec = AssetFlattenSpec
   , flattenMiterMinCos :: Double
   } deriving (Show, Eq)
 
-data TextLayoutSpec = TextLayoutSpec
-  { textFlatten  :: AssetFlattenSpec
-  , textFontPath :: Maybe FilePath
+data FontSource = BundledFont | FontFile FilePath deriving (Show, Eq)
+
+data FontSpec = FontSpec
+  { fontSource :: FontSource
+  , fontFaceIndex :: Int
+  , fontVariations :: [(String, Double)]
+  } deriving (Show, Eq)
+
+data TextDirection = LeftToRight | RightToLeft deriving (Show, Eq)
+
+data ShapingSpec = ShapingSpec
+  { shapeFeatures :: [(String, Int)]
+  , shapeLanguage :: Maybe String
+  , shapeScript :: Maybe String
+  , shapeDirection :: Maybe TextDirection
+  } deriving (Show, Eq)
+
+data TextSpec = TextSpec
+  { textFont :: FontSpec
+  , textShaping :: ShapingSpec
+  , textSizePt :: Double
+  } deriving (Show, Eq)
+
+data TextMetrics = TextMetrics
+  { textAdvancePt :: Pt2
+  , inkBounds :: Maybe (Double, Double, Double, Double)
+  , ascentPt :: Double
+  , descentPt :: Double
+  , lineGapPt :: Double
+  , baselinePt :: Pt2
+  } deriving (Show, Eq)
+
+type GlyphId = Int
+newtype TextMapping = TextMapping String deriving (Show, Eq)
+data GlyphRun = GlyphRun Word64 TextMetrics deriving (Show, Eq)
+
+data GlyphTransform = GlyphTransform Double Double Double Double deriving (Show, Eq)
+
+data PositionedGlyph = PositionedGlyph
+  { glyphId :: GlyphId
+  , glyphOriginPt :: Pt2
+  , glyphAdvancePt :: Pt2
+  , glyphTransform :: GlyphTransform
+  , glyphOffsetPt :: Pt2
+  , glyphCluster :: Maybe (Int, Int)
+  , glyphFontId :: Maybe [Word8]
+  } deriving (Show, Eq)
+
+data PositionedRunSpec = PositionedRunSpec
+  { runFont :: FontSpec
+  , runSizePt :: Double
+  , runAdvancePt :: Pt2
+  , runTextMap :: Maybe TextMapping
   } deriving (Show, Eq)
 
 data PlaneCutSpec = PlaneCutSpec
@@ -469,6 +519,43 @@ data UVView = UVView
   { uvViewSpec :: ViewSpec
   , uvViewport :: Viewport
   , uvScene    :: Scene3D
+  } deriving (Show, Eq)
+
+data PdfTextMode = PdfOutlines | PdfPreferEmbedded | PdfRequireEmbedded deriving (Show, Eq)
+
+data PdfSpec = PdfSpec
+  { pdfTextMode :: PdfTextMode
+  , pdfTexLabels :: Maybe [TexLabel]
+  } deriving (Show, Eq)
+
+data PdfFont = PdfFont
+  { pdfFontInstance :: String
+  , pdfSubsetName :: String
+  , pdfSubsetGlyphs :: Int
+  , pdfSubsetBytes :: Int
+  , pdfFontFormat :: String
+  , pdfFontPermission :: String
+  } deriving (Show, Eq)
+
+data PdfOccurrence = PdfOccurrence
+  { pdfPanelIndex :: Int
+  , pdfLayerIndex :: Int
+  , pdfStampIndex :: Int
+  , pdfInstance :: String
+  , pdfGlyphCount :: Int
+  , pdfHasMapping :: Bool
+  , pdfIsEmbedded :: Bool
+  , pdfFallback :: Maybe String
+  } deriving (Show, Eq)
+
+data PdfReport = PdfReport
+  { pdfFonts :: [PdfFont]
+  , pdfOccurrences :: [PdfOccurrence]
+  , pdfEmbeddedGlyphs :: Int
+  , pdfOutlinedGlyphs :: Int
+  , pdfMappedGlyphs :: Int
+  , pdfUnmappedGlyphs :: Int
+  , pdfTexWritten :: Bool
   } deriving (Show, Eq)
 
 data TexLabel = TexLabel Int Pt2 String deriving (Show, Eq)

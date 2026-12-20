@@ -21,7 +21,7 @@ panelH = 190.0
 
 titleBanner :: String -> Draw Overlay2DLayer
 titleBanner txt = do
-  lbl <- assetText defaultTextSpec txt 9.0 (rgb 0.12 0.15 0.22)
+  lbl <- assetText (defaultTextSpec { textSizePt = 9.0 }) (rgb 0.12 0.15 0.22) txt
   let (w0, h0) = assetSizePt lbl
       h = 9.5
       w = h * (w0 / max 1.0 h0)
@@ -79,7 +79,7 @@ buildFieldStencil = do
             isl = r - 0.52
         in min ann isl
   regField <- regionFromScalarFn spec 0.0 fn
-  glyph <- assetText defaultTextSpec "M" 32.0 black
+  glyph <- assetText (defaultTextSpec { textSizePt = 32.0 }) black "M"
   regGlyph0 <- regionFromAsset 0.52 glyph
   gComps <- regionComponents regGlyph0
   let gPts = concatMap (\c -> profileOuter c ++ concat (profileHoles c)) gComps
@@ -177,7 +177,7 @@ panel2FieldHeatmap regFinal = do
       y0 = bodyH * 0.5
       ptComps = map (mapCompToPt x0 y0 sx sy) comps
   hm <- assetPixels (PixelSpec 96 96 RGBA8 True) (heatmapBytes 96 96)
-  lbl <- assetText defaultTextSpec "2. Field + Glyph + Masked Heatmap" 9.0 (rgb 0.12 0.15 0.22)
+  lbl <- assetText (defaultTextSpec { textSizePt = 9.0 }) (rgb 0.12 0.15 0.22) "2. Field + Glyph + Masked Heatmap"
   let (w0, h0) = assetSizePt lbl
       lh = 9.5
       lw = lh * (w0 / max 1.0 h0)

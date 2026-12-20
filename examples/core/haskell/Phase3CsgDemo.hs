@@ -1,5 +1,6 @@
 module Main (main, renderPreview) where
 
+import Control.Monad (void)
 import Data.Maybe (fromMaybe)
 import MathDraw.Core
 import System.Directory (createDirectoryIfMissing)
@@ -122,7 +123,7 @@ buildCsgDemo outPdf outSvg outGlb = do
   pCut <- renderScene cutView (Viewport 210.0 210.0) cutScene
 
   let page = hcat [pUnion, strutX 12.0, pInter, strutX 12.0, pCut]
-  shipoutPdf outPdf Nothing page
+  void (shipoutPdf outPdf (PdfSpec PdfOutlines Nothing) page)
   shipoutSvg outSvg page
   shipoutGlb outGlb cutScene
 

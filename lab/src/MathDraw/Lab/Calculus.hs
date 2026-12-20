@@ -336,24 +336,24 @@ buildMathAnnotations b r obstacles specs = do
       placed = placeLabels bounds obstacles (map toSpec (zip specs measured))
   pure (renderPlacedLabels placed)
 
-defaultTextSpec :: C.TextLayoutSpec
-defaultTextSpec = C.TextLayoutSpec (C.AssetFlattenSpec 6 0.5) Nothing
+defaultTextSpec :: C.TextSpec
+defaultTextSpec = C.TextSpec (C.FontSpec C.BundledFont 0 []) (C.ShapingSpec [] Nothing Nothing Nothing) 10
 
 stampTextAt :: Double -> Double -> Double -> C.Color -> String -> C.Draw C.StampedAsset2D
 stampTextAt x y ptSize col str = do
-  asset <- C.assetText defaultTextSpec str ptSize col
+  asset <- C.shapeText (defaultTextSpec { C.textSizePt = ptSize }) str >>= C.assetGlyphRun col
   let (w, h) = C.assetSizePt asset
   pure (C.StampedAsset2D x y w h asset (Just col))
 
 stampCenteredX :: Double -> Double -> Double -> C.Color -> String -> C.Draw C.StampedAsset2D
 stampCenteredX cx y ptSize col str = do
-  asset <- C.assetText defaultTextSpec str ptSize col
+  asset <- C.shapeText (defaultTextSpec { C.textSizePt = ptSize }) str >>= C.assetGlyphRun col
   let (w, h) = C.assetSizePt asset
   pure (C.StampedAsset2D (cx - 0.5 * w) y w h asset (Just col))
 
 stampRightAligned :: Double -> Double -> Double -> C.Color -> String -> C.Draw C.StampedAsset2D
 stampRightAligned rx cy ptSize col str = do
-  asset <- C.assetText defaultTextSpec str ptSize col
+  asset <- C.shapeText (defaultTextSpec { C.textSizePt = ptSize }) str >>= C.assetGlyphRun col
   let (w, h) = C.assetSizePt asset
   pure (C.StampedAsset2D (rx - w) (cy - 0.5 * h) w h asset (Just col))
 

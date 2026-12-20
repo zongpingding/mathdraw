@@ -34,7 +34,10 @@ fn whole_object_group_and_svg_mesh_edge_distinct() {
     let render = |s: &Scene3D| {
         let panel = s.render_2d((200.0, 200.0)).unwrap();
         let ps = [ViewportPanel { offset_x_pt: 0.0, offset_y_pt: 0.0, scene: &panel }];
-        (write_vector_svg(200.0, 200.0, &ps), write_vector_pdf(200.0, 200.0, &ps))
+        (
+            write_vector_svg(200.0, 200.0, &ps),
+            write_vector_pdf(200.0, 200.0, &ps, mathdraw_export::PdfTextMode::PdfOutlines).expect("PDF export").0,
+        )
     };
 
     let (svg_pf, pdf_pf) = render(&scene);
@@ -113,7 +116,14 @@ fn gouraud_groups_preserve_both_shading_streams() {
     for mode in [TransparencyMode::WholeObjectGroup, TransparencyMode::PerSheetGroup] {
         s.meshes[0].material.transparency = mode;
         let panel = s.render_2d(VP).unwrap();
-        let pdf = write_vector_pdf(200., 200., &[ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene: &panel }]);
+        let pdf = write_vector_pdf(
+            200.,
+            200.,
+            &[ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene: &panel }],
+            mathdraw_export::PdfTextMode::PdfOutlines,
+        )
+        .expect("PDF export")
+        .0;
         assert_eq!(String::from_utf8_lossy(&pdf).matches("/ShadingType 4").count(), 2);
     }
 }
@@ -141,7 +151,7 @@ fn raster_keeps_alpha_in_both_exports() {
     panel.paint.push(Paint { before: 0, opacity: 0.25, ink: Ink::Group(vec![layer, next]) });
     assert!(panel.wrapped_rasters[0].alpha.contains(&128));
     let panels = [ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene: &panel }];
-    let pdf = write_vector_pdf(200., 200., &panels);
+    let pdf = write_vector_pdf(200., 200., &panels, mathdraw_export::PdfTextMode::PdfOutlines).expect("PDF export").0;
     assert!(String::from_utf8_lossy(&pdf).contains("/SMask"));
     let svg = write_vector_svg(200., 200., &panels);
     assert_eq!(svg.matches("image/png").count(), 1);
@@ -300,7 +310,7 @@ fn hidden_dash_phase_survives_glass_layer_changes_and_color_samples() {
         assert_eq!(offsets, vec![0., 27.5, 52.5]);
         let ps = [ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene: &panel }];
         let svg = write_vector_svg(200., 200., &ps);
-        let pdf = write_vector_pdf(200., 200., &ps);
+        let pdf = write_vector_pdf(200., 200., &ps, mathdraw_export::PdfTextMode::PdfOutlines).expect("PDF export").0;
         let start = pdf.windows(8).rposition(|s| s == b"\nstream\n").unwrap() + 8;
         let mut content = String::new();
         flate2::read::ZlibDecoder::new(&pdf[start..]).read_to_string(&mut content).unwrap();
@@ -337,7 +347,7 @@ fn translucent_color_samples_share_one_stroke_opacity() {
     assert_eq!(svg.matches(r#"<g opacity="0.5">"#).count(), 1);
     assert_eq!(svg.matches(r#"stroke-opacity="1""#).count(), 2);
     assert!(!svg.contains(r#"stroke-opacity="0.5""#));
-    let pdf = write_vector_pdf(200., 200., &ps);
+    let pdf = write_vector_pdf(200., 200., &ps, mathdraw_export::PdfTextMode::PdfOutlines).expect("PDF export").0;
     let streams = pdf
         .windows(8)
         .enumerate()
@@ -390,9 +400,10 @@ fn identical_panels_share_forms_only_for_the_same_drawing() {
     let svg = write_vector_svg(270., 100., &panels);
     assert!(svg.contains(r##"<use href="#panel_0" x="90" y="-15"/>"##));
     assert!(svg.contains("vp_2") && !svg.contains("vp_1"));
-    let pdf = write_vector_pdf(270., 100., &panels);
+    let pdf = write_vector_pdf(270., 100., &panels, mathdraw_export::PdfTextMode::PdfOutlines).expect("PDF export").0;
     let data = String::from_utf8_lossy(&pdf);
-    let single = write_vector_pdf(270., 100., &panels[..1]);
+    let single =
+        write_vector_pdf(270., 100., &panels[..1], mathdraw_export::PdfTextMode::PdfOutlines).expect("PDF export").0;
     let one = String::from_utf8_lossy(&single);
     assert_eq!(data.matches("/Subtype /Form").count(), one.matches("/Subtype /Form").count() * 2 + 1);
     assert_eq!(data.matches("/ShadingType 4").count(), one.matches("/ShadingType 4").count() * 2);
@@ -448,12 +459,14 @@ fn empty_overlay_clip_suppresses_vector_drawing_in_pdf_and_svg() {
     let ps = [ViewportPanel { offset_x_pt: 0.0, offset_y_pt: 0.0, scene: &panel }];
     let svg_empty = write_vector_svg(100.0, 100.0, &ps);
     assert!(!svg_empty.contains("#000000"), "empty clip must suppress SVG overlay fill");
-    let pdf_empty = write_vector_pdf(100.0, 100.0, &ps);
+    let pdf_empty =
+        write_vector_pdf(100.0, 100.0, &ps, mathdraw_export::PdfTextMode::PdfOutlines).expect("PDF export").0;
 
     panel.overlays_2d[0].clip_cmds = None;
     let ps_unclipped = [ViewportPanel { offset_x_pt: 0.0, offset_y_pt: 0.0, scene: &panel }];
     let svg_open = write_vector_svg(100.0, 100.0, &ps_unclipped);
     assert!(svg_open.contains("#000000"), "None clip must draw SVG overlay fill");
-    let pdf_open = write_vector_pdf(100.0, 100.0, &ps_unclipped);
+    let pdf_open =
+        write_vector_pdf(100.0, 100.0, &ps_unclipped, mathdraw_export::PdfTextMode::PdfOutlines).expect("PDF export").0;
     assert!(pdf_empty.len() < pdf_open.len(), "empty-clipped PDF must omit triangle stream");
 }

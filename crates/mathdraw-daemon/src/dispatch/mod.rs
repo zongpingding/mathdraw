@@ -9,6 +9,7 @@ mod raster;
 mod region2;
 mod render;
 mod scene;
+mod text;
 
 use mathdraw_cas_worker::CasWorkerClient;
 use mathdraw_core::{GeomHandle, ParamSurfaceGrid};
@@ -79,8 +80,13 @@ pub(super) fn dispatch_request(
         IntersectSurfaces(params) => operations::intersect_surfaces(params, cache, pins, cas_client),
 
         FormulaAsset { backend, source } => assets::formula(backend, &source, cache, pins),
-        TextLayout { text, font_size_pt, font_path, color, flatten_opts } => {
-            assets::text_layout(&text, font_size_pt, font_path.as_deref(), color, flatten_opts, cache, pins)
+        req @ (ShapeText { .. }
+        | BuildPositionedGlyphRun { .. }
+        | GetGlyphOutline { .. }
+        | GetGlyphRunItems { .. }
+        | GetRunOutlines { .. }
+        | BuildGlyphRunAsset { .. }) => {
+            text::dispatch(req, cache, pins).unwrap_or_else(|error| RpcResponse::Err { error })
         }
         ImportAsset { path, kind } => assets::import_asset(&path, &kind, cache, pins),
         ImportPdfDoc { path } => assets::import_pdf_doc(&path, cache, pins),
@@ -104,7 +110,7 @@ pub(super) fn dispatch_request(
         Render2DOverlay { viewport_pt, layer } => render::render_2d_overlay(viewport_pt, &layer, cache, pins),
         RenderWith { view, viewport_pt, scene } => render::render_2d(viewport_pt, &scene, &view, cache, pins),
 
-        ExportPdf { path, diagram, tex_labels } => export::pdf(&path, &diagram, tex_labels.as_deref(), cache),
+        ExportPdf { path, diagram, pdf_spec } => export::pdf(&path, &diagram, &pdf_spec, cache),
         ExportSvg { path, diagram } => export::svg(&path, &diagram, cache),
         ExportGlb { path, scene } => export::glb(&path, &scene, cache, pins),
         EndSession => {

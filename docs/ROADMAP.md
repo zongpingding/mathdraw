@@ -4,6 +4,9 @@
 
 ## 1. 出版色彩与跨阅读器验证
 
+普通平面文字支持子集嵌入和轮廓对照，自动回读覆盖项目 PDF 解析器与 Poppler。完整多阅读器验证仍需分平台执行。[文字验收记录](TEXT_IMPLEMENTATION_REPORT.md)
+
+- **rtex 公式的 PDF 复制与提取**：当前 rtex 输出可嵌入字体子集并正确显示。由于定位字形缺少可靠的 Unicode 映射，人工审阅时从 PDF 复制公式得到乱码。后续需从排版后端取得可验证的字形与原文对应关系，再写入 PDF 的 `ToUnicode` 或 `ActualText`。以实际复制和文本提取结果核对预期 Unicode 序列。[公式验收记录](../lab/evidence/formula-backends.md)
 - **CMYK 与专色支持**：在现有 sRGB（`Color`）之外扩展印刷级 `DeviceCMYK` / ICC 色彩空间导出，满足传统纸媒与学术专著的印刷分色需求。
 - **四阅读器兼容性验证**：建立面向 Adobe Acrobat、Chrome（PDFium）、Apple Preview 与 MuPDF 的专项验证矩阵，记录验证日期、样本路径与已知渲染差异，重点覆盖：
   - Type 4 高密度三角网格（百万级三角）的打开与缩放帧率；

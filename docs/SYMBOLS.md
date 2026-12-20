@@ -15,7 +15,10 @@ For everyday drawing, import `MathDraw.Plain`. It re-exports Core and defines th
 | `defaultView` | `ViewSpec` | 默认相机、光照及渲染配置。Default camera, lighting and rendering. |
 | `defaultTuning` | `TuningSpec` | 用于记录更新的默认调优参数。Default tuning values for record updates. |
 | `defaultMaterial` | `MaterialSpec` | 默认网格材质。Default mesh material. |
-| `defaultTextSpec` | `TextLayoutSpec` | `assetText` 的默认排版设置。Default layout options for `assetText`. |
+| `defaultTextSpec` | `TextSpec` | `assetText` 的默认排版设置。Default layout options for `assetText`. |
+| `assetText` | `TextSpec -> Color -> String -> Draw Asset2D` | 单段文字。Single run. |
+| `defaultPdfSpec` | `PdfSpec` | `PdfSpec PdfPreferEmbedded Nothing` |
+| `pdf` | `FilePath -> Box2D -> Draw ()` | 忽略成功报告。Discard the success report. |
 | `hcatSep` | `Double -> [Box2D] -> Box2D` | 按指定间距横排布局盒。Lay out boxes horizontally with a gap in bp. |
 | `meshNode` | `Mesh3D -> MaterialSpec -> SilhouetteSpec -> Scene3D` | 生成含单个网格节点的场景。Build a scene containing one mesh node. |
 | `noSilhouette` | `SilhouetteSpec` | 同时关闭可见和隐藏轮廓。Disable both visible and hidden outlines. |

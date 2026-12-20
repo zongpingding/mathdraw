@@ -117,10 +117,10 @@ colorbarOverlay pal loTxt hiTxt titleTxt subTxt = do
   let inkTick  = rgb 0.18 0.22 0.28
       inkTitle = rgb 0.10 0.16 0.24
       inkSub   = rgb 0.36 0.42 0.50
-  aLo  <- assetText defaultTextSpec loTxt 6.8 inkTick
-  aHi  <- assetText defaultTextSpec hiTxt 6.8 inkTick
-  aTit <- assetText defaultTextSpec titleTxt 9.0 inkTitle
-  aSub <- assetText defaultTextSpec subTxt 7.2 inkSub
+  aLo  <- assetText (defaultTextSpec { textSizePt = 6.8 }) inkTick loTxt
+  aHi  <- assetText (defaultTextSpec { textSizePt = 6.8 }) inkTick hiTxt
+  aTit <- assetText (defaultTextSpec { textSizePt = 9.0 }) inkTitle titleTxt
+  aSub <- assetText (defaultTextSpec { textSizePt = 7.2 }) inkSub subTxt
   let x0 = 198.0
       y0 = 24.0
       bw = 7.5
@@ -212,7 +212,7 @@ buildDemo = do
   p2 <- renderScene view2 vp sc2
 
   let page = hcatSep 12.0 [p1, p2]
-  shipoutPdf "review/phase39_colorfunction_demo.pdf" Nothing page
+  pdf "review/phase39_colorfunction_demo.pdf" page
   shipoutSvg "review/phase39_colorfunction_demo.svg" page
 
 renderPreview :: IO ()

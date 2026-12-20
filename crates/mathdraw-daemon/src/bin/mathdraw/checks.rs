@@ -72,7 +72,10 @@ fn scene() -> Scene3D {
 fn export(s: &Scene3D) -> Result<(Vec<u8>, String), String> {
     let panel = s.render_2d((160., 160.)).map_err(|e| e.to_string())?;
     let panels = [ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene: &panel }];
-    Ok((write_vector_pdf(160., 160., &panels), write_vector_svg(160., 160., &panels)))
+    Ok((
+        write_vector_pdf(160., 160., &panels, mathdraw_export::PdfTextMode::PdfOutlines).map_err(|e| e.to_string())?.0,
+        write_vector_svg(160., 160., &panels),
+    ))
 }
 
 pub fn render() -> Result<(), String> {

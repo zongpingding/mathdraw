@@ -158,7 +158,7 @@ buildPhase3Demo outPdf outSvg outGlb = do
     [UVCurve (CurveNode c uvStyle Nothing False Nothing []) | c <- branches]
 
   let page = grid2D 12.0 12.0 [[topLeft, topRight], [botLeft, botRight]]
-  shipoutPdf outPdf Nothing page
+  pdf outPdf page
   shipoutSvg outSvg page
   shipoutGlb outGlb boolScene
 

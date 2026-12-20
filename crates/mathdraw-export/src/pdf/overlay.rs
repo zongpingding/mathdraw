@@ -1,7 +1,9 @@
+use super::PdfRenderCtx;
+use mathdraw_core::StampContent;
 use mathdraw_core::{flatten_cmd_to_pdf_ops, Overlay2DLayer, PathCmd, StrokeStyle};
-use pdf_writer::Content;
+use pdf_writer::{Content, Name};
 
-fn emit_pdf_path_cmds(content: &mut Content, cmds: &[PathCmd], ox: f32, oy: f32) {
+pub(super) fn emit_pdf_path_cmds(content: &mut Content, cmds: &[PathCmd], ox: f32, oy: f32) {
     let flat = flatten_cmd_to_pdf_ops(cmds);
     for cmd in flat {
         match cmd {
@@ -29,11 +31,12 @@ fn emit_pdf_path_cmds(content: &mut Content, cmds: &[PathCmd], ox: f32, oy: f32)
     }
 }
 
-/// Emits native PDF m/l/c/h/W n/f/S operators for a pure-vector Overlay2DLayer.
-pub(super) fn emit_layer<F>(content: &mut Content, layer: &Overlay2DLayer, ox: f32, oy: f32, mut set_alpha: F)
-where
-    F: FnMut(&mut Content, f32, f32),
-{
+fn set_alpha(content: &mut Content, ctx: &mut PdfRenderCtx, opacity: f32) {
+    let name = ctx.gs_name_for(opacity);
+    content.set_parameters(Name(name.as_bytes()));
+}
+
+pub(super) fn emit_layer(content: &mut Content, layer: &Overlay2DLayer, ox: f32, oy: f32, ctx: &mut PdfRenderCtx) {
     if layer.clip_cmds.as_deref().is_some_and(|c| c.is_empty()) {
         return;
     }
@@ -53,7 +56,7 @@ where
         content.save_state();
         let fa = item.fill.map(|c| c.a).unwrap_or(1.0);
         let sa = item.stroke.as_ref().map(|s| s.color.a).unwrap_or(1.0);
-        set_alpha(content, fa, sa);
+        set_alpha(content, ctx, fa.min(sa));
         if let Some(fill) = item.fill {
             content.set_fill_rgb(fill.r, fill.g, fill.b);
         }
@@ -79,26 +82,56 @@ where
     }
 
     for stamp in &layer.stamped_assets {
-        for shape in &stamp.shapes {
-            if shape.exterior.len() < 3 {
-                continue;
+        match &stamp.content {
+            StampContent::Vector(shapes) => emit_shapes(content, shapes, stamp.rect, ox, oy, ctx),
+            StampContent::Raster(r) => {
+                // Raster clips have always used parity, including same-winding islands.
+                content.save_state();
+                if let Some(path) = &layer.clip_cmds {
+                    emit_pdf_path_cmds(content, path, ox, oy);
+                    content.clip_even_odd();
+                    content.end_path();
+                }
+                super::draw_wrapped_raster_stream(content, r, ox, oy, ctx);
+                content.restore_state();
             }
-            let Some(fill) = shape.fill else {
-                continue;
-            };
-            content.save_state();
-            set_alpha(content, fill.a, 1.0);
-            content.set_fill_rgb(fill.r, fill.g, fill.b);
-            let rect = (stamp.x_pt, stamp.y_pt, stamp.width_pt, stamp.height_pt);
-            emit_stamped_ring(content, &shape.exterior, (ox, oy), rect);
-            for hole in &shape.holes {
-                emit_stamped_ring(content, hole, (ox, oy), rect);
+            StampContent::Text(text) => {
+                if let Err(err) = super::text::draw(content, stamp, text, ox, oy, ctx) {
+                    ctx.failure = Some(err);
+                    return;
+                }
             }
-            content.fill_even_odd();
-            content.restore_state();
         }
     }
     content.restore_state();
+}
+
+fn emit_shapes(
+    content: &mut Content,
+    shapes: &[mathdraw_core::VectorShape2D],
+    rect: [f64; 4],
+    ox: f32,
+    oy: f32,
+    ctx: &mut PdfRenderCtx,
+) {
+    for shape in shapes {
+        if shape.exterior.len() < 3 {
+            continue;
+        }
+        let Some(fill) = shape.fill else {
+            continue;
+        };
+        content.save_state();
+        set_alpha(content, ctx, fill.a);
+        content.set_fill_rgb(fill.r, fill.g, fill.b);
+        let rect = rect.into();
+        emit_stamped_ring(content, &shape.exterior, (ox, oy), rect);
+        for hole in &shape.holes {
+            emit_stamped_ring(content, hole, (ox, oy), rect);
+        }
+        content.fill_even_odd();
+        content.restore_state();
+    }
 }
 
 fn emit_stamped_ring(content: &mut Content, ring: &[[f64; 2]], origin: (f32, f32), rect: (f64, f64, f64, f64)) {

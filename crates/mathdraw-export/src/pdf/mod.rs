@@ -2,6 +2,8 @@ mod drawing;
 mod mesh_shading;
 mod overlay;
 mod resources;
+mod text;
+pub use text::{PdfError, PdfFont, PdfOccurrence, PdfReport, PdfTextMode};
 
 use crate::ViewportPanel;
 use mathdraw_core::scene::RenderedScene2D;
@@ -193,10 +195,7 @@ fn draw_panel_visible_pass(
         draw_filled_poly_stream(content, lbl, ox, oy, vp, ctx);
     }
     for layer in &scene.overlays_2d {
-        overlay::emit_layer(content, layer, ox, oy, |c, fa, sa| {
-            let gs = ctx.gs_name_for(fa.min(sa));
-            c.set_parameters(Name(gs.as_bytes()));
-        });
+        overlay::emit_layer(content, layer, ox, oy, ctx);
     }
 }
 
@@ -240,10 +239,16 @@ fn draw_viewport_panel(content: &mut Content, panel: &ViewportPanel<'_>, ctx: &m
 }
 
 /// Encodes one or more physical-pt viewport panels into a pure-vector PDF byte stream.
-pub fn write_vector_pdf(page_w_pt: f32, page_h_pt: f32, panels: &[ViewportPanel<'_>]) -> Vec<u8> {
+pub fn write_vector_pdf(
+    page_w_pt: f32,
+    page_h_pt: f32,
+    panels: &[ViewportPanel<'_>],
+    mode: PdfTextMode,
+) -> Result<(Vec<u8>, PdfReport), PdfError> {
     let mut pdf = Pdf::new();
     let (catalog_id, pages_id, page_id, content_id) = (Ref::new(1), Ref::new(2), Ref::new(3), Ref::new(4));
     let mut ctx = PdfRenderCtx::new(5);
+    ctx.text = text::TextPlan::prepare(panels, mode, &mut pdf, &mut ctx)?;
     let mut page_content = Content::new();
 
     // Pure white page background.
@@ -277,6 +282,9 @@ pub fn write_vector_pdf(page_w_pt: f32, page_h_pt: f32, panels: &[ViewportPanel<
         page_content.restore_state();
     }
 
+    if let Some(error) = ctx.failure.take() {
+        return Err(error);
+    }
     pdf.catalog(catalog_id).pages(pages_id);
     pdf.pages(pages_id).kids([page_id]).count(1);
     write_page_resources(&mut pdf, page_id, pages_id, content_id, Rect::new(0.0, 0.0, page_w_pt, page_h_pt), &ctx);
@@ -284,5 +292,5 @@ pub fn write_vector_pdf(page_w_pt: f32, page_h_pt: f32, panels: &[ViewportPanel<
 
     let page_bytes = compress_zlib(&page_content.finish());
     pdf.stream(content_id, &page_bytes).filter(Filter::FlateDecode);
-    pdf.finish()
+    Ok((pdf.finish(), ctx.text.report))
 }

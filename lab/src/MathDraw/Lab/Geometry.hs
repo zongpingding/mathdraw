@@ -341,8 +341,8 @@ label3d anchor off col latex = Item3D $ do
 -- Optional crisp 2D title strip stamped on top of a 3D panel viewport.
 titleOverlay2d :: Double -> String -> Item3D
 titleOverlay2d vpWidth title = Item3D $ do
-  let spec = C.TextLayoutSpec (C.AssetFlattenSpec 6 0.5) Nothing
-  asset <- C.assetText spec title 9.5 inkBlack
+  let spec = C.TextSpec (C.FontSpec C.BundledFont 0 []) (C.ShapingSpec [] Nothing Nothing Nothing) 10
+  asset <- C.shapeText (spec { C.textSizePt = 9.5 }) title >>= C.assetGlyphRun inkBlack
   let (w, h) = C.assetSizePt asset
       stamp = C.StampedAsset2D (0.5 * (vpWidth - w)) 6.0 w h asset (Just inkBlack)
   pure (mempty { C.sceneOverlays2d = [C.Overlay2DLayer Nothing [] [stamp]] })

@@ -106,7 +106,7 @@ buildRevolveGlossPanel = do
         |> withClip 0.1 120.0
       titleInk = rgb 0.10 0.14 0.22
 
-  titleLbl <- assetText (TextLayoutSpec (AssetFlattenSpec 12 0.15) Nothing) "revolveWith + shininess=96" 9.0 titleInk
+  titleLbl <- assetText ((defaultTextSpec) { textSizePt = 9.0 }) titleInk "revolveWith + shininess=96"
   let (tw, th) = assetSizePt titleLbl
       scene = mconcat
         [ meshNode torus glossyMat torusSil
@@ -252,7 +252,7 @@ buildTuningDemo outPdf outSvg = do
   p3 <- buildFixedColormapPanel
   p4 <- buildCreaseBoolPanel
   let page = grid2D 12.0 12.0 [[p1, p2], [p3, p4]]
-  shipoutPdf outPdf Nothing page
+  pdf outPdf page
   shipoutSvg outSvg page
 
 renderPreview :: IO ()

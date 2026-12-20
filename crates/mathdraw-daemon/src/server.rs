@@ -39,6 +39,12 @@ fn read_frame(stream: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
 /// Writes a single 4-byte big-endian length-prefixed MessagePack frame.
 fn write_frame(stream: &mut impl Write, resp: &RpcResponse) -> io::Result<()> {
     let bytes = rmp_serde::to_vec_named(resp).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    if bytes.len() > 256 * 1024 * 1024 {
+        return write_frame(
+            stream,
+            &RpcResponse::Err { error: EngineError::new("RPC_LIMIT", "response exceeds 256 MiB") },
+        );
+    }
     let len = (bytes.len() as u32).to_be_bytes();
     stream.write_all(&len)?;
     stream.write_all(&bytes)?;
@@ -49,7 +55,13 @@ fn stage(req: &RpcRequest) -> &'static str {
     use RpcRequest::*;
     match req {
         RequireProtocol { .. } | BeginScope | EndScope { .. } | EndSession => "session",
-        FormulaAsset { .. } | TextLayout { .. } => "text",
+        FormulaAsset { .. }
+        | ShapeText { .. }
+        | BuildPositionedGlyphRun { .. }
+        | GetGlyphOutline { .. }
+        | GetGlyphRunItems { .. }
+        | GetRunOutlines { .. }
+        | BuildGlyphRunAsset { .. } => "text",
         WrapWith { .. } => "wrap",
         ImportAsset { .. }
         | ImportPdfDoc { .. }

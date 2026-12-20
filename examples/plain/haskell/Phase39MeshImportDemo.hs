@@ -20,8 +20,8 @@ panelTitle :: String -> String -> Draw Overlay2DLayer
 panelTitle mainTxt subTxt = do
   let inkMain = rgb 0.10 0.16 0.24
       inkSub  = rgb 0.36 0.42 0.50
-  aMain <- assetText defaultTextSpec mainTxt 9.0 inkMain
-  aSub  <- assetText defaultTextSpec subTxt 7.2 inkSub
+  aMain <- assetText (defaultTextSpec { textSizePt = 9.0 }) inkMain mainTxt
+  aSub  <- assetText (defaultTextSpec { textSizePt = 7.2 }) inkSub subTxt
   let (mw, mh) = assetSizePt aMain
       (sw, sh) = assetSizePt aSub
       wMain = 9.5 * mw / max 1.0e-3 mh
@@ -77,7 +77,7 @@ buildDemo = do
   p2 <- renderScene view2 vp sc2
 
   let page = hcatSep 12.0 [p1, p2]
-  shipoutPdf "review/phase39_mesh_import_demo.pdf" Nothing page
+  pdf "review/phase39_mesh_import_demo.pdf" page
   shipoutSvg "review/phase39_mesh_import_demo.svg" page
 
 renderPreview :: IO ()

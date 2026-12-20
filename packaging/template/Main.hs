@@ -9,7 +9,7 @@ example = do
   let mat   = defaultMaterial |> withShading Gouraud
       scene = meshNode ball mat defaultSilhouette
   page <- renderScene defaultView (Viewport 144.0 144.0) scene
-  shipoutPdf "sphere.pdf" Nothing page
+  pdf "sphere.pdf" page
   shipoutSvg "sphere.svg" page
   shipoutGlb "sphere.glb" scene
 

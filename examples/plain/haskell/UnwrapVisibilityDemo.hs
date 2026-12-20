@@ -10,16 +10,13 @@ cobalt = rgb 0.18 0.42 0.72
 coral :: Color
 coral = rgb 0.90 0.42 0.36
 
-textLayout :: TextLayoutSpec
-textLayout = defaultTextSpec { textFlatten = AssetFlattenSpec 8 0.15 }
-
 demoLighting :: LightingSpec
 demoLighting = LightingSpec (1.2, 1.4, 2.2) 0.36 0.64
 
 title :: String -> Draw Overlay2DLayer
 title txt = do
   let labelInk = rgb 0.10 0.16 0.24
-  a <- assetText textLayout txt 9.0 labelInk
+  a <- assetText (defaultTextSpec { textSizePt = 9.0 }) labelInk txt
   let (aw, ah) = assetSizePt a
       w = 9.0 * aw / ah
       label = StampedAsset2D ((200.0 - w) / 2.0) 153.0 w 9.0 a (Just labelInk)
@@ -54,7 +51,7 @@ row host decal shift = do
 caption :: String -> Draw Box2D
 caption txt = do
   let labelInk = rgb 0.1 0.16 0.24
-  asset <- assetText textLayout txt 10.0 labelInk
+  asset <- assetText (defaultTextSpec { textSizePt = 10.0 }) labelInk txt
   let (aw, ah) = assetSizePt asset
       w = 10.0 * aw / ah
       stamp = StampedAsset2D ((200.0 - w) / 2.0) 6.0 w 10.0 asset (Just labelInk)
@@ -72,7 +69,7 @@ example = do
   upper <- row host decal (-0.55)
   lower <- row host decal 0.38
   let page = vcat [hcat [a, b, c], upper, lower]
-  shipoutPdf "review/unwrap_visibility.pdf" Nothing page
+  pdf "review/unwrap_visibility.pdf" page
   shipoutSvg "review/unwrap_visibility.svg" page
 
 main :: IO ()

@@ -44,7 +44,7 @@ evalCurveAtArc frac c =
 
 mkTextLabel3d :: Pt3 -> String -> Double -> Color -> Draw Scene3D
 mkTextLabel3d anchor txt heightPt col = do
-  a <- assetText defaultTextSpec txt heightPt col
+  a <- assetText (defaultTextSpec { textSizePt = heightPt }) col txt
   let (aw, ah) = assetSizePt a
       w = heightPt * aw / max 1.0e-6 ah
   pure (labelNode (Label3D anchor (0.0, 0.0) a w heightPt (Just col)))
@@ -158,7 +158,7 @@ buildDemo = do
 
   -- Panel 2: 1x1 planar paramSurface (planar fast-path) + compound-hole text & TeX wrapping
   planePatch <- sampleSurface tiltedPlane (-1.45, 1.45) (-1.0, 1.0) (1, 1) (False, False)
-  plainTxt <- assetText defaultTextSpec "MATHDRAW OA0" 14.0 (rgb 0.10 0.18 0.34)
+  plainTxt <- assetText (defaultTextSpec { textSizePt = 14.0 }) (rgb 0.10 0.18 0.34) "MATHDRAW OA0"
   texEq    <- assetFormula FormulaLaTeX "$\\iint K\\,dA = 2\\pi\\chi$"
   svgBadge <- assetImport AssetAuto "assets/p35_samples/badge_multicolor.svg"
 
@@ -202,7 +202,7 @@ buildDemo = do
   pRight <- renderScene rightView vp rightScene
 
   let page = hcatSep 12.0 [pLeft, pRight]
-  shipoutPdf "review/phase35_primitives_demo.pdf" Nothing page
+  pdf "review/phase35_primitives_demo.pdf" page
   shipoutSvg "review/phase35_primitives_demo.svg" page
 
 renderPreview :: IO ()

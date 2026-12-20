@@ -7,9 +7,6 @@ import System.Exit (exitFailure)
 fineFlatten :: AssetFlattenSpec
 fineFlatten = AssetFlattenSpec 8 0.15
 
-fineTextLayout :: TextLayoutSpec
-fineTextLayout = TextLayoutSpec fineFlatten Nothing
-
 mat4FromPosDirScale :: Pt3 -> Vec3 -> Double -> Mat4
 mat4FromPosDirScale (px, py, pz) dir s =
   let zAxis@(zx, zy, zz) = vUnit dir
@@ -106,7 +103,7 @@ bboxWireframe ((x0, y0, z0), (x1, y1, z1)) st =
 panelTitle :: String -> Double -> Draw Overlay2DLayer
 panelTitle txt w = do
   let titleInk = rgb 0.10 0.16 0.24
-  a <- assetText fineTextLayout txt 9.0 titleInk
+  a <- assetText (defaultTextSpec { textSizePt = 9.0 }) titleInk txt
   pure (Overlay2DLayer Nothing [] [StampedAsset2D 12.0 162.0 w 10.0 a (Just titleInk)])
 
 buildDemo :: Draw ()
@@ -260,7 +257,7 @@ buildDemo = do
   p4 <- renderScene v4 vp sc4
 
   let page = grid2D 10.0 10.0 [[p1, p2], [p3, p4]]
-  shipoutPdf "review/phase39_solids_field_demo.pdf" Nothing page
+  pdf "review/phase39_solids_field_demo.pdf" page
   shipoutSvg "review/phase39_solids_field_demo.svg" page
 
 renderPreview :: IO ()

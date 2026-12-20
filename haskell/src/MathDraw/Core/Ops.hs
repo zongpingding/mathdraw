@@ -29,7 +29,6 @@ module MathDraw.Core.Ops
   , pdfDocOpen
   , pdfDocPage
   , assetFormula
-  , assetText
   , assetPath
   , assetSvgPath
   , assetPixels
@@ -496,21 +495,6 @@ assetFormula backend src =
         , ("source", MpStr src)
         ]
   in rpcDraw req parseAssetInfo
-
-assetText :: TextLayoutSpec -> String -> Double -> Color -> Draw Asset2D
-assetText (TextLayoutSpec opts mFontPath) txt sizePt col = Draw $ \conn -> do
-  mpFont <- case mFontPath of
-    Nothing -> pure MpNil
-    Just fp -> fmap MpStr (makeAbsolute fp)
-  let req = MpMap
-        [ ("op", MpStr "TextLayout")
-        , ("text", MpStr txt)
-        , ("font_size_pt", MpFloat sizePt)
-        , ("font_path", mpFont)
-        , ("color", encColor col)
-        , ("flatten_opts", encFlattenSpec opts)
-        ]
-  unDraw (rpcDraw req parseAssetInfo) conn
 
 assetPath :: [Path2DItem] -> Draw Asset2D
 assetPath items =

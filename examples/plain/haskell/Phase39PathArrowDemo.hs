@@ -7,9 +7,6 @@ import System.Exit (exitFailure)
 fineFlatten :: AssetFlattenSpec
 fineFlatten = AssetFlattenSpec 8 0.15
 
-fineTextLayout :: TextLayoutSpec
-fineTextLayout = TextLayoutSpec fineFlatten Nothing
-
 panelLighting :: LightingSpec
 panelLighting = LightingSpec (1.2, 1.4, 2.2) 0.36 0.64
 
@@ -92,10 +89,10 @@ buildDemo = do
     Nothing
 
   -- Panel 1: Pure 2D vector sheet demonstrating PDF PathCmds, clip, and svgPath stamps
-  titleL  <- assetText fineTextLayout "PDF Path2D + clipBy2d + svgPath" 9.5 inkDark
-  lblCub  <- assetText fineTextLayout "cubicTo / quadTo" 7.8 (rgb 0.14 0.36 0.56)
-  lblClip <- assetText fineTextLayout "clipBy2d (arcTo)" 7.8 (rgb 0.12 0.28 0.46)
-  lblSvg  <- assetText fineTextLayout "svgPath d=\"...\"" 7.8 (rgb 0.22 0.26 0.34)
+  titleL  <- assetText (defaultTextSpec { textSizePt = 9.5 }) inkDark "PDF Path2D + clipBy2d + svgPath"
+  lblCub  <- assetText (defaultTextSpec { textSizePt = 7.8 }) (rgb 0.14 0.36 0.56) "cubicTo / quadTo"
+  lblClip <- assetText (defaultTextSpec { textSizePt = 7.8 }) (rgb 0.12 0.28 0.46) "clipBy2d (arcTo)"
+  lblSvg  <- assetText (defaultTextSpec { textSizePt = 7.8 }) (rgb 0.22 0.26 0.34) "svgPath d=\"...\""
 
   let clipCircle =
         [ MoveTo (62.0, 118.0)
@@ -169,8 +166,8 @@ buildDemo = do
 
   sph <- meshSphere (SphereSpec (0.0, 0.0, 0.0) 0.92 60 40)
   mProj <- projectPoint panelCam vp calloutAnchor3D
-  calloutTxt <- assetText fineTextLayout "projectPoint + overlay2d" 7.8 (rgb 0.10 0.24 0.42)
-  titleR     <- assetText fineTextLayout "Custom 2D/3D Arrows + Callout" 9.5 inkDark
+  calloutTxt <- assetText (defaultTextSpec { textSizePt = 7.8 }) (rgb 0.10 0.24 0.42) "projectPoint + overlay2d"
+  titleR     <- assetText (defaultTextSpec { textSizePt = 9.5 }) inkDark "Custom 2D/3D Arrows + Callout"
 
   let titleOverlay = Overlay2DLayer Nothing []
         [StampedAsset2D 18.0 172.0 165.0 11.0 titleR (Just inkDark)]
@@ -220,7 +217,7 @@ buildDemo = do
   pRight <- renderScene rightView vp rightScene
 
   let page = hcatSep 12.0 [pLeft, pRight]
-  shipoutPdf "review/phase39_path_arrow_demo.pdf" Nothing page
+  pdf "review/phase39_path_arrow_demo.pdf" page
   shipoutSvg "review/phase39_path_arrow_demo.svg" page
 
 renderPreview :: IO ()

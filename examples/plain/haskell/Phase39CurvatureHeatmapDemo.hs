@@ -146,8 +146,8 @@ panelOverlay :: Colormap -> String -> String -> String -> Double -> Draw Overlay
 panelOverlay pal loTxt hiTxt texTitle texH = do
   let inkTick = rgb 0.18 0.22 0.28
       inkTex  = rgb 0.10 0.16 0.24
-  aLo  <- assetText defaultTextSpec loTxt 6.8 inkTick
-  aHi  <- assetText defaultTextSpec hiTxt 6.8 inkTick
+  aLo  <- assetText (defaultTextSpec { textSizePt = 6.8 }) inkTick loTxt
+  aHi  <- assetText (defaultTextSpec { textSizePt = 6.8 }) inkTick hiTxt
   aTex <- assetFormula FormulaLaTeX texTitle
   let x0 = 188.0
       y0 = 26.0
@@ -266,7 +266,7 @@ buildDemo = do
   p4 <- renderScene view4 vp sc4
 
   let page = grid2D 10.0 10.0 [[p1, p2], [p3, p4]]
-  shipoutPdf "review/phase39_curvature_heatmap_demo.pdf" Nothing page
+  pdf "review/phase39_curvature_heatmap_demo.pdf" page
   shipoutSvg "review/phase39_curvature_heatmap_demo.svg" page
 
 renderPreview :: IO ()

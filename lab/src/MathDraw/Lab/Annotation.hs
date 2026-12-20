@@ -58,8 +58,8 @@ measureFormula col latex = do
 -- Stage 1b: Create a plain text asset and measure its physical size in pt.
 measureText :: Double -> C.Color -> String -> C.Draw MeasuredLabel
 measureText ptSize col txt = do
-  let spec = C.TextLayoutSpec (C.AssetFlattenSpec 6 0.5) Nothing
-  asset <- C.assetText spec txt ptSize col
+  let spec = C.TextSpec (C.FontSpec C.BundledFont 0 []) (C.ShapingSpec [] Nothing Nothing Nothing) 10
+  asset <- C.shapeText (spec { C.textSizePt = ptSize }) txt >>= C.assetGlyphRun col
   let (w, h) = C.assetSizePt asset
   pure (MeasuredLabel asset w h col)
 

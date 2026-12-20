@@ -35,6 +35,9 @@ fn check_size(vertices: usize) -> Result<(), String> {
 impl crate::Asset2D {
     /// Extrude filled contours in normalized asset coordinates, retaining islands.
     pub fn extrude(&self, height: f64, spec: ExtrudeSpec) -> Result<TriMesh3D, String> {
+        if matches!(self, Self::Text(_)) {
+            return crate::mesh_from_region(&crate::region_from_asset(height, self)?, Some(spec));
+        }
         let Self::Vector { width_pt, height_pt, shapes } = self else {
             return Err("raster assets have no vector contours".into());
         };
@@ -242,7 +245,14 @@ mod tests {
     fn glyph_extrusion_keeps_counters_and_separate_accents() {
         let black = crate::ColorRgba { r: 0., g: 0., b: 0., a: 1. };
         for text in ["B", "O", "\u{e9}", "e\u{301}", "B  O"] {
-            let asset = crate::layout_plain_text(text, 32., None, black).unwrap();
+            let asset = std::sync::Arc::new(
+                crate::text::shape_text(
+                    &crate::text::TextSpec { size_pt: 32., font: Default::default(), shaping: Default::default() },
+                    text,
+                )
+                .unwrap(),
+            )
+            .asset(black);
             let solid = asset.extrude(2., ExtrudeSpec::default()).unwrap();
             assert!(crate::is_watertight_mesh(&solid), "{text}");
         }

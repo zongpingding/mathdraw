@@ -198,13 +198,13 @@ buildDemo = do
         ]
 
   -- 5. Labels (zero-dependency built-in font; use assetFormula FormulaLaTeX for LaTeX math)
-  aO  <- assetText defaultTextSpec "O = (0, 0)"       9.5 black
-  aA1 <- assetText defaultTextSpec "A1 = (-4cm, 4em)" 9.5 redCol
-  aA2 <- assetText defaultTextSpec "A2 = (-4cm, 4cm)" 9.5 blueCol
-  aP1 <- assetText defaultTextSpec "p1"               9.0 black
-  aP2 <- assetText defaultTextSpec "p2"               9.0 black
-  aP3 <- assetText defaultTextSpec "p3"               9.0 black
-  aP4 <- assetText defaultTextSpec "p4"               9.0 black
+  aO  <- assetText (defaultTextSpec { textSizePt = 9.5 }) black "O = (0, 0)"
+  aA1 <- assetText (defaultTextSpec { textSizePt = 9.5 }) redCol "A1 = (-4cm, 4em)"
+  aA2 <- assetText (defaultTextSpec { textSizePt = 9.5 }) blueCol "A2 = (-4cm, 4cm)"
+  aP1 <- assetText (defaultTextSpec { textSizePt = 9.0 }) black "p1"
+  aP2 <- assetText (defaultTextSpec { textSizePt = 9.0 }) black "p2"
+  aP3 <- assetText (defaultTextSpec { textSizePt = 9.0 }) black "p3"
+  aP4 <- assetText (defaultTextSpec { textSizePt = 9.0 }) black "p4"
 
   let labelStamps =
         [ stampBelowRight aO  9.5 black   (0.0, 0.0) 10.0 6.0
@@ -232,7 +232,7 @@ buildDemo = do
       viewSpec = defaultView { viewTuning = Just (defaultTuning { tunPanelBorderWidthPt = 0.0 }) }
 
   panel <- renderScene viewSpec vp scene
-  shipoutPdf "review/quickstart_2d_demo.pdf" Nothing panel
+  pdf "review/quickstart_2d_demo.pdf" panel
   shipoutSvg "review/quickstart_2d_demo.svg" panel
 
 renderPreview :: IO ()

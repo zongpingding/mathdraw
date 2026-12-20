@@ -1,10 +1,7 @@
 use crate::cache::{hash_serde, DaemonCache, OpCacheKey};
 use crate::protocol::{CameraRef, Diagram2DRef, Overlay2DLayerRef, RpcResponse, Scene3DRef, SceneMeshRef, ViewSpecRef};
-use glam::{DVec2, DVec3};
-use mathdraw_core::{
-    region_bool, region_from_path, Asset2D, AssetFlattenSpec, FillRule, GeomHandle, Ink, Paint, ProfileRegion,
-    ProjectedRaster2D, RasterImage2D, Region2Data, RegionOp, RenderedScene2D, TuningSpec,
-};
+use glam::DVec3;
+use mathdraw_core::{GeomHandle, RenderedScene2D, TuningSpec};
 use std::collections::HashSet;
 
 use super::scene::{build_scene_from_ref, resolve_camera, resolve_overlay_layer, scene_inputs};
@@ -42,14 +39,16 @@ pub(super) fn render_2d(
         Ok(s) => s,
         Err(error) => return RpcResponse::Err { error },
     };
-    let mut rendered = match scene.render_with((viewport_pt[0], viewport_pt[1]), options) {
+    let rendered = match scene.render_with((viewport_pt[0], viewport_pt[1]), options) {
         Ok(scene) => scene,
         Err(e) => {
             return RpcResponse::Err { error: crate::protocol::EngineError::new("INVALID_TRANSFORM", e.to_string()) }
         }
     };
-    append_overlay_rasters(&mut rendered, &scene_ref.overlays_2d, cache);
-    let handle = cache.insert_panel(rendered, params_hash, pins);
+    let handle = match cache.insert_panel(rendered, params_hash, pins) {
+        Ok(h) => h,
+        Err(error) => return RpcResponse::Err { error },
+    };
     cache.insert_op_result(key, vec![handle]);
     RpcResponse::Diagram {
         diagram: Diagram2DRef::Panel { id: handle.0, width_pt: viewport_pt[0], height_pt: viewport_pt[1] },
@@ -215,90 +214,19 @@ pub(super) fn measure_nodes(
     }
 }
 
-fn clip_rings_for_rect(min: DVec2, max: DVec2, clip_region: Option<&Region2Data>) -> Vec<Vec<DVec2>> {
-    let rect_ring = vec![min, DVec2::new(max.x, min.y), max, DVec2::new(min.x, max.y)];
-    let Some(clip) = clip_region else {
-        return vec![rect_ring];
-    };
-    let rect_reg = Region2Data {
-        components: vec![ProfileRegion { outer: rect_ring.iter().map(|p| p.to_array()).collect(), holes: Vec::new() }],
-    };
-    let clipped = region_bool(RegionOp::Intersect, &rect_reg, clip);
-    let mut rings = Vec::new();
-    for comp in &clipped.components {
-        rings.push(comp.outer.iter().map(|&p| DVec2::from_array(p)).collect());
-        for hole in &comp.holes {
-            rings.push(hole.iter().map(|&p| DVec2::from_array(p)).collect());
-        }
-    }
-    rings
-}
-
-fn raster_stamp_to_projected(
-    image: &RasterImage2D,
-    x_pt: f64,
-    y_pt: f64,
-    w_pt: f64,
-    h_pt: f64,
-    clip_region: Option<&Region2Data>,
-) -> ProjectedRaster2D {
-    let count = image.width as usize * image.height as usize;
-    let mut rgb = Vec::with_capacity(count * 3);
-    let mut alpha = Vec::with_capacity(count);
-    for px in image.rgba.as_chunks::<4>().0 {
-        rgb.extend_from_slice(&px[..3]);
-        alpha.push(px[3]);
-    }
-    let min = DVec2::new(x_pt, y_pt);
-    let max = DVec2::new(x_pt + w_pt, y_pt + h_pt);
-    let clip_rings = clip_rings_for_rect(min, max, clip_region);
-    ProjectedRaster2D {
-        interpolate: image.interpolate,
-        width: image.width,
-        height: image.height,
-        rgb: rgb.into(),
-        alpha: alpha.into(),
-        bbox_min: min,
-        bbox_max: max,
-        clip_rings,
-    }
-}
-
-pub(super) fn append_overlay_rasters(
-    rendered: &mut RenderedScene2D,
-    overlays: &[Overlay2DLayerRef],
-    cache: &mut DaemonCache,
-) {
-    let before = rendered.meshes.len() * 2;
-    for layer_ref in overlays {
-        if layer_ref.clip_cmds.as_deref().is_some_and(|c| c.is_empty()) {
-            continue;
-        }
-        let clip_region = layer_ref
-            .clip_cmds
-            .as_deref()
-            .and_then(|cmds| region_from_path(FillRule::EvenOdd, AssetFlattenSpec::default(), cmds).ok());
-        for st in &layer_ref.stamps {
-            let Some(Asset2D::Raster { image, .. }) = cache.get_asset(st.asset) else {
-                continue;
-            };
-            let idx = rendered.wrapped_rasters.len();
-            let proj =
-                raster_stamp_to_projected(image, st.x_pt, st.y_pt, st.width_pt, st.height_pt, clip_region.as_ref());
-            rendered.wrapped_rasters.push(proj);
-            rendered.paint.push(Paint { before, opacity: 1.0, ink: Ink::Raster(idx) });
-        }
-    }
-}
-
 pub(super) fn render_2d_overlay(
     viewport_pt: [f64; 2],
     layer_ref: &Overlay2DLayerRef,
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
+    if layer_ref.stamps.iter().any(|s| cache.asset_ref(s.asset).is_none()) {
+        return RpcResponse::Err {
+            error: crate::protocol::EngineError::new("INVALID_HANDLE", "expected Asset2D stamp"),
+        };
+    }
     let layer = resolve_overlay_layer(layer_ref, cache);
-    let mut rendered = RenderedScene2D {
+    let rendered = RenderedScene2D {
         background: None,
         viewport_pt: (viewport_pt[0], viewport_pt[1]),
         meshes: Vec::new(),
@@ -310,9 +238,11 @@ pub(super) fn render_2d_overlay(
         overlays_2d: vec![layer],
         tuning: TuningSpec::default(),
     };
-    append_overlay_rasters(&mut rendered, std::slice::from_ref(layer_ref), cache);
     let h = hash_serde(&(viewport_pt, layer_ref));
-    let panel_id = cache.insert_panel(rendered, h, pins);
+    let panel_id = match cache.insert_panel(rendered, h, pins) {
+        Ok(h) => h,
+        Err(error) => return RpcResponse::Err { error },
+    };
     RpcResponse::Diagram {
         diagram: Diagram2DRef::Panel { id: panel_id.0, width_pt: viewport_pt[0], height_pt: viewport_pt[1] },
     }
@@ -358,11 +288,13 @@ mod tests {
             panic!("expected panel");
         };
         let panel = cache.get_panel(GeomHandle(id)).expect("panel cached");
-        assert_eq!(panel.wrapped_rasters.len(), 1);
-        assert_eq!(panel.paint.len(), 1);
-        assert!(!panel.wrapped_rasters[0].interpolate);
-        assert_eq!(&*panel.wrapped_rasters[0].alpha, &[0, 220]);
-        assert_eq!(&*panel.wrapped_rasters[0].rgb, &[70, 20, 5, 11, 12, 13]);
+        assert!(panel.wrapped_rasters.is_empty() && panel.paint.is_empty());
+        let mathdraw_core::StampContent::Raster(r) = &panel.overlays_2d[0].stamped_assets[0].content else {
+            panic!("missing ordered image")
+        };
+        assert!(!r.interpolate);
+        assert_eq!(&*r.alpha, &[0, 220]);
+        assert_eq!(&*r.rgb, &[70, 20, 5, 11, 12, 13]);
     }
 
     #[test]
@@ -470,11 +402,16 @@ mod tests {
             panic!("expected panel");
         };
         let panel = cache.get_panel(GeomHandle(id)).expect("panel cached");
-        assert_eq!(panel.wrapped_rasters.len(), 1);
-        assert_eq!(panel.wrapped_rasters[0].clip_rings.len(), 3);
+        assert!(panel.wrapped_rasters.is_empty());
+        assert!(matches!(panel.overlays_2d[0].stamped_assets[0].content, mathdraw_core::StampContent::Raster(_)));
+        assert_eq!(
+            panel.overlays_2d[0].clip_cmds.as_ref().unwrap().iter().filter(|cmd| matches!(cmd, PathCmd::Close)).count(),
+            3
+        );
 
         let panels = [ViewportPanel { scene: panel, offset_x_pt: 0.0, offset_y_pt: 0.0 }];
-        let pdf_bytes = write_vector_pdf(100.0, 100.0, &panels);
+        let pdf_bytes =
+            write_vector_pdf(100.0, 100.0, &panels, mathdraw_export::PdfTextMode::PdfOutlines).expect("PDF export").0;
         assert!(pdf_bytes.starts_with(b"%PDF-"));
         let svg_text = write_vector_svg(100.0, 100.0, &panels);
         assert!(svg_text.contains("clip-rule=\"evenodd\""));
@@ -524,9 +461,11 @@ mod tests {
             panic!("expected scene panel");
         };
         let panel = cache.get_panel(GeomHandle(id)).expect("scene panel cached");
-        assert_eq!(panel.wrapped_rasters.len(), 1);
+        assert!(panel.wrapped_rasters.is_empty());
+        assert!(matches!(panel.overlays_2d[0].stamped_assets[0].content, mathdraw_core::StampContent::Raster(_)));
         let panels = [ViewportPanel { scene: panel, offset_x_pt: 0.0, offset_y_pt: 0.0 }];
-        let pdf = write_vector_pdf(100.0, 100.0, &panels);
+        let pdf =
+            write_vector_pdf(100.0, 100.0, &panels, mathdraw_export::PdfTextMode::PdfOutlines).expect("PDF export").0;
         assert!(String::from_utf8_lossy(&pdf).contains("/Subtype /Image"));
         let svg = write_vector_svg(100.0, 100.0, &panels);
         assert!(svg.contains("<image "));
@@ -538,6 +477,11 @@ mod tests {
             panic!("expected empty-clip panel");
         };
         let epanel = cache.get_panel(GeomHandle(eid)).expect("empty-clip panel cached");
-        assert!(epanel.wrapped_rasters.is_empty());
+        let empty = [ViewportPanel { scene: epanel, offset_x_pt: 0., offset_y_pt: 0. }];
+        assert!(!write_vector_svg(100., 100., &empty).contains("<image "));
+        assert!(!String::from_utf8_lossy(
+            &write_vector_pdf(100., 100., &empty, mathdraw_export::PdfTextMode::PdfOutlines).expect("PDF export").0
+        )
+        .contains("/Subtype /Image"));
     }
 }

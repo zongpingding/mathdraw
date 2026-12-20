@@ -1,5 +1,6 @@
 module Main (main, renderPreview) where
 
+import Control.Monad (void)
 import Data.Maybe (fromMaybe)
 import MathDraw.Core
 import MathDraw.Core.Dual (Dual, constD, evalWithDeriv)
@@ -198,7 +199,7 @@ buildTexWrapDemo outPdf outSvg = do
   leftPanel  <- buildTexWrapPanel
   rightPanel <- buildTiltedPlaneProjPanel
   let page = hcat [leftPanel, strutX 14.0, rightPanel]
-  shipoutPdf outPdf Nothing page
+  void (shipoutPdf outPdf (PdfSpec PdfOutlines Nothing) page)
   shipoutSvg outSvg page
 
 renderPreview :: IO ()

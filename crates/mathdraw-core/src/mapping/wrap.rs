@@ -273,6 +273,12 @@ pub fn wrap_asset_onto_host(
 ) -> Result<Decal, ChartError> {
     validate_host(surface)?;
     let wrapped = match asset {
+        Asset2D::Text(text) => {
+            let vector = text
+                .geometry(crate::AssetFlattenSpec::default())
+                .map_err(|_| ChartError::InvalidMesh("invalid text geometry"))?;
+            return wrap_asset_onto_host(surface, rect, opts, &vector, style);
+        }
         Asset2D::Vector { shapes, .. } => {
             let polys = shapes
                 .iter()

@@ -1,5 +1,6 @@
 module Main (main, renderPreview) where
 
+import Control.Monad (void)
 import Data.Maybe (fromMaybe)
 import MathDraw.Core
 import MathDraw.Core.Dual (Dual, constD, evalSurfaceWithNormal)
@@ -246,7 +247,7 @@ buildSugarBox = do
       scene = cubeNodes <> boxNodes
 
   diag <- renderScene view (Viewport 340.0 245.0) scene
-  shipoutPdf "review/luadraw_sugar_box.pdf" Nothing diag
+  void (shipoutPdf "review/luadraw_sugar_box.pdf" (PdfSpec PdfOutlines Nothing) diag)
   shipoutSvg "review/luadraw_sugar_box.svg" diag
 
 renderPreview :: IO ()

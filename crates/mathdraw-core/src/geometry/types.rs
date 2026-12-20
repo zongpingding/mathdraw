@@ -274,9 +274,10 @@ pub struct RasterImage2D {
     pub interpolate: bool,
 }
 
-/// Unified 2D external or synthesized asset (SVG, PDF page, PNG/JPG, or plain text outlines).
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// Runtime assets retain immutable font snapshots. Only handles cross the wire.
+#[derive(Clone, Debug)]
 pub enum Asset2D {
+    Text(crate::text::TextAsset),
     Vector { width_pt: f64, height_pt: f64, shapes: Vec<VectorShape2D> },
     Raster { width_pt: f64, height_pt: f64, image: RasterImage2D },
 }
@@ -284,6 +285,7 @@ pub enum Asset2D {
 impl Asset2D {
     pub fn size_pt(&self) -> (f64, f64) {
         match self {
+            Self::Text(text) => text.size_pt(),
             Self::Vector { width_pt, height_pt, .. } => (*width_pt, *height_pt),
             Self::Raster { width_pt, height_pt, .. } => (*width_pt, *height_pt),
         }

@@ -287,8 +287,10 @@ impl Scene3D {
                 m3.depth_test,
             );
         }
-        for lbl in &self.labels {
-            project_label_3d(lbl, &self.camera, viewport_pt, &mut panel.labels);
+        let stamped_assets: Vec<_> =
+            self.labels.iter().filter_map(|l| project_label_3d(l, &self.camera, viewport_pt)).collect();
+        if !stamped_assets.is_empty() {
+            panel.overlays_2d.push(Overlay2DLayer { stamped_assets, ..Default::default() });
         }
     }
 
@@ -390,7 +392,7 @@ impl Scene3D {
         }
         panel.background = options.background;
         panel.meshes = meshes;
-        panel.overlays_2d = self.overlays_2d.clone();
+        panel.overlays_2d.extend_from_slice(&self.overlays_2d);
         panel.tuning = self.tuning;
         panel.paint.sort_by_key(|p| p.before);
         Ok(panel)

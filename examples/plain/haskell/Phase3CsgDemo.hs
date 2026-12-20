@@ -70,7 +70,7 @@ buildCsgDemo outPdf outSvg outGlb = do
   pCut <- renderScene cutView (Viewport 210.0 210.0) cutScene
 
   let page = hcatSep 12.0 [pUnion, pInter, pCut]
-  shipoutPdf outPdf Nothing page
+  pdf outPdf page
   shipoutSvg outSvg page
   shipoutGlb outGlb cutScene
 

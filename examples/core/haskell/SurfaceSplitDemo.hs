@@ -1,5 +1,6 @@
 module Main (main, renderPreview) where
 
+import Control.Monad (void)
 import Data.Maybe (fromMaybe)
 import MathDraw.Core
 import System.Directory (createDirectoryIfMissing)
@@ -103,7 +104,7 @@ buildSurfaceSplitDemo outPdf outSvg = do
   pImplicit <- renderSplitPanel (0.0, 0.0, 0.56)  impRes
 
   let page = hcat [pPlane, strutX 12.0, pMesh, strutX 12.0, pImplicit]
-  shipoutPdf outPdf Nothing page
+  void (shipoutPdf outPdf (PdfSpec PdfOutlines Nothing) page)
   shipoutSvg outSvg page
 
 renderPreview :: IO ()

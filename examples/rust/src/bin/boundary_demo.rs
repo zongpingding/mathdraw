@@ -131,10 +131,11 @@ fn singular() -> Scene3D {
     s
 }
 fn label(layer: &mut Overlay2DLayer, text: &str, x: f64, y: f64, size: f64, color: ColorRgba) {
-    let asset = layout_plain_text(text, size, None, color).unwrap();
-    if let Asset2D::Vector { width_pt, height_pt, shapes } = asset {
-        layer.stamped_assets.push(StampedAsset2D { x_pt: x, y_pt: y, width_pt, height_pt, shapes });
-    }
+    let spec = text::TextSpec { font: Default::default(), shaping: Default::default(), size_pt: size };
+    let run = std::sync::Arc::new(text::shape_text(&spec, text).unwrap());
+    let asset = run.asset(color);
+    let (w, h) = asset.size_pt();
+    layer.stamped_assets.push(StampedAsset2D::from_asset(&asset, [x, y, w, h], None));
 }
 fn headings() -> RenderedScene2D {
     let mut s = scene(P::Z * 6., 1.);
@@ -181,7 +182,12 @@ fn main() -> std::io::Result<()> {
         .collect();
     panels.push(ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene: &page });
     std::fs::create_dir_all("review")?;
-    std::fs::write("review/boundary_demo.pdf", write_vector_pdf(590., 580., &panels))?;
+    std::fs::write(
+        "review/boundary_demo.pdf",
+        write_vector_pdf(590., 580., &panels, mathdraw_export::PdfTextMode::PdfOutlines)
+            .map_err(std::io::Error::other)?
+            .0,
+    )?;
     if let Some(svg) = std::env::args_os().nth(1) {
         std::fs::write(svg, write_vector_svg(590., 580., &panels))?;
     }

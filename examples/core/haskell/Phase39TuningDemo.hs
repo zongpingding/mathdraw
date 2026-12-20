@@ -1,5 +1,6 @@
 module Main (main, renderPreview) where
 
+import Control.Monad (void)
 import Data.Maybe (fromMaybe)
 import MathDraw.Core
 import MathDraw.Core.Dual (Dual, constD, evalSurfaceWithNormal, evalWithDeriv)
@@ -175,7 +176,7 @@ buildRevolveGlossPanel = do
       cam = CameraSpec (4.6, -4.2, 2.8) (0.0, 0.0, 0.0) 34.0 Nothing (Just 0.1) (Just 120.0)
       ink = rgb 0.10 0.14 0.22
 
-  titleLbl <- assetText (TextLayoutSpec (AssetFlattenSpec 12 0.15) Nothing) "revolveWith + shininess=96" 9.0 ink
+  titleLbl <- shapeText ((TextSpec (FontSpec BundledFont 0 []) (ShapingSpec [] Nothing Nothing Nothing) 10) { textSizePt = 9.0 }) "revolveWith + shininess=96" >>= assetGlyphRun ink
   let (tw, th) = assetSizePt titleLbl
       scene = Scene3D
         { sceneMeshes =
@@ -347,7 +348,7 @@ buildTuningDemo outPdf outSvg = do
   let topRow = hcat [p1, strutX 12.0, p2]
       botRow = hcat [p3, strutX 12.0, p4]
       page   = vcat [topRow, strutY 12.0, botRow]
-  shipoutPdf outPdf Nothing page
+  void (shipoutPdf outPdf (PdfSpec PdfOutlines Nothing) page)
   shipoutSvg outSvg page
 
 renderPreview :: IO ()

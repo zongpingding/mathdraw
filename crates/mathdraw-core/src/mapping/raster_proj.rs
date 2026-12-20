@@ -1,7 +1,7 @@
 use crate::camera::CameraSpec;
-use crate::scene::ProjectedPoly2D;
 use crate::tolerance::{parametric, ScreenTolerancePt, WorldTolerance};
 use crate::types::{Asset2D, ColorRgba, RasterImage2D};
+use crate::StampedAsset2D;
 use glam::{DVec2, DVec3};
 use std::sync::Arc;
 
@@ -207,38 +207,42 @@ pub(crate) fn sample_patch(
     }
 }
 
-/// Projects a 3D billboard Label3D into screen-space 1:1 physical pt vector polygons.
-pub fn project_label_3d(label: &Label3D, camera: &CameraSpec, viewport_pt: (f64, f64), out: &mut Vec<ProjectedPoly2D>) {
-    let Some((anchor_2d, _)) = camera.project_point(label.anchor, viewport_pt) else {
-        return;
-    };
-    let origin = anchor_2d + label.offset_pt;
-    let Asset2D::Vector { shapes, .. } = &label.asset else {
-        return;
-    };
+/// Retain the resolved billboard alongside all other labels, before user overlays.
+pub fn project_label_3d(label: &Label3D, camera: &CameraSpec, viewport_pt: (f64, f64)) -> Option<StampedAsset2D> {
+    let (anchor, _) = camera.project_point(label.anchor, viewport_pt)?;
+    let pos = anchor + label.offset_pt;
+    if matches!(label.asset, Asset2D::Raster { .. }) {
+        return None;
+    }
+    let rect = [pos.x, pos.y, label.width_pt, label.height_pt];
+    let mut stamp = StampedAsset2D::from_asset(&label.asset, rect, label.color_override);
+    if let crate::StampContent::Vector(shapes) = &mut stamp.content {
+        for shape in shapes {
+            shape.fill = Some(label.color_override.or(shape.fill).unwrap_or_else(|| ColorRgba::rgb(0.08, 0.10, 0.14)));
+        }
+    }
+    Some(stamp)
+}
 
-    for shape in shapes {
-        if shape.exterior.len() < 3 {
-            continue;
-        }
-        let mut contours = Vec::with_capacity(1 + shape.holes.len());
-        contours.push(
-            shape
-                .exterior
-                .iter()
-                .map(|&[nx, ny]| DVec2::new(origin.x + nx * label.width_pt, origin.y + ny * label.height_pt))
-                .collect(),
-        );
-        for hr in &shape.holes {
-            if hr.len() >= 3 {
-                contours.push(
-                    hr.iter()
-                        .map(|&[nx, ny]| DVec2::new(origin.x + nx * label.width_pt, origin.y + ny * label.height_pt))
-                        .collect(),
-                );
-            }
-        }
-        let color = label.color_override.or(shape.fill).unwrap_or_else(|| ColorRgba::rgb(0.08, 0.10, 0.14));
-        out.push(ProjectedPoly2D { tris: Vec::new(), contours, color, front_facing: true });
+/// Use the overlay's exact path clip for both raster and vector content.
+pub(crate) fn project_stamp(image: &RasterImage2D, [x, y, w, h]: [f64; 4]) -> ProjectedRaster2D {
+    let count = image.rgba.len() / 4;
+    let mut rgb = Vec::with_capacity(count * 3);
+    let mut alpha = Vec::with_capacity(count);
+    for px in image.rgba.as_chunks::<4>().0 {
+        rgb.extend_from_slice(&px[..3]);
+        alpha.push(px[3]);
+    }
+    let min = DVec2::new(x, y);
+    let max = DVec2::new(x + w, y + h);
+    ProjectedRaster2D {
+        interpolate: image.interpolate,
+        width: image.width,
+        height: image.height,
+        rgb: rgb.into(),
+        alpha: alpha.into(),
+        bbox_min: min,
+        bbox_max: max,
+        clip_rings: vec![vec![min, DVec2::new(max.x, min.y), max, DVec2::new(min.x, max.y)]],
     }
 }

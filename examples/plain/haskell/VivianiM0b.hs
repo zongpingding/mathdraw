@@ -54,7 +54,7 @@ buildBenchmark outPdf = do
   viewA <- buildPanel cylLower cylUpper badge matFaceted
   viewB <- buildPanel cylLower cylUpper badge matSheetGroup
 
-  shipoutPdf outPdf Nothing (hcatSep 14.0 [viewA, viewB])
+  pdf outPdf (hcatSep 14.0 [viewA, viewB])
 
 main :: IO ()
 main = do

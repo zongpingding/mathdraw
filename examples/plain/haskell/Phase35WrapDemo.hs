@@ -17,7 +17,7 @@ arc2d r a0 a1 n =
 
 mkTextLabel3d :: Pt3 -> String -> Double -> Color -> Draw Scene3D
 mkTextLabel3d anchor txt heightPt col = do
-  a <- assetText defaultTextSpec txt heightPt col
+  a <- assetText (defaultTextSpec { textSizePt = heightPt }) col txt
   let (aw, ah) = assetSizePt a
       w = heightPt * aw / max 1.0e-6 ah
   pure (labelNode (Label3D anchor (0.0, 0.0) a w heightPt (Just col)))
@@ -190,7 +190,7 @@ buildDemo = do
   p4 <- renderScene sadView vp sadScene
 
   let page = grid2D 10.0 10.0 [[p1, p2], [p3, p4]]
-  shipoutPdf "review/phase35_wrap_demo.pdf" Nothing page
+  pdf "review/phase35_wrap_demo.pdf" page
   shipoutSvg "review/phase35_wrap_demo.svg" page
 
 renderPreview :: IO ()

@@ -226,6 +226,13 @@ pub fn project_screen_marker(
     let visible = !depth_test || ctx.point_visible(spec.pos);
     let (camera, viewport_pt) = (&ctx.camera, ctx.viewport_pt);
     let ScreenMarkerSpec { tip, pos, tangent: tangent_opt, asset, width_pt, height_pt, color_override } = *spec;
+    let geometry;
+    let asset = if let Asset2D::Text(text) = asset {
+        geometry = text.geometry(crate::AssetFlattenSpec::default());
+        geometry.as_ref().unwrap_or(asset)
+    } else {
+        asset
+    };
     let Asset2D::Vector { shapes, .. } = asset else {
         return;
     };
@@ -311,6 +318,13 @@ pub fn trim_polyline_for_cone_markers(
 // A tip-anchored asset has its nose at (1, 0.5). Find where the shaft
 // enters the filled contour on its centerline, including a concave notch.
 fn shaft_inset(asset: &Asset2D, width_pt: f64, radius: f64) -> f64 {
+    let geometry;
+    let asset = if let Asset2D::Text(text) = asset {
+        geometry = text.geometry(crate::AssetFlattenSpec::default());
+        geometry.as_ref().unwrap_or(asset)
+    } else {
+        asset
+    };
     let Asset2D::Vector { shapes, .. } = asset else { return 0. };
     let mut entry = 1.0_f64;
     for shape in shapes {

@@ -1,5 +1,6 @@
 module Main (main, renderPreview) where
 
+import Control.Monad (void)
 import Data.Maybe (fromMaybe)
 import MathDraw.Core
 import MathDraw.Core.Dual (Dual, constD, evalSurfaceWithNormal)
@@ -134,7 +135,7 @@ buildDemo outPdf outSvg = do
   p3 <- renderSplitPanel cam3 (Color 0.28 0.38 0.68 0.94) (Color 0.90 0.64 0.24 0.90) (0.00, 0.00, 0.56) saddleRes
 
   let page = hcat [p1, strutX 12.0, p2, strutX 12.0, p3]
-  shipoutPdf outPdf Nothing page
+  void (shipoutPdf outPdf (PdfSpec PdfOutlines Nothing) page)
   shipoutSvg outSvg page
 
 renderPreview :: IO ()

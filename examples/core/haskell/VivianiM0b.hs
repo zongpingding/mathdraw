@@ -1,5 +1,6 @@
 module Main (main) where
 
+import Control.Monad (void)
 import Data.Maybe (fromMaybe)
 import MathDraw.Core
 import System.Directory (createDirectoryIfMissing)
@@ -106,7 +107,7 @@ buildBenchmark outPdf = do
   viewB <- buildPanel cylLower cylUpper badge matSheetGroup
 
   let layout = hcat [viewA, strutX 14.0, viewB]
-  shipoutPdf outPdf Nothing layout
+  void (shipoutPdf outPdf (PdfSpec PdfOutlines Nothing) layout)
 
 main :: IO ()
 main = do

@@ -74,10 +74,16 @@ panel <- renderScene view vp scene
 ```haskell
 let spec = Field2Spec 160 160 (-2.2, -2.2) (2.2, 2.2)
 regField <- regionFromScalarFn spec 0.0 (\x y -> min (abs (sqrt (x*x + y*y) - 1.35) - 0.42) (sqrt (x*x + y*y) - 0.45))
-glyph    <- assetText defaultTextSpec "M" 32.0 black
+glyph    <- assetText (defaultTextSpec { textSizePt = 32.0 }) black "M"
 regGlyph <- regionFromAsset 0.55 glyph
 regFinal <- regionBool RegionDifference regField regGlyph
 comps    <- regionComponents regFinal
 -- 二维用 clipByRegion 裁剪 assetPixels 热图并用 paintRegion 描边，三维直接 meshRegion 拉伸：
 solid    <- meshRegion (Just (defaultExtrude { extrudeHeight = 0.65 })) regFinal
 ```
+
+### 文字和出版
+
+`MathDraw.Plain` 中的 `assetText (defaultTextSpec { textSizePt = 12 }) black "AV"` 只向外层交接资产。相同文字需要度量、轮廓或多种颜色时，直接复用 `shapeText` 的结果。按自然尺寸贴印时，将墨迹框左下角偏移加到基线。默认字号 10 bp，采用标准字偶距和连字，缺字会报错。空格会改变前进量。多行按基线分开排版，见[多行布局测试](../haskell/test/TextSpec.hs)。
+
+`pdf "plot.pdf" panel` 采用首选嵌入模式，丢弃成功报告。需要核对嵌入和映射时，用 `report <- shipoutPdf "plot.pdf" (PdfSpec PdfRequireEmbedded Nothing) panel`。详见[原语手册](PRIMITIVES.zh-CN.md#单段文字与-pdf-策略)。
