@@ -1,9 +1,18 @@
 mod colored;
+pub mod display_list;
 pub mod glb;
+pub mod html_anim;
+pub mod mdva;
 pub mod pdf;
 pub mod svg;
 
 pub use glb::write_scene_glb;
+pub use html_anim::{write_self_contained_html, write_self_contained_html_from_reader};
+pub use mdva::{
+    AnimReport, CoordMode, DecodedFrame, DecodedMdva, DecodedOp, ExportPolicy, FrameIndexEntry, MdvaError,
+    MdvaFileWriter, MdvaFooter, MdvaHeader, MdvaLimits, MdvaReader, MdvaSpec, MdvaWriter, PlaybackMode, RasterEntry,
+    StyleEntry,
+};
 pub use pdf::{write_vector_pdf, PdfError, PdfReport, PdfTextMode};
 pub use svg::write_vector_svg;
 

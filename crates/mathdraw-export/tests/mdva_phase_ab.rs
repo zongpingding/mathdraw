@@ -1,0 +1,792 @@
+use std::fs;
+use std::io::Cursor;
+use std::path::PathBuf;
+use std::process::Command;
+
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use glam::DVec3 as P;
+use mathdraw_core::*;
+use mathdraw_export::display_list::{DisplayPathCmd, ResolvedPage};
+use mathdraw_export::mdva::crc32_ieee;
+use mathdraw_export::mdva::types::{
+    CHUNK_FLAG_REQUIRED, MDVA_FOOTER_BYTES, MDVA_HEADER_BYTES, OP_POP_GROUP,
+    OP_PUSH_CLIP, OP_PUSH_GROUP,
+};
+use mathdraw_export::{
+    write_self_contained_html_from_reader, CoordMode, DecodedOp, ExportPolicy, MdvaError, MdvaFileWriter, MdvaLimits,
+    MdvaReader, MdvaSpec, MdvaWriter, PlaybackMode, ViewportPanel,
+};
+
+fn build_rotating_scene(angle_rad: f64, transparency: TransparencyMode, with_overlays: bool) -> RenderedScene2D {
+    let mesh = TriMesh3D::sphere(SphereSpec { center: P::ZERO, radius: 1.0, u_segs: 16, v_segs: 10 });
+    let mut material = MaterialSpec {
+        base_color: ColorRgba::new(0.22, 0.56, 0.88, 0.65),
+        back_color: Some(ColorRgba::new(0.88, 0.42, 0.25, 0.65)),
+        specular: 0.25,
+        shininess: 28.0,
+        crease_angle_deg: 32.0,
+        cel_bands: None,
+        mesh_edge: if transparency == TransparencyMode::PerSheetGroup {
+            Some(MeshEdge::TriangleEdges(StrokeStyle::solid(ColorRgba::new(0.1, 0.15, 0.22, 0.4), 0.45)))
+        } else {
+            None
+        },
+        transparency,
+        shading: ShadingMode::Faceted,
+    };
+    if transparency == TransparencyMode::WholeObjectGroup {
+        material.base_color = ColorRgba::new(0.18, 0.68, 0.54, 0.60);
+    }
+
+    let sil_stroke = StrokeStyle::solid(ColorRgba::rgb(0.08, 0.12, 0.18), 1.25);
+    let mut hid_stroke = StrokeStyle::solid(ColorRgba::new(0.25, 0.30, 0.38, 0.7), 0.75);
+    hid_stroke.dash_pt = vec![4.0, 2.5];
+
+    let cam_pos = P::new(4.8 * angle_rad.cos(), 4.8 * angle_rad.sin(), 2.2);
+    let mut scene = Scene3D {
+        meshes: vec![
+            SceneMesh {
+                mesh: TriMesh3D::sphere(SphereSpec { center: P::ZERO, radius: 0.45, u_segs: 12, v_segs: 8 }),
+                material: MaterialSpec {
+                    base_color: ColorRgba::rgb(0.88, 0.35, 0.22),
+                    back_color: None,
+                    specular: 0.3,
+                    shininess: 32.0,
+                    crease_angle_deg: 32.0,
+                    cel_bands: None,
+                    mesh_edge: None,
+                    transparency: TransparencyMode::PerFacet,
+                    shading: ShadingMode::Faceted,
+                },
+                silhouette_stroke: Some(StrokeStyle::solid(ColorRgba::rgb(0.25, 0.08, 0.05), 0.9)),
+                hidden_silhouette_stroke: None,
+            },
+            SceneMesh {
+                mesh,
+                material,
+                silhouette_stroke: Some(sil_stroke),
+                hidden_silhouette_stroke: Some(hid_stroke),
+            },
+        ],
+        curves: vec![Curve3D {
+            points: (0..=32)
+                .map(|i| {
+                    let t = i as f64 / 32.0 * std::f64::consts::TAU;
+                    P::new(1.15 * t.cos(), 1.15 * t.sin(), 0.20 * (t + angle_rad).sin())
+                })
+                .collect(),
+            visible_stroke: {
+                let mut vs = StrokeStyle::solid(ColorRgba::rgb(0.85, 0.2, 0.2), 1.4);
+                vs.dash_pt = vec![6.0, 3.0];
+                vs
+            },
+            hidden_stroke: Some({
+                let mut hs = StrokeStyle::solid(ColorRgba::new(0.85, 0.2, 0.2, 0.55), 0.9);
+                hs.dash_pt = vec![4.0, 2.5];
+                hs
+            }),
+            engineering_lines: false,
+            vertex_colors: None,
+            markers: vec![],
+        },
+        Curve3D {
+            points: vec![P::new(-1.5, -0.3, -0.2), P::new(0.0, 0.0, -0.2), P::new(1.5, 0.3, -0.2)],
+            visible_stroke: StrokeStyle::dashed(ColorRgba::rgb(0.15, 0.25, 0.85), 1.2, 5.0, 3.0),
+            hidden_stroke: Some(StrokeStyle::dashed(ColorRgba::rgb(0.75, 0.15, 0.45), 1.0, 4.0, 2.5)),
+            engineering_lines: false,
+            vertex_colors: None,
+            markers: vec![],
+        }],
+        decals: vec![],
+        labels: vec![],
+        markers_3d: vec![],
+        overlays_2d: vec![],
+        lighting: LightingSpec::default(),
+        camera: CameraSpec::orthographic(cam_pos, P::ZERO, 2.6),
+        tuning: TuningSpec::default(),
+    };
+
+    if with_overlays {
+        let mut dashed = StrokeStyle::solid(ColorRgba::rgb(0.92, 0.52, 0.12), 1.2);
+        dashed.dash_pt = vec![5.0, 3.0];
+                dashed.line_cap = LineCap::Round;
+        dashed.line_join = LineJoin::Bevel;
+
+        let hairline = StrokeStyle::solid(ColorRgba::rgb(0.15, 0.18, 0.24), 0.0);
+
+        let overlay_clipped = Overlay2DLayer {
+            clip_cmds: Some(vec![
+                PathCmd::MoveTo { x: 10.0, y: 10.0 },
+                PathCmd::LineTo { x: 190.0, y: 10.0 },
+                PathCmd::LineTo { x: 190.0, y: 190.0 },
+                PathCmd::LineTo { x: 10.0, y: 190.0 },
+                PathCmd::Close,
+            ]),
+            items: vec![
+                Path2DItem {
+                    cmds: vec![
+                        PathCmd::MoveTo { x: 20.0, y: 30.0 },
+                        PathCmd::CubicTo { x1: 60.0, y1: 12.0, x2: 140.0, y2: 48.0, x: 180.0, y: 30.0 },
+                    ],
+                    fill: None,
+                    stroke: Some(dashed),
+                },
+                Path2DItem {
+                    cmds: vec![
+                        PathCmd::MoveTo { x: 20.0, y: 175.0 },
+                        PathCmd::LineTo { x: 180.0, y: 175.0 },
+                    ],
+                    fill: None,
+                    stroke: Some(hairline),
+                },
+                Path2DItem {
+                    cmds: vec![
+                        PathCmd::MoveTo { x: 22.0, y: 18.0 },
+                        PathCmd::LineTo { x: 42.0, y: 18.0 },
+                        PathCmd::LineTo { x: 32.0, y: 34.0 },
+                        PathCmd::Close,
+                    ],
+                    fill: Some(ColorRgba::new(0.95, 0.25, 0.35, 0.85)),
+                    stroke: None,
+                },
+            ],
+            stamped_assets: vec![StampedAsset2D {
+                rect: [145.0, 145.0, 32.0, 22.0],
+                content: StampContent::Vector(vec![VectorShape2D {
+                    exterior: vec![
+                        [0.0, 0.0],
+                        [1.0, 0.0],
+                        [0.5, 1.0],
+                    ],
+                    holes: vec![],
+                    fill: Some(ColorRgba::rgb(0.15, 0.45, 0.90)),
+                    stroke: None,
+                }]),
+            }],
+        };
+
+        // Empty clip layer MUST be skipped completely by lowering.
+        let overlay_empty_clip = Overlay2DLayer {
+            clip_cmds: Some(vec![]),
+            items: vec![Path2DItem {
+                cmds: vec![
+                    PathCmd::MoveTo { x: 0.0, y: 0.0 },
+                    PathCmd::LineTo { x: 99.0, y: 99.0 },
+                ],
+                fill: Some(ColorRgba::rgb(1.0, 0.0, 1.0)),
+                stroke: Some(StrokeStyle::solid(ColorRgba::rgb(1.0, 0.0, 1.0), 3.0)),
+            }],
+            stamped_assets: vec![],
+        };
+
+        scene.overlays_2d.push(overlay_clipped);
+        scene.overlays_2d.push(overlay_empty_clip);
+    }
+
+    let mut rendered = scene.render_2d((200.0, 200.0)).expect("render_2d");
+    rendered.background = Some(ColorRgba::rgb(0.98, 0.99, 1.0));
+    rendered
+}
+
+fn encode_multipanel_anim(coord_mode: CoordMode, frames: u32) -> (Vec<u8>, mathdraw_export::AnimReport) {
+    let spec = MdvaSpec {
+        expected_frames: frames,
+        fps_num: 30,
+        fps_den: 1,
+        coord_mode,
+        coord_scale: 128.0,
+        playback_mode: PlaybackMode::Loop,
+        export_policy: ExportPolicy::VectorOnly,
+        compress_frames: true,
+        page_background: ColorRgba::rgb(0.95, 0.96, 0.98),
+    };
+    let mut writer = MdvaWriter::new(Cursor::new(Vec::new()), spec).expect("writer::new");
+    for f in 0..frames {
+        let angle = (f as f64 / frames as f64) * std::f64::consts::TAU;
+        let left = build_rotating_scene(angle, TransparencyMode::WholeObjectGroup, true);
+        let right = build_rotating_scene(angle + 0.6, TransparencyMode::PerSheetGroup, false);
+        let panels = [
+            ViewportPanel { offset_x_pt: 16.0, offset_y_pt: 16.0, scene: &left },
+            ViewportPanel { offset_x_pt: 232.0, offset_y_pt: 16.0, scene: &right },
+        ];
+        let page = ResolvedPage {
+            width_pt: 448.0,
+            height_pt: 232.0,
+            background: ColorRgba::rgb(0.95, 0.96, 0.98),
+            panels: &panels,
+        };
+        writer.push_frame(f, &page).expect("push_frame");
+    }
+    let (cursor, report) = writer.finish().expect("finish");
+    (cursor.into_inner(), report)
+}
+
+fn max_path_diff(a: &[DisplayPathCmd], b: &[DisplayPathCmd]) -> f64 {
+    assert_eq!(a.len(), b.len(), "path command count mismatch");
+    let mut max_err = 0.0f64;
+    for (ca, cb) in a.iter().zip(b.iter()) {
+        match (*ca, *cb) {
+            (DisplayPathCmd::MoveTo(x1, y1), DisplayPathCmd::MoveTo(x2, y2))
+            | (DisplayPathCmd::LineTo(x1, y1), DisplayPathCmd::LineTo(x2, y2)) => {
+                max_err = max_err.max((x1 - x2).abs()).max((y1 - y2).abs());
+            }
+            (
+                DisplayPathCmd::CubicTo(ax1, ay1, ax2, ay2, ax, ay),
+                DisplayPathCmd::CubicTo(bx1, by1, bx2, by2, bx, by),
+            ) => {
+                for (u, v) in [(ax1, bx1), (ay1, by1), (ax2, bx2), (ay2, by2), (ax, bx), (ay, by)] {
+                    max_err = max_err.max((u - v).abs());
+                }
+            }
+            (DisplayPathCmd::Close, DisplayPathCmd::Close) => {}
+            _ => panic!("path command variant mismatch: {ca:?} vs {cb:?}"),
+        }
+    }
+    max_err
+}
+
+#[test]
+fn phase_a_multipanel_lowering_and_precision() {
+    let frames = 8u32;
+    let (buf_f32, rep_f32) = encode_multipanel_anim(CoordMode::F32Planar, frames);
+    let (buf_i32, rep_i32) = encode_multipanel_anim(CoordMode::I32PlanarDelta, frames);
+
+    assert_eq!(rep_f32.frame_count, frames);
+    assert_eq!(rep_i32.frame_count, frames);
+    assert!(
+        buf_i32.len() < buf_f32.len(),
+        "I32PlanarDelta ({} B) should be smaller than F32Planar ({} B)",
+        buf_i32.len(),
+        buf_f32.len()
+    );
+
+    let rf = MdvaReader::open(&buf_f32, MdvaLimits::default()).expect("open f32");
+    let ri = MdvaReader::open(&buf_i32, MdvaLimits::default()).expect("open i32");
+
+    // Verify hairline style was preserved in global STYL table
+    assert!(
+        ri.metadata().styles.iter().any(|s| (s.flags & 1) != 0 && s.width_pt == 0.0),
+        "expected hairline style in STYL table"
+    );
+
+    let mut saw_group = false;
+    let mut saw_cubic = false;
+    let mut saw_dashed_phase = false;
+    let mut max_err = 0.0f64;
+
+    for idx in 0..frames {
+        let ff = rf.decode_frame(idx).expect("decode f32");
+        let fi = ri.decode_frame(idx).expect("decode i32");
+        assert_eq!(ff.ops.len(), fi.ops.len(), "op count mismatch at frame {idx}");
+
+        for (oa, ob) in ff.ops.iter().zip(fi.ops.iter()) {
+            match (oa, ob) {
+                (DecodedOp::PushClip { fill_rule: r1, path: p1 }, DecodedOp::PushClip { fill_rule: r2, path: p2 }) => {
+                    assert_eq!(r1, r2);
+                    max_err = max_err.max(max_path_diff(p1, p2));
+                }
+                (DecodedOp::PopClip, DecodedOp::PopClip) => {}
+                (DecodedOp::PushGroup { opacity: a1 }, DecodedOp::PushGroup { opacity: a2 }) => {
+                    assert_eq!(a1, a2);
+                    saw_group = true;
+                }
+                (DecodedOp::PopGroup, DecodedOp::PopGroup) => {}
+                (
+                    DecodedOp::TriBatchFlat { verts: v1, indices: i1, colors: c1 },
+                    DecodedOp::TriBatchFlat { verts: v2, indices: i2, colors: c2 },
+                ) => {
+                    assert_eq!(i1.len(), i2.len());
+                    assert_eq!(c1, c2);
+                    for (t1, t2) in i1.iter().zip(i2.iter()) {
+                        for k in 0..3 {
+                            let p1 = v1[t1[k] as usize];
+                            let p2 = v2[t2[k] as usize];
+                            max_err = max_err.max((p1[0] - p2[0]).abs()).max((p1[1] - p2[1]).abs());
+                        }
+                    }
+                }
+                (
+                    DecodedOp::PathFill { fill_rule: r1, rgba: c1, path: p1 },
+                    DecodedOp::PathFill { fill_rule: r2, rgba: c2, path: p2 },
+                ) => {
+                    assert_eq!(r1, r2);
+                    assert_eq!(c1, c2);
+                    assert_ne!(*c1, [255, 0, 255, 255], "empty-clip overlay must be skipped");
+                    max_err = max_err.max(max_path_diff(p1, p2));
+                }
+                (
+                    DecodedOp::PathStroke { style_id: s1, dash_offset_pt: d1, path: p1 },
+                    DecodedOp::PathStroke { style_id: s2, dash_offset_pt: d2, path: p2 },
+                ) => {
+                    assert_eq!(s1, s2);
+                    assert_eq!(d1.to_bits(), d2.to_bits());
+                    if *d1 != 0.0 {
+                        saw_dashed_phase = true;
+                    }
+                    if p1.iter().any(|c| matches!(c, DisplayPathCmd::CubicTo(..))) {
+                        saw_cubic = true;
+                    }
+                    max_err = max_err.max(max_path_diff(p1, p2));
+                }
+                (
+                    DecodedOp::PolylineBatch { style_id: s1, dash_offset_pt: d1, lines: l1 },
+                    DecodedOp::PolylineBatch { style_id: s2, dash_offset_pt: d2, lines: l2 },
+                ) => {
+                    assert_eq!(s1, s2);
+                    assert_eq!(d1.to_bits(), d2.to_bits());
+                    if *d1 != 0.0 {
+                        saw_dashed_phase = true;
+                    }
+                    assert_eq!(l1.len(), l2.len());
+                    for (la, lb) in l1.iter().zip(l2.iter()) {
+                        assert_eq!(la.len(), lb.len());
+                        for (pa, pb) in la.iter().zip(lb.iter()) {
+                            max_err = max_err.max((pa[0] - pb[0]).abs()).max((pa[1] - pb[1]).abs());
+                        }
+                    }
+                }
+                _ => panic!("op mismatch at frame {idx}: {oa:?} vs {ob:?}"),
+            }
+        }
+    }
+
+    assert!(saw_group, "expected WholeObjectGroup/PerSheetGroup PushGroup op");
+    assert!(saw_cubic, "expected CubicTo smooth silhouette / overlay path");
+    assert!(saw_dashed_phase, "expected non-zero dash_offset_pt");
+    let bound = 1.0 / (2.0 * 128.0) + 1e-5;
+    assert!(max_err <= bound, "I32PlanarDelta max coord error {max_err} exceeded bound {bound}");
+}
+
+#[test]
+fn phase_b_wire_contract_random_access_and_policies() {
+    // 1. expected_frames == 0 rejected
+    let bad_spec = MdvaSpec { expected_frames: 0, ..Default::default() };
+    assert!(matches!(MdvaWriter::new(Cursor::new(Vec::new()), bad_spec), Err(MdvaError::InvalidSpec(_))));
+
+    // 2. CanvasSizeMismatch & out-of-order frame index rejected
+    let scene_a = RenderedScene2D::empty((100.0, 100.0));
+    let scene_b = RenderedScene2D::empty((120.0, 100.0));
+    let pa = [ViewportPanel { offset_x_pt: 0.0, offset_y_pt: 0.0, scene: &scene_a }];
+    let pb = [ViewportPanel { offset_x_pt: 0.0, offset_y_pt: 0.0, scene: &scene_b }];
+    let mut w =
+        MdvaWriter::new(Cursor::new(Vec::new()), MdvaSpec { expected_frames: 2, ..Default::default() }).unwrap();
+    let page_a = ResolvedPage { width_pt: 100.0, height_pt: 100.0, background: ColorRgba::rgb(1.0, 1.0, 1.0), panels: &pa };
+    let page_b = ResolvedPage { width_pt: 120.0, height_pt: 100.0, background: ColorRgba::rgb(1.0, 1.0, 1.0), panels: &pb };
+    assert!(matches!(w.push_frame(1, &page_a), Err(MdvaError::FrameIndexMismatch { expected: 0, actual: 1 })));
+    w.push_frame(0, &page_a).unwrap();
+    assert!(matches!(w.push_frame(1, &page_b), Err(MdvaError::CanvasSizeMismatch { frame_idx: 1, .. })));
+    assert!(matches!(w.finish(), Err(MdvaError::FrameCountMismatch { expected: 2, actual: 1 })));
+
+    // 3. VectorOnly rejects visible raster; PreserveAssets embeds PNG and records in AnimReport
+    let mut raster_scene = RenderedScene2D::empty((100.0, 100.0));
+    raster_scene.overlays_2d.push(Overlay2DLayer {
+        clip_cmds: None,
+        items: vec![],
+        stamped_assets: vec![StampedAsset2D {
+            rect: [10.0, 10.0, 40.0, 40.0],
+            content: StampContent::Raster(Box::new(ProjectedRaster2D {
+                width: 2,
+                height: 2,
+                rgb: vec![255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0].into(),
+                alpha: vec![255, 255, 255, 200].into(),
+                bbox_min: glam::DVec2::new(10.0, 10.0),
+                bbox_max: glam::DVec2::new(50.0, 50.0),
+                clip_rings: vec![],
+                interpolate: true,
+            })),
+        }],
+    });
+    let rp = [ViewportPanel { offset_x_pt: 0.0, offset_y_pt: 0.0, scene: &raster_scene }];
+    let rpage =
+        ResolvedPage { width_pt: 100.0, height_pt: 100.0, background: ColorRgba::rgb(1.0, 1.0, 1.0), panels: &rp };
+
+    let mut w_vec = MdvaWriter::new(
+        Cursor::new(Vec::new()),
+        MdvaSpec { expected_frames: 1, export_policy: ExportPolicy::VectorOnly, ..Default::default() },
+    )
+    .unwrap();
+    assert!(matches!(
+        w_vec.push_frame(0, &rpage),
+        Err(MdvaError::DisallowedRaster { frame_idx: 0, source: "overlay_raster" })
+    ));
+
+    let mut w_pres = MdvaWriter::new(
+        Cursor::new(Vec::new()),
+        MdvaSpec { expected_frames: 1, export_policy: ExportPolicy::PreserveAssets, ..Default::default() },
+    )
+    .unwrap();
+    w_pres.push_frame(0, &rpage).unwrap();
+    let (cur, rep) = w_pres.finish().unwrap();
+    assert_eq!(rep.unique_rasters, 1);
+    assert_eq!(rep.raster_sources.len(), 1);
+    let reader = MdvaReader::open(cur.get_ref(), MdvaLimits::default()).unwrap();
+    assert_eq!(reader.metadata().rasters.len(), 1);
+    let f0 = reader.decode_frame(0).unwrap();
+    assert!(f0.ops.iter().any(|op| matches!(op, DecodedOp::DrawRaster { asset_id: 0, .. })));
+
+    // 4. O(1) random-access jump order
+    let (buf, _) = encode_multipanel_anim(CoordMode::I32PlanarDelta, 8);
+    let r = MdvaReader::open(&buf, MdvaLimits::default()).unwrap();
+    for &idx in &[7u32, 0, 4, 2, 7, 1] {
+        let f = r.decode_frame(idx).expect("random access decode");
+        assert_eq!(f.frame_idx, idx);
+    }
+}
+
+#[test]
+fn phase_b_large_tri_batch_auto_split_in_group() {
+    // Render a minimal WholeObjectGroup sphere, then replicate its ProjectedTri2D 22,500 times
+    // at distinct coordinates (= 67,500 unique vertices > u16::MAX) to verify seamless chunk splitting
+    // inside a single PushGroup..PopGroup pair.
+    let mut rendered = build_rotating_scene(0.2, TransparencyMode::WholeObjectGroup, false);
+    let group_idx = rendered
+        .meshes
+        .iter()
+        .position(|m| m.material.transparency == TransparencyMode::WholeObjectGroup)
+        .expect("WholeObjectGroup mesh");
+    let template = rendered.meshes[group_idx].front_tris[0].clone();
+    rendered.meshes[group_idx].back_tris.clear();
+    rendered.meshes[group_idx].front_tris.clear();
+    let tri_count = 22_500usize;
+    rendered.meshes[group_idx].front_tris.reserve(tri_count);
+    for i in 0..tri_count {
+        let col = (i % 150) as f64;
+        let row = (i / 150) as f64;
+        let x = 5.0 + col * 1.25;
+        let y = 5.0 + row * 1.25;
+        let mut t = template.clone();
+        t.p = [
+            glam::DVec2::new(x, y),
+            glam::DVec2::new(x + 0.9, y),
+            glam::DVec2::new(x + 0.45, y + 0.9),
+        ];
+        rendered.meshes[group_idx].front_tris.push(t);
+    }
+
+    let panels = [ViewportPanel { offset_x_pt: 0.0, offset_y_pt: 0.0, scene: &rendered }];
+    let page = ResolvedPage {
+        width_pt: 200.0,
+        height_pt: 200.0,
+        background: ColorRgba::rgb(1.0, 1.0, 1.0),
+        panels: &panels,
+    };
+    let mut w =
+        MdvaWriter::new(Cursor::new(Vec::new()), MdvaSpec { expected_frames: 1, ..Default::default() }).unwrap();
+    w.push_frame(0, &page).unwrap();
+    let (cur, _) = w.finish().unwrap();
+
+    let r = MdvaReader::open(cur.get_ref(), MdvaLimits::default()).unwrap();
+    let f0 = r.decode_frame(0).unwrap();
+
+    let mut group_opens = 0usize;
+    let mut group_closes = 0usize;
+    let mut batches_in_group = 0usize;
+    let mut total_tris_in_group = 0usize;
+    let mut in_group = false;
+
+    for op in &f0.ops {
+        match op {
+            DecodedOp::PushGroup { .. } => {
+                group_opens += 1;
+                in_group = true;
+            }
+            DecodedOp::PopGroup => {
+                group_closes += 1;
+                in_group = false;
+            }
+            DecodedOp::TriBatchFlat { indices, .. } if in_group => {
+                batches_in_group += 1;
+                total_tris_in_group += indices.len();
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(group_opens, 1, "must keep a single PushGroup");
+    assert_eq!(group_closes, 1, "must keep a single PopGroup");
+    assert_eq!(batches_in_group, 2, "67,500 unique verts must split into 2 TriBatchFlat ops");
+    assert_eq!(total_tris_in_group, tri_count);
+}
+
+#[test]
+fn phase_b_atomic_file_writer_publish_and_abort() {
+    let dir = std::env::temp_dir().join(format!("mathdraw_mdva_atomic_{}", std::process::id()));
+    let _ = fs::create_dir_all(&dir);
+    let target = dir.join("atomic_test.mdva");
+    let sentinel = b"OLD_GOOD_MDVA_SENTINEL";
+    fs::write(&target, sentinel).unwrap();
+
+    let scene = RenderedScene2D::empty((100.0, 100.0));
+    let panels = [ViewportPanel { offset_x_pt: 0.0, offset_y_pt: 0.0, scene: &scene }];
+    let page = ResolvedPage {
+        width_pt: 100.0,
+        height_pt: 100.0,
+        background: ColorRgba::rgb(1.0, 1.0, 1.0),
+        panels: &panels,
+    };
+
+    // 1. Explicit abort() preserves existing target and leaves no .tmp
+    {
+        let mut fw = MdvaFileWriter::create(&target, MdvaSpec { expected_frames: 2, ..Default::default() }).unwrap();
+        fw.push_frame(0, &page).unwrap();
+        fw.abort();
+    }
+    assert_eq!(fs::read(&target).unwrap(), sentinel);
+
+    // 2. Drop without finish() preserves existing target and leaves no .tmp
+    {
+        let mut fw = MdvaFileWriter::create(&target, MdvaSpec { expected_frames: 2, ..Default::default() }).unwrap();
+        fw.push_frame(0, &page).unwrap();
+    }
+    assert_eq!(fs::read(&target).unwrap(), sentinel);
+
+    // 3. Successful finish() atomically publishes valid MDVA
+    {
+        let mut fw = MdvaFileWriter::create(&target, MdvaSpec { expected_frames: 1, ..Default::default() }).unwrap();
+        fw.push_frame(0, &page).unwrap();
+        let report = fw.finish().unwrap();
+        assert_eq!(report.frame_count, 1);
+    }
+    let published = fs::read(&target).unwrap();
+    let reader = MdvaReader::open(&published, MdvaLimits::default()).unwrap();
+    assert_eq!(reader.metadata().footer.frame_count, 1);
+
+    let leftover_tmps: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".mdva.tmp"))
+        .collect();
+    assert!(leftover_tmps.is_empty(), "leftover temp files found: {leftover_tmps:?}");
+    let _ = fs::remove_file(&target);
+    let _ = fs::remove_dir(&dir);
+}
+
+#[test]
+fn phase_b_malformed_inputs_and_budgets_rejected() {
+    // Build a valid 1-frame uncompressed MDVA for deterministic byte-level mutations
+    let scene = RenderedScene2D::empty((100.0, 100.0));
+    let panels = [ViewportPanel { offset_x_pt: 0.0, offset_y_pt: 0.0, scene: &scene }];
+    let page = ResolvedPage {
+        width_pt: 100.0,
+        height_pt: 100.0,
+        background: ColorRgba::rgb(1.0, 1.0, 1.0),
+        panels: &panels,
+    };
+    let mut w = MdvaWriter::new(
+        Cursor::new(Vec::new()),
+        MdvaSpec { expected_frames: 1, compress_frames: false, ..Default::default() },
+    )
+    .unwrap();
+    w.push_frame(0, &page).unwrap();
+    let (cur, _) = w.finish().unwrap();
+    let good = cur.into_inner();
+
+    // 1. Bad header magic
+    let mut bad = good.clone();
+    bad[0] = b'X';
+    assert!(matches!(MdvaReader::open(&bad, MdvaLimits::default()), Err(MdvaError::InvalidFormat(_))));
+
+    // 2. Bad footer magic
+    let mut bad = good.clone();
+    *bad.last_mut().unwrap() = b'Z';
+    assert!(matches!(MdvaReader::open(&bad, MdvaLimits::default()), Err(MdvaError::InvalidFormat(_))));
+
+    // 3. Unsupported req_caps
+    let mut bad = good.clone();
+    bad[8..12].copy_from_slice(&1u32.to_le_bytes());
+    assert!(matches!(MdvaReader::open(&bad, MdvaLimits::default()), Err(MdvaError::UnsupportedCapability(1))));
+
+    // 4. CRC mismatch
+    let mut bad = good.clone();
+    bad[MDVA_HEADER_BYTES + 4] ^= 0xFF; // flip crc32_raw
+    let r = MdvaReader::open(&bad, MdvaLimits::default()).unwrap();
+    assert!(matches!(r.decode_frame(0), Err(MdvaError::CrcMismatch { frame_idx: 0, .. })));
+
+    // 5. BudgetExceeded on max_frame_raw_bytes
+    let tight_limits = MdvaLimits { max_frame_raw_bytes: 2, ..Default::default() };
+    assert!(matches!(MdvaReader::open(&good, tight_limits), Err(MdvaError::BudgetExceeded(_))));
+
+    // 6. Unknown REQUIRED global chunk rejected; unknown OPTIONAL global chunk skipped
+    let inject_chunk = |flags: u8| -> Vec<u8> {
+        let reader = MdvaReader::open(&good, MdvaLimits::default()).unwrap();
+        let tables_off = reader.metadata().footer.tables_offset as usize;
+        let index_off = reader.metadata().footer.index_offset as usize;
+        let mut extra = Vec::new();
+        extra.extend_from_slice(b"FOOB");
+        extra.extend_from_slice(&[flags, 0, 0, 0]);
+        extra.extend_from_slice(&3u64.to_le_bytes());
+        extra.extend_from_slice(&[1, 2, 3]);
+        let mut out = Vec::new();
+        out.extend_from_slice(&good[..index_off]);
+        out.extend_from_slice(&extra);
+        out.extend_from_slice(&good[index_off..good.len() - MDVA_FOOTER_BYTES]);
+        let new_index_off = (index_off + extra.len()) as u64;
+        out.extend_from_slice(&(tables_off as u64).to_le_bytes());
+        out.extend_from_slice(&new_index_off.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(b"AVDM");
+        out
+    };
+    assert!(matches!(
+        MdvaReader::open(&inject_chunk(CHUNK_FLAG_REQUIRED), MdvaLimits::default()),
+        Err(MdvaError::InvalidFormat(_))
+    ));
+    assert!(MdvaReader::open(&inject_chunk(0), MdvaLimits::default()).is_ok());
+
+    // 7. Helper to build a single uncompressed frame with arbitrary raw payload (valid CRC)
+    let build_raw_frame_mdva = |raw_payload: &[u8]| -> Vec<u8> {
+        let mut out = good[..MDVA_HEADER_BYTES].to_vec();
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&crc32_ieee(raw_payload).to_le_bytes());
+        out.extend_from_slice(raw_payload);
+        let tables_off = out.len() as u64;
+        // Empty STYL + RAST chunks
+        for tag in [b"STYL", b"RAST"] {
+            out.extend_from_slice(tag);
+            out.extend_from_slice(&[CHUNK_FLAG_REQUIRED, 0, 0, 0]);
+            out.extend_from_slice(&4u64.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+        }
+        let index_off = out.len() as u64;
+        out.extend_from_slice(&(MDVA_HEADER_BYTES as u64).to_le_bytes());
+        out.extend_from_slice(&(raw_payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(raw_payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(&tables_off.to_le_bytes());
+        out.extend_from_slice(&index_off.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(b"AVDM");
+        out
+    };
+
+    // Mismatched stack: PUSH_CLIP (empty path) + POP_GROUP
+    let mut mismatch = Vec::new();
+    mismatch.extend_from_slice(&2u32.to_le_bytes());
+    mismatch.push(OP_PUSH_CLIP);
+    mismatch.push(0); // NonZero
+    mismatch.extend_from_slice(&0u32.to_le_bytes()); // cmd_cnt=0
+    mismatch.extend_from_slice(&0u32.to_le_bytes()); // pt_cnt=0
+    mismatch.push(OP_POP_GROUP);
+    let mismatch_buf = build_raw_frame_mdva(&mismatch);
+    let r = MdvaReader::open(&mismatch_buf, MdvaLimits::default()).unwrap();
+    assert!(matches!(r.decode_frame(0), Err(MdvaError::InvalidFormat(_))));
+
+    // Unclosed stack: PUSH_GROUP without POP_GROUP
+    let mut unclosed = Vec::new();
+    unclosed.extend_from_slice(&1u32.to_le_bytes());
+    unclosed.push(OP_PUSH_GROUP);
+    unclosed.push(128);
+    let unclosed_buf = build_raw_frame_mdva(&unclosed);
+    let r = MdvaReader::open(&unclosed_buf, MdvaLimits::default()).unwrap();
+    assert!(matches!(r.decode_frame(0), Err(MdvaError::InvalidFormat(_))));
+
+    // Unknown opcode 0xFE
+    let mut bad_op = Vec::new();
+    bad_op.extend_from_slice(&1u32.to_le_bytes());
+    bad_op.push(0xFE);
+    let bad_op_buf = build_raw_frame_mdva(&bad_op);
+    let r = MdvaReader::open(&bad_op_buf, MdvaLimits::default()).unwrap();
+    assert!(matches!(r.decode_frame(0), Err(MdvaError::InvalidFormat(_))));
+}
+
+#[test]
+fn phase_b_cross_language_js_decoder_and_html_wrapper() {
+    let (buf_f32, _) = encode_multipanel_anim(CoordMode::F32Planar, 4);
+    let (buf_i32, _) = encode_multipanel_anim(CoordMode::I32PlanarDelta, 4);
+
+    // 1. Verify chunked 3-byte-aligned Base64 HTML wrapper round-trips exact MDVA bytes
+    let mut html_bytes = Vec::new();
+    write_self_contained_html_from_reader(Cursor::new(&buf_i32), &mut html_bytes, "MDVA Test <Demo>").unwrap();
+    let html = String::from_utf8(html_bytes).unwrap();
+    assert!(html.contains("MDVA Test &lt;Demo&gt;"));
+    let start_marker = r#"<script id="mdva-data" type="application/x-mdva-base64">"#;
+    let s = html.find(start_marker).expect("mdva-data start") + start_marker.len();
+    let e = html[s..].find("</script>").expect("mdva-data end") + s;
+    let decoded_b64 = STANDARD.decode(&html[s..e]).expect("valid base64");
+    assert_eq!(decoded_b64, buf_i32, "HTML embedded Base64 must match MDVA bytes identically");
+
+    // 2. Cross-language verification using Node.js directly loading src/html_anim/player.js
+    let dir = std::env::temp_dir().join(format!("mathdraw_mdva_js_{}", std::process::id()));
+    let _ = fs::create_dir_all(&dir);
+    let p_f32 = dir.join("golden_f32.mdva");
+    let p_i32 = dir.join("golden_i32.mdva");
+    let p_bad = dir.join("corrupted_crc.mdva");
+    fs::write(&p_f32, &buf_f32).unwrap();
+    fs::write(&p_i32, &buf_i32).unwrap();
+    let mut bad_crc = buf_i32.clone();
+    bad_crc[MDVA_HEADER_BYTES + 4] ^= 0x55;
+    fs::write(&p_bad, &bad_crc).unwrap();
+
+    let player_js = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/html_anim/player.js");
+    let node_script = r#"
+const fs = require('fs');
+const { MdvaDocument } = require(process.argv[1]);
+(async () => {
+  const summaries = [];
+  for (const file of [process.argv[2], process.argv[3]]) {
+    const doc = new MdvaDocument(fs.readFileSync(file));
+    const frameOpCounts = [];
+    for (let i = 0; i < doc.footer.frameCount; i++) {
+      const f = await doc.decodeFrame(i);
+      frameOpCounts.push(f.ops.length);
+    }
+    summaries.push({
+      widthPt: doc.header.widthPt,
+      heightPt: doc.header.heightPt,
+      coordMode: doc.header.coordMode,
+      frameCount: doc.footer.frameCount,
+      styles: doc.styles.length,
+      rasters: doc.rasters.length,
+      frameOpCounts,
+    });
+  }
+  let crcRejected = false;
+  try {
+    const badDoc = new MdvaDocument(fs.readFileSync(process.argv[4]));
+    await badDoc.decodeFrame(0);
+  } catch (e) {
+    crcRejected = /CRC-32 mismatch/.test(String(e));
+  }
+  if (!crcRejected) {
+    console.error('JS decoder failed to reject corrupted CRC');
+    process.exit(2);
+  }
+  console.log(JSON.stringify(summaries));
+})().catch((err) => { console.error(err); process.exit(1); });
+"#;
+
+    let output = Command::new("node")
+        .arg("-e")
+        .arg(node_script)
+        .arg(&player_js)
+        .arg(&p_f32)
+        .arg(&p_i32)
+        .arg(&p_bad)
+        .output()
+        .expect("failed to execute node");
+    assert!(
+        output.status.success(),
+        "node JS contract test failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json output");
+    let r_f32 = MdvaReader::open(&buf_f32, MdvaLimits::default()).unwrap();
+    let r_i32 = MdvaReader::open(&buf_i32, MdvaLimits::default()).unwrap();
+    for (slot, reader) in [(0usize, &r_f32), (1usize, &r_i32)] {
+        let js = &parsed[slot];
+        assert_eq!(js["frameCount"].as_u64().unwrap() as u32, reader.metadata().footer.frame_count);
+        assert_eq!(js["styles"].as_u64().unwrap() as usize, reader.metadata().styles.len());
+        assert_eq!(js["rasters"].as_u64().unwrap() as usize, reader.metadata().rasters.len());
+        let counts = js["frameOpCounts"].as_array().unwrap();
+        for (i, c) in counts.iter().enumerate() {
+            let rf = reader.decode_frame(i as u32).unwrap();
+            assert_eq!(c.as_u64().unwrap() as usize, rf.ops.len(), "JS vs Rust op count mismatch at frame {i}");
+        }
+    }
+
+    let _ = fs::remove_file(&p_f32);
+    let _ = fs::remove_file(&p_i32);
+    let _ = fs::remove_file(&p_bad);
+    let _ = fs::remove_dir(&dir);
+}

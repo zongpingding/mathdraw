@@ -1,0 +1,1261 @@
+// MathDraw Vector Animation (MDVA v1.1) Independent JS Decoder & Minimal Canvas2D Player.
+// Zero external dependencies. Supports both Browser (Canvas2D + DecompressionStream) and Node.js
+// (for automated wire-contract verification tests).
+
+(function (globalScope) {
+  "use strict";
+
+  const MDVA_HEADER_BYTES = 40;
+  const MDVA_FOOTER_BYTES = 24;
+  const MDVA_FRAME_BLOCK_HEADER_BYTES = 8;
+  const MDVA_FRAME_INDEX_ENTRY_BYTES = 16;
+  const MDVA_CHUNK_HEADER_BYTES = 16;
+
+  const FLAG_COMPRESSED_DEFLATE_RAW = 1 << 0;
+  const CHUNK_FLAG_REQUIRED = 1 << 0;
+  const STYLE_FLAG_HAIRLINE = 1 << 0;
+
+  const OP_PUSH_CLIP = 0x01;
+  const OP_POP_CLIP = 0x02;
+  const OP_PUSH_GROUP = 0x03;
+  const OP_POP_GROUP = 0x04;
+  const OP_TRI_BATCH_FLAT = 0x10;
+  const OP_PATH_FILL = 0x20;
+  const OP_PATH_STROKE = 0x21;
+  const OP_POLYLINE_BATCH = 0x22;
+  const OP_DRAW_RASTER = 0x30;
+
+  const DEFAULT_LIMITS = {
+    maxFrameRawBytes: 64 * 1024 * 1024,
+    maxStackDepth: 64,
+    maxRasterPixels: 16777216,
+    maxStyles: 65535,
+    maxRasters: 4096,
+    maxDashLen: 32,
+    maxFpsDen: 10000,
+  };
+
+  // Precompute IEEE 802.3 CRC-32 table
+  const CRC_TABLE = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    }
+    CRC_TABLE[n] = c >>> 0;
+  }
+
+  function crc32Ieee(bytes) {
+    let crc = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) {
+      crc = CRC_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+    }
+    return (~crc) >>> 0;
+  }
+
+  function zigzagDecodeU32(v) {
+    return ((v >>> 1) ^ -(v & 1)) | 0;
+  }
+
+  function zigzagDecodeU16(v) {
+    const s = ((v >>> 1) ^ -(v & 1)) & 0xffff;
+    return s >= 0x8000 ? s - 0x10000 : s;
+  }
+
+  function u64ToSafeNumber(dv, offset, label) {
+    const v = dv.getBigUint64(offset, true);
+    if (v > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw new Error(`${label} exceeds Number.MAX_SAFE_INTEGER`);
+    }
+    return Number(v);
+  }
+
+  function rgbaCss(r, g, b, a) {
+    if (a === 255) return `rgb(${r},${g},${b})`;
+    return `rgba(${r},${g},${b},${(a / 255).toFixed(4)})`;
+  }
+
+  function tagString(bytes, offset) {
+    return String.fromCharCode(
+      bytes[offset],
+      bytes[offset + 1],
+      bytes[offset + 2],
+      bytes[offset + 3]
+    );
+  }
+
+  class ByteCursor {
+    constructor(bytes, start = 0, end = bytes.length) {
+      this.bytes = bytes;
+      this.dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      this.pos = start;
+      this.end = end;
+    }
+    remaining() {
+      return this.end - this.pos;
+    }
+    ensure(n) {
+      if (n < 0 || this.pos + n > this.end) {
+        throw new Error(`Unexpected EOF: need ${n} bytes at ${this.pos} (end=${this.end})`);
+      }
+    }
+    readU8() {
+      this.ensure(1);
+      return this.bytes[this.pos++];
+    }
+    readU16() {
+      this.ensure(2);
+      const v = this.dv.getUint16(this.pos, true);
+      this.pos += 2;
+      return v;
+    }
+    readU32() {
+      this.ensure(4);
+      const v = this.dv.getUint32(this.pos, true);
+      this.pos += 4;
+      return v;
+    }
+    readU64Number(label) {
+      this.ensure(8);
+      const v = u64ToSafeNumber(this.dv, this.pos, label);
+      this.pos += 8;
+      return v;
+    }
+    readF32() {
+      this.ensure(4);
+      const v = this.dv.getFloat32(this.pos, true);
+      this.pos += 4;
+      if (!Number.isFinite(v)) {
+        throw new Error(`Non-finite f32 value: ${v}`);
+      }
+      return v;
+    }
+    readBytes(n) {
+      this.ensure(n);
+      const out = this.bytes.subarray(this.pos, this.pos + n);
+      this.pos += n;
+      return out;
+    }
+    readF32Planes(count) {
+      this.ensure(count * 4);
+      const out = new Float32Array(count);
+      const scratch = new ArrayBuffer(4);
+      const sb = new Uint8Array(scratch);
+      const sf = new Float32Array(scratch);
+      const base = this.pos;
+      const b = this.bytes;
+      for (let i = 0; i < count; i++) {
+        sb[0] = b[base + i];
+        sb[1] = b[base + count + i];
+        sb[2] = b[base + 2 * count + i];
+        sb[3] = b[base + 3 * count + i];
+        const v = sf[0];
+        if (!Number.isFinite(v)) {
+          throw new Error(`Non-finite f32 plane coordinate: ${v}`);
+        }
+        out[i] = v;
+      }
+      this.pos += count * 4;
+      return out;
+    }
+    readU32Planes(count) {
+      this.ensure(count * 4);
+      const out = new Uint32Array(count);
+      const base = this.pos;
+      const b = this.bytes;
+      for (let i = 0; i < count; i++) {
+        out[i] =
+          (b[base + i] |
+            (b[base + count + i] << 8) |
+            (b[base + 2 * count + i] << 16) |
+            (b[base + 3 * count + i] << 24)) >>>
+          0;
+      }
+      this.pos += count * 4;
+      return out;
+    }
+    readU16Planes(count) {
+      this.ensure(count * 2);
+      const out = new Uint16Array(count);
+      const base = this.pos;
+      const b = this.bytes;
+      for (let i = 0; i < count; i++) {
+        out[i] = b[base + i] | (b[base + count + i] << 8);
+      }
+      this.pos += count * 2;
+      return out;
+    }
+  }
+
+  // Pure-JS RFC 1951 raw DEFLATE fallback (zero dependencies, works in sandboxed iframes & file://).
+  const LEN_BASE = new Uint16Array([
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+    35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258
+  ]);
+  const LEN_EXTRA = new Uint8Array([
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+    3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
+  ]);
+  const DIST_BASE = new Uint16Array([
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+    257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577
+  ]);
+  const DIST_EXTRA = new Uint8Array([
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+    7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
+  ]);
+  const CL_ORDER = new Uint8Array([16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]);
+
+  function buildHuff(lengths, numSyms) {
+    const counts = new Uint16Array(16);
+    let maxBits = 0;
+    for (let i = 0; i < numSyms; i++) {
+      const l = lengths[i];
+      if (l > 0) {
+        counts[l]++;
+        if (l > maxBits) maxBits = l;
+      }
+    }
+    if (maxBits === 0) return { table: new Int32Array(1), maxBits: 0 };
+    const nextCode = new Uint16Array(16);
+    let code = 0;
+    for (let bits = 1; bits <= maxBits; bits++) {
+      code = (code + counts[bits - 1]) << 1;
+      nextCode[bits] = code;
+    }
+    const tableSize = 1 << maxBits;
+    const table = new Int32Array(tableSize);
+    table.fill(-1);
+    for (let sym = 0; sym < numSyms; sym++) {
+      const len = lengths[sym];
+      if (len === 0) continue;
+      let c = nextCode[len]++;
+      // Reverse `len` bits for LSB-first DEFLATE bit stream
+      let rev = 0;
+      for (let b = 0; b < len; b++) {
+        rev = (rev << 1) | (c & 1);
+        c >>>= 1;
+      }
+      const entry = (sym << 5) | len;
+      const step = 1 << len;
+      for (let idx = rev; idx < tableSize; idx += step) {
+        table[idx] = entry;
+      }
+    }
+    return { table, maxBits };
+  }
+
+  const FIXED_LIT = (() => {
+    const lens = new Uint8Array(288);
+    lens.fill(8, 0, 144);
+    lens.fill(9, 144, 256);
+    lens.fill(7, 256, 280);
+    lens.fill(8, 280, 288);
+    return buildHuff(lens, 288);
+  })();
+  const FIXED_DIST = (() => {
+    const lens = new Uint8Array(32);
+    lens.fill(5);
+    return buildHuff(lens, 32);
+  })();
+
+  function inflateRawPureJs(src, expectedRawLen, maxRawBytes) {
+    if (expectedRawLen > maxRawBytes) {
+      throw new Error(`raw_len ${expectedRawLen} exceeds maxFrameRawBytes ${maxRawBytes}`);
+    }
+    const out = new Uint8Array(expectedRawLen);
+    let outPos = 0;
+    let bytePos = 0;
+    let bitBuf = 0;
+    let bitCnt = 0;
+
+    function needBits(n) {
+      while (bitCnt < n) {
+        if (bytePos >= src.length) throw new Error("Unexpected EOF in DEFLATE stream");
+        bitBuf |= src[bytePos++] << bitCnt;
+        bitCnt += 8;
+      }
+    }
+    function readBits(n) {
+      if (n === 0) return 0;
+      needBits(n);
+      const v = bitBuf & ((1 << n) - 1);
+      bitBuf >>>= n;
+      bitCnt -= n;
+      return v;
+    }
+    function decodeSym(huff) {
+      if (huff.maxBits === 0) throw new Error("Empty Huffman tree");
+      while (bitCnt < huff.maxBits && bytePos < src.length) {
+        bitBuf |= src[bytePos++] << bitCnt;
+        bitCnt += 8;
+      }
+      const entry = huff.table[bitBuf & ((1 << huff.maxBits) - 1)];
+      if (entry < 0) throw new Error("Invalid Huffman code in DEFLATE stream");
+      const len = entry & 31;
+      if (len > bitCnt) throw new Error("Unexpected EOF decoding Huffman symbol");
+      bitBuf >>>= len;
+      bitCnt -= len;
+      return entry >>> 5;
+    }
+
+    let bfinal = 0;
+    while (!bfinal) {
+      bfinal = readBits(1);
+      const btype = readBits(2);
+      if (btype === 0) {
+        // Align to byte boundary
+        const skip = bitCnt & 7;
+        bitBuf >>>= skip;
+        bitCnt -= skip;
+        while (bitCnt >= 8) {
+          bytePos--;
+          bitCnt -= 8;
+        }
+        bitBuf = 0;
+        bitCnt = 0;
+        if (bytePos + 4 > src.length) throw new Error("Truncated stored DEFLATE block");
+        const len = src[bytePos] | (src[bytePos + 1] << 8);
+        const nlen = src[bytePos + 2] | (src[bytePos + 3] << 8);
+        bytePos += 4;
+        if ((len ^ 0xffff) !== nlen) throw new Error("Invalid stored DEFLATE block length check");
+        if (bytePos + len > src.length) throw new Error("Truncated stored DEFLATE payload");
+        if (outPos + len > expectedRawLen) throw new Error("Decompressed size exceeds expected raw_len");
+        out.set(src.subarray(bytePos, bytePos + len), outPos);
+        bytePos += len;
+        outPos += len;
+      } else if (btype === 1 || btype === 2) {
+        let litHuff = FIXED_LIT;
+        let distHuff = FIXED_DIST;
+        if (btype === 2) {
+          const hlit = readBits(5) + 257;
+          const hdist = readBits(5) + 1;
+          const hclen = readBits(4) + 4;
+          const clLens = new Uint8Array(19);
+          for (let i = 0; i < hclen; i++) clLens[CL_ORDER[i]] = readBits(3);
+          const clHuff = buildHuff(clLens, 19);
+          const total = hlit + hdist;
+          const lengths = new Uint8Array(total);
+          let i = 0;
+          while (i < total) {
+            const sym = decodeSym(clHuff);
+            if (sym < 16) {
+              lengths[i++] = sym;
+            } else if (sym === 16) {
+              if (i === 0) throw new Error("Invalid repeat code in DEFLATE header");
+              const rep = readBits(2) + 3;
+              const prev = lengths[i - 1];
+              for (let r = 0; r < rep && i < total; r++) lengths[i++] = prev;
+            } else if (sym === 17) {
+              const rep = readBits(3) + 3;
+              for (let r = 0; r < rep && i < total; r++) lengths[i++] = 0;
+            } else if (sym === 18) {
+              const rep = readBits(7) + 11;
+              for (let r = 0; r < rep && i < total; r++) lengths[i++] = 0;
+            } else {
+              throw new Error(`Invalid code-length symbol ${sym}`);
+            }
+          }
+          litHuff = buildHuff(lengths.subarray(0, hlit), hlit);
+          distHuff = buildHuff(lengths.subarray(hlit, total), hdist);
+        }
+        while (true) {
+          const sym = decodeSym(litHuff);
+          if (sym < 256) {
+            if (outPos >= expectedRawLen) throw new Error("Decompressed size exceeds expected raw_len");
+            out[outPos++] = sym;
+          } else if (sym === 256) {
+            break;
+          } else {
+            const li = sym - 257;
+            if (li >= LEN_BASE.length) throw new Error(`Invalid DEFLATE length symbol ${sym}`);
+            const len = LEN_BASE[li] + readBits(LEN_EXTRA[li]);
+            const di = decodeSym(distHuff);
+            if (di >= DIST_BASE.length) throw new Error(`Invalid DEFLATE distance symbol ${di}`);
+            const dist = DIST_BASE[di] + readBits(DIST_EXTRA[di]);
+            if (dist > outPos) throw new Error("Invalid DEFLATE lookback distance");
+            if (outPos + len > expectedRawLen) throw new Error("Decompressed size exceeds expected raw_len");
+            for (let k = 0; k < len; k++) {
+              out[outPos] = out[outPos - dist];
+              outPos++;
+            }
+          }
+        }
+      } else {
+        throw new Error(`Invalid DEFLATE block type ${btype}`);
+      }
+    }
+    if (outPos !== expectedRawLen) {
+      throw new Error(`Decompressed size ${outPos} !== expected raw_len ${expectedRawLen}`);
+    }
+    return out;
+  }
+
+  let _hasDeflateRawStream = null;
+  function supportsDeflateRawStream() {
+    if (_hasDeflateRawStream !== null) return _hasDeflateRawStream;
+    try {
+      if (!supportsDeflateRawStream()) {
+        _hasDeflateRawStream = false;
+      } else {
+        new DecompressionStream("deflate-raw");
+        _hasDeflateRawStream = true;
+      }
+    } catch (_) {
+      _hasDeflateRawStream = false;
+    }
+    return _hasDeflateRawStream;
+  }
+
+  async function inflateRawBounded(compBytes, expectedRawLen, maxRawBytes) {
+    if (expectedRawLen > maxRawBytes) {
+      throw new Error(`raw_len ${expectedRawLen} exceeds maxFrameRawBytes ${maxRawBytes}`);
+    }
+    // Browser path: DecompressionStream('deflate-raw')
+    if (supportsDeflateRawStream()) {
+      const ds = new DecompressionStream("deflate-raw");
+      const writer = ds.writable.getWriter();
+      const writePromise = writer.write(compBytes).then(() => writer.close());
+      const reader = ds.readable.getReader();
+      const chunks = [];
+      let total = 0;
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > maxRawBytes || total > expectedRawLen) {
+            await reader.cancel();
+            throw new Error(`Decompressed frame size exceeds expected ${expectedRawLen}`);
+          }
+          chunks.push(value);
+        }
+      } finally {
+        await writePromise.catch(() => {});
+      }
+      if (total !== expectedRawLen) {
+        throw new Error(`Decompressed size ${total} !== expected raw_len ${expectedRawLen}`);
+      }
+      const out = new Uint8Array(total);
+      let off = 0;
+      for (const ch of chunks) {
+        out.set(ch, off);
+        off += ch.byteLength;
+      }
+      return out;
+    }
+    // Zero-dependency pure-JS RFC 1951 fallback (works in sandboxed iframes, file://, older browsers, and Node)
+    return inflateRawPureJs(compBytes, expectedRawLen, maxRawBytes);
+  }
+
+  class MdvaDocument {
+    constructor(bytes, limits = DEFAULT_LIMITS) {
+      this.bytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      this.limits = { ...DEFAULT_LIMITS, ...limits };
+      if (this.bytes.byteLength < MDVA_HEADER_BYTES + MDVA_FOOTER_BYTES) {
+        throw new Error(`MDVA file too small (${this.bytes.byteLength} bytes)`);
+      }
+
+      // 1. Header (40 B)
+      const hc = new ByteCursor(this.bytes, 0, MDVA_HEADER_BYTES);
+      if (tagString(this.bytes, 0) !== "MDVA") {
+        throw new Error("Invalid MDVA header magic");
+      }
+      hc.pos = 4;
+      const version = hc.readU16();
+      if (version !== 1) throw new Error(`Unsupported MDVA version ${version}`);
+      const flags = hc.readU16();
+      if ((flags & ~FLAG_COMPRESSED_DEFLATE_RAW) !== 0) {
+        throw new Error(`Unknown MDVA header flags: 0x${flags.toString(16)}`);
+      }
+      const reqCaps = hc.readU32();
+      if (reqCaps !== 0) {
+        throw new Error(`Unsupported required MDVA capability bits: 0x${reqCaps.toString(16)}`);
+      }
+      const widthPt = hc.readF32();
+      const heightPt = hc.readF32();
+      if (widthPt <= 0 || heightPt <= 0) {
+        throw new Error(`Invalid canvas size ${widthPt}x${heightPt}`);
+      }
+      const fpsNum = hc.readU32();
+      const fpsDen = hc.readU32();
+      if (fpsNum === 0 || fpsDen === 0 || fpsDen > this.limits.maxFpsDen) {
+        throw new Error(`Invalid fps ${fpsNum}/${fpsDen}`);
+      }
+      const coordMode = hc.readU8();
+      if (coordMode !== 0 && coordMode !== 1) {
+        throw new Error(`Unknown coord_mode ${coordMode}`);
+      }
+      const playbackMode = hc.readU8();
+      if (playbackMode > 2) throw new Error(`Unknown playback_mode ${playbackMode}`);
+      const exportPolicy = hc.readU8();
+      if (exportPolicy > 1) throw new Error(`Unknown export_policy ${exportPolicy}`);
+      const reserved = hc.readU8();
+      if (reserved !== 0) throw new Error(`Non-zero header reserved byte ${reserved}`);
+      const coordScale = hc.readF32();
+      if (coordMode === 1 && coordScale <= 0) {
+        throw new Error(`Invalid coord_scale ${coordScale} for I32PlanarDelta`);
+      }
+      const bgRgba = Array.from(hc.readBytes(4));
+      this.header = {
+        version,
+        flags,
+        reqCaps,
+        widthPt,
+        heightPt,
+        fpsNum,
+        fpsDen,
+        coordMode,
+        playbackMode,
+        exportPolicy,
+        coordScale,
+        bgRgba,
+      };
+
+      // 2. Footer (last 24 B)
+      const footerStart = this.bytes.byteLength - MDVA_FOOTER_BYTES;
+      const fc = new ByteCursor(this.bytes, footerStart, this.bytes.byteLength);
+      const tablesOffset = fc.readU64Number("tables_offset");
+      const indexOffset = fc.readU64Number("index_offset");
+      const frameCount = fc.readU32();
+      if (tagString(this.bytes, this.bytes.byteLength - 4) !== "AVDM") {
+        throw new Error("Invalid MDVA footer magic");
+      }
+      if (frameCount === 0) throw new Error("frame_count must be >= 1");
+      if (tablesOffset < MDVA_HEADER_BYTES || indexOffset < tablesOffset || indexOffset > footerStart) {
+        throw new Error("Invalid footer table/index offsets");
+      }
+      if (indexOffset + frameCount * MDVA_FRAME_INDEX_ENTRY_BYTES !== footerStart) {
+        throw new Error("Frame index table size mismatch");
+      }
+      this.footer = { tablesOffset, indexOffset, frameCount };
+
+      // 3. Tagged Global Chunks
+      let styles = null;
+      let rasters = null;
+      const tc = new ByteCursor(this.bytes, tablesOffset, indexOffset);
+      while (tc.remaining() > 0) {
+        if (tc.remaining() < MDVA_CHUNK_HEADER_BYTES) {
+          throw new Error("Truncated global chunk header");
+        }
+        const tag = tagString(this.bytes, tc.pos);
+        tc.pos += 4;
+        const cFlags = tc.readU8();
+        tc.pos += 3; // reserved
+        const bodyLen = tc.readU64Number("chunk body_len");
+        const bodyStart = tc.pos;
+        tc.ensure(bodyLen);
+        const bodyEnd = bodyStart + bodyLen;
+        tc.pos = bodyEnd;
+        if (tag === "STYL") {
+          if (styles !== null) throw new Error("Duplicate STYL chunk");
+          styles = this._parseStyles(new ByteCursor(this.bytes, bodyStart, bodyEnd));
+        } else if (tag === "RAST") {
+          if (rasters !== null) throw new Error("Duplicate RAST chunk");
+          rasters = this._parseRasters(new ByteCursor(this.bytes, bodyStart, bodyEnd));
+        } else if ((cFlags & CHUNK_FLAG_REQUIRED) !== 0) {
+          throw new Error(`Unknown required global chunk: ${tag}`);
+        }
+      }
+      if (styles === null) throw new Error("Missing required STYL chunk");
+      if (rasters === null) throw new Error("Missing required RAST chunk");
+      this.styles = styles;
+      this.rasters = rasters;
+
+      // 4. Frame Index Table
+      const ic = new ByteCursor(this.bytes, indexOffset, footerStart);
+      this.index = new Array(frameCount);
+      for (let i = 0; i < frameCount; i++) {
+        const blockOffset = ic.readU64Number("block_offset");
+        const compLen = ic.readU32();
+        const rawLen = ic.readU32();
+        if (
+          blockOffset < MDVA_HEADER_BYTES ||
+          blockOffset + MDVA_FRAME_BLOCK_HEADER_BYTES + compLen > tablesOffset
+        ) {
+          throw new Error(`Invalid frame ${i} block range`);
+        }
+        if (rawLen > this.limits.maxFrameRawBytes) {
+          throw new Error(`Frame ${i} raw_len ${rawLen} exceeds budget`);
+        }
+        this.index[i] = { blockOffset, compLen, rawLen };
+      }
+    }
+
+    _parseStyles(c) {
+      const count = c.readU32();
+      if (count > this.limits.maxStyles) throw new Error(`STYL count ${count} exceeds limit`);
+      const out = new Array(count);
+      for (let i = 0; i < count; i++) {
+        const rgba = Array.from(c.readBytes(4));
+        const widthPt = c.readF32();
+        const miterLimit = c.readF32();
+        if (widthPt < 0 || miterLimit <= 0) throw new Error("Invalid style width/miter");
+        const cap = c.readU8();
+        const join = c.readU8();
+        const flags = c.readU8();
+        if (cap > 2 || join > 2 || (flags & ~STYLE_FLAG_HAIRLINE) !== 0) {
+          throw new Error("Invalid style cap/join/flags");
+        }
+        const dashLen = c.readU8();
+        if (dashLen > this.limits.maxDashLen) throw new Error(`dash_len ${dashLen} exceeds limit`);
+        const dashesPt = new Array(dashLen);
+        for (let d = 0; d < dashLen; d++) {
+          const v = c.readF32();
+          if (v < 0) throw new Error("Negative dash length");
+          dashesPt[d] = v;
+        }
+        out[i] = {
+          rgba,
+          css: rgbaCss(rgba[0], rgba[1], rgba[2], rgba[3]),
+          widthPt,
+          miterLimit,
+          cap: cap === 0 ? "butt" : cap === 1 ? "round" : "square",
+          join: join === 0 ? "miter" : join === 1 ? "round" : "bevel",
+          hairline: (flags & STYLE_FLAG_HAIRLINE) !== 0,
+          dashesPt,
+        };
+      }
+      if (c.remaining() !== 0) throw new Error("Trailing bytes in STYL chunk");
+      return out;
+    }
+
+    _parseRasters(c) {
+      const count = c.readU32();
+      if (count > this.limits.maxRasters) throw new Error(`RAST count ${count} exceeds limit`);
+      const out = new Array(count);
+      for (let i = 0; i < count; i++) {
+        const codec = c.readU8();
+        const interp = c.readU8();
+        c.readU16(); // reserved
+        if (codec !== 0 || interp > 1) throw new Error("Invalid raster codec/interpolate");
+        const widthPx = c.readU32();
+        const heightPx = c.readU32();
+        if (widthPx === 0 || heightPx === 0 || widthPx * heightPx > this.limits.maxRasterPixels) {
+          throw new Error(`Raster dimensions ${widthPx}x${heightPx} exceed budget`);
+        }
+        const dataLen = c.readU32();
+        const bytes = c.readBytes(dataLen);
+        out[i] = { codec, interpolate: interp === 1, widthPx, heightPx, bytes, bitmap: null };
+      }
+      if (c.remaining() !== 0) throw new Error("Trailing bytes in RAST chunk");
+      return out;
+    }
+
+    async decodeFrame(frameIdx) {
+      if (frameIdx < 0 || frameIdx >= this.footer.frameCount) {
+        throw new Error(`frameIdx ${frameIdx} out of range`);
+      }
+      const entry = this.index[frameIdx];
+      const bh = new ByteCursor(
+        this.bytes,
+        entry.blockOffset,
+        entry.blockOffset + MDVA_FRAME_BLOCK_HEADER_BYTES
+      );
+      const hdrIdx = bh.readU32();
+      const crcExpected = bh.readU32();
+      if (hdrIdx !== frameIdx) {
+        throw new Error(`FrameBlockHeader frame_idx ${hdrIdx} !== ${frameIdx}`);
+      }
+      const compStart = entry.blockOffset + MDVA_FRAME_BLOCK_HEADER_BYTES;
+      const compSlice = this.bytes.subarray(compStart, compStart + entry.compLen);
+      let rawPayload;
+      if ((this.header.flags & FLAG_COMPRESSED_DEFLATE_RAW) !== 0) {
+        rawPayload = await inflateRawBounded(compSlice, entry.rawLen, this.limits.maxFrameRawBytes);
+      } else {
+        if (entry.compLen !== entry.rawLen) throw new Error("Uncompressed compLen !== rawLen");
+        rawPayload = compSlice;
+      }
+      const crcActual = crc32Ieee(rawPayload);
+      if (crcActual !== crcExpected) {
+        throw new Error(
+          `CRC-32 mismatch at frame ${frameIdx}: expected 0x${crcExpected.toString(16)}, got 0x${crcActual.toString(16)}`
+        );
+      }
+      return this._parseFrameOps(frameIdx, rawPayload);
+    }
+
+    _decodeCoordStreamAbs(c, count) {
+      const xs = new Float64Array(count);
+      const ys = new Float64Array(count);
+      if (this.header.coordMode === 0) {
+        const fx = c.readF32Planes(count);
+        const fy = c.readF32Planes(count);
+        for (let i = 0; i < count; i++) {
+          xs[i] = fx[i];
+          ys[i] = fy[i];
+        }
+      } else {
+        const inv = 1.0 / this.header.coordScale;
+        const dxs = c.readU32Planes(count);
+        const dys = c.readU32Planes(count);
+        let px = 0;
+        let py = 0;
+        for (let i = 0; i < count; i++) {
+          px += zigzagDecodeU32(dxs[i]);
+          py += zigzagDecodeU32(dys[i]);
+          xs[i] = px * inv;
+          ys[i] = py * inv;
+        }
+      }
+      return { xs, ys };
+    }
+
+    _decodeCompactPath(c) {
+      const cmdCnt = c.readU32();
+      const cmds = c.readBytes(cmdCnt);
+      const ptCnt = c.readU32();
+      let expectedPts = 0;
+      for (let i = 0; i < cmdCnt; i++) {
+        const cmd = cmds[i];
+        if (cmd === 0 || cmd === 1) expectedPts += 1;
+        else if (cmd === 2) expectedPts += 3;
+        else if (cmd === 3) expectedPts += 0;
+        else throw new Error(`Invalid path cmd ${cmd}`);
+      }
+      if (expectedPts !== ptCnt) {
+        throw new Error(`CompactPath ptCnt ${ptCnt} !== expected ${expectedPts}`);
+      }
+      const xs = new Float64Array(ptCnt);
+      const ys = new Float64Array(ptCnt);
+      if (this.header.coordMode === 0) {
+        const fx = c.readF32Planes(ptCnt);
+        const fy = c.readF32Planes(ptCnt);
+        for (let i = 0; i < ptCnt; i++) {
+          xs[i] = fx[i];
+          ys[i] = fy[i];
+        }
+      } else {
+        const inv = 1.0 / this.header.coordScale;
+        const dxs = c.readU32Planes(ptCnt);
+        const dys = c.readU32Planes(ptCnt);
+        let p = 0;
+        let cx = 0, cy = 0, sx = 0, sy = 0;
+        for (let i = 0; i < cmdCnt; i++) {
+          const cmd = cmds[i];
+          if (cmd === 0) {
+            cx = zigzagDecodeU32(dxs[p]);
+            cy = zigzagDecodeU32(dys[p]);
+            sx = cx;
+            sy = cy;
+            xs[p] = cx * inv;
+            ys[p] = cy * inv;
+            p += 1;
+          } else if (cmd === 1) {
+            cx += zigzagDecodeU32(dxs[p]);
+            cy += zigzagDecodeU32(dys[p]);
+            xs[p] = cx * inv;
+            ys[p] = cy * inv;
+            p += 1;
+          } else if (cmd === 2) {
+            const x1 = cx + zigzagDecodeU32(dxs[p]);
+            const y1 = cy + zigzagDecodeU32(dys[p]);
+            const x2 = cx + zigzagDecodeU32(dxs[p + 1]);
+            const y2 = cy + zigzagDecodeU32(dys[p + 1]);
+            const x3 = cx + zigzagDecodeU32(dxs[p + 2]);
+            const y3 = cy + zigzagDecodeU32(dys[p + 2]);
+            cx = x3;
+            cy = y3;
+            xs[p] = x1 * inv;
+            ys[p] = y1 * inv;
+            xs[p + 1] = x2 * inv;
+            ys[p + 1] = y2 * inv;
+            xs[p + 2] = x3 * inv;
+            ys[p + 2] = y3 * inv;
+            p += 3;
+          } else {
+            cx = sx;
+            cy = sy;
+          }
+        }
+      }
+      return { cmds, xs, ys };
+    }
+
+    _parseFrameOps(frameIdx, rawPayload) {
+      const c = new ByteCursor(rawPayload, 0, rawPayload.byteLength);
+      const opCount = c.readU32();
+      const ops = new Array(opCount);
+      const stack = [];
+      for (let i = 0; i < opCount; i++) {
+        const opcode = c.readU8();
+        if (opcode === OP_PUSH_CLIP) {
+          if (stack.length >= this.limits.maxStackDepth) throw new Error("Stack depth exceeded");
+          const rule = c.readU8();
+          if (rule > 1) throw new Error(`Invalid fill_rule ${rule}`);
+          const path = this._decodeCompactPath(c);
+          stack.push("clip");
+          ops[i] = { op: opcode, rule: rule === 1 ? "evenodd" : "nonzero", path };
+        } else if (opcode === OP_POP_CLIP) {
+          if (stack.pop() !== "clip") throw new Error("Mismatched POP_CLIP");
+          ops[i] = { op: opcode };
+        } else if (opcode === OP_PUSH_GROUP) {
+          if (stack.length >= this.limits.maxStackDepth) throw new Error("Stack depth exceeded");
+          const opacity = c.readU8();
+          stack.push("group");
+          ops[i] = { op: opcode, opacity };
+        } else if (opcode === OP_POP_GROUP) {
+          if (stack.pop() !== "group") throw new Error("Mismatched POP_GROUP");
+          ops[i] = { op: opcode };
+        } else if (opcode === OP_TRI_BATCH_FLAT) {
+          const vCnt = c.readU16();
+          const verts = this._decodeCoordStreamAbs(c, vCnt);
+          const tCnt = c.readU32();
+          const zzIdx = c.readU16Planes(tCnt * 3);
+          const indices = new Uint16Array(tCnt * 3);
+          let prev = 0;
+          for (let k = 0; k < zzIdx.length; k++) {
+            prev = (prev + zigzagDecodeU16(zzIdx[k])) & 0xffff;
+            if (prev >= vCnt) throw new Error(`Triangle index ${prev} >= vCnt ${vCnt}`);
+            indices[k] = prev;
+          }
+          const colBytes = c.readBytes(tCnt * 4);
+          ops[i] = { op: opcode, vCnt, verts, tCnt, indices, colBytes };
+        } else if (opcode === OP_PATH_FILL) {
+          const rule = c.readU8();
+          if (rule > 1) throw new Error(`Invalid fill_rule ${rule}`);
+          const col = c.readBytes(4);
+          const path = this._decodeCompactPath(c);
+          ops[i] = {
+            op: opcode,
+            rule: rule === 1 ? "evenodd" : "nonzero",
+            css: rgbaCss(col[0], col[1], col[2], col[3]),
+            path,
+          };
+        } else if (opcode === OP_PATH_STROKE) {
+          const styleId = c.readU16();
+          if (styleId >= this.styles.length) throw new Error(`styleId ${styleId} out of range`);
+          const dashOffsetPt = c.readF32();
+          const path = this._decodeCompactPath(c);
+          ops[i] = { op: opcode, styleId, dashOffsetPt, path };
+        } else if (opcode === OP_POLYLINE_BATCH) {
+          const styleId = c.readU16();
+          if (styleId >= this.styles.length) throw new Error(`styleId ${styleId} out of range`);
+          const dashOffsetPt = c.readF32();
+          const lineCnt = c.readU32();
+          const counts = new Uint16Array(lineCnt);
+          let totalPts = 0;
+          for (let l = 0; l < lineCnt; l++) {
+            const n = c.readU16();
+            if (n < 2) throw new Error(`Polyline point count ${n} < 2`);
+            counts[l] = n;
+            totalPts += n;
+          }
+          const xs = new Float64Array(totalPts);
+          const ys = new Float64Array(totalPts);
+          if (this.header.coordMode === 0) {
+            const fx = c.readF32Planes(totalPts);
+            const fy = c.readF32Planes(totalPts);
+            for (let k = 0; k < totalPts; k++) {
+              xs[k] = fx[k];
+              ys[k] = fy[k];
+            }
+          } else {
+            const inv = 1.0 / this.header.coordScale;
+            const dxs = c.readU32Planes(totalPts);
+            const dys = c.readU32Planes(totalPts);
+            let cur = 0;
+            for (let l = 0; l < lineCnt; l++) {
+              let px = 0, py = 0;
+              for (let j = 0; j < counts[l]; j++) {
+                const dx = zigzagDecodeU32(dxs[cur]);
+                const dy = zigzagDecodeU32(dys[cur]);
+                if (j === 0) {
+                  px = dx;
+                  py = dy;
+                } else {
+                  px += dx;
+                  py += dy;
+                }
+                xs[cur] = px * inv;
+                ys[cur] = py * inv;
+                cur++;
+              }
+            }
+          }
+          ops[i] = { op: opcode, styleId, dashOffsetPt, counts, xs, ys };
+        } else if (opcode === OP_DRAW_RASTER) {
+          const assetId = c.readU16();
+          if (assetId >= this.rasters.length) throw new Error(`assetId ${assetId} out of range`);
+          const affine = [
+            c.readF32(), c.readF32(), c.readF32(),
+            c.readF32(), c.readF32(), c.readF32(),
+          ];
+          const opacity = c.readU8();
+          const hasClip = c.readU8();
+          let clipPath = null;
+          if (hasClip === 1) clipPath = this._decodeCompactPath(c);
+          else if (hasClip !== 0) throw new Error(`Invalid raster hasClip ${hasClip}`);
+          ops[i] = { op: opcode, assetId, affine, opacity, clipPath };
+        } else {
+          throw new Error(`Unknown opcode 0x${opcode.toString(16)}`);
+        }
+      }
+      if (stack.length !== 0) {
+        throw new Error(`Unclosed clip/group stack (${stack.length}) at end of frame ${frameIdx}`);
+      }
+      if (c.remaining() !== 0) {
+        throw new Error(`Trailing ${c.remaining()} bytes in frame ${frameIdx}`);
+      }
+      return { frameIdx, ops };
+    }
+  }
+
+  function tracePath(ctx, path) {
+    ctx.beginPath();
+    const { cmds, xs, ys } = path;
+    let p = 0;
+    for (let i = 0; i < cmds.length; i++) {
+      const cmd = cmds[i];
+      if (cmd === 0) {
+        ctx.moveTo(xs[p], ys[p]);
+        p += 1;
+      } else if (cmd === 1) {
+        ctx.lineTo(xs[p], ys[p]);
+        p += 1;
+      } else if (cmd === 2) {
+        ctx.bezierCurveTo(xs[p], ys[p], xs[p + 1], ys[p + 1], xs[p + 2], ys[p + 2]);
+        p += 3;
+      } else {
+        ctx.closePath();
+      }
+    }
+  }
+
+  function renderFrameToCanvas2D(doc, frame, targetCanvas, viewTransform) {
+    const W = targetCanvas.width;
+    const H = targetCanvas.height;
+    const baseCtx = targetCanvas.getContext("2d");
+    const [br, bg, bb, ba] = doc.header.bgRgba;
+    baseCtx.setTransform(1, 0, 0, 1, 0, 0);
+    baseCtx.clearRect(0, 0, W, H);
+    if (ba > 0) {
+      baseCtx.fillStyle = rgbaCss(br, bg, bb, ba);
+      baseCtx.fillRect(0, 0, W, H);
+    }
+
+    const { scale, tx, ty, dpr } = viewTransform;
+    // Transform from pt space (top-left origin, Y-down) into canvas backing pixels
+    const applyRootTransform = (ctx) => {
+      ctx.setTransform(scale * dpr, 0, 0, scale * dpr, tx * dpr, ty * dpr);
+    };
+
+    const activeClips = [];
+    const layerStack = [{ ctx: baseCtx, canvas: targetCanvas, opacity: 1.0 }];
+    applyRootTransform(baseCtx);
+
+    const currentCtx = () => layerStack[layerStack.length - 1].ctx;
+
+    const applyStrokeStyle = (ctx, style, dashOffsetPt) => {
+      ctx.strokeStyle = style.css;
+      ctx.lineCap = style.cap;
+      ctx.lineJoin = style.join;
+      ctx.miterLimit = style.miterLimit;
+      if (style.hairline) {
+        // Non-scaling 1.0 CSS px stroke regardless of zoom
+        ctx.lineWidth = 1.0 / Math.max(scale, 1e-6);
+      } else {
+        ctx.lineWidth = style.widthPt;
+      }
+      ctx.setLineDash(style.dashesPt);
+      ctx.lineDashOffset = dashOffsetPt;
+    };
+
+    for (let i = 0; i < frame.ops.length; i++) {
+      const op = frame.ops[i];
+      const ctx = currentCtx();
+      if (op.op === OP_PUSH_CLIP) {
+        ctx.save();
+        tracePath(ctx, op.path);
+        ctx.clip(op.rule);
+        activeClips.push({ rule: op.rule, path: op.path, depth: layerStack.length });
+      } else if (op.op === OP_POP_CLIP) {
+        ctx.restore();
+        activeClips.pop();
+      } else if (op.op === OP_PUSH_GROUP) {
+        // Isolated offscreen compositing layer for WholeObjectGroup / PerSheetGroup
+        const off = document.createElement("canvas");
+        off.width = W;
+        off.height = H;
+        const octx = off.getContext("2d");
+        applyRootTransform(octx);
+        // Re-apply active outer clips onto offscreen buffer
+        for (let c = 0; c < activeClips.length; c++) {
+          tracePath(octx, activeClips[c].path);
+          octx.clip(activeClips[c].rule);
+        }
+        layerStack.push({ ctx: octx, canvas: off, opacity: op.opacity / 255.0 });
+      } else if (op.op === OP_POP_GROUP) {
+        const popped = layerStack.pop();
+        const parent = currentCtx();
+        parent.save();
+        parent.setTransform(1, 0, 0, 1, 0, 0);
+        parent.globalAlpha = popped.opacity;
+        parent.drawImage(popped.canvas, 0, 0);
+        parent.restore();
+      } else if (op.op === OP_TRI_BATCH_FLAT) {
+        const { verts, tCnt, indices, colBytes } = op;
+        const { xs, ys } = verts;
+        // Phase A clean baseline: standard flat triangle fills with zero speculative seam hacks
+        for (let t = 0; t < tCnt; t++) {
+          const i0 = indices[3 * t];
+          const i1 = indices[3 * t + 1];
+          const i2 = indices[3 * t + 2];
+          ctx.beginPath();
+          ctx.moveTo(xs[i0], ys[i0]);
+          ctx.lineTo(xs[i1], ys[i1]);
+          ctx.lineTo(xs[i2], ys[i2]);
+          ctx.closePath();
+          ctx.fillStyle = rgbaCss(
+            colBytes[t],
+            colBytes[tCnt + t],
+            colBytes[2 * tCnt + t],
+            colBytes[3 * tCnt + t]
+          );
+          ctx.fill();
+        }
+      } else if (op.op === OP_PATH_FILL) {
+        tracePath(ctx, op.path);
+        ctx.fillStyle = op.css;
+        ctx.fill(op.rule);
+      } else if (op.op === OP_PATH_STROKE) {
+        const st = doc.styles[op.styleId];
+        applyStrokeStyle(ctx, st, op.dashOffsetPt);
+        tracePath(ctx, op.path);
+        ctx.stroke();
+      } else if (op.op === OP_POLYLINE_BATCH) {
+        const st = doc.styles[op.styleId];
+        applyStrokeStyle(ctx, st, op.dashOffsetPt);
+        const { counts, xs, ys } = op;
+        ctx.beginPath();
+        let cur = 0;
+        for (let l = 0; l < counts.length; l++) {
+          const n = counts[l];
+          ctx.moveTo(xs[cur], ys[cur]);
+          for (let j = 1; j < n; j++) {
+            ctx.lineTo(xs[cur + j], ys[cur + j]);
+          }
+          cur += n;
+        }
+        ctx.stroke();
+      } else if (op.op === OP_DRAW_RASTER) {
+        const asset = doc.rasters[op.assetId];
+        if (asset && asset.bitmap) {
+          ctx.save();
+          if (op.clipPath) {
+            tracePath(ctx, op.clipPath);
+            ctx.clip("evenodd");
+          }
+          ctx.globalAlpha *= op.opacity / 255.0;
+          ctx.imageSmoothingEnabled = asset.interpolate;
+          const [a, b, c, d, e, f] = op.affine;
+          ctx.transform(a, b, c, d, e, f);
+          ctx.drawImage(asset.bitmap, 0, 0, 1, 1);
+          ctx.restore();
+        }
+      }
+    }
+  }
+
+  function decodeBase64(b64) {
+    const clean = b64.replace(/\s+/g, "");
+    const bin = atob(clean);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  async function bootBrowserPlayer() {
+    const canvas = document.getElementById("mdva-canvas");
+    const statusEl = document.getElementById("mdva-status");
+    const btnPlay = document.getElementById("mdva-play");
+    const scrubber = document.getElementById("mdva-scrubber");
+    const frameLabel = document.getElementById("mdva-frame-label");
+    const speedSel = document.getElementById("mdva-speed");
+    const btnReset = document.getElementById("mdva-reset");
+    const dataEl = document.getElementById("mdva-data");
+    if (!canvas || !dataEl) return;
+
+    let doc;
+    try {
+      const bytes = decodeBase64(dataEl.textContent || "");
+      doc = new MdvaDocument(bytes);
+    } catch (err) {
+      statusEl.textContent = `MDVA decode error: ${err.message}`;
+      return;
+    }
+
+    // Pre-decode embedded PNG rasters if any
+    for (const r of doc.rasters) {
+      try {
+        const blob = new Blob([r.bytes], { type: "image/png" });
+        r.bitmap = await createImageBitmap(blob);
+      } catch (_) {}
+    }
+
+    const { widthPt, heightPt, fpsNum, fpsDen, playbackMode } = doc.header;
+    const frameCount = doc.footer.frameCount;
+    const fps = fpsNum / fpsDen;
+    scrubber.max = String(Math.max(0, frameCount - 1));
+
+    let playing = frameCount > 1;
+    let direction = 1;
+    let speed = 1.0;
+    let currentFrame = 0;
+    let userZoom = 1.0;
+    let panX = 0;
+    let panY = 0;
+    let accumSec = 0;
+    let lastTs = null;
+    const frameCache = new Map();
+
+    async function getFrame(idx) {
+      if (frameCache.has(idx)) return frameCache.get(idx);
+      const f = await doc.decodeFrame(idx);
+      if (frameCache.size > 16) {
+        const firstKey = frameCache.keys().next().value;
+        frameCache.delete(firstKey);
+      }
+      frameCache.set(idx, f);
+      return f;
+    }
+
+    function computeViewTransform() {
+      const rect = canvas.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 3);
+      const targetW = Math.max(1, Math.round(rect.width * dpr));
+      const targetH = Math.max(1, Math.round(rect.height * dpr));
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+      const fit = Math.min(rect.width / widthPt, rect.height / heightPt) * 0.96;
+      const scale = fit * userZoom;
+      const tx = (rect.width - widthPt * scale) * 0.5 + panX;
+      const ty = (rect.height - heightPt * scale) * 0.5 + panY;
+      return { scale, tx, ty, dpr };
+    }
+
+    let renderSeq = 0;
+    async function drawCurrent() {
+      const seq = ++renderSeq;
+      const frame = await getFrame(currentFrame);
+      if (seq !== renderSeq) return;
+      const vt = computeViewTransform();
+      renderFrameToCanvas2D(doc, frame, canvas, vt);
+      scrubber.value = String(currentFrame);
+      frameLabel.textContent = `${currentFrame + 1} / ${frameCount} (${fps.toFixed(1)} fps, ${(userZoom * 100).toFixed(0)}%)`;
+    }
+
+    function advanceFrame() {
+      if (frameCount <= 1) {
+        playing = false;
+        return;
+      }
+      if (playbackMode === 0) {
+        if (currentFrame + 1 < frameCount) currentFrame++;
+        else {
+          playing = false;
+          btnPlay.textContent = "Play";
+        }
+      } else if (playbackMode === 1) {
+        currentFrame = (currentFrame + 1) % frameCount;
+      } else {
+        let next = currentFrame + direction;
+        if (next >= frameCount) {
+          direction = -1;
+          next = Math.max(0, frameCount - 2);
+        } else if (next < 0) {
+          direction = 1;
+          next = Math.min(frameCount - 1, 1);
+        }
+        currentFrame = next;
+      }
+    }
+
+    function tick(ts) {
+      if (lastTs === null) lastTs = ts;
+      const dt = Math.min(0.1, (ts - lastTs) / 1000);
+      lastTs = ts;
+      if (playing && frameCount > 1) {
+        accumSec += dt * speed;
+        const step = 1.0 / fps;
+        let stepped = false;
+        while (accumSec >= step) {
+          accumSec -= step;
+          advanceFrame();
+          stepped = true;
+        }
+        if (stepped) drawCurrent();
+      }
+      requestAnimationFrame(tick);
+    }
+
+    btnPlay.textContent = playing ? "Pause" : "Play";
+    btnPlay.addEventListener("click", () => {
+      if (playbackMode === 0 && currentFrame === frameCount - 1 && !playing) {
+        currentFrame = 0;
+      }
+      playing = !playing;
+      btnPlay.textContent = playing ? "Pause" : "Play";
+    });
+    scrubber.addEventListener("input", () => {
+      playing = false;
+      btnPlay.textContent = "Play";
+      currentFrame = Number(scrubber.value) | 0;
+      drawCurrent();
+    });
+    speedSel.addEventListener("change", () => {
+      speed = parseFloat(speedSel.value) || 1.0;
+    });
+    btnReset.addEventListener("click", () => {
+      userZoom = 1.0;
+      panX = 0;
+      panY = 0;
+      drawCurrent();
+    });
+
+    canvas.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      userZoom = Math.max(0.25, Math.min(20.0, userZoom * factor));
+      drawCurrent();
+    }, { passive: false });
+
+    let dragging = false;
+    let dragX = 0, dragY = 0;
+    canvas.addEventListener("pointerdown", (e) => {
+      dragging = true;
+      dragX = e.clientX;
+      dragY = e.clientY;
+      canvas.setPointerCapture(e.pointerId);
+    });
+    canvas.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      panX += e.clientX - dragX;
+      panY += e.clientY - dragY;
+      dragX = e.clientX;
+      dragY = e.clientY;
+      drawCurrent();
+    });
+    canvas.addEventListener("pointerup", () => { dragging = false; });
+
+    window.addEventListener("resize", () => drawCurrent());
+    statusEl.textContent = `MDVA v1.1 • ${widthPt.toFixed(0)}×${heightPt.toFixed(0)} pt • mode=${doc.header.coordMode === 0 ? "F32Planar" : "I32PlanarDelta"}`;
+    await drawCurrent();
+    requestAnimationFrame(tick);
+  }
+
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = { MdvaDocument, crc32Ieee, inflateRawPureJs, DEFAULT_LIMITS };
+  } else {
+    globalScope.MdvaPlayer = { MdvaDocument, renderFrameToCanvas2D, bootBrowserPlayer };
+    if (typeof document !== "undefined") {
+      if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", bootBrowserPlayer);
+      } else {
+        bootBrowserPlayer();
+      }
+    }
+  }
+})(typeof globalThis !== "undefined" ? globalThis : this);
