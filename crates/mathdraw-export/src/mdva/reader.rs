@@ -1,5 +1,8 @@
 //! Independent strict MDVA v1.1 reader/decoder with O(1) random access and full security budgets.
 
+mod lines;
+mod surface;
+
 use std::io::Read;
 
 use flate2::read::DeflateDecoder;
@@ -336,8 +339,9 @@ impl<'a> MdvaReader<'a> {
         let op_count = c.read_u32()? as usize;
         let mut ops = Vec::with_capacity(op_count.min(4096));
         let mut stack: Vec<StackKind> = Vec::new();
+        let mut tables = lines::Tables::default();
         for _ in 0..op_count {
-            ops.push(self.decode_op(&mut c, &mut stack, ops.last())?);
+            ops.push(self.decode_op(&mut c, &mut stack, ops.last(), &mut tables)?);
         }
         if !stack.is_empty() {
             return Err(MdvaError::InvalidFormat(format!(
@@ -427,15 +431,24 @@ impl<'a> MdvaReader<'a> {
         c: &mut ByteCursor<'_>,
         stack: &mut Vec<StackKind>,
         previous: Option<&DecodedOp>,
+        tables: &mut lines::Tables,
     ) -> Result<DecodedOp, MdvaError> {
         let opcode = c.read_u8()?;
+        if opcode != OP_REUSE_LINES {
+            tables.shared = None;
+        }
         match opcode {
+            OP_LOCAL_LINES | OP_SHARED_LINES | OP_REUSE_LINES => self.dictionary_lines(c, opcode, tables),
             OP_PUSH_CLIP => self.decode_push_clip(c, stack),
             OP_POP_CLIP => Self::decode_pop_stack(stack, StackKind::Clip, DecodedOp::PopClip, "POP_CLIP"),
             OP_PUSH_GROUP => self.decode_push_group(c, stack),
             OP_POP_GROUP => Self::decode_pop_stack(stack, StackKind::Group, DecodedOp::PopGroup, "POP_GROUP"),
             OP_TRI_BATCH_FLAT => self.decode_tri_batch(c, false),
             OP_TRI_BATCH_GOURAUD if self.meta.header.req_caps & CAP_GOURAUD != 0 => self.decode_tri_batch(c, true),
+            OP_TRI_BATCH_MIXED if self.meta.header.req_caps & (CAP_GOURAUD | CAP_MIXED) == CAP_GOURAUD | CAP_MIXED => {
+                self.decode_mixed(c)
+            }
+            OP_REGION if self.meta.header.req_caps & CAP_REGION != 0 => self.decode_region(c),
             OP_PATH_FILL => self.decode_path_fill(c),
             OP_PATH_STROKE => self.decode_path_stroke(c),
             OP_POLYLINE_BATCH => self.decode_polyline_batch(c, None),
@@ -888,5 +901,26 @@ impl<'a> MdvaReader<'a> {
             return Err(MdvaError::InvalidFormat(format!("{} trailing bytes in RAST chunk", c.remaining())));
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+impl MdvaReader<'_> {
+    // Supply exact source ranges to the offline codec comparison without exposing wire internals.
+    pub(super) fn wire_ops(&self, frame: u32, mut visit: impl FnMut(usize, &[u8], DecodedOp)) -> Vec<u8> {
+        let raw = self.decompress_frame_payload(frame).unwrap();
+        let mut c = ByteCursor::new(&raw);
+        let mut tables = lines::Tables::default();
+        let mut stack = Vec::new();
+        let mut previous = None;
+        for _ in 0..c.read_u32().unwrap() {
+            let start = c.pos;
+            let op = self.decode_op(&mut c, &mut stack, previous.as_ref(), &mut tables).unwrap();
+            previous =
+                matches!(op, DecodedOp::TriBatchGouraud { .. } | DecodedOp::TriBatchFlat { .. }).then(|| op.clone());
+            visit(start, &raw[start..c.pos], op);
+        }
+        assert!(stack.is_empty() && c.remaining() == 0);
+        raw
     }
 }

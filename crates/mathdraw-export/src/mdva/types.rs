@@ -29,7 +29,17 @@ pub const OP_POP_GROUP: u8 = 0x04;
 pub const CAP_GOURAUD: u32 = 1 << 0;
 pub const CAP_FRAME_DELTA: u32 = 1 << 1;
 pub const CAP_INDEXED_LINES: u32 = 1 << 2;
-pub const SUPPORTED_CAPS: u32 = CAP_GOURAUD | CAP_FRAME_DELTA | CAP_INDEXED_LINES;
+pub const CAP_MIXED: u32 = 1 << 3;
+pub const OP_TRI_BATCH_MIXED: u8 = 0x12;
+pub const CAP_REGION: u32 = 1 << 4;
+pub const OP_REGION: u8 = 0x13;
+pub const CAP_LOCAL_LINES: u32 = 1 << 5;
+pub const CAP_SHARED_LINES: u32 = 1 << 6;
+pub const OP_LOCAL_LINES: u8 = 0x24;
+pub const OP_SHARED_LINES: u8 = 0x25;
+pub const OP_REUSE_LINES: u8 = 0x26;
+pub const SUPPORTED_CAPS: u32 =
+    CAP_LOCAL_LINES | CAP_SHARED_LINES | CAP_REGION | CAP_MIXED | CAP_GOURAUD | CAP_FRAME_DELTA | CAP_INDEXED_LINES;
 /// With CAP_FRAME_DELTA, bit 31 in the block frame number selects a byte delta.
 /// The first frame of each group is always independent.
 pub const FRAME_DELTA_BIT: u32 = 1 << 31;
@@ -332,6 +342,11 @@ pub enum DecodedOp {
         verts: Vec<[f64; 2]>,
         indices: Vec<[u16; 3]>,
         colors: Vec<[u8; 4]>,
+    },
+    /// Non-intersecting opaque contours sharing the triangle sample buffer.
+    SolidRegion {
+        rgba: [u8; 4],
+        rings: Vec<Vec<[f64; 2]>>,
     },
     PathFill {
         fill_rule: DisplayFillRule,

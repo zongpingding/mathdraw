@@ -697,8 +697,11 @@ fn phase_b_malformed_inputs_and_budgets_rejected() {
 
     // 3. Unsupported req_caps
     let mut bad = good.clone();
-    bad[8..12].copy_from_slice(&8u32.to_le_bytes());
-    assert!(matches!(MdvaReader::open(&bad, MdvaLimits::default()), Err(MdvaError::UnsupportedCapability(8))));
+    bad[8..12].copy_from_slice(&0x8000_0000u32.to_le_bytes());
+    assert!(matches!(
+        MdvaReader::open(&bad, MdvaLimits::default()),
+        Err(MdvaError::UnsupportedCapability(0x8000_0000))
+    ));
 
     // 4. CRC mismatch
     let mut bad = good.clone();
@@ -950,4 +953,359 @@ fn reject_bad_references_and_missing_capabilities() {
     let crc = crc32_ieee(&raw[start..end]);
     raw[start - 4..start].copy_from_slice(&crc.to_le_bytes());
     assert!(matches!(decode(&raw, 0), Err(MdvaError::InvalidFormat(_))));
+}
+
+fn node_check(bytes: &[u8], mode: &str) {
+    use std::io::Write;
+    let mut node =
+        Command::new("node").args(["tests/mdva_compact.js", mode]).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    node.stdin.take().unwrap().write_all(bytes).unwrap();
+    assert!(node.wait().unwrap().success());
+}
+
+fn mixed_fixture(mode: CoordMode, compress_frames: bool, expected_frames: u32) -> Vec<u8> {
+    use mathdraw_core::scene::ProjectedEdge2D;
+    let mut scene = square_scene();
+    let mesh = &mut scene.meshes[0];
+    let mut tri = mesh.front_tris[0].clone();
+    tri.p[0].x = 0.0003;
+    let [a, b, c] = tri.p;
+    mesh.material.mesh_edge = Some(MeshEdge::ParameterGrid(StrokeStyle::solid(ColorRgba::rgb(0., 0., 0.), 1.)));
+    mesh.front_mesh_edges =
+        [(a, b), (b, c), (c, a)].map(|(a, b)| ProjectedEdge2D { source_face: 0, a, b, depth: 0. }).to_vec();
+    for k in 0..1024 {
+        tri.vertex_colors = [ColorRgba::rgb((k % 251) as f32 / 255., (k / 251) as f32 / 255., 0.5); 3];
+        mesh.front_tris.push(tri.clone());
+    }
+    let panels = [ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene: &scene }];
+    let page = ResolvedPage { width_pt: 16., height_pt: 16., background: ColorRgba::rgb(1., 1., 1.), panels: &panels };
+    let spec = MdvaSpec { coord_mode: mode, compress_frames, expected_frames, ..Default::default() };
+    let mut writer = MdvaWriter::new(Cursor::new(vec![]), spec).unwrap();
+    for i in 0..expected_frames {
+        writer.push_frame(i, &page).unwrap();
+    }
+    writer.finish().unwrap().0.into_inner()
+}
+
+#[test]
+fn mixed_preserves_vertex_numbering_and_following_grid() {
+    use mathdraw_export::mdva::types::{CAP_INDEXED_LINES, CAP_MIXED};
+    for mode in [CoordMode::F32Planar, CoordMode::I32PlanarDelta] {
+        let original = mixed_fixture(mode, true, 2);
+        let reader = MdvaReader::open(&original, MdvaLimits::default()).unwrap();
+        let expected = reader.decode_frame(0).unwrap();
+        for compress in [false, true] {
+            let bytes = mixed_fixture(mode, compress, 1);
+            let compact = MdvaReader::open(&bytes, MdvaLimits::default()).unwrap();
+            assert_eq!(
+                compact.metadata().header.req_caps & (CAP_INDEXED_LINES | CAP_MIXED),
+                CAP_INDEXED_LINES | CAP_MIXED
+            );
+            assert!(expected == compact.decode_frame(0).unwrap());
+            if compress {
+                assert!(compact.metadata().index[0].comp_len < reader.metadata().index[0].comp_len);
+            }
+            node_check(&bytes, "mixed");
+        }
+    }
+}
+
+#[test]
+fn mixed_alpha_and_corruption() {
+    use mathdraw_export::mdva::types::{CAP_GOURAUD, CAP_MIXED, OP_TRI_BATCH_MIXED};
+    let mut header = build_uncompressed_sample();
+    header[8..12].copy_from_slice(&(CAP_GOURAUD | CAP_MIXED).to_le_bytes());
+    let mut raw = vec![1, 0, 0, 0, OP_TRI_BATCH_MIXED, 1, 0, 1, 0, 0, 0];
+    raw.extend([0; 14]);
+    raw.extend([1, 8, 8, 8, 16, 16, 16, 32, 32, 32, 0, 128, 255]);
+    let decode = |data: &[u8]| MdvaReader::open(data, MdvaLimits::default()).unwrap().decode_frame(0);
+    let good = build_raw_frame_mdva(&header, &raw);
+    let decoded = decode(&good).unwrap();
+    let DecodedOp::TriBatchGouraud { colors, .. } = &decoded.ops[0] else { panic!() };
+    assert_eq!(colors, &[[8, 16, 32, 0], [8, 16, 32, 128], [8, 16, 32, 255]]);
+    node_check(&good, "alpha");
+    let reject = |data: Vec<u8>| {
+        assert!(decode(&data).is_err());
+        node_check(&data, "invalid");
+    };
+    for end in [25, 26, 37] {
+        reject(build_raw_frame_mdva(&header, &raw[..end]));
+    }
+    for (offset, value) in [(25, 3), (25, 0), (19, 2), (10, 255)] {
+        let mut bad = raw.clone();
+        bad[offset] = value;
+        reject(build_raw_frame_mdva(&header, &bad));
+    }
+    for cap in [CAP_MIXED, CAP_GOURAUD] {
+        let mut bad = good.clone();
+        bad[8] &= !(cap as u8);
+        reject(bad);
+    }
+    let mut overflow = raw[..7].to_vec();
+    overflow.extend(65536u32.to_le_bytes());
+    overflow.resize(11 + 8 + 6 * 65536 + 8192, 0);
+    overflow.extend((0..65536).map(|n| n as u8));
+    overflow.extend((0..65536).map(|n| (n >> 8) as u8));
+    overflow.resize(overflow.len() + 2 * 65536, 255);
+    reject(build_raw_frame_mdva(&header, &overflow));
+}
+
+fn grid_scene(bands: bool, mirror: bool) -> RenderedScene2D {
+    use glam::DVec2 as V;
+    use mathdraw_core::scene::ProjectedEdge2D;
+    let mut scene = square_scene();
+    let mesh = &mut scene.meshes[0];
+    let mut tri = mesh.front_tris[0].clone();
+    mesh.front_tris.truncate(usize::from(bands));
+    mesh.material.cel_bands = bands.then_some(3);
+    for x in 0..16 {
+        for y in 0..16 {
+            // One hole, one notch and a disconnected island.
+            if ((3..6).contains(&x) && (4..7).contains(&y)) || (x < 3 && y > 11) || x == 11 {
+                continue;
+            }
+            let pos = |i, j| V::new(if mirror { 16. - f64::from(x + i) } else { f64::from(x + i) }, f64::from(y + j));
+            let [a, b, c, d] = [pos(0, 0), pos(1, 0), pos(1, 1), pos(0, 1)];
+            tri.vertex_colors = [ColorRgba::rgb(if bands && x >= 8 { 0.75 } else { 0.25 }, 0.3, 0.7); 3];
+            tri.p = [a, b, c];
+            mesh.front_tris.push(tri.clone());
+            tri.p = [a, c, d];
+            mesh.front_tris.push(tri.clone());
+        }
+    }
+    mesh.material.mesh_edge = Some(MeshEdge::ParameterGrid(StrokeStyle::solid(ColorRgba::rgb(0., 0., 0.), 1.)));
+    let [a, b, _] = mesh.front_tris.last().unwrap().p;
+    mesh.front_mesh_edges = vec![ProjectedEdge2D { source_face: 0, a, b, depth: 0. }];
+    scene
+}
+
+fn encode_scene(scene: &RenderedScene2D, mode: CoordMode, frames: u32, compress_frames: bool) -> Vec<u8> {
+    let panels = [ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene }];
+    let page = ResolvedPage { width_pt: 16., height_pt: 16., background: ColorRgba::rgb(1., 1., 1.), panels: &panels };
+    let spec = MdvaSpec { coord_mode: mode, expected_frames: frames, compress_frames, ..Default::default() };
+    let mut writer = MdvaWriter::new(Cursor::new(vec![]), spec).unwrap();
+    for i in 0..frames {
+        writer.push_frame(i, &page).unwrap();
+    }
+    writer.finish().unwrap().0.into_inner()
+}
+
+#[test]
+fn solid_regions_and_existing_bands_match_shared_samples() {
+    use mathdraw_export::mdva::types::{CAP_GOURAUD, CAP_REGION};
+    for (bands, mirror) in [(false, false), (true, false), (false, true), (true, true)] {
+        let scene = grid_scene(bands, mirror);
+        let old = encode_scene(&scene, CoordMode::I32PlanarDelta, 2, true);
+        let new = encode_scene(&scene, CoordMode::I32PlanarDelta, 1, true);
+        if let Some(dir) = std::env::var_os("MDVA_REGION_FIXTURES") {
+            let prefix = PathBuf::from(dir).join(format!("region-{bands}-{mirror}"));
+            fs::write(prefix.with_extension("base.mdva"), &old).unwrap();
+            fs::write(prefix.with_extension("new.mdva"), &new).unwrap();
+        }
+        let a = MdvaReader::open(&old, MdvaLimits::default()).unwrap();
+        let b = MdvaReader::open(&new, MdvaLimits::default()).unwrap();
+        assert_eq!(b.metadata().header.req_caps, CAP_REGION | if bands { CAP_GOURAUD } else { 0 });
+        let (before, after) = (a.metadata().index[0].comp_len, b.metadata().index[0].comp_len);
+        println!("bands={bands}, mirror={mirror}, compressed {before} -> {after}");
+        assert!(after < before);
+        let compact = b.decode_frame(0).unwrap();
+        let expected = a.decode_frame(0).unwrap();
+        let lines = |op: &&DecodedOp| matches!(op, DecodedOp::PolylineBatch { .. });
+        assert_eq!(expected.ops.iter().find(lines), compact.ops.iter().find(lines));
+        assert_eq!(
+            compact.ops.iter().filter(|op| matches!(op, DecodedOp::SolidRegion { .. })).count(),
+            if bands { 2 } else { 1 }
+        );
+        if bands {
+            assert!(compact
+                .ops
+                .iter()
+                .any(|op| matches!(op,DecodedOp::TriBatchGouraud{indices,..} if indices.len()==1)));
+        }
+        let mut pair = (old.len() as u32).to_le_bytes().to_vec();
+        pair.extend(old);
+        pair.extend(new);
+        node_check(&pair, "regions");
+    }
+}
+
+#[test]
+fn no_region_for_transparency_float_or_invalid_topology() {
+    use mathdraw_export::mdva::types::CAP_REGION;
+    let mut scene = grid_scene(false, false);
+    let check = |mode, s: &RenderedScene2D| {
+        let bytes = encode_scene(s, mode, 1, false);
+        assert_eq!(bytes[8] & CAP_REGION as u8, 0);
+    };
+    check(CoordMode::F32Planar, &scene);
+    scene.meshes[0].material.base_color.a = 0.5;
+    scene.meshes[0].material.transparency = TransparencyMode::PerFacet;
+    check(CoordMode::I32PlanarDelta, &scene);
+    scene.meshes[0].material.base_color.a = 1.;
+    let duplicate = scene.meshes[0].front_tris[0].clone();
+    scene.meshes[0].front_tris.push(duplicate);
+    check(CoordMode::I32PlanarDelta, &scene);
+}
+
+fn repeated_lines(shared: bool, clip: bool) -> RenderedScene2D {
+    use glam::DVec2 as V;
+    use mathdraw_core::scene::{Ink, Paint, ProjectedCurve2D};
+    let mut scene = RenderedScene2D::empty((16., 16.));
+    scene.tuning.panel_border_width_pt = 0.;
+    let caps = [LineCap::Butt, LineCap::Round, LineCap::Square];
+    let joins = [LineJoin::Bevel, LineJoin::Round, LineJoin::Miter];
+    let mut positions: Vec<_> = (0..4096u32)
+        .map(|i| {
+            let x = i.wrapping_mul(2654435761);
+            V::new(f64::from(x % 2048) / 128., f64::from(x.rotate_left(13) % 2048) / 128.)
+        })
+        .collect();
+    if !shared {
+        positions.truncate(128);
+        positions.extend([positions[0], positions[0], positions[1], positions[0]]);
+        positions = (0..4096).map(|i| positions[(i * 37 + i / 13) % positions.len()]).collect();
+        positions.extend([positions[0], positions[0], positions[1], positions[0]]);
+    }
+    for i in 0..if shared { 3 } else { 1 } {
+        positions.rotate_left(73);
+        let mut pen = StrokeStyle::solid(ColorRgba { r: 0., g: 0.2, b: 0., a: 0.5 }, 1.5);
+        pen.line_cap = caps[i];
+        pen.line_join = joins[i];
+        pen.miter_limit = 4. + i as f32;
+        pen.dash_pt = vec![4., 2.];
+        let segment =
+            CurveSegment2D { points: positions.clone(), colors: None, visible: true, dash_offset_pt: i as f64 + 0.5 };
+        let mut visible_clip = vec![];
+        if clip {
+            visible_clip.push(clip_contour::ClipContour2D { points: vec![V::ZERO, V::new(16., 0.), V::new(0., 16.)] });
+        }
+        scene.curves.push(ProjectedCurve2D { visible_clip, segments: vec![segment], visible_stroke: pen });
+        scene.paint.push(Paint { before: 0, opacity: 1., ink: Ink::Curve(i) });
+    }
+    scene
+}
+
+#[test]
+fn dictionary_line_roundtrip() {
+    use mathdraw_export::mdva::types::{CAP_LOCAL_LINES, CAP_SHARED_LINES};
+    for mode in [CoordMode::F32Planar, CoordMode::I32PlanarDelta] {
+        for (shared, clip) in [(false, false), (true, false), (true, true)] {
+            let scene = repeated_lines(shared, clip);
+            let old = encode_scene(&scene, mode, 2, true);
+            let new = encode_scene(&scene, mode, 1, true);
+            let a = MdvaReader::open(&old, MdvaLimits::default()).unwrap();
+            let b = MdvaReader::open(&new, MdvaLimits::default()).unwrap();
+            let (before, after) = (a.metadata().index[0].comp_len, b.metadata().index[0].comp_len);
+            let caps = b.metadata().header.req_caps;
+            println!("{mode:?} shared={shared} clip={clip} caps={caps} {before} -> {after}");
+            if clip {
+                assert_eq!(caps & CAP_SHARED_LINES, 0);
+            } else {
+                assert_eq!(caps, if shared { CAP_SHARED_LINES } else { CAP_LOCAL_LINES });
+                assert!(after < before);
+            }
+            assert_eq!(a.metadata().styles, b.metadata().styles);
+            assert!(a.decode_frame(0).unwrap() == b.decode_frame(0).unwrap());
+            let mut pair = (old.len() as u32).to_le_bytes().to_vec();
+            pair.extend(old);
+            pair.extend(new);
+            node_check(&pair, "lines");
+        }
+    }
+}
+
+#[test]
+fn dictionary_reference_checks() {
+    use mathdraw_export::mdva::types::{OP_REUSE_LINES, OP_SHARED_LINES};
+    let scene = repeated_lines(true, false);
+    let data = encode_scene(&scene, CoordMode::I32PlanarDelta, 1, false);
+    let meta = MdvaReader::open(&data, MdvaLimits::default()).unwrap();
+    let start = MDVA_HEADER_BYTES + 8;
+    let end = start + meta.metadata().index[0].raw_len as usize;
+    // Four bytes for the operation count, then a filled rectangle and the viewport clip.
+    let rect_bytes = 4 + 5 + 4 + 8 * 4;
+    let first = start + 4 + (6 + rect_bytes) + (2 + rect_bytes);
+    assert_eq!(data[first], OP_SHARED_LINES);
+    let mut missing = data.clone();
+    missing[8] = 0;
+    assert!(MdvaReader::open(&missing, MdvaLimits::default()).unwrap().decode_frame(0).is_err());
+    node_check(&missing, "invalid");
+    // A local table cannot be reused by the next batch.
+    let mut stale = data.clone();
+    stale[8] |= mathdraw_export::mdva::types::CAP_LOCAL_LINES as u8;
+    stale[first] = mathdraw_export::mdva::types::OP_LOCAL_LINES;
+    let crc = crc32_ieee(&stale[start..end]);
+    stale[start - 4..start].copy_from_slice(&crc.to_le_bytes());
+    assert!(MdvaReader::open(&stale, MdvaLimits::default()).unwrap().decode_frame(0).is_err());
+    node_check(&stale, "invalid");
+    for (offset, value) in [(first, OP_REUSE_LINES), (first + 11, 1), (first + 12, 0), (first + 14, 0), (end - 2, 0x60)]
+    {
+        let mut bad = data.clone();
+        bad[offset] = value;
+        let crc = crc32_ieee(&bad[start..end]);
+        bad[start - 4..start].copy_from_slice(&crc.to_le_bytes());
+        assert!(MdvaReader::open(&bad, MdvaLimits::default()).unwrap().decode_frame(0).is_err(), "offset {offset}");
+        node_check(&bad, "invalid");
+    }
+}
+
+#[test]
+fn invalid_region_streams_rejected_in_both_readers() {
+    use mathdraw_export::mdva::types::{CAP_REGION, OP_REGION};
+    let mut header = build_uncompressed_sample();
+    header[8] = CAP_REGION as u8;
+    let mut raw = vec![1, 0, 0, 0, OP_REGION, 5, 8, 9, 255, 1, 0, 4, 0];
+    raw.extend([0, 20, 0, 19, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    raw.extend([0, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let decode = |data: &[u8]| MdvaReader::open(data, MdvaLimits::default()).unwrap().decode_frame(0);
+    let good = build_raw_frame_mdva(&header, &raw);
+    assert!(matches!(decode(&good).unwrap().ops[0], DecodedOp::SolidRegion { .. }));
+    let reject = |data: Vec<u8>| {
+        assert!(decode(&data).is_err());
+        node_check(&data, "invalid");
+    };
+    for (offset, v) in [(8, 254), (9, 0), (11, 2), (12, 255), (14, 0), (31, 0)] {
+        let mut bad = raw.clone();
+        bad[offset] = v;
+        reject(build_raw_frame_mdva(&header, &bad));
+    }
+    reject(build_raw_frame_mdva(&header, &raw[..raw.len() - 1]));
+    header[8] = 0;
+    reject(build_raw_frame_mdva(&header, &raw));
+}
+
+#[test]
+fn dictionaries_preserve_subpaths_with_clipping_gaps_and_partial_mesh_hits() {
+    use glam::DVec2 as V;
+    use mathdraw_core::scene::ProjectedEdge2D;
+    use mathdraw_export::mdva::types::{CAP_INDEXED_LINES, CAP_LOCAL_LINES};
+    for hits in [0, 1, 2] {
+        let mut scene = square_scene();
+        let mesh = &mut scene.meshes[0];
+        mesh.material.mesh_edge = Some(MeshEdge::ParameterGrid(StrokeStyle::solid(ColorRgba::rgb(0., 0., 0.), 1.)));
+        let [a, b, _] = mesh.front_tris[0].p;
+        let segments = [
+            (if hits > 0 { a } else { V::new(1., 1.) }, if hits > 1 { b } else { V::new(3., 3.) }),
+            (if hits > 0 { b } else { V::new(5., 5.) }, if hits > 1 { a } else { V::new(9., 9.) }),
+        ];
+        mesh.front_mesh_edges = segments
+            .into_iter()
+            .cycle()
+            .take(300)
+            .map(|(a, b)| ProjectedEdge2D { source_face: 0, a, b, depth: 0. })
+            .collect();
+        let original = encode_scene(&scene, CoordMode::I32PlanarDelta, 2, true);
+        let compact = encode_scene(&scene, CoordMode::I32PlanarDelta, 1, false);
+        let expected = MdvaReader::open(&original, MdvaLimits::default()).unwrap().decode_frame(0).unwrap();
+        let reader = MdvaReader::open(&compact, MdvaLimits::default()).unwrap();
+        let relevant = reader.metadata().header.req_caps & (CAP_LOCAL_LINES | CAP_INDEXED_LINES);
+        assert_eq!(relevant, if hits == 2 { CAP_INDEXED_LINES } else { CAP_LOCAL_LINES });
+        let decoded = reader.decode_frame(0).unwrap();
+        assert!(expected == decoded);
+        assert!(decoded.ops.iter().any(|op| matches!(op, DecodedOp::PolylineBatch {lines,..} if lines.len()==300 && lines.iter().all(|l|l.len()==2))));
+        let mut pair = (original.len() as u32).to_le_bytes().to_vec();
+        pair.extend(original);
+        pair.extend(compact);
+        node_check(&pair, "lines");
+    }
 }

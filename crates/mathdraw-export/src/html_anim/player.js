@@ -22,7 +22,13 @@
   const CAP_GOURAUD = 1;
   const CAP_FRAME_DELTA = 2;
   const CAP_INDEXED_LINES = 4;
-  const SUPPORTED_CAPS = CAP_GOURAUD | CAP_FRAME_DELTA | CAP_INDEXED_LINES;
+  const CAP_MIXED = 8;
+  const OP_TRI_BATCH_MIXED = 0x12;
+  const CAP_REGION = 16;
+  const OP_REGION = 0x13;
+  const CAP_LOCAL_LINES=32, CAP_SHARED_LINES=64;
+  const OP_LOCAL_LINES=0x24, OP_SHARED_LINES=0x25, OP_REUSE_LINES=0x26;
+  const SUPPORTED_CAPS = CAP_LOCAL_LINES | CAP_SHARED_LINES | CAP_REGION | CAP_MIXED | CAP_GOURAUD | CAP_FRAME_DELTA | CAP_INDEXED_LINES;
   const FRAME_DELTA_BIT = 0x80000000;
   const ANCHOR_INTERVAL = 15;
   const OP_TRI_BATCH_GOURAUD = 0x11;
@@ -814,6 +820,115 @@
       return indices;
     }
 
+    _region(c) {
+      const fail = () => { throw new Error("Invalid MDVA solid region"); };
+      if (!(this.header.reqCaps & CAP_REGION) || this.header.coordMode !== 1) fail();
+      const rgba = c.readBytes(4), count = c.readU16();
+      if (rgba[3] !== 255 || !count || count > 341) fail();
+      const ends = [];
+      let n = 0;
+      for (let i=0; i<count; i++) {
+        const size = c.readU16();
+        n += size;
+        if (size<3 || n>1024) fail();
+        ends.push(n);
+      }
+      c.ensure(8*n);
+      const decode = () => {
+        const values = c.readU32Planes(n);
+        let sum = 0;
+        return Array.from(values, v => {
+          sum += zigzagDecodeU32(v);
+          if (sum < -1073741824 || sum >= 1073741824) fail();
+          return sum;
+        });
+      };
+      const x = decode(), y = decode();
+      validateContours(x,y,ends,fail);
+      const inv = 1/this.header.coordScale;
+      const verts = { xs:Float64Array.from(x,v=>v*inv), ys:Float64Array.from(y,v=>v*inv) };
+      return {op:OP_REGION, verts, ends, rgba};
+    }
+
+    _mixedTriangles(c) {
+      const required = CAP_GOURAUD | CAP_MIXED;
+      if ((this.header.reqCaps & required) !== required) throw new Error("Missing mixed triangle capabilities");
+      const n = c.readU16(), tCnt = c.readU32();
+      if (!n || !tCnt || tCnt * 10 > this.limits.maxFrameRawBytes) throw new Error("Invalid mixed triangle count");
+      c.ensure(8*n + 10*tCnt + Math.ceil(tCnt/8));
+      const points = this._decodeCoordStreamAbs(c, n);
+      const indices = this._decodeIndices(c, 3*tCnt, n);
+      const flags = c.readBytes(Math.ceil(tCnt/8));
+      if (tCnt % 8 && flags[flags.length-1] >> (tCnt%8)) throw new Error("Invalid mixed triangle padding");
+      const mixed = i => (flags[i >> 3] >> (i & 7)) & 1;
+      let count = tCnt;
+      for (let i = 0; i < tCnt; i++) count += 2 * mixed(i);
+      const bytes = c.readBytes(4*count);
+      const ids = new Map(), positions = [], colours = [];
+      let cursor = 0;
+      for (let k = 0; k < indices.length; k++) {
+        const pos = indices[k];
+        const rgba = bytes[cursor] | (bytes[cursor+count] << 8) |
+          (bytes[cursor+2*count] << 16) | (bytes[cursor+3*count] << 24);
+        // A 16-bit position ID and RGBA8 fit exactly in a JS number.
+        const key = pos * 4294967296 + (rgba >>> 0);
+        let id = ids.get(key);
+        if (id === undefined) {
+          id = ids.size;
+          if (id >= 65535) throw new Error("Expanded mixed vertex count exceeds u16");
+          ids.set(key, id);
+          positions.push(pos);
+          colours.push(rgba);
+        }
+        indices[k] = id;
+        if (k % 3 === 2 || mixed(Math.floor(k/3))) cursor++;
+      }
+      const vCnt = ids.size;
+      const xs = new Float64Array(vCnt), ys = new Float64Array(vCnt);
+      const colBytes = new Uint8Array(vCnt*4);
+      for (let i = 0; i < vCnt; i++) {
+        xs[i] = points.xs[positions[i]];
+        ys[i] = points.ys[positions[i]];
+        for (let ch = 0; ch < 4; ch++) colBytes[ch*vCnt+i] = colours[i] >>> (8*ch);
+      }
+      return { op: OP_TRI_BATCH_GOURAUD, vCnt, verts: { xs, ys }, tCnt, indices, colBytes };
+    }
+
+    _dictionaryLines(c, opcode, tables) {
+      const required = opcode===OP_LOCAL_LINES ? CAP_LOCAL_LINES : CAP_SHARED_LINES;
+      const fail = () => { throw new Error("Invalid polyline dictionary"); };
+      if (!(this.header.reqCaps & required)) fail();
+      const styleId=c.readU16(), dashOffsetPt=c.readF32(), count=c.readU32();
+      if (styleId>=this.styles.length || !count) fail();
+      c.ensure(count*6);
+      const counts=new Uint16Array(count);
+      let points=0;
+      for (let i=0; i<count; i++) {
+        const n=c.readU16();
+        if (n<2) fail();
+        counts[i]=n;
+        points+=n;
+      }
+      tables.points+=points;
+      if (tables.points*8>this.limits.maxFrameRawBytes) fail();
+      let table=tables.shared;
+      if (opcode!==OP_REUSE_LINES) {
+        const n=c.readU16();
+        if (!n) fail();
+        c.ensure(n*8+points*2);
+        table=this._decodeCoordStreamAbs(c,n);
+        if (opcode===OP_SHARED_LINES) tables.shared=table;
+      }
+      if (!table) fail();
+      const indices=this._decodeIndices(c,points,table.xs.length);
+      const xs=new Float64Array(points), ys=new Float64Array(points);
+      for (let i=0;i<points;i++) {
+        xs[i]=table.xs[indices[i]];
+        ys[i]=table.ys[indices[i]];
+      }
+      return {op:OP_POLYLINE_BATCH,styleId,dashOffsetPt,counts,xs,ys};
+    }
+
     _indexedLines(c, mesh, styleId, dashOffsetPt, count) {
       if (!(this.header.reqCaps & CAP_INDEXED_LINES) || !mesh || !isTriangle(mesh.op)) {
         throw new Error("Indexed lines require CAP_INDEXED_LINES and a preceding triangle batch");
@@ -832,11 +947,16 @@
     _parseFrameOps(frameIdx, rawPayload) {
       const c = new ByteCursor(rawPayload, 0, rawPayload.byteLength);
       const opCount = c.readU32();
+      c.ensure(opCount);
+      const tables={points:0};
       const ops = new Array(opCount);
       const stack = [];
       for (let i = 0; i < opCount; i++) {
         const opcode = c.readU8();
-        if (opcode === OP_PUSH_CLIP) {
+        if (opcode!==OP_REUSE_LINES) tables.shared=null;
+        if (opcode===OP_LOCAL_LINES || opcode===OP_SHARED_LINES || opcode===OP_REUSE_LINES) {
+          ops[i]=this._dictionaryLines(c,opcode,tables);
+        } else if (opcode === OP_PUSH_CLIP) {
           if (stack.length >= this.limits.maxStackDepth) throw new Error("Stack depth exceeded");
           const rule = c.readU8();
           if (rule > 1) throw new Error(`Invalid fill_rule ${rule}`);
@@ -854,6 +974,10 @@
         } else if (opcode === OP_POP_GROUP) {
           if (stack.pop() !== "group") throw new Error("Mismatched POP_GROUP");
           ops[i] = { op: opcode };
+        } else if (opcode === OP_REGION) {
+          ops[i] = this._region(c);
+        } else if (opcode === OP_TRI_BATCH_MIXED) {
+          ops[i] = this._mixedTriangles(c);
         } else if (isTriangle(opcode)) {
           if (opcode === OP_TRI_BATCH_GOURAUD && !(this.header.reqCaps & CAP_GOURAUD)) {
             throw new Error("Gouraud triangles require CAP_GOURAUD");
@@ -1022,7 +1146,89 @@
     }
   }
 
+  // Integer predicates use exact products even at the I32 quantization limit.
+  function validateContours(x,y,ends,fail) {
+    const seen = new Set(), edges = [], areas = [], rings = [];
+    const orient = (a,b,c) => BigInt(x[b]-x[a])*BigInt(y[c]-y[a]) - BigInt(y[b]-y[a])*BigInt(x[c]-x[a]);
+    let first = 0;
+    for (const end of ends) {
+      let area = 0n;
+      const ring = [];
+      for (let a=first; a<end; a++) {
+        const key = x[a]+","+y[a];
+        if (seen.has(key)) fail();
+        seen.add(key);
+        const b = a+1===end ? first : a+1;
+        area += BigInt(x[a])*BigInt(y[b])-BigInt(x[b])*BigInt(y[a]);
+        ring.push([a,b]);
+        edges.push(x[a]<x[b] || (x[a]===x[b] && y[a]<y[b]) ? [a,b] : [b,a]);
+      }
+      areas.push(area);
+      rings.push(ring);
+      first = end;
+    }
+    edges.sort(([a],[b])=>x[a]-x[b]);
+    for (let i=0; i<edges.length; i++) {
+      const [a,b] = edges[i];
+      for (let j=i+1; j<edges.length && x[edges[j][0]]<=x[b]; j++) {
+        const [c,d] = edges[j];
+        if (Math.min(y[a],y[b])>Math.max(y[c],y[d]) || Math.max(y[a],y[b])<Math.min(y[c],y[d])) continue;
+        if (a===d || b===c) continue;
+        if (a===c || b===d) {
+          if (!orient(a,b,c) && !orient(a,b,d)) fail();
+        } else if (orient(a,b,c)*orient(a,b,d)<=0n && orient(c,d,a)*orient(c,d,b)<=0n) fail();
+      }
+    }
+    const area = areas.reduce((a,b)=>a+b,0n);
+    if (!area) fail();
+    rings.forEach((ring,i)=>{
+      const p = ring[0][0];
+      let positive = area>0n;
+      for (const other of rings) {
+        if (ring===other) continue;
+        for (const [a,b] of other) {
+          if ((y[a]>y[p])!==(y[b]>y[p]) && (orient(a,b,p)>0n)===(y[b]>y[a])) positive=!positive;
+        }
+      }
+      if (!areas[i] || (areas[i]>0n)!==positive) fail();
+    });
+  }
+
+  function sampleRegion(op,m,box,buf) {
+    const {verts:{xs,ys}, ends, rgba} = op;
+    const w = box.w*2, h = box.h*2;
+    const edges = [], zero = [0,0,0,0];
+    let first=0;
+    for (const end of ends) {
+      for (let a=first; a<end; a++) {
+        let i=a, j=a+1===end ? first : a+1;
+        if (ys[i]>ys[j]) [i,j]=[j,i];
+        const y0=2*(ys[i]*m.d+m.f-box.y), y1=2*(ys[j]*m.d+m.f-box.y);
+        if (y0===y1 || y1<=0.5 || y0>h-0.5) continue;
+        edges.push({x0:2*(xs[i]*m.a+m.e-box.x), x1:2*(xs[j]*m.a+m.e-box.x), y0,y1});
+      }
+      first=end;
+    }
+    if (!edges.length) return;
+    const left = Math.max(0,Math.ceil(Math.min(...edges.map(e=>e.y0))-0.5));
+    const stop = Math.min(h,Math.ceil(Math.max(...edges.map(e=>e.y1))-0.5));
+    const cuts=[];
+    for (let row=left; row<stop; row++) {
+      const y=row+0.5;
+      cuts.length=0;
+      for (const {x0,x1,y0,y1} of edges) {
+        if (y>=y0 && y<y1) cuts.push(x0+(y-y0)*(x1-x0)/(y1-y0));
+      }
+      cuts.sort((a,b)=>a-b);
+      for (let i=0; i<cuts.length; i+=2) {
+        const l=Math.max(0,Math.ceil(cuts[i]-0.5)), r=Math.min(w,Math.ceil(cuts[i+1]-0.5));
+        if (r>l) span(buf,4*(row*w+l),r-l,rgba,zero,zero,0,0);
+      }
+    }
+  }
+
   function sampleBatch(op, m, box, buf) {
+    if (op.op===OP_REGION) return sampleRegion(op,m,box,buf);
     const { verts: { xs, ys }, indices, tCnt, colBytes } = op;
     const flat = op.op === OP_TRI_BATCH_FLAT;
     const stride = flat ? tCnt : op.vCnt;
@@ -1173,9 +1379,9 @@
         parent.globalAlpha = popped.opacity;
         parent.drawImage(popped.canvas, 0, 0);
         parent.restore();
-      } else if (isTriangle(op.op)) {
+      } else if (isTriangle(op.op) || op.op === OP_REGION) {
         let end = i + 1;
-        while (end < frame.ops.length && isTriangle(frame.ops[end].op)) end++;
+        while (end < frame.ops.length && (isTriangle(frame.ops[end].op) || frame.ops[end].op === OP_REGION)) end++;
         drawTriangles(ctx, frame.ops, i, end);
         i = end - 1;
       } else if (op.op === OP_PATH_FILL) {

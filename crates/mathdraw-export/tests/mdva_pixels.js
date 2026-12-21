@@ -10,7 +10,7 @@ function render(ops, m = {a:1,d:1,e:0,f:0}) {
   return out;
 }
 
-(async () => {
+if (require.main===module) (async () => {
   const bytes = require("node:fs").readFileSync(0);
   const doc = new MdvaDocument(bytes);
   const frame = await doc.decodeFrame(0);
@@ -40,3 +40,26 @@ function render(ops, m = {a:1,d:1,e:0,f:0}) {
   bytes.writeUInt32LE(0,8);
   await assert.rejects(new MdvaDocument(bytes).decodeFrame(0),/CAP_GOURAUD/);
 })().catch(err => { console.error(err); process.exitCode=1; });
+
+module.exports.compareRegions = async function (bytes) {
+  const end=4+bytes.readUInt32LE(0);
+  const a=new MdvaDocument(bytes.subarray(4,end)), b=new MdvaDocument(bytes.subarray(end));
+  const frames=await Promise.all([a.decodeFrame(0),b.decodeFrame(0)]);
+  const surfaces=frames.map(frame=>frame.ops.filter(op=>op.verts));
+  assert.ok(surfaces[1].some(op=>op.op===0x13));
+  assert.deepEqual(frames[0].ops.filter(op=>!op.verts),frames[1].ops.filter(op=>!op.verts));
+  for (const scale of [0.5,1,1.125,4]) for (const dpr of [1,2]) {
+    const m={a:scale*dpr,d:scale*dpr,e:0.25,f:0.75};
+    for (let y=0;y<129;y+=13) {
+      const strip={x:0,y,w:130,h:13};
+      const buffers=surfaces.map(ops=>{
+        const samples=new Float32Array(strip.w*strip.h*16);
+        const rgba=new Uint8ClampedArray(strip.w*strip.h*4);
+        for (const op of ops) sampleBatch(op,m,strip,samples);
+        resolveSamples(samples,strip.w,strip.h,rgba);
+        return {samples,rgba};
+      });
+      assert.ok(require("node:util").isDeepStrictEqual(...buffers),"subpixel or RGBA mismatch");
+    }
+  }
+};

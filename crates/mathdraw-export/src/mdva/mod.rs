@@ -7,6 +7,7 @@
 //!   strictly streaming writes and O(1) random-access seeking.
 
 pub mod reader;
+mod region;
 pub mod types;
 pub mod writer;
 

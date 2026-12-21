@@ -1,5 +1,10 @@
 //! Streaming MDVA v1.1 binary writer with atomic file publishing and abort cleanup.
 
+mod compact;
+mod lines;
+mod regions;
+use compact::{Candidates, Encoded};
+
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufWriter, Cursor, Seek, SeekFrom, Write};
@@ -199,6 +204,9 @@ impl<W: Write + Seek> MdvaWriter<W> {
             }
         }
 
+        let can_delta =
+            self.spec.compress_frames && self.spec.expected_frames <= FRAME_DELTA_BIT && self.spec.expected_frames > 1;
+        let anchor = can_delta && frame_idx.is_multiple_of(ANCHOR_INTERVAL);
         let mut raw_payload = Vec::with_capacity(8192);
         raw_payload.extend_from_slice(&0u32.to_le_bytes());
         let mut frame = FrameEncoder {
@@ -208,6 +216,8 @@ impl<W: Write + Seek> MdvaWriter<W> {
             raw_ops: raw_payload,
             stack_depth: 0,
             last_batch: None,
+            candidates: Candidates::new(!anchor),
+            lines: lines::Lines::default(),
         };
         lower_page_to_sink(page, &mut frame)?;
         if frame.stack_depth != 0 {
@@ -216,13 +226,16 @@ impl<W: Write + Seek> MdvaWriter<W> {
                 frame.stack_depth
             )));
         }
+        frame.finish_lines();
         frame.raw_ops[..4].copy_from_slice(&frame.op_count.to_le_bytes());
-        let raw_payload = frame.raw_ops;
-        let raw_len = u32::try_from(raw_payload.len())
-            .map_err(|_| MdvaError::BudgetExceeded("frame raw payload exceeds u32".into()))?;
-        let crc = crc32_ieee(&raw_payload);
-
-        let (block_id, compressed) = self.encode_frame(frame_idx, raw_payload)?;
+        let FrameEncoder { raw_ops, candidates, .. } = frame;
+        let reference = if can_delta && !anchor { self.anchor.as_slice() } else { &[] };
+        let Encoded { block_id, bytes: compressed, raw_len, crc, caps } =
+            candidates.choose(frame_idx, &raw_ops, self.spec.compress_frames, reference)?;
+        self.required_caps |= caps;
+        if anchor {
+            self.anchor = raw_ops;
+        }
         let comp_len = u32::try_from(compressed.len())
             .map_err(|_| MdvaError::BudgetExceeded("compressed frame payload exceeds u32".into()))?;
         let block_offset = self.out.stream_position()?;
@@ -241,31 +254,6 @@ impl<W: Write + Seek> MdvaWriter<W> {
         }
         self.next_frame_idx += 1;
         Ok(())
-    }
-
-    fn encode_frame(&mut self, index: u32, mut raw: Vec<u8>) -> Result<(u32, Vec<u8>), MdvaError> {
-        if !self.spec.compress_frames {
-            return Ok((index, raw));
-        }
-        let independent = deflate(&raw)?;
-        if self.spec.expected_frames > FRAME_DELTA_BIT {
-            return Ok((index, independent));
-        }
-        if index.is_multiple_of(ANCHOR_INTERVAL) {
-            self.anchor = raw;
-            return Ok((index, independent));
-        }
-        if self.anchor.len() == raw.len() {
-            for (value, base) in raw.iter_mut().zip(&self.anchor) {
-                *value = value.wrapping_sub(*base);
-            }
-            let delta = deflate(&raw)?;
-            if delta.len() < independent.len() {
-                self.required_caps |= CAP_FRAME_DELTA;
-                return Ok((index | FRAME_DELTA_BIT, delta));
-            }
-        }
-        Ok((index, independent))
     }
 
     /// Finalize the MDVA stream: write Global Tables, Frame Index Table, Footer, and patch Header.
@@ -495,6 +483,8 @@ struct FrameEncoder<'a, W: Write + Seek> {
     op_count: u32,
     raw_ops: Vec<u8>,
     stack_depth: usize,
+    candidates: Candidates,
+    lines: lines::Lines,
     // The operation count prevents references across a clip, group or paint operation.
     last_batch: Option<(u32, Vec<[f64; 2]>)>,
 }
@@ -672,8 +662,9 @@ impl<W: Write + Seek> FrameEncoder<'_, W> {
             return Ok(());
         }
         self.op_count += 1;
+        let start = self.raw_ops.len();
         if gouraud {
-            self.writer.required_caps |= CAP_GOURAUD;
+            self.candidates.record(start, CAP_GOURAUD);
             self.raw_ops.push(OP_TRI_BATCH_GOURAUD);
         } else {
             self.raw_ops.push(OP_TRI_BATCH_FLAT);
@@ -682,25 +673,13 @@ impl<W: Write + Seek> FrameEncoder<'_, W> {
         self.encode_coord_stream_abs(verts)?;
         self.raw_ops.extend_from_slice(&(indices.len() as u32).to_le_bytes());
 
-        // Flattened u16 triangle indices: bijective wrapping delta -> ZigZag u16 -> 2 byte planes
-        let mut zz_idx = Vec::with_capacity(indices.len() * 3);
-        let mut prev = 0u16;
-        for &[i0, i1, i2] in indices {
-            for cur in [i0, i1, i2] {
-                let d = cur.wrapping_sub(prev) as i16;
-                zz_idx.push(zigzag_encode_i16(d));
-                prev = cur;
-            }
+        compact::write_indices(&mut self.raw_ops, indices.iter().flatten().copied());
+        compact::write_colours(&mut self.raw_ops, colors);
+        if self.candidates.enabled {
+            self.region_candidate(start, gouraud, verts, indices, colors)?;
         }
-        write_u16_planes(&mut self.raw_ops, &zz_idx);
-
-        // Separate RGBA8 color planes (R||G||B||A)
-        let n = colors.len();
-        for ch in 0..4 {
-            self.raw_ops.reserve(n);
-            for c in colors {
-                self.raw_ops.push(c[ch]);
-            }
+        if gouraud && self.candidates.enabled {
+            self.mixed_candidate(start, verts, indices, colors)?;
         }
         Ok(())
     }
@@ -856,15 +835,23 @@ impl<W: Write + Seek> DisplaySink for FrameEncoder<'_, W> {
         let style_id = self.writer.intern_style(style)?;
         let indices = self.indexed_lines(&non_empty)?;
         self.op_count += 1;
+        let start = self.raw_ops.len();
+        let explicit = self.candidates.follows_region(start);
         self.raw_ops.push(if indices.is_some() { OP_INDEXED_LINES } else { OP_POLYLINE_BATCH });
         self.raw_ops.extend_from_slice(&style_id.to_le_bytes());
         self.raw_ops.extend_from_slice(&dash_offset_pt.to_le_bytes());
         self.raw_ops.extend_from_slice(&(non_empty.len() as u32).to_le_bytes());
         if let Some(indices) = indices {
-            self.writer.required_caps |= CAP_INDEXED_LINES;
+            self.candidates.record(start, CAP_INDEXED_LINES);
             write_u16_planes(&mut self.raw_ops, &indices);
-            return Ok(());
+            if !explicit {
+                return self.line_candidates(start, &non_empty);
+            }
+            let end = self.raw_ops.len();
+            self.raw_ops.extend_from_within(start..start + 11);
+            self.raw_ops[end] = OP_POLYLINE_BATCH;
         }
+        let fallback = (self.raw_ops[start] == OP_INDEXED_LINES).then(|| self.raw_ops.len() - 11);
         let mut total_pts = 0usize;
         for line in &non_empty {
             let cnt = u16::try_from(line.len())
@@ -880,7 +867,10 @@ impl<W: Write + Seek> DisplaySink for FrameEncoder<'_, W> {
             self.writer.spec.coord_scale,
             self.frame_idx,
         )?;
-        Ok(())
+        if let Some(end) = fallback {
+            self.candidates.add(start..end, CAP_REGION, self.raw_ops.split_off(end), 0, 0);
+        }
+        self.line_candidates(start, &non_empty)
     }
 
     fn draw_raster(&mut self, raster: DisplayRaster<'_>) -> Result<(), Self::Error> {
