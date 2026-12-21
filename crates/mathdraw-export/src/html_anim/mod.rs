@@ -108,10 +108,7 @@ pub fn write_self_contained_html_from_reader<R: Read, W: Write>(
         }
     }
 
-    write!(
-        html_out,
-        "</script>\n<script>\n{PLAYER_JS}\n</script>\n</body>\n</html>\n"
-    )?;
+    write!(html_out, "</script>\n<script>\n{PLAYER_JS}\n</script>\n</body>\n</html>\n")?;
     html_out.flush()
 }
 

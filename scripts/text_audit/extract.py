@@ -78,5 +78,5 @@ def check(rpc):
 
 
 if __name__ == "__main__":
-    with daemon(Path("target/debug/mathdraw-daemon"),6,DEST/"extract.log") as session:
+    with daemon(Path("target/debug/mathdraw-daemon"),7,DEST/"extract.log") as session:
         check(session)

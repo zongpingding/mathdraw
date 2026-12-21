@@ -29,10 +29,7 @@ impl<'a> ByteCursor<'a> {
     }
 
     fn read_bytes(&mut self, n: usize) -> Result<&'a [u8], MdvaError> {
-        let end = self
-            .pos
-            .checked_add(n)
-            .ok_or_else(|| MdvaError::InvalidFormat("cursor offset overflow".into()))?;
+        let end = self.pos.checked_add(n).ok_or_else(|| MdvaError::InvalidFormat("cursor offset overflow".into()))?;
         if end > self.buf.len() {
             return Err(MdvaError::InvalidFormat(format!(
                 "unexpected EOF: needed {n} bytes at offset {}, len {}",
@@ -73,9 +70,8 @@ impl<'a> ByteCursor<'a> {
     }
 
     fn read_f32_planes(&mut self, count: usize) -> Result<Vec<f32>, MdvaError> {
-        let byte_len = count
-            .checked_mul(4)
-            .ok_or_else(|| MdvaError::BudgetExceeded("f32 plane byte count overflow".into()))?;
+        let byte_len =
+            count.checked_mul(4).ok_or_else(|| MdvaError::BudgetExceeded("f32 plane byte count overflow".into()))?;
         let raw = self.read_bytes(byte_len)?;
         let mut out = Vec::with_capacity(count);
         for i in 0..count {
@@ -89,9 +85,8 @@ impl<'a> ByteCursor<'a> {
     }
 
     fn read_u32_planes(&mut self, count: usize) -> Result<Vec<u32>, MdvaError> {
-        let byte_len = count
-            .checked_mul(4)
-            .ok_or_else(|| MdvaError::BudgetExceeded("u32 plane byte count overflow".into()))?;
+        let byte_len =
+            count.checked_mul(4).ok_or_else(|| MdvaError::BudgetExceeded("u32 plane byte count overflow".into()))?;
         let raw = self.read_bytes(byte_len)?;
         let mut out = Vec::with_capacity(count);
         for i in 0..count {
@@ -102,9 +97,8 @@ impl<'a> ByteCursor<'a> {
     }
 
     fn read_u16_planes(&mut self, count: usize) -> Result<Vec<u16>, MdvaError> {
-        let byte_len = count
-            .checked_mul(2)
-            .ok_or_else(|| MdvaError::BudgetExceeded("u16 plane byte count overflow".into()))?;
+        let byte_len =
+            count.checked_mul(2).ok_or_else(|| MdvaError::BudgetExceeded("u16 plane byte count overflow".into()))?;
         let raw = self.read_bytes(byte_len)?;
         let mut out = Vec::with_capacity(count);
         for i in 0..count {
@@ -136,11 +130,20 @@ impl<'a> MdvaReader<'a> {
         if data.len() < MDVA_HEADER_BYTES + MDVA_FOOTER_BYTES {
             return Err(MdvaError::InvalidFormat(format!("file too small ({} bytes)", data.len())));
         }
+        let header = Self::parse_header(&data[..MDVA_HEADER_BYTES])?;
+        let footer_start = data.len() - MDVA_FOOTER_BYTES;
+        let footer = Self::parse_footer(data, footer_start)?;
+        let tables_slice = &data[footer.tables_offset as usize..footer.index_offset as usize];
+        let (styles, rasters) = Self::parse_global_tables(tables_slice, &limits)?;
+        let index_slice = &data[footer.index_offset as usize..footer_start];
+        let index = Self::parse_frame_index(index_slice, &footer, &limits)?;
+        let meta = DecodedMdva { header, footer, styles, rasters, index };
+        Ok(Self { data, limits, meta })
+    }
 
-        // 1. Parse Header (40 B)
-        let mut hc = ByteCursor::new(&data[..MDVA_HEADER_BYTES]);
-        let magic = hc.read_bytes(4)?;
-        if magic != MDVA_MAGIC {
+    fn parse_header(slice: &[u8]) -> Result<MdvaHeader, MdvaError> {
+        let mut hc = ByteCursor::new(slice);
+        if hc.read_bytes(4)? != MDVA_MAGIC {
             return Err(MdvaError::InvalidFormat("invalid MDVA header magic".into()));
         }
         let version = hc.read_u16()?;
@@ -177,9 +180,7 @@ impl<'a> MdvaReader<'a> {
             return Err(MdvaError::InvalidFormat(format!("invalid coord_scale {coord_scale} for I32PlanarDelta")));
         }
         let bg = hc.read_bytes(4)?;
-        let bg_rgba = [bg[0], bg[1], bg[2], bg[3]];
-
-        let header = MdvaHeader {
+        Ok(MdvaHeader {
             version,
             flags,
             req_caps,
@@ -191,17 +192,16 @@ impl<'a> MdvaReader<'a> {
             playback_mode,
             export_policy,
             coord_scale,
-            bg_rgba,
-        };
+            bg_rgba: [bg[0], bg[1], bg[2], bg[3]],
+        })
+    }
 
-        // 2. Parse Footer (last 24 B)
-        let footer_start = data.len() - MDVA_FOOTER_BYTES;
+    fn parse_footer(data: &[u8], footer_start: usize) -> Result<MdvaFooter, MdvaError> {
         let mut fc = ByteCursor::new(&data[footer_start..]);
         let tables_offset = fc.read_u64()?;
         let index_offset = fc.read_u64()?;
         let frame_count = fc.read_u32()?;
-        let fmagic = fc.read_bytes(4)?;
-        if fmagic != MDVA_FOOTER_MAGIC {
+        if fc.read_bytes(4)? != MDVA_FOOTER_MAGIC {
             return Err(MdvaError::InvalidFormat("invalid MDVA footer magic".into()));
         }
         if frame_count == 0 {
@@ -226,13 +226,16 @@ impl<'a> MdvaReader<'a> {
                 "frame index table size mismatch (file_len={file_len}, index_offset={index_offset}, frames={frame_count})"
             )));
         }
+        Ok(MdvaFooter { tables_offset, index_offset, frame_count })
+    }
 
-        let footer = MdvaFooter { tables_offset, index_offset, frame_count };
-
-        // 3. Parse Global Tagged Chunks
+    fn parse_global_tables(
+        slice: &[u8],
+        limits: &MdvaLimits,
+    ) -> Result<(Vec<StyleEntry>, Vec<RasterEntry>), MdvaError> {
         let mut styles: Option<Vec<StyleEntry>> = None;
         let mut rasters: Option<Vec<RasterEntry>> = None;
-        let mut tc = ByteCursor::new(&data[tables_offset as usize..index_offset as usize]);
+        let mut tc = ByteCursor::new(slice);
         while tc.remaining() > 0 {
             if tc.remaining() < MDVA_CHUNK_HEADER_BYTES {
                 return Err(MdvaError::InvalidFormat("truncated global chunk header".into()));
@@ -245,37 +248,54 @@ impl<'a> MdvaReader<'a> {
             let body_len_usize = usize::try_from(body_len)
                 .map_err(|_| MdvaError::BudgetExceeded("chunk body_len exceeds usize".into()))?;
             let body = tc.read_bytes(body_len_usize)?;
-
-            match tag {
-                CHUNK_STYL => {
-                    if styles.is_some() {
-                        return Err(MdvaError::InvalidFormat("duplicate STYL chunk".into()));
-                    }
-                    styles = Some(Self::parse_styles(body, &limits)?);
-                }
-                CHUNK_RAST => {
-                    if rasters.is_some() {
-                        return Err(MdvaError::InvalidFormat("duplicate RAST chunk".into()));
-                    }
-                    rasters = Some(Self::parse_rasters(body, &limits)?);
-                }
-                _ => {
-                    if (chunk_flags & CHUNK_FLAG_REQUIRED) != 0 {
-                        return Err(MdvaError::InvalidFormat(format!(
-                            "unknown required global chunk: {:?}",
-                            String::from_utf8_lossy(&tag)
-                        )));
-                    }
-                }
-            }
+            Self::dispatch_global_chunk(tag, chunk_flags, body, limits, &mut styles, &mut rasters)?;
         }
         let styles = styles.ok_or_else(|| MdvaError::InvalidFormat("missing required STYL chunk".into()))?;
         let rasters = rasters.ok_or_else(|| MdvaError::InvalidFormat("missing required RAST chunk".into()))?;
+        Ok((styles, rasters))
+    }
 
-        // 4. Parse Frame Index Table
-        let mut ic = ByteCursor::new(&data[index_offset as usize..footer_start]);
-        let mut index = Vec::with_capacity(frame_count as usize);
-        for i in 0..frame_count {
+    fn dispatch_global_chunk(
+        tag: [u8; 4],
+        chunk_flags: u8,
+        body: &[u8],
+        limits: &MdvaLimits,
+        styles: &mut Option<Vec<StyleEntry>>,
+        rasters: &mut Option<Vec<RasterEntry>>,
+    ) -> Result<(), MdvaError> {
+        match tag {
+            CHUNK_STYL => {
+                if styles.is_some() {
+                    return Err(MdvaError::InvalidFormat("duplicate STYL chunk".into()));
+                }
+                *styles = Some(Self::parse_styles(body, limits)?);
+            }
+            CHUNK_RAST => {
+                if rasters.is_some() {
+                    return Err(MdvaError::InvalidFormat("duplicate RAST chunk".into()));
+                }
+                *rasters = Some(Self::parse_rasters(body, limits)?);
+            }
+            _ => {
+                if (chunk_flags & CHUNK_FLAG_REQUIRED) != 0 {
+                    return Err(MdvaError::InvalidFormat(format!(
+                        "unknown required global chunk: {:?}",
+                        String::from_utf8_lossy(&tag)
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn parse_frame_index(
+        slice: &[u8],
+        footer: &MdvaFooter,
+        limits: &MdvaLimits,
+    ) -> Result<Vec<FrameIndexEntry>, MdvaError> {
+        let mut ic = ByteCursor::new(slice);
+        let mut index = Vec::with_capacity(footer.frame_count as usize);
+        for i in 0..footer.frame_count {
             let block_offset = ic.read_u64()?;
             let comp_len = ic.read_u32()?;
             let raw_len = ic.read_u32()?;
@@ -286,7 +306,7 @@ impl<'a> MdvaReader<'a> {
                 .checked_add(MDVA_FRAME_BLOCK_HEADER_BYTES as u64)
                 .and_then(|v| v.checked_add(u64::from(comp_len)))
                 .ok_or_else(|| MdvaError::InvalidFormat(format!("frame {i} block offset overflow")))?;
-            if block_end > tables_offset {
+            if block_end > footer.tables_offset {
                 return Err(MdvaError::InvalidFormat(format!("frame {i} block extends past tables_offset")));
             }
             if raw_len as usize > limits.max_frame_raw_bytes {
@@ -297,9 +317,7 @@ impl<'a> MdvaReader<'a> {
             }
             index.push(FrameIndexEntry { block_offset, comp_len, raw_len });
         }
-
-        let meta = DecodedMdva { header, footer, styles, rasters, index };
-        Ok(Self { data, limits, meta })
+        Ok(index)
     }
 
     pub fn metadata(&self) -> &DecodedMdva {
@@ -308,6 +326,30 @@ impl<'a> MdvaReader<'a> {
 
     /// Decode a single frame by index in O(1) seek time, validating CRC-32, budgets, and stack balance.
     pub fn decode_frame(&self, frame_idx: u32) -> Result<DecodedFrame, MdvaError> {
+        let raw_payload = self.decompress_frame_payload(frame_idx)?;
+        let mut c = ByteCursor::new(&raw_payload);
+        let op_count = c.read_u32()? as usize;
+        let mut ops = Vec::with_capacity(op_count.min(4096));
+        let mut stack: Vec<StackKind> = Vec::new();
+        for _ in 0..op_count {
+            ops.push(self.decode_op(&mut c, &mut stack)?);
+        }
+        if !stack.is_empty() {
+            return Err(MdvaError::InvalidFormat(format!(
+                "unclosed clip/group stack ({} entries remaining) at end of frame {frame_idx}",
+                stack.len()
+            )));
+        }
+        if c.remaining() != 0 {
+            return Err(MdvaError::InvalidFormat(format!(
+                "{} trailing unparsed bytes in frame {frame_idx}",
+                c.remaining()
+            )));
+        }
+        Ok(DecodedFrame { frame_idx, ops })
+    }
+
+    fn decompress_frame_payload(&self, frame_idx: u32) -> Result<Vec<u8>, MdvaError> {
         let entry = self.meta.index.get(frame_idx as usize).ok_or_else(|| {
             MdvaError::InvalidFormat(format!(
                 "frame_idx {frame_idx} out of range (frame_count={})",
@@ -359,224 +401,224 @@ impl<'a> MdvaReader<'a> {
         if crc_actual != crc_expected {
             return Err(MdvaError::CrcMismatch { frame_idx, expected: crc_expected, actual: crc_actual });
         }
+        Ok(raw_payload)
+    }
 
-        let mut c = ByteCursor::new(&raw_payload);
-        let op_count = c.read_u32()? as usize;
-        let mut ops = Vec::with_capacity(op_count.min(4096));
-        let mut stack: Vec<StackKind> = Vec::new();
+    fn decode_op(&self, c: &mut ByteCursor<'_>, stack: &mut Vec<StackKind>) -> Result<DecodedOp, MdvaError> {
+        let opcode = c.read_u8()?;
+        match opcode {
+            OP_PUSH_CLIP => self.decode_push_clip(c, stack),
+            OP_POP_CLIP => Self::decode_pop_stack(stack, StackKind::Clip, DecodedOp::PopClip, "POP_CLIP"),
+            OP_PUSH_GROUP => self.decode_push_group(c, stack),
+            OP_POP_GROUP => Self::decode_pop_stack(stack, StackKind::Group, DecodedOp::PopGroup, "POP_GROUP"),
+            OP_TRI_BATCH_FLAT => self.decode_tri_batch_flat(c),
+            OP_PATH_FILL => self.decode_path_fill(c),
+            OP_PATH_STROKE => self.decode_path_stroke(c),
+            OP_POLYLINE_BATCH => self.decode_polyline_batch(c),
+            OP_DRAW_RASTER => self.decode_draw_raster(c),
+            _ => Err(MdvaError::InvalidFormat(format!("unknown frame opcode: 0x{opcode:02x}"))),
+        }
+    }
 
-        for _ in 0..op_count {
-            let opcode = c.read_u8()?;
-            match opcode {
-                OP_PUSH_CLIP => {
-                    if stack.len() >= self.limits.max_stack_depth {
-                        return Err(MdvaError::BudgetExceeded(format!(
-                            "clip/group stack depth exceeds {}",
-                            self.limits.max_stack_depth
-                        )));
-                    }
-                    let fill_rule = fill_rule_from_u8(c.read_u8()?)?;
-                    let path = self.decode_compact_path(&mut c)?;
-                    stack.push(StackKind::Clip);
-                    ops.push(DecodedOp::PushClip { fill_rule, path });
+    fn decode_push_clip(&self, c: &mut ByteCursor<'_>, stack: &mut Vec<StackKind>) -> Result<DecodedOp, MdvaError> {
+        if stack.len() >= self.limits.max_stack_depth {
+            return Err(MdvaError::BudgetExceeded(format!(
+                "clip/group stack depth exceeds {}",
+                self.limits.max_stack_depth
+            )));
+        }
+        let fill_rule = fill_rule_from_u8(c.read_u8()?)?;
+        let path = self.decode_compact_path(c)?;
+        stack.push(StackKind::Clip);
+        Ok(DecodedOp::PushClip { fill_rule, path })
+    }
+
+    fn decode_push_group(&self, c: &mut ByteCursor<'_>, stack: &mut Vec<StackKind>) -> Result<DecodedOp, MdvaError> {
+        if stack.len() >= self.limits.max_stack_depth {
+            return Err(MdvaError::BudgetExceeded(format!(
+                "clip/group stack depth exceeds {}",
+                self.limits.max_stack_depth
+            )));
+        }
+        let opacity = c.read_u8()?;
+        stack.push(StackKind::Group);
+        Ok(DecodedOp::PushGroup { opacity })
+    }
+
+    fn decode_pop_stack(
+        stack: &mut Vec<StackKind>,
+        expected: StackKind,
+        op: DecodedOp,
+        name: &str,
+    ) -> Result<DecodedOp, MdvaError> {
+        match stack.pop() {
+            Some(k) if k == expected => Ok(op),
+            Some(_) => Err(MdvaError::InvalidFormat(format!("mismatched {name} on stack frame"))),
+            None => Err(MdvaError::InvalidFormat(format!("{name} on empty stack"))),
+        }
+    }
+
+    fn decode_tri_batch_flat(&self, c: &mut ByteCursor<'_>) -> Result<DecodedOp, MdvaError> {
+        let v_cnt = c.read_u16()? as usize;
+        let verts = self.decode_coord_stream_abs(c, v_cnt)?;
+        let t_cnt = c.read_u32()? as usize;
+        let idx_cnt =
+            t_cnt.checked_mul(3).ok_or_else(|| MdvaError::BudgetExceeded("triangle index count overflow".into()))?;
+        let zz_idx = c.read_u16_planes(idx_cnt)?;
+        let indices = Self::decode_tri_indices(&zz_idx, v_cnt, t_cnt)?;
+        let color_bytes = c.read_bytes(
+            t_cnt.checked_mul(4).ok_or_else(|| MdvaError::BudgetExceeded("triangle color count overflow".into()))?,
+        )?;
+        let mut colors = Vec::with_capacity(t_cnt);
+        for i in 0..t_cnt {
+            colors.push([
+                color_bytes[i],
+                color_bytes[t_cnt + i],
+                color_bytes[2 * t_cnt + i],
+                color_bytes[3 * t_cnt + i],
+            ]);
+        }
+        Ok(DecodedOp::TriBatchFlat { verts, indices, colors })
+    }
+
+    fn decode_tri_indices(zz_idx: &[u16], v_cnt: usize, t_cnt: usize) -> Result<Vec<[u16; 3]>, MdvaError> {
+        let mut indices = Vec::with_capacity(t_cnt);
+        let mut prev = 0u16;
+        for tri in zz_idx.as_chunks::<3>().0 {
+            let mut out_tri = [0u16; 3];
+            for (k, &zz) in tri.iter().enumerate() {
+                let d = zigzag_decode_u16(zz) as u16;
+                let cur = prev.wrapping_add(d);
+                if usize::from(cur) >= v_cnt {
+                    return Err(MdvaError::InvalidFormat(format!("triangle vertex index {cur} >= v_cnt {v_cnt}")));
                 }
-                OP_POP_CLIP => match stack.pop() {
-                    Some(StackKind::Clip) => ops.push(DecodedOp::PopClip),
-                    Some(StackKind::Group) => {
-                        return Err(MdvaError::InvalidFormat("mismatched POP_CLIP on Group stack frame".into()));
-                    }
-                    None => return Err(MdvaError::InvalidFormat("POP_CLIP on empty stack".into())),
-                },
-                OP_PUSH_GROUP => {
-                    if stack.len() >= self.limits.max_stack_depth {
-                        return Err(MdvaError::BudgetExceeded(format!(
-                            "clip/group stack depth exceeds {}",
-                            self.limits.max_stack_depth
-                        )));
-                    }
-                    let opacity = c.read_u8()?;
-                    stack.push(StackKind::Group);
-                    ops.push(DecodedOp::PushGroup { opacity });
-                }
-                OP_POP_GROUP => match stack.pop() {
-                    Some(StackKind::Group) => ops.push(DecodedOp::PopGroup),
-                    Some(StackKind::Clip) => {
-                        return Err(MdvaError::InvalidFormat("mismatched POP_GROUP on Clip stack frame".into()));
-                    }
-                    None => return Err(MdvaError::InvalidFormat("POP_GROUP on empty stack".into())),
-                },
-                OP_TRI_BATCH_FLAT => {
-                    let v_cnt = c.read_u16()? as usize;
-                    let verts = self.decode_coord_stream_abs(&mut c, v_cnt)?;
-                    let t_cnt = c.read_u32()? as usize;
-                    let idx_cnt = t_cnt
-                        .checked_mul(3)
-                        .ok_or_else(|| MdvaError::BudgetExceeded("triangle index count overflow".into()))?;
-                    let zz_idx = c.read_u16_planes(idx_cnt)?;
-                    let mut indices = Vec::with_capacity(t_cnt);
-                    let mut prev = 0u16;
-                    for tri in zz_idx.as_chunks::<3>().0 {
-                        let mut out_tri = [0u16; 3];
-                        for (k, &zz) in tri.iter().enumerate() {
-                            let d = zigzag_decode_u16(zz) as u16;
-                            let cur = prev.wrapping_add(d);
-                            if usize::from(cur) >= v_cnt {
-                                return Err(MdvaError::InvalidFormat(format!(
-                                    "triangle vertex index {cur} >= v_cnt {v_cnt}"
-                                )));
-                            }
-                            out_tri[k] = cur;
-                            prev = cur;
-                        }
-                        indices.push(out_tri);
-                    }
-                    let color_bytes = c.read_bytes(
-                        t_cnt
-                            .checked_mul(4)
-                            .ok_or_else(|| MdvaError::BudgetExceeded("triangle color count overflow".into()))?,
-                    )?;
-                    let mut colors = Vec::with_capacity(t_cnt);
-                    for i in 0..t_cnt {
-                        colors.push([
-                            color_bytes[i],
-                            color_bytes[t_cnt + i],
-                            color_bytes[2 * t_cnt + i],
-                            color_bytes[3 * t_cnt + i],
-                        ]);
-                    }
-                    ops.push(DecodedOp::TriBatchFlat { verts, indices, colors });
-                }
-                OP_PATH_FILL => {
-                    let fill_rule = fill_rule_from_u8(c.read_u8()?)?;
-                    let col = c.read_bytes(4)?;
-                    let rgba = [col[0], col[1], col[2], col[3]];
-                    let path = self.decode_compact_path(&mut c)?;
-                    ops.push(DecodedOp::PathFill { fill_rule, rgba, path });
-                }
-                OP_PATH_STROKE => {
-                    let style_id = c.read_u16()?;
-                    if usize::from(style_id) >= self.meta.styles.len() {
-                        return Err(MdvaError::InvalidFormat(format!(
-                            "style_id {style_id} out of range ({})",
-                            self.meta.styles.len()
-                        )));
-                    }
-                    let dash_offset_pt = c.read_f32()?;
-                    let path = self.decode_compact_path(&mut c)?;
-                    ops.push(DecodedOp::PathStroke { style_id, dash_offset_pt, path });
-                }
-                OP_POLYLINE_BATCH => {
-                    let style_id = c.read_u16()?;
-                    if usize::from(style_id) >= self.meta.styles.len() {
-                        return Err(MdvaError::InvalidFormat(format!(
-                            "style_id {style_id} out of range ({})",
-                            self.meta.styles.len()
-                        )));
-                    }
-                    let dash_offset_pt = c.read_f32()?;
-                    let line_cnt = c.read_u32()? as usize;
-                    let mut counts = Vec::with_capacity(line_cnt.min(4096));
-                    let mut total_pts = 0usize;
-                    for _ in 0..line_cnt {
-                        let n = c.read_u16()? as usize;
-                        if n < 2 {
-                            return Err(MdvaError::InvalidFormat(format!("polyline with {n} < 2 points")));
-                        }
-                        total_pts = total_pts
-                            .checked_add(n)
-                            .ok_or_else(|| MdvaError::BudgetExceeded("polyline point count overflow".into()))?;
-                        counts.push(n);
-                    }
-                    let lines = match self.meta.header.coord_mode {
-                        CoordMode::F32Planar => {
-                            let xs = c.read_f32_planes(total_pts)?;
-                            let ys = c.read_f32_planes(total_pts)?;
-                            let mut out = Vec::with_capacity(line_cnt);
-                            let mut cursor = 0usize;
-                            for n in counts {
-                                let mut pts = Vec::with_capacity(n);
-                                for _ in 0..n {
-                                    pts.push([f64::from(xs[cursor]), f64::from(ys[cursor])]);
-                                    cursor += 1;
-                                }
-                                out.push(pts);
-                            }
-                            out
-                        }
-                        CoordMode::I32PlanarDelta => {
-                            let inv = 1.0 / f64::from(self.meta.header.coord_scale);
-                            let dxs = c.read_u32_planes(total_pts)?;
-                            let dys = c.read_u32_planes(total_pts)?;
-                            let mut out = Vec::with_capacity(line_cnt);
-                            let mut cursor = 0usize;
-                            for n in counts {
-                                let mut pts = Vec::with_capacity(n);
-                                let (mut px, mut py) = (0i64, 0i64);
-                                for j in 0..n {
-                                    let dx = i64::from(zigzag_decode_u32(dxs[cursor]));
-                                    let dy = i64::from(zigzag_decode_u32(dys[cursor]));
-                                    if j == 0 {
-                                        px = dx;
-                                        py = dy;
-                                    } else {
-                                        px += dx;
-                                        py += dy;
-                                    }
-                                    pts.push([px as f64 * inv, py as f64 * inv]);
-                                    cursor += 1;
-                                }
-                                out.push(pts);
-                            }
-                            out
-                        }
-                    };
-                    ops.push(DecodedOp::PolylineBatch { style_id, dash_offset_pt, lines });
-                }
-                OP_DRAW_RASTER => {
-                    let asset_id = c.read_u16()?;
-                    if usize::from(asset_id) >= self.meta.rasters.len() {
-                        return Err(MdvaError::InvalidFormat(format!(
-                            "raster asset_id {asset_id} out of range ({})",
-                            self.meta.rasters.len()
-                        )));
-                    }
-                    let affine = [
-                        c.read_f32()?,
-                        c.read_f32()?,
-                        c.read_f32()?,
-                        c.read_f32()?,
-                        c.read_f32()?,
-                        c.read_f32()?,
-                    ];
-                    let opacity = c.read_u8()?;
-                    let has_clip = c.read_u8()?;
-                    let clip_path = match has_clip {
-                        0 => None,
-                        1 => Some(self.decode_compact_path(&mut c)?),
-                        _ => return Err(MdvaError::InvalidFormat(format!("invalid raster has_clip: {has_clip}"))),
-                    };
-                    ops.push(DecodedOp::DrawRaster { asset_id, affine, opacity, clip_path });
-                }
-                _ => {
-                    return Err(MdvaError::InvalidFormat(format!("unknown frame opcode: 0x{opcode:02x}")));
-                }
+                out_tri[k] = cur;
+                prev = cur;
             }
+            indices.push(out_tri);
         }
+        Ok(indices)
+    }
 
-        if !stack.is_empty() {
+    fn decode_path_fill(&self, c: &mut ByteCursor<'_>) -> Result<DecodedOp, MdvaError> {
+        let fill_rule = fill_rule_from_u8(c.read_u8()?)?;
+        let col = c.read_bytes(4)?;
+        let path = self.decode_compact_path(c)?;
+        Ok(DecodedOp::PathFill { fill_rule, rgba: [col[0], col[1], col[2], col[3]], path })
+    }
+
+    fn decode_path_stroke(&self, c: &mut ByteCursor<'_>) -> Result<DecodedOp, MdvaError> {
+        let style_id = c.read_u16()?;
+        if usize::from(style_id) >= self.meta.styles.len() {
             return Err(MdvaError::InvalidFormat(format!(
-                "unclosed clip/group stack ({} entries remaining) at end of frame {frame_idx}",
-                stack.len()
+                "style_id {style_id} out of range ({})",
+                self.meta.styles.len()
             )));
         }
-        if c.remaining() != 0 {
+        let dash_offset_pt = c.read_f32()?;
+        let path = self.decode_compact_path(c)?;
+        Ok(DecodedOp::PathStroke { style_id, dash_offset_pt, path })
+    }
+
+    fn decode_polyline_batch(&self, c: &mut ByteCursor<'_>) -> Result<DecodedOp, MdvaError> {
+        let style_id = c.read_u16()?;
+        if usize::from(style_id) >= self.meta.styles.len() {
             return Err(MdvaError::InvalidFormat(format!(
-                "{} trailing unparsed bytes in frame {frame_idx}",
-                c.remaining()
+                "style_id {style_id} out of range ({})",
+                self.meta.styles.len()
             )));
         }
+        let dash_offset_pt = c.read_f32()?;
+        let line_cnt = c.read_u32()? as usize;
+        let mut counts = Vec::with_capacity(line_cnt.min(4096));
+        let mut total_pts = 0usize;
+        for _ in 0..line_cnt {
+            let n = c.read_u16()? as usize;
+            if n < 2 {
+                return Err(MdvaError::InvalidFormat(format!("polyline with {n} < 2 points")));
+            }
+            total_pts = total_pts
+                .checked_add(n)
+                .ok_or_else(|| MdvaError::BudgetExceeded("polyline point count overflow".into()))?;
+            counts.push(n);
+        }
+        let lines = match self.meta.header.coord_mode {
+            CoordMode::F32Planar => self.decode_polylines_f32(c, &counts, total_pts)?,
+            CoordMode::I32PlanarDelta => self.decode_polylines_i32_delta(c, &counts, total_pts)?,
+        };
+        Ok(DecodedOp::PolylineBatch { style_id, dash_offset_pt, lines })
+    }
 
-        Ok(DecodedFrame { frame_idx, ops })
+    fn decode_polylines_f32(
+        &self,
+        c: &mut ByteCursor<'_>,
+        counts: &[usize],
+        total_pts: usize,
+    ) -> Result<Vec<Vec<[f64; 2]>>, MdvaError> {
+        let xs = c.read_f32_planes(total_pts)?;
+        let ys = c.read_f32_planes(total_pts)?;
+        let mut out = Vec::with_capacity(counts.len());
+        let mut cursor = 0usize;
+        for &n in counts {
+            let mut pts = Vec::with_capacity(n);
+            for _ in 0..n {
+                pts.push([f64::from(xs[cursor]), f64::from(ys[cursor])]);
+                cursor += 1;
+            }
+            out.push(pts);
+        }
+        Ok(out)
+    }
+
+    fn decode_polylines_i32_delta(
+        &self,
+        c: &mut ByteCursor<'_>,
+        counts: &[usize],
+        total_pts: usize,
+    ) -> Result<Vec<Vec<[f64; 2]>>, MdvaError> {
+        let inv = 1.0 / f64::from(self.meta.header.coord_scale);
+        let dxs = c.read_u32_planes(total_pts)?;
+        let dys = c.read_u32_planes(total_pts)?;
+        let mut out = Vec::with_capacity(counts.len());
+        let mut cursor = 0usize;
+        for &n in counts {
+            let mut pts = Vec::with_capacity(n);
+            let (mut px, mut py) = (0i64, 0i64);
+            for j in 0..n {
+                let dx = i64::from(zigzag_decode_u32(dxs[cursor]));
+                let dy = i64::from(zigzag_decode_u32(dys[cursor]));
+                if j == 0 {
+                    px = dx;
+                    py = dy;
+                } else {
+                    px += dx;
+                    py += dy;
+                }
+                pts.push([px as f64 * inv, py as f64 * inv]);
+                cursor += 1;
+            }
+            out.push(pts);
+        }
+        Ok(out)
+    }
+
+    fn decode_draw_raster(&self, c: &mut ByteCursor<'_>) -> Result<DecodedOp, MdvaError> {
+        let asset_id = c.read_u16()?;
+        if usize::from(asset_id) >= self.meta.rasters.len() {
+            return Err(MdvaError::InvalidFormat(format!(
+                "raster asset_id {asset_id} out of range ({})",
+                self.meta.rasters.len()
+            )));
+        }
+        let affine = [c.read_f32()?, c.read_f32()?, c.read_f32()?, c.read_f32()?, c.read_f32()?, c.read_f32()?];
+        let opacity = c.read_u8()?;
+        let has_clip = c.read_u8()?;
+        let clip_path = match has_clip {
+            0 => None,
+            1 => Some(self.decode_compact_path(c)?),
+            _ => return Err(MdvaError::InvalidFormat(format!("invalid raster has_clip: {has_clip}"))),
+        };
+        Ok(DecodedOp::DrawRaster { asset_id, affine, opacity, clip_path })
     }
 
     fn decode_coord_stream_abs(&self, c: &mut ByteCursor<'_>, count: usize) -> Result<Vec<[f64; 2]>, MdvaError> {
@@ -592,9 +634,9 @@ impl<'a> MdvaReader<'a> {
                 let dys = c.read_u32_planes(count)?;
                 let mut out = Vec::with_capacity(count);
                 let (mut px, mut py) = (0i64, 0i64);
-                for (dx_zz, dy_zz) in dxs.into_iter().zip(dys) {
-                    px += i64::from(zigzag_decode_u32(dx_zz));
-                    py += i64::from(zigzag_decode_u32(dy_zz));
+                for i in 0..count {
+                    px += i64::from(zigzag_decode_u32(dxs[i]));
+                    py += i64::from(zigzag_decode_u32(dys[i]));
                     out.push([px as f64 * inv, py as f64 * inv]);
                 }
                 Ok(out)
@@ -623,89 +665,104 @@ impl<'a> MdvaReader<'a> {
                 "CompactPath pt_cnt ({pt_cnt}) does not match commands ({expected_pts})"
             )));
         }
-
-        let mut out = Vec::with_capacity(cmd_cnt);
         match self.meta.header.coord_mode {
-            CoordMode::F32Planar => {
-                let xs = c.read_f32_planes(pt_cnt)?;
-                let ys = c.read_f32_planes(pt_cnt)?;
-                let mut p = 0usize;
-                for &cmd in cmds {
-                    match cmd {
-                        PATH_CMD_MOVE_TO => {
-                            out.push(DisplayPathCmd::MoveTo(f64::from(xs[p]), f64::from(ys[p])));
-                            p += 1;
-                        }
-                        PATH_CMD_LINE_TO => {
-                            out.push(DisplayPathCmd::LineTo(f64::from(xs[p]), f64::from(ys[p])));
-                            p += 1;
-                        }
-                        PATH_CMD_CUBIC_TO => {
-                            out.push(DisplayPathCmd::CubicTo(
-                                f64::from(xs[p]),
-                                f64::from(ys[p]),
-                                f64::from(xs[p + 1]),
-                                f64::from(ys[p + 1]),
-                                f64::from(xs[p + 2]),
-                                f64::from(ys[p + 2]),
-                            ));
-                            p += 3;
-                        }
-                        PATH_CMD_CLOSE => out.push(DisplayPathCmd::Close),
-                        _ => unreachable!(),
-                    }
+            CoordMode::F32Planar => self.decode_path_f32(c, cmds, pt_cnt),
+            CoordMode::I32PlanarDelta => self.decode_path_i32_delta(c, cmds, pt_cnt),
+        }
+    }
+
+    fn decode_path_f32(
+        &self,
+        c: &mut ByteCursor<'_>,
+        cmds: &[u8],
+        pt_cnt: usize,
+    ) -> Result<Vec<DisplayPathCmd>, MdvaError> {
+        let xs = c.read_f32_planes(pt_cnt)?;
+        let ys = c.read_f32_planes(pt_cnt)?;
+        let mut out = Vec::with_capacity(cmds.len());
+        let mut p = 0usize;
+        for &cmd in cmds {
+            match cmd {
+                PATH_CMD_MOVE_TO => {
+                    out.push(DisplayPathCmd::MoveTo(f64::from(xs[p]), f64::from(ys[p])));
+                    p += 1;
                 }
+                PATH_CMD_LINE_TO => {
+                    out.push(DisplayPathCmd::LineTo(f64::from(xs[p]), f64::from(ys[p])));
+                    p += 1;
+                }
+                PATH_CMD_CUBIC_TO => {
+                    out.push(DisplayPathCmd::CubicTo(
+                        f64::from(xs[p]),
+                        f64::from(ys[p]),
+                        f64::from(xs[p + 1]),
+                        f64::from(ys[p + 1]),
+                        f64::from(xs[p + 2]),
+                        f64::from(ys[p + 2]),
+                    ));
+                    p += 3;
+                }
+                PATH_CMD_CLOSE => out.push(DisplayPathCmd::Close),
+                _ => unreachable!(),
             }
-            CoordMode::I32PlanarDelta => {
-                let inv = 1.0 / f64::from(self.meta.header.coord_scale);
-                let dxs = c.read_u32_planes(pt_cnt)?;
-                let dys = c.read_u32_planes(pt_cnt)?;
-                let mut p = 0usize;
-                let (mut cx, mut cy) = (0i64, 0i64);
-                let (mut sx, mut sy) = (0i64, 0i64);
-                for &cmd in cmds {
-                    match cmd {
-                        PATH_CMD_MOVE_TO => {
-                            cx = i64::from(zigzag_decode_u32(dxs[p]));
-                            cy = i64::from(zigzag_decode_u32(dys[p]));
-                            sx = cx;
-                            sy = cy;
-                            out.push(DisplayPathCmd::MoveTo(cx as f64 * inv, cy as f64 * inv));
-                            p += 1;
-                        }
-                        PATH_CMD_LINE_TO => {
-                            cx += i64::from(zigzag_decode_u32(dxs[p]));
-                            cy += i64::from(zigzag_decode_u32(dys[p]));
-                            out.push(DisplayPathCmd::LineTo(cx as f64 * inv, cy as f64 * inv));
-                            p += 1;
-                        }
-                        PATH_CMD_CUBIC_TO => {
-                            let x1 = cx + i64::from(zigzag_decode_u32(dxs[p]));
-                            let y1 = cy + i64::from(zigzag_decode_u32(dys[p]));
-                            let x2 = cx + i64::from(zigzag_decode_u32(dxs[p + 1]));
-                            let y2 = cy + i64::from(zigzag_decode_u32(dys[p + 1]));
-                            let x3 = cx + i64::from(zigzag_decode_u32(dxs[p + 2]));
-                            let y3 = cy + i64::from(zigzag_decode_u32(dys[p + 2]));
-                            cx = x3;
-                            cy = y3;
-                            out.push(DisplayPathCmd::CubicTo(
-                                x1 as f64 * inv,
-                                y1 as f64 * inv,
-                                x2 as f64 * inv,
-                                y2 as f64 * inv,
-                                x3 as f64 * inv,
-                                y3 as f64 * inv,
-                            ));
-                            p += 3;
-                        }
-                        PATH_CMD_CLOSE => {
-                            cx = sx;
-                            cy = sy;
-                            out.push(DisplayPathCmd::Close);
-                        }
-                        _ => unreachable!(),
-                    }
+        }
+        Ok(out)
+    }
+
+    fn decode_path_i32_delta(
+        &self,
+        c: &mut ByteCursor<'_>,
+        cmds: &[u8],
+        pt_cnt: usize,
+    ) -> Result<Vec<DisplayPathCmd>, MdvaError> {
+        let inv = 1.0 / f64::from(self.meta.header.coord_scale);
+        let dxs = c.read_u32_planes(pt_cnt)?;
+        let dys = c.read_u32_planes(pt_cnt)?;
+        let mut out = Vec::with_capacity(cmds.len());
+        let mut p = 0usize;
+        let (mut cx, mut cy) = (0i64, 0i64);
+        let (mut sx, mut sy) = (0i64, 0i64);
+        for &cmd in cmds {
+            match cmd {
+                PATH_CMD_MOVE_TO => {
+                    cx = i64::from(zigzag_decode_u32(dxs[p]));
+                    cy = i64::from(zigzag_decode_u32(dys[p]));
+                    sx = cx;
+                    sy = cy;
+                    out.push(DisplayPathCmd::MoveTo(cx as f64 * inv, cy as f64 * inv));
+                    p += 1;
                 }
+                PATH_CMD_LINE_TO => {
+                    cx += i64::from(zigzag_decode_u32(dxs[p]));
+                    cy += i64::from(zigzag_decode_u32(dys[p]));
+                    out.push(DisplayPathCmd::LineTo(cx as f64 * inv, cy as f64 * inv));
+                    p += 1;
+                }
+                PATH_CMD_CUBIC_TO => {
+                    let x1 = cx + i64::from(zigzag_decode_u32(dxs[p]));
+                    let y1 = cy + i64::from(zigzag_decode_u32(dys[p]));
+                    let x2 = cx + i64::from(zigzag_decode_u32(dxs[p + 1]));
+                    let y2 = cy + i64::from(zigzag_decode_u32(dys[p + 1]));
+                    let x3 = cx + i64::from(zigzag_decode_u32(dxs[p + 2]));
+                    let y3 = cy + i64::from(zigzag_decode_u32(dys[p + 2]));
+                    cx = x3;
+                    cy = y3;
+                    out.push(DisplayPathCmd::CubicTo(
+                        x1 as f64 * inv,
+                        y1 as f64 * inv,
+                        x2 as f64 * inv,
+                        y2 as f64 * inv,
+                        x3 as f64 * inv,
+                        y3 as f64 * inv,
+                    ));
+                    p += 3;
+                }
+                PATH_CMD_CLOSE => {
+                    cx = sx;
+                    cy = sy;
+                    out.push(DisplayPathCmd::Close);
+                }
+                _ => unreachable!(),
             }
         }
         Ok(out)

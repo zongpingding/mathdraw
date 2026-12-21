@@ -7,7 +7,7 @@ import subprocess
 from session import daemon
 from lifecycle import DEST
 
-with daemon(Path("target/release/mathdraw-daemon"),6,DEST/"atlas.log") as rpc:
+with daemon(Path("target/release/mathdraw-daemon"),7,DEST/"atlas.log") as rpc:
     env = dict(os.environ,MATHDRAW_SOCKET=rpc.conn.getpeername())
     rpc.conn.shutdown(2)
     rpc.disconnected = True

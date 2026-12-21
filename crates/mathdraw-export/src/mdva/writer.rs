@@ -129,9 +129,7 @@ impl<W: Write + Seek> MdvaWriter<W> {
         if fps_den > MAX_FPS_DEN {
             return Err(MdvaError::InvalidSpec(format!("reduced fps_den {fps_den} exceeds limit {MAX_FPS_DEN}")));
         }
-        if spec.coord_mode == CoordMode::I32PlanarDelta
-            && (!spec.coord_scale.is_finite() || spec.coord_scale <= 0.0)
-        {
+        if spec.coord_mode == CoordMode::I32PlanarDelta && (!spec.coord_scale.is_finite() || spec.coord_scale <= 0.0) {
             return Err(MdvaError::InvalidSpec("coord_scale must be finite and > 0 for I32PlanarDelta".into()));
         }
         // Reserve 40 bytes for header (written once frame 0 locks canvas dimensions).
@@ -167,13 +165,9 @@ impl<W: Write + Seek> MdvaWriter<W> {
             return Err(MdvaError::FrameIndexMismatch { expected: self.next_frame_idx, actual: frame_idx });
         }
         if frame_idx >= self.spec.expected_frames {
-            return Err(MdvaError::FrameCountMismatch {
-                expected: self.spec.expected_frames,
-                actual: frame_idx + 1,
-            });
+            return Err(MdvaError::FrameCountMismatch { expected: self.spec.expected_frames, actual: frame_idx + 1 });
         }
-        if !page.width_pt.is_finite() || !page.height_pt.is_finite() || page.width_pt <= 0.0 || page.height_pt <= 0.0
-        {
+        if !page.width_pt.is_finite() || !page.height_pt.is_finite() || page.width_pt <= 0.0 || page.height_pt <= 0.0 {
             return Err(MdvaError::InvalidFormat(format!(
                 "invalid page dimensions {}x{} at frame {frame_idx}",
                 page.width_pt, page.height_pt
@@ -185,7 +179,7 @@ impl<W: Write + Seek> MdvaWriter<W> {
                 self.locked_size = Some((page.width_pt, page.height_pt));
             }
             Some((ew, eh)) => {
-                if (page.width_pt - ew).abs() > 1e-4 || (page.height_pt - eh).abs() > 1e-4 {
+                if (page.width_pt - ew).abs() > 0.0001 || (page.height_pt - eh).abs() > 0.0001 {
                     return Err(MdvaError::CanvasSizeMismatch {
                         frame_idx,
                         expected: (ew, eh),
@@ -195,13 +189,8 @@ impl<W: Write + Seek> MdvaWriter<W> {
             }
         }
 
-        let mut frame_enc = FrameEncoder {
-            writer: self,
-            frame_idx,
-            op_count: 0,
-            raw_ops: Vec::with_capacity(8192),
-            stack_depth: 0,
-        };
+        let mut frame_enc =
+            FrameEncoder { writer: self, frame_idx, op_count: 0, raw_ops: Vec::with_capacity(8192), stack_depth: 0 };
         lower_page_to_sink(page, &mut frame_enc)?;
         if frame_enc.stack_depth != 0 {
             return Err(MdvaError::InvalidFormat(format!(
@@ -256,9 +245,8 @@ impl<W: Write + Seek> MdvaWriter<W> {
                 actual: self.next_frame_idx,
             });
         }
-        let (width_pt, height_pt) = self
-            .locked_size
-            .ok_or_else(|| MdvaError::InvalidFormat("cannot finish MDVA with 0 frames".into()))?;
+        let (width_pt, height_pt) =
+            self.locked_size.ok_or_else(|| MdvaError::InvalidFormat("cannot finish MDVA with 0 frames".into()))?;
 
         // 1. Write Global Tables (STYL + RAST tagged chunks)
         let tables_offset = self.out.stream_position()?;
@@ -447,12 +435,8 @@ impl<W: Write + Seek> MdvaWriter<W> {
         if self.rasters.len() >= MAX_RASTERS {
             return Err(MdvaError::BudgetExceeded(format!("unique raster count exceeds max {MAX_RASTERS}")));
         }
-        let rgba: Vec<u8> = wr
-            .rgb
-            .as_chunks::<3>().0.iter()
-            .zip(wr.alpha.iter())
-            .flat_map(|(c, &a)| [c[0], c[1], c[2], a])
-            .collect();
+        let rgba: Vec<u8> =
+            wr.rgb.as_chunks::<3>().0.iter().zip(wr.alpha.iter()).flat_map(|(c, &a)| [c[0], c[1], c[2], a]).collect();
         let img = RgbaImage::from_raw(wr.width, wr.height, rgba)
             .ok_or_else(|| MdvaError::InvalidFormat("invalid raster buffer dimensions".into()))?;
         let mut png_bytes = Vec::new();
@@ -615,7 +599,12 @@ impl<W: Write + Seek> FrameEncoder<'_, W> {
         Ok(())
     }
 
-    fn emit_tri_chunk(&mut self, verts: &[[f64; 2]], indices: &[[u16; 3]], colors: &[[u8; 4]]) -> Result<(), MdvaError> {
+    fn emit_tri_chunk(
+        &mut self,
+        verts: &[[f64; 2]],
+        indices: &[[u16; 3]],
+        colors: &[[u8; 4]],
+    ) -> Result<(), MdvaError> {
         if indices.is_empty() {
             return Ok(());
         }
@@ -815,44 +804,14 @@ impl<W: Write + Seek> DisplaySink for FrameEncoder<'_, W> {
             self.raw_ops.extend_from_slice(&cnt.to_le_bytes());
             total_pts += line.len();
         }
-        match self.writer.spec.coord_mode {
-            CoordMode::F32Planar => {
-                let mut xs = Vec::with_capacity(total_pts);
-                let mut ys = Vec::with_capacity(total_pts);
-                for line in &non_empty {
-                    for &[x, y] in *line {
-                        xs.push(check_finite_f32(x, self.frame_idx)?);
-                        ys.push(check_finite_f32(y, self.frame_idx)?);
-                    }
-                }
-                write_f32_planes(&mut self.raw_ops, &xs);
-                write_f32_planes(&mut self.raw_ops, &ys);
-            }
-            CoordMode::I32PlanarDelta => {
-                let scale = self.writer.spec.coord_scale;
-                let mut dxs = Vec::with_capacity(total_pts);
-                let mut dys = Vec::with_capacity(total_pts);
-                for line in &non_empty {
-                    // First point of each polyline is absolute; subsequent points relative to previous
-                    let (mut px, mut py) = (0i32, 0i32);
-                    for (idx, &[x, y]) in line.iter().enumerate() {
-                        let qx = quantize_coord_i32(x, scale, self.frame_idx)?;
-                        let qy = quantize_coord_i32(y, scale, self.frame_idx)?;
-                        if idx == 0 {
-                            dxs.push(zigzag_encode_i32(qx));
-                            dys.push(zigzag_encode_i32(qy));
-                        } else {
-                            dxs.push(zigzag_encode_i32(qx - px));
-                            dys.push(zigzag_encode_i32(qy - py));
-                        }
-                        px = qx;
-                        py = qy;
-                    }
-                }
-                write_u32_planes(&mut self.raw_ops, &dxs);
-                write_u32_planes(&mut self.raw_ops, &dys);
-            }
-        }
+        encode_polyline_coords(
+            &mut self.raw_ops,
+            &non_empty,
+            total_pts,
+            self.writer.spec.coord_mode,
+            self.writer.spec.coord_scale,
+            self.frame_idx,
+        )?;
         Ok(())
     }
 
@@ -913,18 +872,14 @@ impl MdvaFileWriter {
     }
 
     pub fn push_frame(&mut self, frame_idx: u32, page: &ResolvedPage<'_>) -> Result<(), MdvaError> {
-        let inner = self
-            .inner
-            .as_mut()
-            .ok_or_else(|| MdvaError::InvalidFormat("MdvaFileWriter already closed".into()))?;
+        let inner =
+            self.inner.as_mut().ok_or_else(|| MdvaError::InvalidFormat("MdvaFileWriter already closed".into()))?;
         inner.push_frame(frame_idx, page)
     }
 
     pub fn finish(mut self) -> Result<AnimReport, MdvaError> {
-        let inner = self
-            .inner
-            .take()
-            .ok_or_else(|| MdvaError::InvalidFormat("MdvaFileWriter already closed".into()))?;
+        let inner =
+            self.inner.take().ok_or_else(|| MdvaError::InvalidFormat("MdvaFileWriter already closed".into()))?;
         let (mut bw, report) = inner.finish()?;
         bw.flush()?;
         let file = bw.into_inner().map_err(|e| MdvaError::Io(e.into_error()))?;
@@ -946,4 +901,63 @@ impl Drop for MdvaFileWriter {
             let _ = fs::remove_file(&self.temp_path);
         }
     }
+}
+
+fn encode_polyline_coords(
+    out: &mut Vec<u8>,
+    non_empty: &[&Vec<[f64; 2]>],
+    total_pts: usize,
+    coord_mode: CoordMode,
+    scale: f32,
+    frame_idx: u32,
+) -> Result<(), MdvaError> {
+    match coord_mode {
+        CoordMode::F32Planar => encode_polyline_f32(out, non_empty, total_pts, frame_idx),
+        CoordMode::I32PlanarDelta => encode_polyline_i32_delta(out, non_empty, total_pts, scale, frame_idx),
+    }
+}
+
+fn encode_polyline_f32(
+    out: &mut Vec<u8>,
+    non_empty: &[&Vec<[f64; 2]>],
+    total_pts: usize,
+    frame_idx: u32,
+) -> Result<(), MdvaError> {
+    let mut xs = Vec::with_capacity(total_pts);
+    let mut ys = Vec::with_capacity(total_pts);
+    for line in non_empty {
+        for &[x, y] in *line {
+            xs.push(check_finite_f32(x, frame_idx)?);
+            ys.push(check_finite_f32(y, frame_idx)?);
+        }
+    }
+    write_f32_planes(out, &xs);
+    write_f32_planes(out, &ys);
+    Ok(())
+}
+
+fn encode_polyline_i32_delta(
+    out: &mut Vec<u8>,
+    non_empty: &[&Vec<[f64; 2]>],
+    total_pts: usize,
+    scale: f32,
+    frame_idx: u32,
+) -> Result<(), MdvaError> {
+    let mut dxs = Vec::with_capacity(total_pts);
+    let mut dys = Vec::with_capacity(total_pts);
+    for line in non_empty {
+        let (mut px, mut py) = (0i32, 0i32);
+        for (idx, &[x, y]) in line.iter().enumerate() {
+            let qx = quantize_coord_i32(x, scale, frame_idx)?;
+            let qy = quantize_coord_i32(y, scale, frame_idx)?;
+            let (dx, dy) = if idx == 0 { (qx, qy) } else { (qx - px, qy - py) };
+            dxs.push(zigzag_encode_i32(dx));
+            dys.push(zigzag_encode_i32(dy));
+            px = qx;
+            py = qy;
+        }
+    }
+    write_u32_planes(out, &dxs);
+    write_u32_planes(out, &dys);
+    Ok(())
 }

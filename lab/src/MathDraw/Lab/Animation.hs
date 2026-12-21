@@ -20,6 +20,7 @@ module MathDraw.Lab.Animation
   , renderRigFrame
   , measureRigFrame
   , renderTriptych
+  , shipoutRigMdva
   ) where
 
 import Data.List (nub)
@@ -204,3 +205,19 @@ renderTriptych rig tl viewAt vp updatesAt = panelScope $ do
         in renderRigFrame rig (viewAt t) vp (updatesAt t)
   boxes <- mapM renderAt idxs
   pure (hstack boxes)
+
+-- Stream every frame of a PreparedRig timeline directly to an MDVA v1.1 file.
+shipoutRigMdva
+  :: HasCallStack
+  => FilePath
+  -> C.MdvaSpec
+  -> PreparedRig
+  -> Timeline
+  -> (Double -> C.ViewSpec)
+  -> C.Viewport
+  -> (Double -> [FrameUpdate])
+  -> C.Draw C.AnimReport
+shipoutRigMdva outPath spec rig tl viewAt vp updatesAt =
+  C.shipoutMdva outPath spec (max 1 (tlFrames tl)) $ \k ->
+    let t = frameTime tl k
+    in renderRigFrame rig (viewAt t) vp (updatesAt t)

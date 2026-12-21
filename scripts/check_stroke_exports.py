@@ -86,7 +86,7 @@ def check_matrix():
 
 
 def validate(rpc):
-    reject(rpc, "RequireProtocol", "PROTOCOL_MISMATCH", version=5)
+    reject(rpc, "RequireProtocol", "PROTOCOL_MISMATCH", version=6)
     cmd = line([(0.0, 0.0), (5.0, 5.0)], pen())
     wrong = [
         {"width_pt": -1.0},
@@ -388,7 +388,7 @@ if __name__ == "__main__":
     opt = args.parse_args()
     ROOT.mkdir(parents=True, exist_ok=True)
     OUT.mkdir(parents=True, exist_ok=True)
-    with daemon(Path("target/release/mathdraw-daemon"), 6, ROOT / "check.log") as client:
+    with daemon(Path("target/release/mathdraw-daemon"), 7, ROOT / "check.log") as client:
         for check in [validate, coordinates, alpha, assets, frames, colored_coverage]:
             check(client)
     combine(opt.baseline)

@@ -6,7 +6,7 @@ use mathdraw_core::{
 use mathdraw_core::{GeomHandle, GeomInput};
 use serde::{Deserialize, Serialize};
 
-pub const CORE_RPC_VERSION: u32 = 6;
+pub const CORE_RPC_VERSION: u32 = 7;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub enum RpcSolver {
@@ -366,7 +366,144 @@ pub struct PdfSpec {
     pub tex_labels: Option<Vec<TexLabel>>,
 }
 
-/// Immediate Unix Domain Socket RPC request (MessagePack, Protocol v6).
+/// Wire coordinate encoding mode for MDVA v1.1 animations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RpcCoordMode {
+    F32Planar,
+    #[default]
+    I32PlanarDelta,
+}
+
+impl From<RpcCoordMode> for mathdraw_export::CoordMode {
+    fn from(m: RpcCoordMode) -> Self {
+        match m {
+            RpcCoordMode::F32Planar => Self::F32Planar,
+            RpcCoordMode::I32PlanarDelta => Self::I32PlanarDelta,
+        }
+    }
+}
+
+impl From<mathdraw_export::CoordMode> for RpcCoordMode {
+    fn from(m: mathdraw_export::CoordMode) -> Self {
+        match m {
+            mathdraw_export::CoordMode::F32Planar => Self::F32Planar,
+            mathdraw_export::CoordMode::I32PlanarDelta => Self::I32PlanarDelta,
+        }
+    }
+}
+
+/// Wire playback loop mode for MDVA v1.1 animations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RpcPlaybackMode {
+    Once,
+    #[default]
+    Loop,
+    PingPong,
+}
+
+impl From<RpcPlaybackMode> for mathdraw_export::PlaybackMode {
+    fn from(m: RpcPlaybackMode) -> Self {
+        match m {
+            RpcPlaybackMode::Once => Self::Once,
+            RpcPlaybackMode::Loop => Self::Loop,
+            RpcPlaybackMode::PingPong => Self::PingPong,
+        }
+    }
+}
+
+impl From<mathdraw_export::PlaybackMode> for RpcPlaybackMode {
+    fn from(m: mathdraw_export::PlaybackMode) -> Self {
+        match m {
+            mathdraw_export::PlaybackMode::Once => Self::Once,
+            mathdraw_export::PlaybackMode::Loop => Self::Loop,
+            mathdraw_export::PlaybackMode::PingPong => Self::PingPong,
+        }
+    }
+}
+
+/// Wire export policy for visible rasters in MDVA v1.1 animations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RpcExportPolicy {
+    #[default]
+    VectorOnly,
+    PreserveAssets,
+}
+
+impl From<RpcExportPolicy> for mathdraw_export::ExportPolicy {
+    fn from(p: RpcExportPolicy) -> Self {
+        match p {
+            RpcExportPolicy::VectorOnly => Self::VectorOnly,
+            RpcExportPolicy::PreserveAssets => Self::PreserveAssets,
+        }
+    }
+}
+
+impl From<mathdraw_export::ExportPolicy> for RpcExportPolicy {
+    fn from(p: mathdraw_export::ExportPolicy) -> Self {
+        match p {
+            mathdraw_export::ExportPolicy::VectorOnly => Self::VectorOnly,
+            mathdraw_export::ExportPolicy::PreserveAssets => Self::PreserveAssets,
+        }
+    }
+}
+
+/// Summary report returned on successful `FinishAnim`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RpcAnimReport {
+    pub width_pt: f64,
+    pub height_pt: f64,
+    pub frame_count: u32,
+    pub fps_num: u32,
+    pub fps_den: u32,
+    pub coord_mode: RpcCoordMode,
+    pub coord_scale: f64,
+    pub playback_mode: RpcPlaybackMode,
+    pub export_policy: RpcExportPolicy,
+    pub total_compressed_frame_bytes: u64,
+    pub total_raw_frame_bytes: u64,
+    pub total_file_bytes: u64,
+    pub heaviest_frame_idx: u32,
+    pub heaviest_frame_comp_bytes: u32,
+    pub unique_styles: u32,
+    pub unique_rasters: u32,
+    pub raster_sources: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+impl From<mathdraw_export::AnimReport> for RpcAnimReport {
+    fn from(r: mathdraw_export::AnimReport) -> Self {
+        Self {
+            width_pt: r.width_pt as f64,
+            height_pt: r.height_pt as f64,
+            frame_count: r.frame_count,
+            fps_num: r.fps_num,
+            fps_den: r.fps_den,
+            coord_mode: r.coord_mode.into(),
+            coord_scale: r.coord_scale as f64,
+            playback_mode: r.playback_mode.into(),
+            export_policy: r.export_policy.into(),
+            total_compressed_frame_bytes: r.total_compressed_frame_bytes,
+            total_raw_frame_bytes: r.total_raw_frame_bytes,
+            total_file_bytes: r.total_file_bytes,
+            heaviest_frame_idx: r.heaviest_frame_idx,
+            heaviest_frame_comp_bytes: r.heaviest_frame_comp_bytes,
+            unique_styles: r.unique_styles,
+            unique_rasters: r.unique_rasters,
+            raster_sources: r.raster_sources,
+            warnings: r.warnings,
+        }
+    }
+}
+
+fn default_coord_scale() -> f32 {
+    128.0
+}
+
+fn default_anim_background() -> ColorRgba {
+    ColorRgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+}
+
+/// Immediate Unix Domain Socket RPC request (MessagePack, Protocol v7).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op")]
 pub enum RpcRequest {
@@ -609,6 +746,33 @@ pub enum RpcRequest {
         path: String,
         scene: Scene3DRef,
     },
+    BeginAnim {
+        path: String,
+        frame_count: u32,
+        fps_num: u32,
+        fps_den: u32,
+        #[serde(default)]
+        coord_mode: RpcCoordMode,
+        #[serde(default = "default_coord_scale")]
+        coord_scale: f32,
+        #[serde(default)]
+        playback_mode: RpcPlaybackMode,
+        #[serde(default)]
+        export_policy: RpcExportPolicy,
+        #[serde(default = "default_anim_background")]
+        background: ColorRgba,
+    },
+    PushAnimFrame {
+        anim_id: u64,
+        frame_idx: u32,
+        diagram: Diagram2DRef,
+    },
+    FinishAnim {
+        anim_id: u64,
+    },
+    AbortAnim {
+        anim_id: u64,
+    },
     EndSession,
 }
 
@@ -618,6 +782,12 @@ pub enum RpcRequest {
 pub enum RpcResponse {
     PdfReport {
         report: mathdraw_export::PdfReport,
+    },
+    AnimSession {
+        anim_id: u64,
+    },
+    AnimReport {
+        report: RpcAnimReport,
     },
     Handle {
         handle: GeomHandle,

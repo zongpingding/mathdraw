@@ -10,7 +10,7 @@ import MathDraw.Lab
 import MathDraw.Lab.Internal.Diagnostic
 import MathDraw.Lab.Internal.Mat4
 import MathDraw.Lab.Internal.Plot2D
-import MathDraw.Lab.Runner (daemonSocketFromEnv, exportFigure)
+import MathDraw.Lab.Runner (daemonSocketFromEnv, defaultMdvaSpec, exportAnimMdva, exportFigure)
 import System.Directory (doesFileExist, removeFile)
 import System.Exit (exitFailure)
 import System.IO (hPutStrLn, stderr)
@@ -172,6 +172,39 @@ runLiveDaemonTests sock = do
   case resMiss of
     Right _ -> putStrLn "  [PASS] miss-plane split honors Core empty-half contract"
     Left err -> hPutStrLn stderr ("  [FAIL] miss-plane split failed: " ++ show err) >> exitFailure
+
+  -- MDVA v1.1 streaming export via shipoutRigMdva (PreparedRig + Timeline)
+  let mdvaOut = "/tmp/lab_rig_anim_test.mdva"
+  resMdva <- C.runMathDraw sock $
+    C.withScope C.ReleaseAll $ do
+      rig <- prepareRig
+        [ NamedSolid "orb" (sphere 0.8) (matteMaterial steelBlue) (silhouetteOutline 0.5) ]
+        []
+      let tl = defaultTimeline 3 1.0
+          viewAt _ = defaultView (4.0, -4.0, 2.0) (0.0, 0.0, 0.0)
+          vp = C.Viewport 120.0 90.0
+          upsAt t = [FrameUpdate "orb" (Just (translate3d (0.5 * t, 0.0, 0.0))) Nothing]
+      shipoutRigMdva mdvaOut (defaultMdvaSpec 30) rig tl viewAt vp upsAt
+  case resMdva of
+    Right rep -> do
+      assertEq "MDVA frame count" 3 (C.animFrameCount rep)
+      assertTrue "MDVA file bytes > 0" (C.animTotalFileBytes rep > 0)
+      assertTrue "MDVA file exists on disk" =<< doesFileExist mdvaOut
+    Left err -> hPutStrLn stderr ("  [FAIL] shipoutRigMdva failed: " ++ show err) >> exitFailure
+
+  -- MDVA abort on mid-stream frame error preserves pre-existing target file
+  let sentinelPath = "/tmp/lab_mdva_sentinel_test.mdva"
+  writeFile sentinelPath "SENTINEL-KEEP"
+  resAbort <- exportAnimMdva sock sentinelPath (defaultMdvaSpec 30) 3 $ \k ->
+    if k == 1
+      then C.drawError (C.DrawError "TEST_ABORT" "deliberate mid-stream failure")
+      else plot sin (0.0, 3.14) |> render2d
+  case resAbort of
+    Left (C.DrawError code _) -> do
+      assertEq "mid-stream abort preserves error code" "TEST_ABORT" code
+      kept <- readFile sentinelPath
+      assertEq "mid-stream abort preserves existing target" "SENTINEL-KEEP" kept
+    Right _ -> hPutStrLn stderr "  [FAIL] mid-stream abort unexpectedly succeeded" >> exitFailure
 
 
 runGroup4PureTests :: IO ()

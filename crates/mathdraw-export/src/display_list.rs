@@ -1,6 +1,6 @@
 //! High-precision, renderer-agnostic 2D display event lowering for `RenderedScene2D`.
 //!
-//! Preserves the exact draw order, clipping, transparency grouping, cubic Bézier silhouettes,
+//! Preserves the exact draw order, clipping, transparency grouping, cubic Bezier silhouettes,
 //! dashed stroke phases, hairline semantics, overlays, and text outlines of the SVG reference
 //! backend (`crate::svg`), without modifying existing static PDF or SVG exporters.
 
@@ -91,8 +91,12 @@ pub trait DisplaySink {
     fn push_group(&mut self, opacity: f32) -> Result<(), Self::Error>;
     fn pop_group(&mut self) -> Result<(), Self::Error>;
     fn tri_batch_flat(&mut self, tris: &[DisplayTri]) -> Result<(), Self::Error>;
-    fn path_fill(&mut self, rule: DisplayFillRule, color: ColorRgba, path: &[DisplayPathCmd])
-        -> Result<(), Self::Error>;
+    fn path_fill(
+        &mut self,
+        rule: DisplayFillRule,
+        color: ColorRgba,
+        path: &[DisplayPathCmd],
+    ) -> Result<(), Self::Error>;
     fn path_stroke(
         &mut self,
         style: &DisplayStroke,
@@ -236,12 +240,7 @@ fn avg_tri_color(tri: &ProjectedTri2D, alpha: f32) -> ColorRgba {
     let c0 = tri.vertex_colors[0];
     let c1 = tri.vertex_colors[1];
     let c2 = tri.vertex_colors[2];
-    ColorRgba {
-        r: (c0.r + c1.r + c2.r) / 3.0,
-        g: (c0.g + c1.g + c2.g) / 3.0,
-        b: (c0.b + c1.b + c2.b) / 3.0,
-        a: alpha,
-    }
+    ColorRgba { r: (c0.r + c1.r + c2.r) / 3.0, g: (c0.g + c1.g + c2.g) / 3.0, b: (c0.b + c1.b + c2.b) / 3.0, a: alpha }
 }
 
 fn clip_contours_to_path(contours: &[ClipContour2D], xf: PanelTransform) -> Vec<DisplayPathCmd> {
@@ -345,71 +344,7 @@ fn lower_panel<S: DisplaySink>(panel: &ViewportPanel<'_>, page_h: f64, sink: &mu
 
     // 3. Interleaved meshes & paint slots
     for (mi, mesh) in panel.scene.meshes.iter().enumerate() {
-        let whole_obj =
-            mesh.material.transparency == TransparencyMode::WholeObjectGroup && mesh.material.base_color.a < 1.0;
-
-        lower_paint_slot(panel, xf, 2 * mi, sink)?;
-
-        if !whole_obj {
-            let per_sheet = mesh.material.transparency == TransparencyMode::PerSheetGroup;
-            lower_sheet_tris(
-                &mesh.back_tris,
-                &mesh.back_clip_contours,
-                mesh.material.base_color.a,
-                per_sheet,
-                mesh.material.mesh_edge.as_ref(),
-                &mesh.back_mesh_edges,
-                xf,
-                sink,
-            )?;
-        }
-
-        if let Some(ref hid) = mesh.hidden_silhouette_stroke {
-            lower_chained_beziers(&mesh.hidden_smooth_silhouettes, hid, xf, sink)?;
-        }
-
-        lower_paint_slot(panel, xf, 2 * mi + 1, sink)?;
-
-        if whole_obj {
-            sink.push_group(mesh.material.base_color.a)?;
-            lower_sheet_tris(
-                &mesh.back_tris,
-                &mesh.back_clip_contours,
-                1.0,
-                false,
-                mesh.material.mesh_edge.as_ref(),
-                &mesh.back_mesh_edges,
-                xf,
-                sink,
-            )?;
-            lower_sheet_tris(
-                &mesh.front_tris,
-                &mesh.front_clip_contours,
-                1.0,
-                false,
-                mesh.material.mesh_edge.as_ref(),
-                &mesh.front_mesh_edges,
-                xf,
-                sink,
-            )?;
-            sink.pop_group()?;
-        } else {
-            let per_sheet = mesh.material.transparency == TransparencyMode::PerSheetGroup;
-            lower_sheet_tris(
-                &mesh.front_tris,
-                &mesh.front_clip_contours,
-                mesh.material.base_color.a,
-                per_sheet,
-                mesh.material.mesh_edge.as_ref(),
-                &mesh.front_mesh_edges,
-                xf,
-                sink,
-            )?;
-        }
-
-        if let Some(ref vis) = mesh.silhouette_stroke {
-            lower_chained_beziers(&mesh.smooth_silhouettes, vis, xf, sink)?;
-        }
+        lower_panel_mesh(panel, mi, mesh, xf, sink)?;
     }
 
     // 4. Final foreground paint slot, 3D labels, and 2D overlay layers
@@ -420,6 +355,81 @@ fn lower_panel<S: DisplaySink>(panel: &ViewportPanel<'_>, page_h: f64, sink: &mu
     }
 
     sink.pop_clip()?;
+    Ok(())
+}
+
+fn lower_panel_mesh<S: DisplaySink>(
+    panel: &ViewportPanel<'_>,
+    mi: usize,
+    mesh: &ProjectedMesh2D,
+    xf: PanelTransform,
+    sink: &mut S,
+) -> Result<(), S::Error> {
+    let whole_obj =
+        mesh.material.transparency == TransparencyMode::WholeObjectGroup && mesh.material.base_color.a < 1.0;
+
+    lower_paint_slot(panel, xf, 2 * mi, sink)?;
+
+    if !whole_obj {
+        let per_sheet = mesh.material.transparency == TransparencyMode::PerSheetGroup;
+        lower_sheet_tris(
+            &mesh.back_tris,
+            &mesh.back_clip_contours,
+            mesh.material.base_color.a,
+            per_sheet,
+            mesh.material.mesh_edge.as_ref(),
+            &mesh.back_mesh_edges,
+            xf,
+            sink,
+        )?;
+    }
+
+    if let Some(ref hid) = mesh.hidden_silhouette_stroke {
+        lower_chained_beziers(&mesh.hidden_smooth_silhouettes, hid, xf, sink)?;
+    }
+
+    lower_paint_slot(panel, xf, 2 * mi + 1, sink)?;
+
+    if whole_obj {
+        sink.push_group(mesh.material.base_color.a)?;
+        lower_sheet_tris(
+            &mesh.back_tris,
+            &mesh.back_clip_contours,
+            1.0,
+            false,
+            mesh.material.mesh_edge.as_ref(),
+            &mesh.back_mesh_edges,
+            xf,
+            sink,
+        )?;
+        lower_sheet_tris(
+            &mesh.front_tris,
+            &mesh.front_clip_contours,
+            1.0,
+            false,
+            mesh.material.mesh_edge.as_ref(),
+            &mesh.front_mesh_edges,
+            xf,
+            sink,
+        )?;
+        sink.pop_group()?;
+    } else {
+        let per_sheet = mesh.material.transparency == TransparencyMode::PerSheetGroup;
+        lower_sheet_tris(
+            &mesh.front_tris,
+            &mesh.front_clip_contours,
+            mesh.material.base_color.a,
+            per_sheet,
+            mesh.material.mesh_edge.as_ref(),
+            &mesh.front_mesh_edges,
+            xf,
+            sink,
+        )?;
+    }
+
+    if let Some(ref vis) = mesh.silhouette_stroke {
+        lower_chained_beziers(&mesh.smooth_silhouettes, vis, xf, sink)?;
+    }
     Ok(())
 }
 
@@ -452,11 +462,7 @@ fn lower_sheet_tris<S: DisplaySink>(
     let mut batch = Vec::with_capacity(tris.len());
     for tri in tris {
         batch.push(DisplayTri {
-            p: [
-                xf.pt(tri.p[0].x, tri.p[0].y),
-                xf.pt(tri.p[1].x, tri.p[1].y),
-                xf.pt(tri.p[2].x, tri.p[2].y),
-            ],
+            p: [xf.pt(tri.p[0].x, tri.p[0].y), xf.pt(tri.p[1].x, tri.p[1].y), xf.pt(tri.p[2].x, tri.p[2].y)],
             color: avg_tri_color(tri, tri_alpha),
         });
     }
@@ -694,33 +700,40 @@ fn lower_overlay_layer<S: DisplaySink>(
         match &stamp.content {
             StampContent::Vector(shapes) => lower_vector_shapes(stamp.rect, shapes, xf, sink)?,
             StampContent::Text(text) => lower_text_asset(stamp.rect, text, xf, sink)?,
-            StampContent::Raster(r) => {
-                if r.width == 0 || r.height == 0 {
-                    continue;
-                }
-                let [x, y, w, h] = stamp.rect;
-                let tx = (xf.ox + x) as f32;
-                let ty = (xf.page_h - xf.oy - y - h) as f32;
-                // Overlay raster uses even-odd parity clip if layer had clip_cmds (matching svg/overlay.rs)
-                if let Some(ref cp) = clip_path {
-                    if !cp.is_empty() {
-                        sink.push_clip(DisplayFillRule::EvenOdd, cp)?;
-                    }
-                }
-                sink.draw_raster(DisplayRaster {
-                    raster: r,
-                    affine: [w as f32, 0.0, 0.0, h as f32, tx, ty],
-                    opacity: 1.0,
-                    clip_path: None,
-                    source_label: "overlay_raster",
-                })?;
-                if has_clip {
-                    sink.pop_clip()?;
-                }
-            }
+            StampContent::Raster(r) => lower_overlay_raster(stamp.rect, r, clip_path.as_deref(), xf, sink)?,
         }
     }
 
+    if has_clip {
+        sink.pop_clip()?;
+    }
+    Ok(())
+}
+
+fn lower_overlay_raster<S: DisplaySink>(
+    rect: [f64; 4],
+    r: &mathdraw_core::ProjectedRaster2D,
+    clip_path: Option<&[DisplayPathCmd]>,
+    xf: PanelTransform,
+    sink: &mut S,
+) -> Result<(), S::Error> {
+    if r.width == 0 || r.height == 0 {
+        return Ok(());
+    }
+    let [x, y, w, h] = rect;
+    let tx = (xf.ox + x) as f32;
+    let ty = (xf.page_h - xf.oy - y - h) as f32;
+    let has_clip = clip_path.is_some_and(|cp| !cp.is_empty());
+    if let Some(cp) = clip_path.filter(|cp| !cp.is_empty()) {
+        sink.push_clip(DisplayFillRule::EvenOdd, cp)?;
+    }
+    sink.draw_raster(DisplayRaster {
+        raster: r,
+        affine: [w as f32, 0.0, 0.0, h as f32, tx, ty],
+        opacity: 1.0,
+        clip_path: None,
+        source_label: "overlay_raster",
+    })?;
     if has_clip {
         sink.pop_clip()?;
     }

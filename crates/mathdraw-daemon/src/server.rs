@@ -75,7 +75,13 @@ fn stage(req: &RpcRequest) -> &'static str {
         | Render2DOverlay { .. }
         | RenderWith { .. }
         | UnwrapItems { .. } => "render",
-        ExportPdf { .. } | ExportSvg { .. } | ExportGlb { .. } => "export",
+        ExportPdf { .. }
+        | ExportSvg { .. }
+        | ExportGlb { .. }
+        | BeginAnim { .. }
+        | PushAnimFrame { .. }
+        | FinishAnim { .. }
+        | AbortAnim { .. } => "export",
         _ => "geometry",
     }
 }
@@ -85,6 +91,7 @@ fn dispatch_scoped(
     cache: &mut DaemonCache,
     pin_stack: &mut PinStack,
     cas_client: &mut CasWorkerClient,
+    anim: &mut crate::dispatch::export::AnimSessionState,
 ) -> RpcResponse {
     match req {
         RpcRequest::BeginScope => {
@@ -96,6 +103,7 @@ fn dispatch_scoped(
             Err(error) => RpcResponse::Err { error },
         },
         RpcRequest::EndSession => {
+            anim.abort_active();
             pin_stack.release_all(cache);
             RpcResponse::Ok
         }
@@ -106,7 +114,7 @@ fn dispatch_scoped(
             }) {
                 return RpcResponse::Err { error };
             }
-            let mut resp = dispatch_request(other, cache, pin_stack.top_mut(), cas_client);
+            let mut resp = dispatch_request(other, cache, pin_stack.top_mut(), cas_client, anim);
             if let Err(error) = crate::dispatch::handles::response(&mut resp, &mut |resource| {
                 *resource = pin_stack.issue(*resource, cache);
                 Ok(())
@@ -120,6 +128,7 @@ fn dispatch_scoped(
 
 fn handle_client(mut stream: impl Read + Write, cache: &mut DaemonCache, cas_client: &mut CasWorkerClient) {
     let mut pin_stack = PinStack::new();
+    let mut anim = crate::dispatch::export::AnimSessionState::default();
 
     while let Ok(Some(payload)) = read_frame(&mut stream) {
         let profile = std::env::var_os("MATHDRAW_PROFILE").is_some();
@@ -128,7 +137,7 @@ fn handle_client(mut stream: impl Read + Write, cache: &mut DaemonCache, cas_cli
         let decode = start.elapsed().as_micros();
         let stage = decoded.as_ref().map_or("invalid", stage);
         let resp = match decoded {
-            Ok(req) => dispatch_scoped(req, cache, &mut pin_stack, cas_client),
+            Ok(req) => dispatch_scoped(req, cache, &mut pin_stack, cas_client, &mut anim),
             Err(e) => RpcResponse::Err { error: EngineError::new("DECODE_ERROR", e.to_string()) },
         };
         if profile {
@@ -145,7 +154,8 @@ fn handle_client(mut stream: impl Read + Write, cache: &mut DaemonCache, cas_cli
         }
     }
 
-    // Always unpin handles across all scopes when the socket disconnects to prevent cache leaks.
+    // Always abort any unfinished animation stream and unpin handles on disconnect.
+    anim.abort_active();
     pin_stack.release_all(cache);
     if std::env::var_os("MATHDRAW_PROFILE").is_some() {
         cache.profile_residency(0, 0);
@@ -254,7 +264,8 @@ mod tests {
     }
 
     fn register(pins: &mut PinStack, cache: &mut DaemonCache, cas: &mut CasWorkerClient) -> mathdraw_core::GeomHandle {
-        let RpcResponse::Handle { handle } = dispatch_scoped(sphere(), cache, pins, cas) else {
+        let mut anim = crate::dispatch::export::AnimSessionState::default();
+        let RpcResponse::Handle { handle } = dispatch_scoped(sphere(), cache, pins, cas, &mut anim) else {
             panic!("expected a resource lease");
         };
         handle
@@ -274,7 +285,8 @@ mod tests {
         assert_eq!(pins.resolve(new).unwrap(), resource);
         assert!(pins.resolve(old).is_err());
         let req = RpcRequest::BoundingBox { target: mathdraw_core::GeomInput::Handle(old) };
-        assert!(matches!(dispatch_scoped(req, &mut cache, &mut pins, &mut cas), RpcResponse::Err { error }
+        let mut anim = crate::dispatch::export::AnimSessionState::default();
+        assert!(matches!(dispatch_scoped(req, &mut cache, &mut pins, &mut cas, &mut anim), RpcResponse::Err { error }
             if error.code == "INVALID_HANDLE"));
         pins.release_all(&mut cache);
         assert!(pins.resolve(new).is_err());
@@ -298,5 +310,206 @@ mod tests {
         pins.pop(&mut cache, &[]).unwrap();
         assert!(pins.resolve(one_level).is_err());
         assert!(pins.pop(&mut cache, &[]).is_err());
+    }
+
+    fn write_rpc_frame(buf: &mut Vec<u8>, req: &RpcRequest) {
+        let payload = rmp_serde::to_vec_named(req).unwrap();
+        buf.write_all(&(payload.len() as u32).to_be_bytes()).unwrap();
+        buf.write_all(&payload).unwrap();
+    }
+
+    fn overlay_req(dx: f64) -> RpcRequest {
+        RpcRequest::Render2DOverlay {
+            viewport_pt: [120.0, 80.0],
+            layer: crate::protocol::Overlay2DLayerRef {
+                clip_cmds: None,
+                items: vec![mathdraw_core::Path2DItem {
+                    cmds: vec![
+                        mathdraw_core::PathCmd::MoveTo { x: 10.0 + dx, y: 10.0 },
+                        mathdraw_core::PathCmd::LineTo { x: 60.0 + dx, y: 10.0 },
+                        mathdraw_core::PathCmd::LineTo { x: 35.0 + dx, y: 60.0 },
+                        mathdraw_core::PathCmd::Close,
+                    ],
+                    fill: Some(mathdraw_core::ColorRgba::rgb(0.2, 0.4, 0.8)),
+                    stroke: None,
+                }],
+                stamps: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn require_protocol_v7_accepts_and_v6_rejects() {
+        let mut cache = DaemonCache::new(DaemonCacheConfig::default());
+        let mut pins = PinStack::new();
+        let mut cas = CasWorkerClient::new("unused".into());
+        let mut anim = crate::dispatch::export::AnimSessionState::default();
+
+        assert!(matches!(
+            dispatch_scoped(RpcRequest::RequireProtocol { version: 6 }, &mut cache, &mut pins, &mut cas, &mut anim),
+            RpcResponse::Err { error } if error.code == "PROTOCOL_MISMATCH"
+        ));
+        assert!(matches!(
+            dispatch_scoped(RpcRequest::RequireProtocol { version: 7 }, &mut cache, &mut pins, &mut cas, &mut anim),
+            RpcResponse::Ok
+        ));
+    }
+
+    #[test]
+    fn anim_rpc_roundtrip_and_scoped_frame_push() {
+        let dir = tempfile::tempdir().unwrap();
+        let out_path = dir.path().join("rpc_roundtrip.mdva");
+        let mut cache = DaemonCache::new(DaemonCacheConfig::default());
+        let mut pins = PinStack::new();
+        let mut cas = CasWorkerClient::new("unused".into());
+        let mut anim = crate::dispatch::export::AnimSessionState::default();
+
+        let RpcResponse::AnimSession { anim_id } = dispatch_scoped(
+            RpcRequest::BeginAnim {
+                path: out_path.to_str().unwrap().to_string(),
+                frame_count: 3,
+                fps_num: 30,
+                fps_den: 1,
+                coord_mode: crate::protocol::RpcCoordMode::I32PlanarDelta,
+                coord_scale: 128.0,
+                playback_mode: crate::protocol::RpcPlaybackMode::Loop,
+                export_policy: crate::protocol::RpcExportPolicy::VectorOnly,
+                background: mathdraw_core::ColorRgba::rgb(1.0, 1.0, 1.0),
+            },
+            &mut cache,
+            &mut pins,
+            &mut cas,
+            &mut anim,
+        ) else {
+            panic!("expected AnimSession");
+        };
+
+        // Concurrent BeginAnim on same connection must be rejected with ANIM_IN_PROGRESS.
+        assert!(matches!(
+            dispatch_scoped(
+                RpcRequest::BeginAnim {
+                    path: dir.path().join("other.mdva").to_str().unwrap().to_string(),
+                    frame_count: 1,
+                    fps_num: 30,
+                    fps_den: 1,
+                    coord_mode: crate::protocol::RpcCoordMode::I32PlanarDelta,
+                    coord_scale: 128.0,
+                    playback_mode: crate::protocol::RpcPlaybackMode::Loop,
+                    export_policy: crate::protocol::RpcExportPolicy::VectorOnly,
+                    background: mathdraw_core::ColorRgba::rgb(1.0, 1.0, 1.0),
+                },
+                &mut cache,
+                &mut pins,
+                &mut cas,
+                &mut anim,
+            ),
+            RpcResponse::Err { error } if error.code == "ANIM_IN_PROGRESS"
+        ));
+
+        for idx in 0..3u32 {
+            assert!(matches!(
+                dispatch_scoped(RpcRequest::BeginScope, &mut cache, &mut pins, &mut cas, &mut anim),
+                RpcResponse::Ok
+            ));
+            let RpcResponse::Diagram { diagram } =
+                dispatch_scoped(overlay_req(idx as f64 * 5.0), &mut cache, &mut pins, &mut cas, &mut anim)
+            else {
+                panic!("expected Diagram");
+            };
+            assert!(matches!(
+                dispatch_scoped(
+                    RpcRequest::PushAnimFrame { anim_id, frame_idx: idx, diagram },
+                    &mut cache,
+                    &mut pins,
+                    &mut cas,
+                    &mut anim,
+                ),
+                RpcResponse::Ok
+            ));
+            assert!(matches!(
+                dispatch_scoped(RpcRequest::EndScope { transfer: vec![] }, &mut cache, &mut pins, &mut cas, &mut anim),
+                RpcResponse::Ok
+            ));
+        }
+
+        let RpcResponse::AnimReport { report } =
+            dispatch_scoped(RpcRequest::FinishAnim { anim_id }, &mut cache, &mut pins, &mut cas, &mut anim)
+        else {
+            panic!("expected AnimReport");
+        };
+        assert_eq!(report.frame_count, 3);
+        assert_eq!(report.width_pt, 148.0);
+        assert_eq!(report.height_pt, 108.0);
+
+        let bytes = std::fs::read(&out_path).unwrap();
+        let reader = mathdraw_export::MdvaReader::open(&bytes, mathdraw_export::MdvaLimits::default()).unwrap();
+        assert_eq!(reader.metadata().footer.frame_count, 3);
+        for idx in 0..3u32 {
+            let ops = reader.decode_frame(idx).unwrap();
+            assert!(!ops.ops.is_empty());
+        }
+    }
+
+    #[test]
+    fn anim_rpc_abort_and_disconnect_preserve_existing_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("existing.mdva");
+        std::fs::write(&target, b"SENTINEL-GOOD-FILE").unwrap();
+
+        // 1. Explicit AbortAnim leaves target intact and cleans temp files.
+        {
+            let mut cache = DaemonCache::new(DaemonCacheConfig::default());
+            let mut pins = PinStack::new();
+            let mut cas = CasWorkerClient::new("unused".into());
+            let mut anim = crate::dispatch::export::AnimSessionState::default();
+            let RpcResponse::AnimSession { anim_id } = dispatch_scoped(
+                RpcRequest::BeginAnim {
+                    path: target.to_str().unwrap().to_string(),
+                    frame_count: 2,
+                    fps_num: 30,
+                    fps_den: 1,
+                    coord_mode: crate::protocol::RpcCoordMode::I32PlanarDelta,
+                    coord_scale: 128.0,
+                    playback_mode: crate::protocol::RpcPlaybackMode::Loop,
+                    export_policy: crate::protocol::RpcExportPolicy::VectorOnly,
+                    background: mathdraw_core::ColorRgba::rgb(1.0, 1.0, 1.0),
+                },
+                &mut cache,
+                &mut pins,
+                &mut cas,
+                &mut anim,
+            ) else {
+                panic!("expected AnimSession");
+            };
+            assert!(matches!(
+                dispatch_scoped(RpcRequest::AbortAnim { anim_id }, &mut cache, &mut pins, &mut cas, &mut anim),
+                RpcResponse::Ok
+            ));
+        }
+        assert_eq!(std::fs::read(&target).unwrap(), b"SENTINEL-GOOD-FILE");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+
+        // 2. Abrupt EOF disconnect mid-stream leaves target intact and removes temp files.
+        let mut frames = Vec::new();
+        write_rpc_frame(
+            &mut frames,
+            &RpcRequest::BeginAnim {
+                path: target.to_str().unwrap().to_string(),
+                frame_count: 5,
+                fps_num: 30,
+                fps_den: 1,
+                coord_mode: crate::protocol::RpcCoordMode::I32PlanarDelta,
+                coord_scale: 128.0,
+                playback_mode: crate::protocol::RpcPlaybackMode::Loop,
+                export_policy: crate::protocol::RpcExportPolicy::VectorOnly,
+                background: mathdraw_core::ColorRgba::rgb(1.0, 1.0, 1.0),
+            },
+        );
+        let mut stream = io::Cursor::new(frames);
+        let mut cache = DaemonCache::new(DaemonCacheConfig::default());
+        let mut cas = CasWorkerClient::new("unused".into());
+        handle_client(&mut stream, &mut cache, &mut cas);
+        assert_eq!(std::fs::read(&target).unwrap(), b"SENTINEL-GOOD-FILE");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

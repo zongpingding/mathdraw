@@ -45,7 +45,7 @@ def main():
     proof()
     compile_clients()
     leases(binary)
-    with daemon(binary,6,DEST/"exports.log") as rpc:
+    with daemon(binary,7,DEST/"exports.log") as rpc:
         compare(rpc)
         invalid(rpc)
         publication(rpc)

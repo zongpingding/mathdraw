@@ -10,13 +10,15 @@ module MathDraw.Core.Scene
   , shipoutPdf
   , shipoutSvg
   , shipoutGlb
+  , shipoutMdva
   ) where
 
-import Control.Monad ((>=>))
+import Control.Exception (mask, onException)
+import Control.Monad ((>=>), void)
 import System.Directory (makeAbsolute)
 import MathDraw.Core.Encode
 import MathDraw.Core.Layout (Box2D (..), Viewport (..))
-import MathDraw.Core.Session (rpcDraw)
+import MathDraw.Core.Session (rpcDraw, withScope)
 import MathDraw.Core.Wire (decodePoint2, expectArr)
 import MathDraw.Core.Types
 import MathDraw.Wire.MsgPack (MpVal (..), expectDouble, expectMap, expectStr, expectUInt, lookupKey)
@@ -197,3 +199,121 @@ shipoutGlb path scene
             , ("scene", encScene3D scene)
             ]
       unDraw (rpcDraw req (\_ -> Right ())) conn
+
+encCoordMode :: CoordMode -> MpVal
+encCoordMode CoordF32Planar      = MpStr "F32Planar"
+encCoordMode CoordI32PlanarDelta = MpStr "I32PlanarDelta"
+
+encPlaybackMode :: PlaybackMode -> MpVal
+encPlaybackMode PlaybackOnce     = MpStr "Once"
+encPlaybackMode PlaybackLoop     = MpStr "Loop"
+encPlaybackMode PlaybackPingPong = MpStr "PingPong"
+
+encExportPolicy :: ExportPolicy -> MpVal
+encExportPolicy PolicyVectorOnly     = MpStr "VectorOnly"
+encExportPolicy PolicyPreserveAssets = MpStr "PreserveAssets"
+
+decCoordMode :: MpVal -> Either String CoordMode
+decCoordMode v = expectStr v >>= \tag -> case tag of
+  "F32Planar"      -> Right CoordF32Planar
+  "I32PlanarDelta" -> Right CoordI32PlanarDelta
+  other            -> Left ("unknown coord_mode: " ++ other)
+
+decPlaybackMode :: MpVal -> Either String PlaybackMode
+decPlaybackMode v = expectStr v >>= \tag -> case tag of
+  "Once"     -> Right PlaybackOnce
+  "Loop"     -> Right PlaybackLoop
+  "PingPong" -> Right PlaybackPingPong
+  other      -> Left ("unknown playback_mode: " ++ other)
+
+decExportPolicy :: MpVal -> Either String ExportPolicy
+decExportPolicy v = expectStr v >>= \tag -> case tag of
+  "VectorOnly"     -> Right PolicyVectorOnly
+  "PreserveAssets" -> Right PolicyPreserveAssets
+  other            -> Left ("unknown export_policy: " ++ other)
+
+parseAnimReport :: [(String, MpVal)] -> Either String AnimReport
+parseAnimReport fields = do
+  r <- lookupKey "report" fields >>= expectMap
+  let dbl k = lookupKey k r >>= expectDouble
+      u64 k = lookupKey k r >>= expectUInt
+      int k = fromIntegral <$> u64 k
+      strs k = lookupKey k r >>= expectArr >>= mapM expectStr
+  AnimReport
+    <$> dbl "width_pt"
+    <*> dbl "height_pt"
+    <*> int "frame_count"
+    <*> int "fps_num"
+    <*> int "fps_den"
+    <*> (lookupKey "coord_mode" r >>= decCoordMode)
+    <*> dbl "coord_scale"
+    <*> (lookupKey "playback_mode" r >>= decPlaybackMode)
+    <*> (lookupKey "export_policy" r >>= decExportPolicy)
+    <*> u64 "total_compressed_frame_bytes"
+    <*> u64 "total_raw_frame_bytes"
+    <*> u64 "total_file_bytes"
+    <*> int "heaviest_frame_idx"
+    <*> int "heaviest_frame_comp_bytes"
+    <*> int "unique_styles"
+    <*> int "unique_rasters"
+    <*> strs "raster_sources"
+    <*> strs "warnings"
+
+-- Streams N frames into a single MDVA v1.1 container via BeginAnim / PushAnimFrame / FinishAnim.
+-- Each frame is evaluated and pushed inside its own child scope so panel leases are released
+-- immediately after the daemon acknowledges the frame.
+shipoutMdva :: FilePath -> MdvaSpec -> Int -> (Int -> Draw Box2D) -> Draw AnimReport
+shipoutMdva path spec frameCount renderFrame
+  | frameCount < 1 = drawError (DrawError "INVALID_SPEC" "shipoutMdva requires frameCount >= 1")
+  | mdvaFpsNum spec < 1 || mdvaFpsDen spec < 1 =
+      drawError (DrawError "INVALID_SPEC" "shipoutMdva requires positive fps_num and fps_den")
+  | otherwise = Draw $ \conn -> do
+      absPath <- makeAbsolute path
+      let beginReq = MpMap
+            [ ("op", MpStr "BeginAnim")
+            , ("path", MpStr absPath)
+            , ("frame_count", MpUInt (fromIntegral frameCount))
+            , ("fps_num", MpUInt (fromIntegral (mdvaFpsNum spec)))
+            , ("fps_den", MpUInt (fromIntegral (mdvaFpsDen spec)))
+            , ("coord_mode", encCoordMode (mdvaCoordMode spec))
+            , ("coord_scale", MpFloat (mdvaCoordScale spec))
+            , ("playback_mode", encPlaybackMode (mdvaPlaybackMode spec))
+            , ("export_policy", encExportPolicy (mdvaExportPolicy spec))
+            , ("background", encColor (mdvaBackground spec))
+            ]
+          parseSession kvs = lookupKey "anim_id" kvs >>= expectUInt
+          abortBestEffort animId = void $ unDraw
+            (rpcDraw (MpMap [("op", MpStr "AbortAnim"), ("anim_id", MpUInt animId)]) (const (Right ())))
+            conn
+          pushOne animId idx = withScope ReleaseAll $ do
+            box <- renderFrame idx
+            let pushReq = MpMap
+                  [ ("op", MpStr "PushAnimFrame")
+                  , ("anim_id", MpUInt animId)
+                  , ("frame_idx", MpUInt (fromIntegral idx))
+                  , ("diagram", encBox2D box)
+                  ]
+            rpcDraw pushReq (const (Right ()))
+          pushAll animId = go 0
+            where
+              go idx
+                | idx >= frameCount = pure (Right ())
+                | otherwise = do
+                    r <- unDraw (pushOne animId idx) conn
+                    case r of
+                      Left err -> pure (Left err)
+                      Right () -> go (idx + 1)
+      mask $ \restore -> do
+        beg <- unDraw (rpcDraw beginReq parseSession) conn
+        case beg of
+          Left err -> pure (Left err)
+          Right animId -> do
+            pushed <- restore (pushAll animId) `onException` abortBestEffort animId
+            case pushed of
+              Left err -> do
+                abortBestEffort animId
+                pure (Left err)
+              Right () -> do
+                let finishReq = MpMap [("op", MpStr "FinishAnim"), ("anim_id", MpUInt animId)]
+                restore (unDraw (rpcDraw finishReq parseAnimReport) conn)
+                  `onException` abortBestEffort animId

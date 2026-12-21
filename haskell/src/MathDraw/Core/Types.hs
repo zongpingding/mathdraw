@@ -571,3 +571,50 @@ data SceneMeasure = SceneMeasure
   , smDepthRange   :: (Double, Double)
   , smBehindCamera :: Bool
   } deriving (Eq, Show)
+
+data CoordMode
+  = CoordF32Planar
+  | CoordI32PlanarDelta
+  deriving (Show, Eq)
+
+data PlaybackMode
+  = PlaybackOnce
+  | PlaybackLoop
+  | PlaybackPingPong
+  deriving (Show, Eq)
+
+data ExportPolicy
+  = PolicyVectorOnly
+  | PolicyPreserveAssets
+  deriving (Show, Eq)
+
+data MdvaSpec = MdvaSpec
+  { mdvaFpsNum       :: Int
+  , mdvaFpsDen       :: Int
+  , mdvaCoordMode    :: CoordMode
+  , mdvaCoordScale   :: Double
+  , mdvaPlaybackMode :: PlaybackMode
+  , mdvaExportPolicy :: ExportPolicy
+  , mdvaBackground   :: Color
+  } deriving (Show, Eq)
+
+data AnimReport = AnimReport
+  { animWidthPt                   :: Double
+  , animHeightPt                  :: Double
+  , animFrameCount                :: Int
+  , animFpsNum                    :: Int
+  , animFpsDen                    :: Int
+  , animCoordMode                 :: CoordMode
+  , animCoordScale                :: Double
+  , animPlaybackMode              :: PlaybackMode
+  , animExportPolicy              :: ExportPolicy
+  , animTotalCompressedFrameBytes :: Word64
+  , animTotalRawFrameBytes        :: Word64
+  , animTotalFileBytes            :: Word64
+  , animHeaviestFrameIdx          :: Int
+  , animHeaviestFrameCompBytes    :: Int
+  , animUniqueStyles              :: Int
+  , animUniqueRasters             :: Int
+  , animRasterSources             :: [String]
+  , animWarnings                  :: [String]
+  } deriving (Show, Eq)

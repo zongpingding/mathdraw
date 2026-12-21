@@ -2,12 +2,12 @@ use std::f64::consts::PI;
 
 use glam::{DVec2, DVec3};
 use mathdraw_core::{
-    boolean_meshes, is_watertight_mesh, mesh_from_region, project_mesh_onto_plane, region_bool, region_sign, region_signed_distance,
-    region_from_asset, region_from_field, region_from_path, split_mesh, unwrap_items, wrap_region_onto_host, Asset2D,
-    AssetFlattenSpec, BoolOp, CameraSpec, ColorRgba, Cutter, CylinderSpec, ExtrudeSpec, Field2Spec, FillRule,
-    MaterialSpec, PathCmd, PointClass, RasterImage2D, Region2Data, RegionOp, Scene3D, SceneMesh, ShadingMode,
-    SphereSpec, StrokeStyle, SurfaceInstance, TransparencyMode, TriMesh3D, UVItem, UVRect, WrapSpec, WrapStyle,
-    WrappedAsset3D,
+    boolean_meshes, is_watertight_mesh, mesh_from_region, project_mesh_onto_plane, region_bool, region_from_asset,
+    region_from_field, region_from_path, region_sign, region_signed_distance, split_mesh, unwrap_items,
+    wrap_region_onto_host, Asset2D, AssetFlattenSpec, BoolOp, CameraSpec, ColorRgba, Cutter, CylinderSpec, ExtrudeSpec,
+    Field2Spec, FillRule, MaterialSpec, PathCmd, PointClass, RasterImage2D, Region2Data, RegionOp, Scene3D, SceneMesh,
+    ShadingMode, SphereSpec, StrokeStyle, SurfaceInstance, TransparencyMode, TriMesh3D, UVItem, UVRect, WrapSpec,
+    WrapStyle, WrappedAsset3D,
 };
 
 fn rect_cmds(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<PathCmd> {

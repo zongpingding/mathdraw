@@ -27,6 +27,11 @@ Core 支持 `prepareScene`、持久网格节点 ID、`measurePreparedFrame` 和 
 
 动画功能面向离线导出。PDF 动画可由 LaTeX `animate` 封装，SVG 动画可将离散帧组织成单个文件，视频可由 FFmpeg 编码。当前路线聚焦于复用场景和逐帧导出，实时渲染、局部 BVH 复用、动态曲线和几何替换尚未列入计划。[十二面体 SVG](../assets/animations/dodecahedron-unfolding.svg) · [轨道观测台视频](OBSERVATORY.md)
 
+- **MDVA 矢量动画导出性能与体积优化**：现已打通 `shipoutMdva` / `shipoutRigMdva` → Daemon 流式动画 RPC → `.mdva`（v1.1）→ `mathdraw wrap-html` 自包含 HTML5 Canvas 播放器全链路。在 60 帧双球体绕轨 3D 场景冒烟测试中（388 × 298 pt、`I32PlanarDelta`），debug 构建 daemon 端到端总耗时约 `22.6 s`（约 `376 ms/帧`，其中 Haskell 客户端 CPU 仅 `0.22 s`），原始帧数据 `4.86 MB`、DEFLATE 压缩后 `1.30 MB`（最重单帧约 `23.5 KB`）。后续优化方向：
+  - **发布态性能剖析**：基于 `--release` 构建建立耗时基线，定量拆分每帧在 3D HLR 渲染、Display List 降级与 `flate2` 压缩三阶段的占比；
+  - **多帧并行流水线**：在不破坏单帧作用域内存边界与原子发布的前提下，探索有界多帧并行渲染与并行压缩（按 `frame_idx` 保序写盘），消除当前逐帧串行等待；
+  - **压缩档位与跨帧复用**：开放 `flate2` 压缩级别配置（快速预览档 vs 出版归档档），并在不增加解码器复杂度的前提下评估静态背景/高频复用几何的跨帧去重。
+
 ### 3.2 任意曲面与多面体的展开（评估现有 `unwrap` 接口）
 
 - **现状评估**：当前 `unwrapUV` 仅覆盖自带 `ChartDomain` 的 `SurfaceInstance`（回映其已有 UV 曲线与贴花），**不足以**表达多面体铰链展开或一般非参数曲面的展平：

@@ -11,7 +11,7 @@ def stress(binary, changing):
     name = "changing" if changing else "fixed"
     log = DEST/(name+".frames.log")
     samples = []
-    with daemon(binary,6,log,1) as rpc:
+    with daemon(binary,7,log,1) as rpc:
         for n in range(1000):
             rpc("BeginScope")
             ink = asset(rpc,shape(rpc,f"Frame {n if changing else 0:04}"))

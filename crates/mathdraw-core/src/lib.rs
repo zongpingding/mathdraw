@@ -47,8 +47,8 @@ pub use primitives::region::{ExtrudeSpec, ProfileRegion};
 pub use project::{project_curve_onto_plane, project_mesh_onto_plane};
 pub use raster_proj::{project_label_3d, Label3D, ProjectedRaster2D};
 pub use region2::{
-    mesh_from_region, region_bool, region_from_asset, region_from_field, region_from_path, region_sign, region_signed_distance, Field2Spec,
-    FillRule, PointClass, Region2Data, RegionOp,
+    mesh_from_region, region_bool, region_from_asset, region_from_field, region_from_path, region_sign,
+    region_signed_distance, Field2Spec, FillRule, PointClass, Region2Data, RegionOp,
 };
 pub use scene::{
     Curve3D, Ink, LightingSpec, Paint, ProjectedCurve2D, ProjectedPoly2D, ProjectedTri2D, RenderedScene2D, Scene3D,

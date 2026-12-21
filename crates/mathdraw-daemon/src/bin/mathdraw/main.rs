@@ -11,11 +11,12 @@ use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const CORE_RPC_VERSION: u32 = 6;
+const CORE_RPC_VERSION: u32 = 7;
 const CAS_PROTOCOL_VERSION: u8 = mathdraw_cas_worker::VERSION;
 const HELP: &str = "Usage: mathdraw --help | --version
        mathdraw daemon [--socket PATH] [--max-cache-mb N] [--cas-timeout-ms N] [--cas-adapter /PATH]
-       mathdraw --check [--strict] [--color auto|always|never] [--cas-adapter /PATH]";
+       mathdraw --check [--strict] [--color auto|always|never] [--cas-adapter /PATH]
+       mathdraw wrap-html <IN.mdva> <OUT.html> [--title TITLE]";
 
 struct Options {
     strict: bool,
@@ -155,6 +156,40 @@ fn check(dir: &Path, opts: Options) -> ExitCode {
     }
 }
 
+fn wrap_html(args: &[String]) -> Result<(), String> {
+    let mut positional: Vec<&str> = Vec::new();
+    let mut title: Option<String> = None;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        if arg == "--title" {
+            let val = it.next().ok_or("missing value for --title")?;
+            title = Some(val.clone());
+        } else if arg.starts_with('-') {
+            return Err(format!("unknown option: {arg}"));
+        } else {
+            positional.push(arg.as_str());
+        }
+    }
+    if positional.len() != 2 {
+        return Err("expected <IN.mdva> <OUT.html>".into());
+    }
+    let in_path = Path::new(positional[0]);
+    let out_path = Path::new(positional[1]);
+    let title = title
+        .unwrap_or_else(|| in_path.file_stem().and_then(|s| s.to_str()).unwrap_or("MathDraw Animation").to_string());
+    let dir = out_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir).map_err(|e| format!("failed to create output dir: {e}"))?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| format!("failed to create temp file: {e}"))?;
+    let reader = std::io::BufReader::new(
+        std::fs::File::open(in_path).map_err(|e| format!("failed to open {}: {e}", in_path.display()))?,
+    );
+    mathdraw_export::write_self_contained_html_from_reader(reader, std::io::BufWriter::new(tmp.as_file_mut()), &title)
+        .map_err(|e| format!("failed to wrap HTML: {e}"))?;
+    tmp.as_file().sync_all().map_err(|e| format!("failed to sync temp file: {e}"))?;
+    tmp.persist(out_path).map_err(|e| format!("failed to publish {}: {}", out_path.display(), e.error))?;
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let args: Vec<_> = env::args().skip(1).collect();
     let Ok(exe) = env::current_exe() else { return ExitCode::FAILURE };
@@ -164,6 +199,13 @@ fn main() -> ExitCode {
         Some("--version") if args.len() == 1 => {
             println!("MathDraw {VERSION} (Core RPC {CORE_RPC_VERSION}, CAS {CAS_PROTOCOL_VERSION})")
         }
+        Some("wrap-html") => match wrap_html(&args[1..]) {
+            Ok(()) => {}
+            Err(e) => {
+                eprintln!("{e}\n{HELP}");
+                return ExitCode::from(2);
+            }
+        },
         Some("daemon") => {
             let e = Command::new(dir.join("mathdraw-daemon")).args(&args[1..]).exec();
             eprintln!("cannot launch daemon: {e}");

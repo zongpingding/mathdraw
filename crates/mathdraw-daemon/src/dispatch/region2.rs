@@ -1,8 +1,9 @@
 use std::collections::HashSet;
 
 use mathdraw_core::{
-    mesh_from_region, region_bool, region_from_asset, region_from_field, region_from_path, region_sign, region_signed_distance,
-    AssetFlattenSpec, ExtrudeSpec, Field2Spec, FillRule, GeomHandle, PathCmd, Region2Data, RegionOp,
+    mesh_from_region, region_bool, region_from_asset, region_from_field, region_from_path, region_sign,
+    region_signed_distance, AssetFlattenSpec, ExtrudeSpec, Field2Spec, FillRule, GeomHandle, PathCmd, Region2Data,
+    RegionOp,
 };
 
 use crate::cache::{hash_bytes, hash_serde, DaemonCache, OpCacheKey};

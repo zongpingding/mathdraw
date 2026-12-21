@@ -10,13 +10,145 @@ use mathdraw_core::*;
 use mathdraw_export::display_list::{DisplayPathCmd, ResolvedPage};
 use mathdraw_export::mdva::crc32_ieee;
 use mathdraw_export::mdva::types::{
-    CHUNK_FLAG_REQUIRED, MDVA_FOOTER_BYTES, MDVA_HEADER_BYTES, OP_POP_GROUP,
-    OP_PUSH_CLIP, OP_PUSH_GROUP,
+    CHUNK_FLAG_REQUIRED, MDVA_FOOTER_BYTES, MDVA_HEADER_BYTES, OP_POP_GROUP, OP_PUSH_CLIP, OP_PUSH_GROUP,
 };
 use mathdraw_export::{
     write_self_contained_html_from_reader, CoordMode, DecodedOp, ExportPolicy, MdvaError, MdvaFileWriter, MdvaLimits,
     MdvaReader, MdvaSpec, MdvaWriter, PlaybackMode, ViewportPanel,
 };
+
+const NODE_DECODER_CONTRACT_SCRIPT: &str = r#"
+const fs = require('fs');
+const { MdvaDocument } = require(process.argv[1]);
+(async () => {
+  const summaries = [];
+  for (const file of [process.argv[2], process.argv[3]]) {
+    const doc = new MdvaDocument(fs.readFileSync(file));
+    const frameOpCounts = [];
+    for (let i = 0; i < doc.footer.frameCount; i++) {
+      const f = await doc.decodeFrame(i);
+      frameOpCounts.push(f.ops.length);
+    }
+    summaries.push({
+      widthPt: doc.header.widthPt,
+      heightPt: doc.header.heightPt,
+      coordMode: doc.header.coordMode,
+      frameCount: doc.footer.frameCount,
+      styles: doc.styles.length,
+      rasters: doc.rasters.length,
+      frameOpCounts,
+    });
+  }
+  let crcRejected = false;
+  try {
+    const badDoc = new MdvaDocument(fs.readFileSync(process.argv[4]));
+    await badDoc.decodeFrame(0);
+  } catch (e) {
+    crcRejected = /CRC-32 mismatch/.test(String(e));
+  }
+  if (!crcRejected) {
+    console.error('JS decoder failed to reject corrupted CRC');
+    process.exit(2);
+  }
+  console.log(JSON.stringify(summaries));
+})().catch((err) => { console.error(err); process.exit(1); });
+"#;
+
+fn build_test_curves(angle_rad: f64) -> Vec<Curve3D> {
+    let mut visible_ring = StrokeStyle::solid(ColorRgba::rgb(0.85, 0.2, 0.2), 1.4);
+    visible_ring.dash_pt = vec![6.0, 3.0];
+    let mut hidden_ring = StrokeStyle::solid(ColorRgba::new(0.85, 0.2, 0.2, 0.55), 0.9);
+    hidden_ring.dash_pt = vec![4.0, 2.5];
+
+    vec![
+        Curve3D {
+            points: (0..=32)
+                .map(|i| {
+                    let t = i as f64 / 32.0 * std::f64::consts::TAU;
+                    P::new(1.15 * t.cos(), 1.15 * t.sin(), 0.20 * (t + angle_rad).sin())
+                })
+                .collect(),
+            visible_stroke: visible_ring,
+            hidden_stroke: Some(hidden_ring),
+            engineering_lines: false,
+            vertex_colors: None,
+            markers: vec![],
+        },
+        Curve3D {
+            points: vec![P::new(-1.5, -0.3, -0.2), P::new(0.0, 0.0, -0.2), P::new(1.5, 0.3, -0.2)],
+            visible_stroke: StrokeStyle::dashed(ColorRgba::rgb(0.15, 0.25, 0.85), 1.2, 5.0, 3.0),
+            hidden_stroke: Some(StrokeStyle::dashed(ColorRgba::rgb(0.75, 0.15, 0.45), 1.0, 4.0, 2.5)),
+            engineering_lines: false,
+            vertex_colors: None,
+            markers: vec![],
+        },
+    ]
+}
+
+fn build_test_overlays() -> Vec<Overlay2DLayer> {
+    let mut dashed = StrokeStyle::solid(ColorRgba::rgb(0.92, 0.52, 0.12), 1.2);
+    dashed.dash_pt = vec![5.0, 3.0];
+    dashed.line_cap = LineCap::Round;
+    dashed.line_join = LineJoin::Bevel;
+    let hairline = StrokeStyle::solid(ColorRgba::rgb(0.15, 0.18, 0.24), 0.0);
+
+    let overlay_clipped = Overlay2DLayer {
+        clip_cmds: Some(vec![
+            PathCmd::MoveTo { x: 10.0, y: 10.0 },
+            PathCmd::LineTo { x: 190.0, y: 10.0 },
+            PathCmd::LineTo { x: 190.0, y: 190.0 },
+            PathCmd::LineTo { x: 10.0, y: 190.0 },
+            PathCmd::Close,
+        ]),
+        items: vec![
+            Path2DItem {
+                cmds: vec![
+                    PathCmd::MoveTo { x: 20.0, y: 30.0 },
+                    PathCmd::CubicTo { x1: 60.0, y1: 12.0, x2: 140.0, y2: 48.0, x: 180.0, y: 30.0 },
+                ],
+                fill: None,
+                stroke: Some(dashed),
+            },
+            Path2DItem {
+                cmds: vec![PathCmd::MoveTo { x: 20.0, y: 175.0 }, PathCmd::LineTo { x: 180.0, y: 175.0 }],
+                fill: None,
+                stroke: Some(hairline),
+            },
+            Path2DItem {
+                cmds: vec![
+                    PathCmd::MoveTo { x: 22.0, y: 18.0 },
+                    PathCmd::LineTo { x: 42.0, y: 18.0 },
+                    PathCmd::LineTo { x: 32.0, y: 34.0 },
+                    PathCmd::Close,
+                ],
+                fill: Some(ColorRgba::new(0.95, 0.25, 0.35, 0.85)),
+                stroke: None,
+            },
+        ],
+        stamped_assets: vec![StampedAsset2D {
+            rect: [145.0, 145.0, 32.0, 22.0],
+            content: StampContent::Vector(vec![VectorShape2D {
+                exterior: vec![[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]],
+                holes: vec![],
+                fill: Some(ColorRgba::rgb(0.15, 0.45, 0.90)),
+                stroke: None,
+            }]),
+        }],
+    };
+
+    // Empty clip layer MUST be skipped completely by lowering.
+    let overlay_empty_clip = Overlay2DLayer {
+        clip_cmds: Some(vec![]),
+        items: vec![Path2DItem {
+            cmds: vec![PathCmd::MoveTo { x: 0.0, y: 0.0 }, PathCmd::LineTo { x: 99.0, y: 99.0 }],
+            fill: Some(ColorRgba::rgb(1.0, 0.0, 1.0)),
+            stroke: Some(StrokeStyle::solid(ColorRgba::rgb(1.0, 0.0, 1.0), 3.0)),
+        }],
+        stamped_assets: vec![],
+    };
+
+    vec![overlay_clipped, overlay_empty_clip]
+}
 
 fn build_rotating_scene(angle_rad: f64, transparency: TransparencyMode, with_overlays: bool) -> RenderedScene2D {
     let mesh = TriMesh3D::sphere(SphereSpec { center: P::ZERO, radius: 1.0, u_segs: 16, v_segs: 10 });
@@ -44,7 +176,7 @@ fn build_rotating_scene(angle_rad: f64, transparency: TransparencyMode, with_ove
     hid_stroke.dash_pt = vec![4.0, 2.5];
 
     let cam_pos = P::new(4.8 * angle_rad.cos(), 4.8 * angle_rad.sin(), 2.2);
-    let mut scene = Scene3D {
+    let scene = Scene3D {
         meshes: vec![
             SceneMesh {
                 mesh: TriMesh3D::sphere(SphereSpec { center: P::ZERO, radius: 0.45, u_segs: 12, v_segs: 8 }),
@@ -69,120 +201,15 @@ fn build_rotating_scene(angle_rad: f64, transparency: TransparencyMode, with_ove
                 hidden_silhouette_stroke: Some(hid_stroke),
             },
         ],
-        curves: vec![Curve3D {
-            points: (0..=32)
-                .map(|i| {
-                    let t = i as f64 / 32.0 * std::f64::consts::TAU;
-                    P::new(1.15 * t.cos(), 1.15 * t.sin(), 0.20 * (t + angle_rad).sin())
-                })
-                .collect(),
-            visible_stroke: {
-                let mut vs = StrokeStyle::solid(ColorRgba::rgb(0.85, 0.2, 0.2), 1.4);
-                vs.dash_pt = vec![6.0, 3.0];
-                vs
-            },
-            hidden_stroke: Some({
-                let mut hs = StrokeStyle::solid(ColorRgba::new(0.85, 0.2, 0.2, 0.55), 0.9);
-                hs.dash_pt = vec![4.0, 2.5];
-                hs
-            }),
-            engineering_lines: false,
-            vertex_colors: None,
-            markers: vec![],
-        },
-        Curve3D {
-            points: vec![P::new(-1.5, -0.3, -0.2), P::new(0.0, 0.0, -0.2), P::new(1.5, 0.3, -0.2)],
-            visible_stroke: StrokeStyle::dashed(ColorRgba::rgb(0.15, 0.25, 0.85), 1.2, 5.0, 3.0),
-            hidden_stroke: Some(StrokeStyle::dashed(ColorRgba::rgb(0.75, 0.15, 0.45), 1.0, 4.0, 2.5)),
-            engineering_lines: false,
-            vertex_colors: None,
-            markers: vec![],
-        }],
+        curves: build_test_curves(angle_rad),
         decals: vec![],
         labels: vec![],
         markers_3d: vec![],
-        overlays_2d: vec![],
+        overlays_2d: if with_overlays { build_test_overlays() } else { vec![] },
         lighting: LightingSpec::default(),
         camera: CameraSpec::orthographic(cam_pos, P::ZERO, 2.6),
         tuning: TuningSpec::default(),
     };
-
-    if with_overlays {
-        let mut dashed = StrokeStyle::solid(ColorRgba::rgb(0.92, 0.52, 0.12), 1.2);
-        dashed.dash_pt = vec![5.0, 3.0];
-                dashed.line_cap = LineCap::Round;
-        dashed.line_join = LineJoin::Bevel;
-
-        let hairline = StrokeStyle::solid(ColorRgba::rgb(0.15, 0.18, 0.24), 0.0);
-
-        let overlay_clipped = Overlay2DLayer {
-            clip_cmds: Some(vec![
-                PathCmd::MoveTo { x: 10.0, y: 10.0 },
-                PathCmd::LineTo { x: 190.0, y: 10.0 },
-                PathCmd::LineTo { x: 190.0, y: 190.0 },
-                PathCmd::LineTo { x: 10.0, y: 190.0 },
-                PathCmd::Close,
-            ]),
-            items: vec![
-                Path2DItem {
-                    cmds: vec![
-                        PathCmd::MoveTo { x: 20.0, y: 30.0 },
-                        PathCmd::CubicTo { x1: 60.0, y1: 12.0, x2: 140.0, y2: 48.0, x: 180.0, y: 30.0 },
-                    ],
-                    fill: None,
-                    stroke: Some(dashed),
-                },
-                Path2DItem {
-                    cmds: vec![
-                        PathCmd::MoveTo { x: 20.0, y: 175.0 },
-                        PathCmd::LineTo { x: 180.0, y: 175.0 },
-                    ],
-                    fill: None,
-                    stroke: Some(hairline),
-                },
-                Path2DItem {
-                    cmds: vec![
-                        PathCmd::MoveTo { x: 22.0, y: 18.0 },
-                        PathCmd::LineTo { x: 42.0, y: 18.0 },
-                        PathCmd::LineTo { x: 32.0, y: 34.0 },
-                        PathCmd::Close,
-                    ],
-                    fill: Some(ColorRgba::new(0.95, 0.25, 0.35, 0.85)),
-                    stroke: None,
-                },
-            ],
-            stamped_assets: vec![StampedAsset2D {
-                rect: [145.0, 145.0, 32.0, 22.0],
-                content: StampContent::Vector(vec![VectorShape2D {
-                    exterior: vec![
-                        [0.0, 0.0],
-                        [1.0, 0.0],
-                        [0.5, 1.0],
-                    ],
-                    holes: vec![],
-                    fill: Some(ColorRgba::rgb(0.15, 0.45, 0.90)),
-                    stroke: None,
-                }]),
-            }],
-        };
-
-        // Empty clip layer MUST be skipped completely by lowering.
-        let overlay_empty_clip = Overlay2DLayer {
-            clip_cmds: Some(vec![]),
-            items: vec![Path2DItem {
-                cmds: vec![
-                    PathCmd::MoveTo { x: 0.0, y: 0.0 },
-                    PathCmd::LineTo { x: 99.0, y: 99.0 },
-                ],
-                fill: Some(ColorRgba::rgb(1.0, 0.0, 1.0)),
-                stroke: Some(StrokeStyle::solid(ColorRgba::rgb(1.0, 0.0, 1.0), 3.0)),
-            }],
-            stamped_assets: vec![],
-        };
-
-        scene.overlays_2d.push(overlay_clipped);
-        scene.overlays_2d.push(overlay_empty_clip);
-    }
 
     let mut rendered = scene.render_2d((200.0, 200.0)).expect("render_2d");
     rendered.background = Some(ColorRgba::rgb(0.98, 0.99, 1.0));
@@ -246,6 +273,90 @@ fn max_path_diff(a: &[DisplayPathCmd], b: &[DisplayPathCmd]) -> f64 {
     max_err
 }
 
+#[derive(Default)]
+struct PrecisionStats {
+    saw_group: bool,
+    saw_cubic: bool,
+    saw_dashed_phase: bool,
+    max_err: f64,
+}
+
+fn compare_tri_batch(v1: &[[f64; 2]], i1: &[[u16; 3]], v2: &[[f64; 2]], i2: &[[u16; 3]]) -> f64 {
+    assert_eq!(i1.len(), i2.len());
+    let mut err = 0.0f64;
+    for (t1, t2) in i1.iter().zip(i2.iter()) {
+        for k in 0..3 {
+            let p1 = v1[t1[k] as usize];
+            let p2 = v2[t2[k] as usize];
+            err = err.max((p1[0] - p2[0]).abs()).max((p1[1] - p2[1]).abs());
+        }
+    }
+    err
+}
+
+fn compare_polylines(l1: &[Vec<[f64; 2]>], l2: &[Vec<[f64; 2]>]) -> f64 {
+    assert_eq!(l1.len(), l2.len());
+    let mut err = 0.0f64;
+    for (la, lb) in l1.iter().zip(l2.iter()) {
+        assert_eq!(la.len(), lb.len());
+        for (pa, pb) in la.iter().zip(lb.iter()) {
+            err = err.max((pa[0] - pb[0]).abs()).max((pa[1] - pb[1]).abs());
+        }
+    }
+    err
+}
+
+fn compare_op_pair(idx: u32, oa: &DecodedOp, ob: &DecodedOp, stats: &mut PrecisionStats) {
+    match (oa, ob) {
+        (DecodedOp::PushClip { fill_rule: r1, path: p1 }, DecodedOp::PushClip { fill_rule: r2, path: p2 }) => {
+            assert_eq!(r1, r2);
+            stats.max_err = stats.max_err.max(max_path_diff(p1, p2));
+        }
+        (DecodedOp::PopClip, DecodedOp::PopClip) => {}
+        (DecodedOp::PushGroup { opacity: a1 }, DecodedOp::PushGroup { opacity: a2 }) => {
+            assert_eq!(a1, a2);
+            stats.saw_group = true;
+        }
+        (DecodedOp::PopGroup, DecodedOp::PopGroup) => {}
+        (
+            DecodedOp::TriBatchFlat { verts: v1, indices: i1, colors: c1 },
+            DecodedOp::TriBatchFlat { verts: v2, indices: i2, colors: c2 },
+        ) => {
+            assert_eq!(c1, c2);
+            stats.max_err = stats.max_err.max(compare_tri_batch(v1, i1, v2, i2));
+        }
+        (
+            DecodedOp::PathFill { fill_rule: r1, rgba: c1, path: p1 },
+            DecodedOp::PathFill { fill_rule: r2, rgba: c2, path: p2 },
+        ) => {
+            assert_eq!(r1, r2);
+            assert_eq!(c1, c2);
+            assert_ne!(*c1, [255, 0, 255, 255], "empty-clip overlay must be skipped");
+            stats.max_err = stats.max_err.max(max_path_diff(p1, p2));
+        }
+        (
+            DecodedOp::PathStroke { style_id: s1, dash_offset_pt: d1, path: p1 },
+            DecodedOp::PathStroke { style_id: s2, dash_offset_pt: d2, path: p2 },
+        ) => {
+            assert_eq!(s1, s2);
+            assert_eq!(d1.to_bits(), d2.to_bits());
+            stats.saw_dashed_phase |= *d1 != 0.0;
+            stats.saw_cubic |= p1.iter().any(|c| matches!(c, DisplayPathCmd::CubicTo(..)));
+            stats.max_err = stats.max_err.max(max_path_diff(p1, p2));
+        }
+        (
+            DecodedOp::PolylineBatch { style_id: s1, dash_offset_pt: d1, lines: l1 },
+            DecodedOp::PolylineBatch { style_id: s2, dash_offset_pt: d2, lines: l2 },
+        ) => {
+            assert_eq!(s1, s2);
+            assert_eq!(d1.to_bits(), d2.to_bits());
+            stats.saw_dashed_phase |= *d1 != 0.0;
+            stats.max_err = stats.max_err.max(compare_polylines(l1, l2));
+        }
+        _ => panic!("op mismatch at frame {idx}: {oa:?} vs {ob:?}"),
+    }
+}
+
 #[test]
 fn phase_a_multipanel_lowering_and_precision() {
     let frames = 8u32;
@@ -270,92 +381,21 @@ fn phase_a_multipanel_lowering_and_precision() {
         "expected hairline style in STYL table"
     );
 
-    let mut saw_group = false;
-    let mut saw_cubic = false;
-    let mut saw_dashed_phase = false;
-    let mut max_err = 0.0f64;
-
+    let mut stats = PrecisionStats::default();
     for idx in 0..frames {
         let ff = rf.decode_frame(idx).expect("decode f32");
         let fi = ri.decode_frame(idx).expect("decode i32");
         assert_eq!(ff.ops.len(), fi.ops.len(), "op count mismatch at frame {idx}");
-
         for (oa, ob) in ff.ops.iter().zip(fi.ops.iter()) {
-            match (oa, ob) {
-                (DecodedOp::PushClip { fill_rule: r1, path: p1 }, DecodedOp::PushClip { fill_rule: r2, path: p2 }) => {
-                    assert_eq!(r1, r2);
-                    max_err = max_err.max(max_path_diff(p1, p2));
-                }
-                (DecodedOp::PopClip, DecodedOp::PopClip) => {}
-                (DecodedOp::PushGroup { opacity: a1 }, DecodedOp::PushGroup { opacity: a2 }) => {
-                    assert_eq!(a1, a2);
-                    saw_group = true;
-                }
-                (DecodedOp::PopGroup, DecodedOp::PopGroup) => {}
-                (
-                    DecodedOp::TriBatchFlat { verts: v1, indices: i1, colors: c1 },
-                    DecodedOp::TriBatchFlat { verts: v2, indices: i2, colors: c2 },
-                ) => {
-                    assert_eq!(i1.len(), i2.len());
-                    assert_eq!(c1, c2);
-                    for (t1, t2) in i1.iter().zip(i2.iter()) {
-                        for k in 0..3 {
-                            let p1 = v1[t1[k] as usize];
-                            let p2 = v2[t2[k] as usize];
-                            max_err = max_err.max((p1[0] - p2[0]).abs()).max((p1[1] - p2[1]).abs());
-                        }
-                    }
-                }
-                (
-                    DecodedOp::PathFill { fill_rule: r1, rgba: c1, path: p1 },
-                    DecodedOp::PathFill { fill_rule: r2, rgba: c2, path: p2 },
-                ) => {
-                    assert_eq!(r1, r2);
-                    assert_eq!(c1, c2);
-                    assert_ne!(*c1, [255, 0, 255, 255], "empty-clip overlay must be skipped");
-                    max_err = max_err.max(max_path_diff(p1, p2));
-                }
-                (
-                    DecodedOp::PathStroke { style_id: s1, dash_offset_pt: d1, path: p1 },
-                    DecodedOp::PathStroke { style_id: s2, dash_offset_pt: d2, path: p2 },
-                ) => {
-                    assert_eq!(s1, s2);
-                    assert_eq!(d1.to_bits(), d2.to_bits());
-                    if *d1 != 0.0 {
-                        saw_dashed_phase = true;
-                    }
-                    if p1.iter().any(|c| matches!(c, DisplayPathCmd::CubicTo(..))) {
-                        saw_cubic = true;
-                    }
-                    max_err = max_err.max(max_path_diff(p1, p2));
-                }
-                (
-                    DecodedOp::PolylineBatch { style_id: s1, dash_offset_pt: d1, lines: l1 },
-                    DecodedOp::PolylineBatch { style_id: s2, dash_offset_pt: d2, lines: l2 },
-                ) => {
-                    assert_eq!(s1, s2);
-                    assert_eq!(d1.to_bits(), d2.to_bits());
-                    if *d1 != 0.0 {
-                        saw_dashed_phase = true;
-                    }
-                    assert_eq!(l1.len(), l2.len());
-                    for (la, lb) in l1.iter().zip(l2.iter()) {
-                        assert_eq!(la.len(), lb.len());
-                        for (pa, pb) in la.iter().zip(lb.iter()) {
-                            max_err = max_err.max((pa[0] - pb[0]).abs()).max((pa[1] - pb[1]).abs());
-                        }
-                    }
-                }
-                _ => panic!("op mismatch at frame {idx}: {oa:?} vs {ob:?}"),
-            }
+            compare_op_pair(idx, oa, ob, &mut stats);
         }
     }
 
-    assert!(saw_group, "expected WholeObjectGroup/PerSheetGroup PushGroup op");
-    assert!(saw_cubic, "expected CubicTo smooth silhouette / overlay path");
-    assert!(saw_dashed_phase, "expected non-zero dash_offset_pt");
+    assert!(stats.saw_group, "expected WholeObjectGroup/PerSheetGroup PushGroup op");
+    assert!(stats.saw_cubic, "expected CubicTo smooth silhouette / overlay path");
+    assert!(stats.saw_dashed_phase, "expected non-zero dash_offset_pt");
     let bound = 1.0 / (2.0 * 128.0) + 1e-5;
-    assert!(max_err <= bound, "I32PlanarDelta max coord error {max_err} exceeded bound {bound}");
+    assert!(stats.max_err <= bound, "I32PlanarDelta max coord error {} exceeded bound {bound}", stats.max_err);
 }
 
 #[test]
@@ -371,8 +411,10 @@ fn phase_b_wire_contract_random_access_and_policies() {
     let pb = [ViewportPanel { offset_x_pt: 0.0, offset_y_pt: 0.0, scene: &scene_b }];
     let mut w =
         MdvaWriter::new(Cursor::new(Vec::new()), MdvaSpec { expected_frames: 2, ..Default::default() }).unwrap();
-    let page_a = ResolvedPage { width_pt: 100.0, height_pt: 100.0, background: ColorRgba::rgb(1.0, 1.0, 1.0), panels: &pa };
-    let page_b = ResolvedPage { width_pt: 120.0, height_pt: 100.0, background: ColorRgba::rgb(1.0, 1.0, 1.0), panels: &pb };
+    let page_a =
+        ResolvedPage { width_pt: 100.0, height_pt: 100.0, background: ColorRgba::rgb(1.0, 1.0, 1.0), panels: &pa };
+    let page_b =
+        ResolvedPage { width_pt: 120.0, height_pt: 100.0, background: ColorRgba::rgb(1.0, 1.0, 1.0), panels: &pb };
     assert!(matches!(w.push_frame(1, &page_a), Err(MdvaError::FrameIndexMismatch { expected: 0, actual: 1 })));
     w.push_frame(0, &page_a).unwrap();
     assert!(matches!(w.push_frame(1, &page_b), Err(MdvaError::CanvasSizeMismatch { frame_idx: 1, .. })));
@@ -456,21 +498,13 @@ fn phase_b_large_tri_batch_auto_split_in_group() {
         let x = 5.0 + col * 1.25;
         let y = 5.0 + row * 1.25;
         let mut t = template.clone();
-        t.p = [
-            glam::DVec2::new(x, y),
-            glam::DVec2::new(x + 0.9, y),
-            glam::DVec2::new(x + 0.45, y + 0.9),
-        ];
+        t.p = [glam::DVec2::new(x, y), glam::DVec2::new(x + 0.9, y), glam::DVec2::new(x + 0.45, y + 0.9)];
         rendered.meshes[group_idx].front_tris.push(t);
     }
 
     let panels = [ViewportPanel { offset_x_pt: 0.0, offset_y_pt: 0.0, scene: &rendered }];
-    let page = ResolvedPage {
-        width_pt: 200.0,
-        height_pt: 200.0,
-        background: ColorRgba::rgb(1.0, 1.0, 1.0),
-        panels: &panels,
-    };
+    let page =
+        ResolvedPage { width_pt: 200.0, height_pt: 200.0, background: ColorRgba::rgb(1.0, 1.0, 1.0), panels: &panels };
     let mut w =
         MdvaWriter::new(Cursor::new(Vec::new()), MdvaSpec { expected_frames: 1, ..Default::default() }).unwrap();
     w.push_frame(0, &page).unwrap();
@@ -518,12 +552,8 @@ fn phase_b_atomic_file_writer_publish_and_abort() {
 
     let scene = RenderedScene2D::empty((100.0, 100.0));
     let panels = [ViewportPanel { offset_x_pt: 0.0, offset_y_pt: 0.0, scene: &scene }];
-    let page = ResolvedPage {
-        width_pt: 100.0,
-        height_pt: 100.0,
-        background: ColorRgba::rgb(1.0, 1.0, 1.0),
-        panels: &panels,
-    };
+    let page =
+        ResolvedPage { width_pt: 100.0, height_pt: 100.0, background: ColorRgba::rgb(1.0, 1.0, 1.0), panels: &panels };
 
     // 1. Explicit abort() preserves existing target and leaves no .tmp
     {
@@ -561,17 +591,11 @@ fn phase_b_atomic_file_writer_publish_and_abort() {
     let _ = fs::remove_dir(&dir);
 }
 
-#[test]
-fn phase_b_malformed_inputs_and_budgets_rejected() {
-    // Build a valid 1-frame uncompressed MDVA for deterministic byte-level mutations
+fn build_uncompressed_sample() -> Vec<u8> {
     let scene = RenderedScene2D::empty((100.0, 100.0));
     let panels = [ViewportPanel { offset_x_pt: 0.0, offset_y_pt: 0.0, scene: &scene }];
-    let page = ResolvedPage {
-        width_pt: 100.0,
-        height_pt: 100.0,
-        background: ColorRgba::rgb(1.0, 1.0, 1.0),
-        panels: &panels,
-    };
+    let page =
+        ResolvedPage { width_pt: 100.0, height_pt: 100.0, background: ColorRgba::rgb(1.0, 1.0, 1.0), panels: &panels };
     let mut w = MdvaWriter::new(
         Cursor::new(Vec::new()),
         MdvaSpec { expected_frames: 1, compress_frames: false, ..Default::default() },
@@ -579,7 +603,87 @@ fn phase_b_malformed_inputs_and_budgets_rejected() {
     .unwrap();
     w.push_frame(0, &page).unwrap();
     let (cur, _) = w.finish().unwrap();
-    let good = cur.into_inner();
+    cur.into_inner()
+}
+
+fn inject_global_chunk(good: &[u8], flags: u8) -> Vec<u8> {
+    let reader = MdvaReader::open(good, MdvaLimits::default()).unwrap();
+    let tables_off = reader.metadata().footer.tables_offset as usize;
+    let index_off = reader.metadata().footer.index_offset as usize;
+    let mut extra = Vec::new();
+    extra.extend_from_slice(b"FOOB");
+    extra.extend_from_slice(&[flags, 0, 0, 0]);
+    extra.extend_from_slice(&3u64.to_le_bytes());
+    extra.extend_from_slice(&[1, 2, 3]);
+    let mut out = Vec::new();
+    out.extend_from_slice(&good[..index_off]);
+    out.extend_from_slice(&extra);
+    out.extend_from_slice(&good[index_off..good.len() - MDVA_FOOTER_BYTES]);
+    let new_index_off = (index_off + extra.len()) as u64;
+    out.extend_from_slice(&(tables_off as u64).to_le_bytes());
+    out.extend_from_slice(&new_index_off.to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(b"AVDM");
+    out
+}
+
+fn build_raw_frame_mdva(good: &[u8], raw_payload: &[u8]) -> Vec<u8> {
+    let mut out = good[..MDVA_HEADER_BYTES].to_vec();
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&crc32_ieee(raw_payload).to_le_bytes());
+    out.extend_from_slice(raw_payload);
+    let tables_off = out.len() as u64;
+    for tag in [b"STYL", b"RAST"] {
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&[CHUNK_FLAG_REQUIRED, 0, 0, 0]);
+        out.extend_from_slice(&4u64.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+    }
+    let index_off = out.len() as u64;
+    out.extend_from_slice(&(MDVA_HEADER_BYTES as u64).to_le_bytes());
+    out.extend_from_slice(&(raw_payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(raw_payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(&tables_off.to_le_bytes());
+    out.extend_from_slice(&index_off.to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(b"AVDM");
+    out
+}
+
+fn assert_invalid_frame_payloads(good: &[u8]) {
+    // Mismatched stack: PUSH_CLIP (empty path) + POP_GROUP
+    let mut mismatch = Vec::new();
+    mismatch.extend_from_slice(&2u32.to_le_bytes());
+    mismatch.push(OP_PUSH_CLIP);
+    mismatch.push(0); // NonZero
+    mismatch.extend_from_slice(&0u32.to_le_bytes()); // cmd_cnt=0
+    mismatch.extend_from_slice(&0u32.to_le_bytes()); // pt_cnt=0
+    mismatch.push(OP_POP_GROUP);
+    let mismatch_buf = build_raw_frame_mdva(good, &mismatch);
+    let r = MdvaReader::open(&mismatch_buf, MdvaLimits::default()).unwrap();
+    assert!(matches!(r.decode_frame(0), Err(MdvaError::InvalidFormat(_))));
+
+    // Unclosed stack: PUSH_GROUP without POP_GROUP
+    let mut unclosed = Vec::new();
+    unclosed.extend_from_slice(&1u32.to_le_bytes());
+    unclosed.push(OP_PUSH_GROUP);
+    unclosed.push(128);
+    let unclosed_buf = build_raw_frame_mdva(good, &unclosed);
+    let r = MdvaReader::open(&unclosed_buf, MdvaLimits::default()).unwrap();
+    assert!(matches!(r.decode_frame(0), Err(MdvaError::InvalidFormat(_))));
+
+    // Unknown opcode 0xFE
+    let mut bad_op = Vec::new();
+    bad_op.extend_from_slice(&1u32.to_le_bytes());
+    bad_op.push(0xFE);
+    let bad_op_buf = build_raw_frame_mdva(good, &bad_op);
+    let r = MdvaReader::open(&bad_op_buf, MdvaLimits::default()).unwrap();
+    assert!(matches!(r.decode_frame(0), Err(MdvaError::InvalidFormat(_))));
+}
+
+#[test]
+fn phase_b_malformed_inputs_and_budgets_rejected() {
+    let good = build_uncompressed_sample();
 
     // 1. Bad header magic
     let mut bad = good.clone();
@@ -607,85 +711,14 @@ fn phase_b_malformed_inputs_and_budgets_rejected() {
     assert!(matches!(MdvaReader::open(&good, tight_limits), Err(MdvaError::BudgetExceeded(_))));
 
     // 6. Unknown REQUIRED global chunk rejected; unknown OPTIONAL global chunk skipped
-    let inject_chunk = |flags: u8| -> Vec<u8> {
-        let reader = MdvaReader::open(&good, MdvaLimits::default()).unwrap();
-        let tables_off = reader.metadata().footer.tables_offset as usize;
-        let index_off = reader.metadata().footer.index_offset as usize;
-        let mut extra = Vec::new();
-        extra.extend_from_slice(b"FOOB");
-        extra.extend_from_slice(&[flags, 0, 0, 0]);
-        extra.extend_from_slice(&3u64.to_le_bytes());
-        extra.extend_from_slice(&[1, 2, 3]);
-        let mut out = Vec::new();
-        out.extend_from_slice(&good[..index_off]);
-        out.extend_from_slice(&extra);
-        out.extend_from_slice(&good[index_off..good.len() - MDVA_FOOTER_BYTES]);
-        let new_index_off = (index_off + extra.len()) as u64;
-        out.extend_from_slice(&(tables_off as u64).to_le_bytes());
-        out.extend_from_slice(&new_index_off.to_le_bytes());
-        out.extend_from_slice(&1u32.to_le_bytes());
-        out.extend_from_slice(b"AVDM");
-        out
-    };
     assert!(matches!(
-        MdvaReader::open(&inject_chunk(CHUNK_FLAG_REQUIRED), MdvaLimits::default()),
+        MdvaReader::open(&inject_global_chunk(&good, CHUNK_FLAG_REQUIRED), MdvaLimits::default()),
         Err(MdvaError::InvalidFormat(_))
     ));
-    assert!(MdvaReader::open(&inject_chunk(0), MdvaLimits::default()).is_ok());
+    assert!(MdvaReader::open(&inject_global_chunk(&good, 0), MdvaLimits::default()).is_ok());
 
-    // 7. Helper to build a single uncompressed frame with arbitrary raw payload (valid CRC)
-    let build_raw_frame_mdva = |raw_payload: &[u8]| -> Vec<u8> {
-        let mut out = good[..MDVA_HEADER_BYTES].to_vec();
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&crc32_ieee(raw_payload).to_le_bytes());
-        out.extend_from_slice(raw_payload);
-        let tables_off = out.len() as u64;
-        // Empty STYL + RAST chunks
-        for tag in [b"STYL", b"RAST"] {
-            out.extend_from_slice(tag);
-            out.extend_from_slice(&[CHUNK_FLAG_REQUIRED, 0, 0, 0]);
-            out.extend_from_slice(&4u64.to_le_bytes());
-            out.extend_from_slice(&0u32.to_le_bytes());
-        }
-        let index_off = out.len() as u64;
-        out.extend_from_slice(&(MDVA_HEADER_BYTES as u64).to_le_bytes());
-        out.extend_from_slice(&(raw_payload.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(raw_payload.len() as u32).to_le_bytes());
-        out.extend_from_slice(&tables_off.to_le_bytes());
-        out.extend_from_slice(&index_off.to_le_bytes());
-        out.extend_from_slice(&1u32.to_le_bytes());
-        out.extend_from_slice(b"AVDM");
-        out
-    };
-
-    // Mismatched stack: PUSH_CLIP (empty path) + POP_GROUP
-    let mut mismatch = Vec::new();
-    mismatch.extend_from_slice(&2u32.to_le_bytes());
-    mismatch.push(OP_PUSH_CLIP);
-    mismatch.push(0); // NonZero
-    mismatch.extend_from_slice(&0u32.to_le_bytes()); // cmd_cnt=0
-    mismatch.extend_from_slice(&0u32.to_le_bytes()); // pt_cnt=0
-    mismatch.push(OP_POP_GROUP);
-    let mismatch_buf = build_raw_frame_mdva(&mismatch);
-    let r = MdvaReader::open(&mismatch_buf, MdvaLimits::default()).unwrap();
-    assert!(matches!(r.decode_frame(0), Err(MdvaError::InvalidFormat(_))));
-
-    // Unclosed stack: PUSH_GROUP without POP_GROUP
-    let mut unclosed = Vec::new();
-    unclosed.extend_from_slice(&1u32.to_le_bytes());
-    unclosed.push(OP_PUSH_GROUP);
-    unclosed.push(128);
-    let unclosed_buf = build_raw_frame_mdva(&unclosed);
-    let r = MdvaReader::open(&unclosed_buf, MdvaLimits::default()).unwrap();
-    assert!(matches!(r.decode_frame(0), Err(MdvaError::InvalidFormat(_))));
-
-    // Unknown opcode 0xFE
-    let mut bad_op = Vec::new();
-    bad_op.extend_from_slice(&1u32.to_le_bytes());
-    bad_op.push(0xFE);
-    let bad_op_buf = build_raw_frame_mdva(&bad_op);
-    let r = MdvaReader::open(&bad_op_buf, MdvaLimits::default()).unwrap();
-    assert!(matches!(r.decode_frame(0), Err(MdvaError::InvalidFormat(_))));
+    // 7. Mismatched/unclosed stack & unknown opcodes rejected
+    assert_invalid_frame_payloads(&good);
 }
 
 #[test]
@@ -717,46 +750,9 @@ fn phase_b_cross_language_js_decoder_and_html_wrapper() {
     fs::write(&p_bad, &bad_crc).unwrap();
 
     let player_js = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/html_anim/player.js");
-    let node_script = r#"
-const fs = require('fs');
-const { MdvaDocument } = require(process.argv[1]);
-(async () => {
-  const summaries = [];
-  for (const file of [process.argv[2], process.argv[3]]) {
-    const doc = new MdvaDocument(fs.readFileSync(file));
-    const frameOpCounts = [];
-    for (let i = 0; i < doc.footer.frameCount; i++) {
-      const f = await doc.decodeFrame(i);
-      frameOpCounts.push(f.ops.length);
-    }
-    summaries.push({
-      widthPt: doc.header.widthPt,
-      heightPt: doc.header.heightPt,
-      coordMode: doc.header.coordMode,
-      frameCount: doc.footer.frameCount,
-      styles: doc.styles.length,
-      rasters: doc.rasters.length,
-      frameOpCounts,
-    });
-  }
-  let crcRejected = false;
-  try {
-    const badDoc = new MdvaDocument(fs.readFileSync(process.argv[4]));
-    await badDoc.decodeFrame(0);
-  } catch (e) {
-    crcRejected = /CRC-32 mismatch/.test(String(e));
-  }
-  if (!crcRejected) {
-    console.error('JS decoder failed to reject corrupted CRC');
-    process.exit(2);
-  }
-  console.log(JSON.stringify(summaries));
-})().catch((err) => { console.error(err); process.exit(1); });
-"#;
-
     let output = Command::new("node")
         .arg("-e")
-        .arg(node_script)
+        .arg(NODE_DECODER_CONTRACT_SCRIPT)
         .arg(&player_js)
         .arg(&p_f32)
         .arg(&p_i32)

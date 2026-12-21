@@ -103,13 +103,18 @@ pub(crate) fn request(req: &mut RpcRequest, map: &mut Map<'_>) -> Result<(), Eng
             map(a)?;
             map(b)
         }
-        RegionComponents { region } | RegionSign { region, .. } | RegionSignedDistance { region, .. } | RegisterRegion { region, .. } => map(region),
+        RegionComponents { region }
+        | RegionSign { region, .. }
+        | RegionSignedDistance { region, .. }
+        | RegisterRegion { region, .. } => map(region),
         MeasureScene { scene: s, .. }
         | RenderWith { scene: s, .. }
         | ExportGlb { scene: s, .. }
         | PrepareScene { scene: s } => scene(s, map),
         RenderPreparedFrame { prepared, .. } | MeasurePreparedFrame { prepared, .. } => map(prepared),
-        ExportPdf { diagram: d, .. } | ExportSvg { diagram: d, .. } => diagram(d, map),
+        ExportPdf { diagram: d, .. } | ExportSvg { diagram: d, .. } | PushAnimFrame { diagram: d, .. } => {
+            diagram(d, map)
+        }
         Render2DOverlay { layer, .. } => overlay(layer, map),
         RequireProtocol { .. }
         | BeginScope
@@ -134,7 +139,10 @@ pub(crate) fn request(req: &mut RpcRequest, map: &mut Map<'_>) -> Result<(), Eng
         | RegionFromPath { .. }
         | RegionFromField { .. }
         | ImportMesh3D { .. }
-        | ProjectPoint { .. } => Ok(()),
+        | ProjectPoint { .. }
+        | BeginAnim { .. }
+        | FinishAnim { .. }
+        | AbortAnim { .. } => Ok(()),
     }
 }
 
@@ -152,6 +160,8 @@ pub(crate) fn response(resp: &mut RpcResponse, map: &mut Map<'_>) -> Result<(), 
         }
         Diagram { diagram: d } => diagram(d, map),
         PdfReport { .. }
+        | AnimSession { .. }
+        | AnimReport { .. }
         | GlyphItems { .. }
         | GlyphPaths { .. }
         | CurveBranches { .. }

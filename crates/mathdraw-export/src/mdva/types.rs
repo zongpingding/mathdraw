@@ -302,39 +302,13 @@ pub struct DecodedFrame {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DecodedOp {
-    PushClip {
-        fill_rule: DisplayFillRule,
-        path: Vec<DisplayPathCmd>,
-    },
+    PushClip { fill_rule: DisplayFillRule, path: Vec<DisplayPathCmd> },
     PopClip,
-    PushGroup {
-        opacity: u8,
-    },
+    PushGroup { opacity: u8 },
     PopGroup,
-    TriBatchFlat {
-        verts: Vec<[f64; 2]>,
-        indices: Vec<[u16; 3]>,
-        colors: Vec<[u8; 4]>,
-    },
-    PathFill {
-        fill_rule: DisplayFillRule,
-        rgba: [u8; 4],
-        path: Vec<DisplayPathCmd>,
-    },
-    PathStroke {
-        style_id: u16,
-        dash_offset_pt: f32,
-        path: Vec<DisplayPathCmd>,
-    },
-    PolylineBatch {
-        style_id: u16,
-        dash_offset_pt: f32,
-        lines: Vec<Vec<[f64; 2]>>,
-    },
-    DrawRaster {
-        asset_id: u16,
-        affine: [f32; 6],
-        opacity: u8,
-        clip_path: Option<Vec<DisplayPathCmd>>,
-    },
+    TriBatchFlat { verts: Vec<[f64; 2]>, indices: Vec<[u16; 3]>, colors: Vec<[u8; 4]> },
+    PathFill { fill_rule: DisplayFillRule, rgba: [u8; 4], path: Vec<DisplayPathCmd> },
+    PathStroke { style_id: u16, dash_offset_pt: f32, path: Vec<DisplayPathCmd> },
+    PolylineBatch { style_id: u16, dash_offset_pt: f32, lines: Vec<Vec<[f64; 2]>> },
+    DrawRaster { asset_id: u16, affine: [f32; 6], opacity: u8, clip_path: Option<Vec<DisplayPathCmd>> },
 }

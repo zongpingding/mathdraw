@@ -2,8 +2,12 @@ use crate::cache::DaemonCache;
 use crate::layout::{layout_diagram, measure_diagram};
 use crate::protocol::TexLabel;
 use crate::protocol::{Diagram2DRef, EngineError, RpcResponse, Scene3DRef};
+use mathdraw_core::ColorRgba;
 use mathdraw_core::GeomHandle;
-use mathdraw_export::{write_scene_glb, write_vector_pdf, write_vector_svg, ViewportPanel};
+use mathdraw_export::display_list::ResolvedPage;
+use mathdraw_export::{
+    write_scene_glb, write_vector_pdf, write_vector_svg, MdvaError, MdvaFileWriter, MdvaSpec, ViewportPanel,
+};
 use std::collections::HashSet;
 use std::fmt::Write;
 use std::fs;
@@ -167,4 +171,136 @@ pub(super) fn glb(
     };
     let bytes = write_scene_glb(&scene);
     write_output_bytes(path, &bytes)
+}
+
+struct ActiveAnim {
+    id: u64,
+    background: ColorRgba,
+    writer: MdvaFileWriter,
+}
+
+/// Connection-private streaming MDVA animation writer state (at most one active per connection).
+#[derive(Default)]
+pub(crate) struct AnimSessionState {
+    next_id: u64,
+    active: Option<ActiveAnim>,
+}
+
+impl AnimSessionState {
+    pub(crate) fn abort_active(&mut self) {
+        if let Some(anim) = self.active.take() {
+            anim.writer.abort();
+        }
+    }
+}
+
+impl Drop for AnimSessionState {
+    fn drop(&mut self) {
+        self.abort_active();
+    }
+}
+
+fn mdva_err(e: MdvaError) -> EngineError {
+    let code = match &e {
+        MdvaError::Io(_) => "IO_ERROR",
+        MdvaError::InvalidSpec(_) => "INVALID_SPEC",
+        MdvaError::InvalidFormat(_) => "INVALID_FORMAT",
+        MdvaError::FrameCountMismatch { .. } => "FRAME_COUNT_MISMATCH",
+        MdvaError::FrameIndexMismatch { .. } => "FRAME_INDEX_MISMATCH",
+        MdvaError::CanvasSizeMismatch { .. } => "CANVAS_SIZE_MISMATCH",
+        MdvaError::DisallowedRaster { .. } => "DISALLOWED_RASTER",
+        MdvaError::CoordinateOverflow { .. } => "COORDINATE_OVERFLOW",
+        MdvaError::BudgetExceeded(_) => "BUDGET_EXCEEDED",
+        MdvaError::CrcMismatch { .. } => "CRC_MISMATCH",
+        MdvaError::UnsupportedCapability(_) => "UNSUPPORTED_CAPABILITY",
+    };
+    EngineError::new(code, e.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn begin_anim(
+    path: &str,
+    frame_count: u32,
+    fps_num: u32,
+    fps_den: u32,
+    coord_mode: crate::protocol::RpcCoordMode,
+    coord_scale: f32,
+    playback_mode: crate::protocol::RpcPlaybackMode,
+    export_policy: crate::protocol::RpcExportPolicy,
+    background: ColorRgba,
+    anim: &mut AnimSessionState,
+) -> RpcResponse {
+    if anim.active.is_some() {
+        return RpcResponse::Err {
+            error: EngineError::new("ANIM_IN_PROGRESS", "an animation session is already active on this connection"),
+        };
+    }
+    let spec = MdvaSpec {
+        expected_frames: frame_count,
+        fps_num,
+        fps_den,
+        coord_mode: coord_mode.into(),
+        coord_scale,
+        playback_mode: playback_mode.into(),
+        export_policy: export_policy.into(),
+        compress_frames: true,
+        page_background: background,
+    };
+    match MdvaFileWriter::create(path, spec) {
+        Ok(writer) => {
+            anim.next_id += 1;
+            let anim_id = anim.next_id;
+            anim.active = Some(ActiveAnim { id: anim_id, background, writer });
+            RpcResponse::AnimSession { anim_id }
+        }
+        Err(e) => RpcResponse::Err { error: mdva_err(e) },
+    }
+}
+
+pub(super) fn push_anim_frame(
+    anim_id: u64,
+    frame_idx: u32,
+    diagram: &Diagram2DRef,
+    cache: &mut DaemonCache,
+    anim: &mut AnimSessionState,
+) -> RpcResponse {
+    let Some(active) = anim.active.as_mut().filter(|a| a.id == anim_id) else {
+        return RpcResponse::Err {
+            error: EngineError::new("INVALID_ANIM_ID", format!("unknown or inactive anim_id {anim_id}")),
+        };
+    };
+    let (page_w, page_h, panels) = match collect_layout_panels(diagram, cache) {
+        Ok(v) => v,
+        Err(error) => return RpcResponse::Err { error },
+    };
+    let page = ResolvedPage { width_pt: page_w, height_pt: page_h, background: active.background, panels: &panels };
+    match active.writer.push_frame(frame_idx, &page) {
+        Ok(()) => RpcResponse::Ok,
+        Err(e) => RpcResponse::Err { error: mdva_err(e) },
+    }
+}
+
+pub(super) fn finish_anim(anim_id: u64, anim: &mut AnimSessionState) -> RpcResponse {
+    if !anim.active.as_ref().is_some_and(|a| a.id == anim_id) {
+        return RpcResponse::Err {
+            error: EngineError::new("INVALID_ANIM_ID", format!("unknown or inactive anim_id {anim_id}")),
+        };
+    }
+    let active = anim.active.take().unwrap();
+    match active.writer.finish() {
+        Ok(report) => RpcResponse::AnimReport { report: report.into() },
+        Err(e) => RpcResponse::Err { error: mdva_err(e) },
+    }
+}
+
+pub(super) fn abort_anim(anim_id: u64, anim: &mut AnimSessionState) -> RpcResponse {
+    if !anim.active.as_ref().is_some_and(|a| a.id == anim_id) {
+        return RpcResponse::Err {
+            error: EngineError::new("INVALID_ANIM_ID", format!("unknown or inactive anim_id {anim_id}")),
+        };
+    }
+    if let Some(active) = anim.active.take() {
+        active.writer.abort();
+    }
+    RpcResponse::Ok
 }
