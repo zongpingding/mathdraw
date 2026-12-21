@@ -155,7 +155,7 @@ impl<'a> MdvaReader<'a> {
             return Err(MdvaError::InvalidFormat(format!("unknown MDVA header flags: 0x{flags:04x}")));
         }
         let req_caps = hc.read_u32()?;
-        if req_caps != 0 {
+        if req_caps & !CAP_GOURAUD != 0 {
             return Err(MdvaError::UnsupportedCapability(req_caps));
         }
         let width_pt = hc.read_f32()?;
@@ -411,7 +411,8 @@ impl<'a> MdvaReader<'a> {
             OP_POP_CLIP => Self::decode_pop_stack(stack, StackKind::Clip, DecodedOp::PopClip, "POP_CLIP"),
             OP_PUSH_GROUP => self.decode_push_group(c, stack),
             OP_POP_GROUP => Self::decode_pop_stack(stack, StackKind::Group, DecodedOp::PopGroup, "POP_GROUP"),
-            OP_TRI_BATCH_FLAT => self.decode_tri_batch_flat(c),
+            OP_TRI_BATCH_FLAT => self.decode_tri_batch(c, false),
+            OP_TRI_BATCH_GOURAUD if self.meta.header.req_caps & CAP_GOURAUD != 0 => self.decode_tri_batch(c, true),
             OP_PATH_FILL => self.decode_path_fill(c),
             OP_PATH_STROKE => self.decode_path_stroke(c),
             OP_POLYLINE_BATCH => self.decode_polyline_batch(c),
@@ -458,7 +459,7 @@ impl<'a> MdvaReader<'a> {
         }
     }
 
-    fn decode_tri_batch_flat(&self, c: &mut ByteCursor<'_>) -> Result<DecodedOp, MdvaError> {
+    fn decode_tri_batch(&self, c: &mut ByteCursor<'_>, gouraud: bool) -> Result<DecodedOp, MdvaError> {
         let v_cnt = c.read_u16()? as usize;
         let verts = self.decode_coord_stream_abs(c, v_cnt)?;
         let t_cnt = c.read_u32()? as usize;
@@ -466,17 +467,21 @@ impl<'a> MdvaReader<'a> {
             t_cnt.checked_mul(3).ok_or_else(|| MdvaError::BudgetExceeded("triangle index count overflow".into()))?;
         let zz_idx = c.read_u16_planes(idx_cnt)?;
         let indices = Self::decode_tri_indices(&zz_idx, v_cnt, t_cnt)?;
+        let count = if gouraud { v_cnt } else { t_cnt };
         let color_bytes = c.read_bytes(
-            t_cnt.checked_mul(4).ok_or_else(|| MdvaError::BudgetExceeded("triangle color count overflow".into()))?,
+            count.checked_mul(4).ok_or_else(|| MdvaError::BudgetExceeded("triangle color count overflow".into()))?,
         )?;
-        let mut colors = Vec::with_capacity(t_cnt);
-        for i in 0..t_cnt {
+        let mut colors = Vec::with_capacity(count);
+        for i in 0..count {
             colors.push([
                 color_bytes[i],
-                color_bytes[t_cnt + i],
-                color_bytes[2 * t_cnt + i],
-                color_bytes[3 * t_cnt + i],
+                color_bytes[count + i],
+                color_bytes[2 * count + i],
+                color_bytes[3 * count + i],
             ]);
+        }
+        if gouraud {
+            return Ok(DecodedOp::TriBatchGouraud { verts, indices, colors });
         }
         Ok(DecodedOp::TriBatchFlat { verts, indices, colors })
     }

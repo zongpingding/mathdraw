@@ -26,6 +26,8 @@ pub const OP_PUSH_CLIP: u8 = 0x01;
 pub const OP_POP_CLIP: u8 = 0x02;
 pub const OP_PUSH_GROUP: u8 = 0x03;
 pub const OP_POP_GROUP: u8 = 0x04;
+pub const CAP_GOURAUD: u32 = 1 << 0;
+pub const OP_TRI_BATCH_GOURAUD: u8 = 0x11;
 pub const OP_TRI_BATCH_FLAT: u8 = 0x10;
 pub const OP_PATH_FILL: u8 = 0x20;
 pub const OP_PATH_STROKE: u8 = 0x21;
@@ -302,13 +304,46 @@ pub struct DecodedFrame {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DecodedOp {
-    PushClip { fill_rule: DisplayFillRule, path: Vec<DisplayPathCmd> },
+    PushClip {
+        fill_rule: DisplayFillRule,
+        path: Vec<DisplayPathCmd>,
+    },
     PopClip,
-    PushGroup { opacity: u8 },
+    PushGroup {
+        opacity: u8,
+    },
     PopGroup,
-    TriBatchFlat { verts: Vec<[f64; 2]>, indices: Vec<[u16; 3]>, colors: Vec<[u8; 4]> },
-    PathFill { fill_rule: DisplayFillRule, rgba: [u8; 4], path: Vec<DisplayPathCmd> },
-    PathStroke { style_id: u16, dash_offset_pt: f32, path: Vec<DisplayPathCmd> },
-    PolylineBatch { style_id: u16, dash_offset_pt: f32, lines: Vec<Vec<[f64; 2]>> },
-    DrawRaster { asset_id: u16, affine: [f32; 6], opacity: u8, clip_path: Option<Vec<DisplayPathCmd>> },
+    /// One straight RGBA8 colour per indexed vertex.
+    TriBatchGouraud {
+        verts: Vec<[f64; 2]>,
+        indices: Vec<[u16; 3]>,
+        colors: Vec<[u8; 4]>,
+    },
+    /// One straight RGBA8 colour per face.
+    TriBatchFlat {
+        verts: Vec<[f64; 2]>,
+        indices: Vec<[u16; 3]>,
+        colors: Vec<[u8; 4]>,
+    },
+    PathFill {
+        fill_rule: DisplayFillRule,
+        rgba: [u8; 4],
+        path: Vec<DisplayPathCmd>,
+    },
+    PathStroke {
+        style_id: u16,
+        dash_offset_pt: f32,
+        path: Vec<DisplayPathCmd>,
+    },
+    PolylineBatch {
+        style_id: u16,
+        dash_offset_pt: f32,
+        lines: Vec<Vec<[f64; 2]>>,
+    },
+    DrawRaster {
+        asset_id: u16,
+        affine: [f32; 6],
+        opacity: u8,
+        clip_path: Option<Vec<DisplayPathCmd>>,
+    },
 }

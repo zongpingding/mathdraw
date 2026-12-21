@@ -111,6 +111,7 @@ pub struct MdvaWriter<W: Write + Seek> {
     total_raw_bytes: u64,
     heaviest_idx: u32,
     heaviest_comp: u32,
+    required_caps: u32,
     finished: bool,
 }
 
@@ -152,6 +153,7 @@ impl<W: Write + Seek> MdvaWriter<W> {
             total_raw_bytes: 0,
             heaviest_idx: 0,
             heaviest_comp: 0,
+            required_caps: 0,
             finished: false,
         })
     }
@@ -280,7 +282,7 @@ impl<W: Write + Seek> MdvaWriter<W> {
         self.out.write_all(&MDVA_MAGIC)?;
         self.out.write_all(&MDVA_WIRE_VERSION.to_le_bytes())?;
         self.out.write_all(&flags.to_le_bytes())?;
-        self.out.write_all(&0u32.to_le_bytes())?; // req_caps = 0 (Flat baseline)
+        self.out.write_all(&self.required_caps.to_le_bytes())?;
         self.out.write_all(&width_pt.to_le_bytes())?;
         self.out.write_all(&height_pt.to_le_bytes())?;
         self.out.write_all(&self.fps_num.to_le_bytes())?;
@@ -601,6 +603,7 @@ impl<W: Write + Seek> FrameEncoder<'_, W> {
 
     fn emit_tri_chunk(
         &mut self,
+        gouraud: bool,
         verts: &[[f64; 2]],
         indices: &[[u16; 3]],
         colors: &[[u8; 4]],
@@ -609,7 +612,12 @@ impl<W: Write + Seek> FrameEncoder<'_, W> {
             return Ok(());
         }
         self.op_count += 1;
-        self.raw_ops.push(OP_TRI_BATCH_FLAT);
+        if gouraud {
+            self.writer.required_caps |= CAP_GOURAUD;
+            self.raw_ops.push(OP_TRI_BATCH_GOURAUD);
+        } else {
+            self.raw_ops.push(OP_TRI_BATCH_FLAT);
+        }
         self.raw_ops.extend_from_slice(&(verts.len() as u16).to_le_bytes());
         self.encode_coord_stream_abs(verts)?;
         self.raw_ops.extend_from_slice(&(indices.len() as u32).to_le_bytes());
@@ -684,14 +692,19 @@ impl<W: Write + Seek> DisplaySink for FrameEncoder<'_, W> {
         Ok(())
     }
 
-    fn tri_batch_flat(&mut self, tris: &[DisplayTri]) -> Result<(), Self::Error> {
+    fn tri_batch(&mut self, tris: &[DisplayTri]) -> Result<(), Self::Error> {
         if tris.is_empty() {
             return Ok(());
         }
-        // Deduplicate vertices in exact quantized/f32 space; auto-split chunks > 65,535 verts
+        // Keep discontinuous normals/colours distinct at coincident positions.
+        let gouraud = tris.iter().any(|tri| {
+            let [a, b, c] = tri.colors.map(color_to_rgba8);
+            a != b || b != c
+        });
+        // Split chunks above 65,535 vertices
         // strictly in draw order without closing any enclosing clip or transparency group.
         let mut verts: Vec<[f64; 2]> = Vec::new();
-        let mut vmap: HashMap<(u64, u64), u16> = HashMap::new();
+        let mut vmap: HashMap<((u64, u64), [u8; 4]), u16> = HashMap::new();
         let mut indices: Vec<[u16; 3]> = Vec::new();
         let mut colors: Vec<[u8; 4]> = Vec::new();
 
@@ -699,9 +712,10 @@ impl<W: Write + Seek> DisplaySink for FrameEncoder<'_, W> {
         let scale = self.writer.spec.coord_scale;
 
         for tri in tris {
-            let mut keys = [(0u64, 0u64); 3];
+            let mut keys = [((0u64, 0u64), [0; 4]); 3];
             for (k, &[x, y]) in tri.p.iter().enumerate() {
-                keys[k] = match mode {
+                keys[k].1 = if gouraud { color_to_rgba8(tri.colors[k]) } else { [0; 4] };
+                keys[k].0 = match mode {
                     CoordMode::F32Planar => {
                         let fx = check_finite_f32(x, self.frame_idx)?;
                         let fy = check_finite_f32(y, self.frame_idx)?;
@@ -716,7 +730,7 @@ impl<W: Write + Seek> DisplaySink for FrameEncoder<'_, W> {
             }
             let new_needed = keys.iter().filter(|k| !vmap.contains_key(k)).count();
             if verts.len() + new_needed > MAX_TRI_BATCH_VERTS {
-                self.emit_tri_chunk(&verts, &indices, &colors)?;
+                self.emit_tri_chunk(gouraud, &verts, &indices, &colors)?;
                 verts.clear();
                 vmap.clear();
                 indices.clear();
@@ -724,22 +738,22 @@ impl<W: Write + Seek> DisplaySink for FrameEncoder<'_, W> {
             }
             let mut tri_idx = [0u16; 3];
             for k in 0..3 {
-                let id = match vmap.get(&keys[k]) {
-                    Some(&id) => id,
-                    None => {
-                        let id = verts.len() as u16;
-                        verts.push(tri.p[k]);
-                        vmap.insert(keys[k], id);
-                        id
+                tri_idx[k] = *vmap.entry(keys[k]).or_insert_with(|| {
+                    let id = verts.len() as u16;
+                    verts.push(tri.p[k]);
+                    if gouraud {
+                        colors.push(keys[k].1);
                     }
-                };
-                tri_idx[k] = id;
+                    id
+                });
             }
             indices.push(tri_idx);
-            colors.push(color_to_rgba8(tri.color));
+            if !gouraud {
+                colors.push(color_to_rgba8(tri.colors[0]));
+            }
         }
 
-        self.emit_tri_chunk(&verts, &indices, &colors)
+        self.emit_tri_chunk(gouraud, &verts, &indices, &colors)
     }
 
     fn path_fill(

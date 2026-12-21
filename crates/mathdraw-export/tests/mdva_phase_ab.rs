@@ -697,8 +697,8 @@ fn phase_b_malformed_inputs_and_budgets_rejected() {
 
     // 3. Unsupported req_caps
     let mut bad = good.clone();
-    bad[8..12].copy_from_slice(&1u32.to_le_bytes());
-    assert!(matches!(MdvaReader::open(&bad, MdvaLimits::default()), Err(MdvaError::UnsupportedCapability(1))));
+    bad[8..12].copy_from_slice(&2u32.to_le_bytes());
+    assert!(matches!(MdvaReader::open(&bad, MdvaLimits::default()), Err(MdvaError::UnsupportedCapability(2))));
 
     // 4. CRC mismatch
     let mut bad = good.clone();
@@ -785,4 +785,68 @@ fn phase_b_cross_language_js_decoder_and_html_wrapper() {
     let _ = fs::remove_file(&p_i32);
     let _ = fs::remove_file(&p_bad);
     let _ = fs::remove_dir(&dir);
+}
+
+fn shaded_square(mode: CoordMode) -> Vec<u8> {
+    use glam::DVec2 as V;
+    let mut scene = RenderedScene2D::empty((16., 16.));
+    scene.tuning.panel_border_width_pt = 0.;
+    let mut mesh = build_rotating_scene(0., TransparencyMode::PerFacet, false)
+        .meshes
+        .into_iter()
+        .find(|m| !m.front_tris.is_empty())
+        .unwrap();
+    mesh.front_clip_contours.clear();
+    mesh.back_tris.clear();
+    mesh.silhouette_stroke = None;
+    mesh.hidden_silhouette_stroke = None;
+    mesh.material.base_color.a = 1.;
+    mesh.material.shading = ShadingMode::Gouraud;
+    let mut first = mesh.front_tris[0].clone();
+    let red = ColorRgba::rgb(1., 0., 0.);
+    let green = ColorRgba::rgb(0., 1., 0.);
+    let blue = ColorRgba::rgb(0., 0., 1.);
+    first.p = [V::new(0., 16.), V::new(16., 16.), V::ZERO];
+    first.vertex_colors = [red, green, blue];
+    let mut second = first.clone();
+    second.p = [V::ZERO, V::new(16., 16.), V::new(16., 0.)];
+    // The blue corner is shared. The green and red corners coincide but must not merge.
+    second.vertex_colors = [blue, red, green];
+    mesh.front_tris = vec![first, second];
+    scene.meshes.push(mesh);
+    let panels = [ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene: &scene }];
+    let page = ResolvedPage { width_pt: 16., height_pt: 16., background: ColorRgba::rgb(1., 1., 1.), panels: &panels };
+    let mut writer = MdvaWriter::new(Cursor::new(vec![]), MdvaSpec { coord_mode: mode, ..Default::default() }).unwrap();
+    writer.push_frame(0, &page).unwrap();
+    writer.finish().unwrap().0.into_inner()
+}
+
+#[test]
+fn gouraud_corner_colours_roundtrip_and_shared_edges_cover_once() {
+    use mathdraw_export::mdva::types::CAP_GOURAUD;
+    use std::io::Write;
+    for mode in [CoordMode::I32PlanarDelta, CoordMode::F32Planar] {
+        let mut buf = shaded_square(mode);
+        let reader = MdvaReader::open(&buf, MdvaLimits::default()).unwrap();
+        assert_eq!(reader.metadata().header.req_caps, CAP_GOURAUD);
+        let frame = reader.decode_frame(0).unwrap();
+        let (verts, indices, colors) = frame
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                DecodedOp::TriBatchGouraud { verts, indices, colors } => Some((verts, indices, colors)),
+                _ => None,
+            })
+            .expect("Gouraud triangle batch");
+        assert_eq!(verts.len(), 5);
+        assert_eq!(indices, &[[0, 1, 2], [2, 3, 4]]);
+        assert_eq!(colors, &[[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 0, 0, 255], [0, 255, 0, 255]]);
+        let mut node =
+            Command::new("node").arg("tests/mdva_pixels.js").stdin(std::process::Stdio::piped()).spawn().unwrap();
+        node.stdin.take().unwrap().write_all(&buf).unwrap();
+        assert!(node.wait().unwrap().success());
+        buf[8..12].fill(0);
+        let reader = MdvaReader::open(&buf, MdvaLimits::default()).unwrap();
+        assert!(matches!(reader.decode_frame(0), Err(MdvaError::InvalidFormat(_))));
+    }
 }

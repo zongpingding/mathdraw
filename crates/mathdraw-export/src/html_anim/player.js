@@ -19,6 +19,8 @@
   const OP_POP_CLIP = 0x02;
   const OP_PUSH_GROUP = 0x03;
   const OP_POP_GROUP = 0x04;
+  const CAP_GOURAUD = 1;
+  const OP_TRI_BATCH_GOURAUD = 0x11;
   const OP_TRI_BATCH_FLAT = 0x10;
   const OP_PATH_FILL = 0x20;
   const OP_PATH_STROKE = 0x21;
@@ -469,7 +471,7 @@
         throw new Error(`Unknown MDVA header flags: 0x${flags.toString(16)}`);
       }
       const reqCaps = hc.readU32();
-      if (reqCaps !== 0) {
+      if ((reqCaps & ~CAP_GOURAUD) !== 0) {
         throw new Error(`Unsupported required MDVA capability bits: 0x${reqCaps.toString(16)}`);
       }
       const widthPt = hc.readF32();
@@ -797,7 +799,10 @@
         } else if (opcode === OP_POP_GROUP) {
           if (stack.pop() !== "group") throw new Error("Mismatched POP_GROUP");
           ops[i] = { op: opcode };
-        } else if (opcode === OP_TRI_BATCH_FLAT) {
+        } else if (isTriangle(opcode)) {
+          if (opcode === OP_TRI_BATCH_GOURAUD && !(this.header.reqCaps & CAP_GOURAUD)) {
+            throw new Error("Gouraud triangles require CAP_GOURAUD");
+          }
           const vCnt = c.readU16();
           const verts = this._decodeCoordStreamAbs(c, vCnt);
           const tCnt = c.readU32();
@@ -809,7 +814,7 @@
             if (prev >= vCnt) throw new Error(`Triangle index ${prev} >= vCnt ${vCnt}`);
             indices[k] = prev;
           }
-          const colBytes = c.readBytes(tCnt * 4);
+          const colBytes = c.readBytes((opcode === OP_TRI_BATCH_FLAT ? tCnt : vCnt) * 4);
           ops[i] = { op: opcode, vCnt, verts, tCnt, indices, colBytes };
         } else if (opcode === OP_PATH_FILL) {
           const rule = c.readU8();
@@ -922,6 +927,127 @@
     }
   }
 
+  function isTriangle(op) {
+    return op === OP_TRI_BATCH_FLAT || op === OP_TRI_BATCH_GOURAUD;
+  }
+
+  // Resolve a whole run of batches together, including u16 chunk boundaries.
+  // Rows and spans are half-open. Both owners evaluate their common edge from
+  // top to bottom, so every sample on it belongs to exactly one triangle.
+  function triangleBounds(ops, start, end, m, width, height) {
+    let left = width, top = height, right = 0, bottom = 0;
+    for (let i = start; i < end; i++) {
+      const { xs, ys } = ops[i].verts;
+      for (let j = 0; j < xs.length; j++) {
+        const x = xs[j] * m.a + m.e, y = ys[j] * m.d + m.f;
+        left = Math.min(left, x);
+        top = Math.min(top, y);
+        right = Math.max(right, x);
+        bottom = Math.max(bottom, y);
+      }
+    }
+    const x = Math.max(0, Math.floor(left)), y = Math.max(0, Math.floor(top));
+    return { x, y, w: Math.min(width, Math.ceil(right)) - x, h: Math.min(height, Math.ceil(bottom)) - y };
+  }
+
+  // Premultiplied source-over at sample resolution. Interpolate straight
+  // sRGB before multiplication, retaining draw order for overlapping facets.
+  function span(buf, pos, count, c, dx, dy, u, v) {
+    let r = c[0] + u * dx[0] + v * dy[0];
+    let g = c[1] + u * dx[1] + v * dy[1];
+    let b = c[2] + u * dx[2] + v * dy[2];
+    let a = c[3] + u * dx[3] + v * dy[3];
+    for (let i = 0; i < count; i++, pos += 4) {
+      const opacity = Math.min(1, Math.max(0, a / 255));
+      const keep = 1 - opacity;
+      buf[pos] = r * opacity + buf[pos] * keep;
+      buf[pos+1] = g * opacity + buf[pos+1] * keep;
+      buf[pos+2] = b * opacity + buf[pos+2] * keep;
+      buf[pos+3] = a + buf[pos+3] * keep;
+      r += dx[0]; g += dx[1]; b += dx[2]; a += dx[3];
+    }
+  }
+
+  function sampleBatch(op, m, box, buf) {
+    const { verts: { xs, ys }, indices, tCnt, colBytes } = op;
+    const flat = op.op === OP_TRI_BATCH_FLAT;
+    const stride = flat ? tCnt : op.vCnt;
+    const w = box.w * 2, h = box.h * 2;
+    const c = new Float64Array(4), dx = new Float64Array(4), dy = new Float64Array(4);
+    for (let t = 0; t < tCnt; t++) {
+      let i = indices[3*t], j = indices[3*t+1], k = indices[3*t+2];
+      if (ys[i] > ys[j]) [i,j] = [j,i];
+      if (ys[j] > ys[k]) [j,k] = [k,j];
+      if (ys[i] > ys[j]) [i,j] = [j,i];
+      const x0 = 2*(xs[i]*m.a + m.e - box.x), y0 = 2*(ys[i]*m.d + m.f - box.y);
+      const x1 = 2*(xs[j]*m.a + m.e - box.x), y1 = 2*(ys[j]*m.d + m.f - box.y);
+      const x2 = 2*(xs[k]*m.a + m.e - box.x), y2 = 2*(ys[k]*m.d + m.f - box.y);
+      const area = (x1-x0)*(y2-y0) - (x2-x0)*(y1-y0);
+      if (!area) continue;
+      for (let ch = 0; ch < 4; ch++) {
+        const offset = stride * ch;
+        c[ch] = colBytes[offset + (flat ? t : i)];
+        if (flat) continue;
+        const d1 = colBytes[offset+j] - c[ch], d2 = colBytes[offset+k] - c[ch];
+        dx[ch] = (d1*(y2-y0) - d2*(y1-y0)) / area;
+        dy[ch] = (d2*(x1-x0) - d1*(x2-x0)) / area;
+      }
+      const stop = Math.min(h, Math.ceil(y2-0.5));
+      for (let row = Math.max(0, Math.ceil(y0-0.5)); row < stop; row++) {
+        const y = row + 0.5;
+        const a = x0 + (y-y0)*(x2-x0)/(y2-y0);
+        const b = y < y1 ? x0 + (y-y0)*(x1-x0)/(y1-y0) : x1 + (y-y1)*(x2-x1)/(y2-y1);
+        const l = Math.max(0, Math.ceil(Math.min(a,b)-0.5));
+        const r = Math.min(w, Math.ceil(Math.max(a,b)-0.5));
+        if (r > l) span(buf, 4*(row*w+l), r-l, c, dx, dy, l+0.5-x0, y-y0);
+      }
+    }
+  }
+
+  function resolveSamples(buf, w, h, out) {
+    const stride = w * 8;
+    for (let y = 0; y < h; y++) {
+      let p = 2*y*stride, dst = 4*y*w;
+      for (let x = 0; x < w; x++, p += 8, dst += 4) {
+        const q = p + stride;
+        const alpha = buf[p+3] + buf[p+7] + buf[q+3] + buf[q+7];
+        const scale = alpha ? 255 / alpha : 0;
+        for (let ch = 0; ch < 3; ch++) {
+          out[dst+ch] = scale * (buf[p+ch] + buf[p+4+ch] + buf[q+ch] + buf[q+4+ch]);
+        }
+        out[dst+3] = alpha / 4;
+      }
+    }
+  }
+
+  // Canvas drawImage preserves the current clip and isolated group. Reuse
+  // scratch space across frames and cap the multisample allocation per strip.
+  let triangleCanvas, samples = new Float32Array(0);
+  function drawTriangles(ctx, ops, start, end) {
+    const m = ctx.getTransform();
+    const box = triangleBounds(ops, start, end, m, ctx.canvas.width, ctx.canvas.height);
+    if (box.w <= 0 || box.h <= 0) return;
+    const rows = Math.min(box.h, Math.max(1, Math.floor(524288 / box.w)));
+    const size = box.w * rows * 16;
+    if (samples.length < size) samples = new Float32Array(size);
+    if (!triangleCanvas) triangleCanvas = document.createElement("canvas");
+    if (triangleCanvas.width < box.w) triangleCanvas.width = box.w;
+    if (triangleCanvas.height < rows) triangleCanvas.height = rows;
+    const scratch = triangleCanvas.getContext("2d");
+    const pixels = scratch.createImageData(box.w, rows);
+    ctx.save();
+    ctx.resetTransform();
+    for (let row = 0; row < box.h; row += rows) {
+      const strip = { ...box, y: box.y + row, h: Math.min(rows, box.h-row) };
+      samples.fill(0, 0, size);
+      for (let i = start; i < end; i++) sampleBatch(ops[i], m, strip, samples);
+      resolveSamples(samples, box.w, strip.h, pixels.data);
+      scratch.putImageData(pixels, 0, 0);
+      ctx.drawImage(triangleCanvas, 0, 0, box.w, strip.h, box.x, strip.y, box.w, strip.h);
+    }
+    ctx.restore();
+  }
+
   function renderFrameToCanvas2D(doc, frame, targetCanvas, viewTransform) {
     const W = targetCanvas.width;
     const H = targetCanvas.height;
@@ -993,27 +1119,11 @@
         parent.globalAlpha = popped.opacity;
         parent.drawImage(popped.canvas, 0, 0);
         parent.restore();
-      } else if (op.op === OP_TRI_BATCH_FLAT) {
-        const { verts, tCnt, indices, colBytes } = op;
-        const { xs, ys } = verts;
-        // Phase A clean baseline: standard flat triangle fills with zero speculative seam hacks
-        for (let t = 0; t < tCnt; t++) {
-          const i0 = indices[3 * t];
-          const i1 = indices[3 * t + 1];
-          const i2 = indices[3 * t + 2];
-          ctx.beginPath();
-          ctx.moveTo(xs[i0], ys[i0]);
-          ctx.lineTo(xs[i1], ys[i1]);
-          ctx.lineTo(xs[i2], ys[i2]);
-          ctx.closePath();
-          ctx.fillStyle = rgbaCss(
-            colBytes[t],
-            colBytes[tCnt + t],
-            colBytes[2 * tCnt + t],
-            colBytes[3 * tCnt + t]
-          );
-          ctx.fill();
-        }
+      } else if (isTriangle(op.op)) {
+        let end = i + 1;
+        while (end < frame.ops.length && isTriangle(frame.ops[end].op)) end++;
+        drawTriangles(ctx, frame.ops, i, end);
+        i = end - 1;
       } else if (op.op === OP_PATH_FILL) {
         tracePath(ctx, op.path);
         ctx.fillStyle = op.css;
@@ -1247,7 +1357,7 @@
   }
 
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { MdvaDocument, crc32Ieee, inflateRawPureJs, DEFAULT_LIMITS };
+    module.exports = { sampleBatch, resolveSamples, MdvaDocument, crc32Ieee, inflateRawPureJs, DEFAULT_LIMITS };
   } else {
     globalScope.MdvaPlayer = { MdvaDocument, renderFrameToCanvas2D, bootBrowserPlayer };
     if (typeof document !== "undefined") {

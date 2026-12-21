@@ -30,11 +30,11 @@ pub enum DisplayPathCmd {
     Close,
 }
 
-/// High-precision 2D triangle with flat sRGB straight RGBA color.
+/// High-precision 2D triangle with straight sRGB RGBA at each corner.
 #[derive(Clone, Copy, Debug)]
 pub struct DisplayTri {
     pub p: [[f64; 2]; 3],
-    pub color: ColorRgba,
+    pub colors: [ColorRgba; 3],
 }
 
 /// Normalized stroke style (excluding per-draw dash phase).
@@ -90,7 +90,7 @@ pub trait DisplaySink {
     fn pop_clip(&mut self) -> Result<(), Self::Error>;
     fn push_group(&mut self, opacity: f32) -> Result<(), Self::Error>;
     fn pop_group(&mut self) -> Result<(), Self::Error>;
-    fn tri_batch_flat(&mut self, tris: &[DisplayTri]) -> Result<(), Self::Error>;
+    fn tri_batch(&mut self, tris: &[DisplayTri]) -> Result<(), Self::Error>;
     fn path_fill(
         &mut self,
         rule: DisplayFillRule,
@@ -119,7 +119,7 @@ pub enum RecordedOp {
     PopClip,
     PushGroup(f32),
     PopGroup,
-    TriBatchFlat(Vec<DisplayTri>),
+    TriBatch(Vec<DisplayTri>),
     PathFill(DisplayFillRule, ColorRgba, Vec<DisplayPathCmd>),
     PathStroke(DisplayStroke, f32, Vec<DisplayPathCmd>),
     PolylineBatch(DisplayStroke, f32, Vec<Vec<[f64; 2]>>),
@@ -163,8 +163,8 @@ impl DisplaySink for RecordingSink {
         Ok(())
     }
 
-    fn tri_batch_flat(&mut self, tris: &[DisplayTri]) -> Result<(), Self::Error> {
-        self.ops.push(RecordedOp::TriBatchFlat(tris.to_vec()));
+    fn tri_batch(&mut self, tris: &[DisplayTri]) -> Result<(), Self::Error> {
+        self.ops.push(RecordedOp::TriBatch(tris.to_vec()));
         Ok(())
     }
 
@@ -234,13 +234,6 @@ fn rect_path(x: f64, y: f64, w: f64, h: f64) -> Vec<DisplayPathCmd> {
         DisplayPathCmd::LineTo(x, y + h),
         DisplayPathCmd::Close,
     ]
-}
-
-fn avg_tri_color(tri: &ProjectedTri2D, alpha: f32) -> ColorRgba {
-    let c0 = tri.vertex_colors[0];
-    let c1 = tri.vertex_colors[1];
-    let c2 = tri.vertex_colors[2];
-    ColorRgba { r: (c0.r + c1.r + c2.r) / 3.0, g: (c0.g + c1.g + c2.g) / 3.0, b: (c0.b + c1.b + c2.b) / 3.0, a: alpha }
 }
 
 fn clip_contours_to_path(contours: &[ClipContour2D], xf: PanelTransform) -> Vec<DisplayPathCmd> {
@@ -463,10 +456,10 @@ fn lower_sheet_tris<S: DisplaySink>(
     for tri in tris {
         batch.push(DisplayTri {
             p: [xf.pt(tri.p[0].x, tri.p[0].y), xf.pt(tri.p[1].x, tri.p[1].y), xf.pt(tri.p[2].x, tri.p[2].y)],
-            color: avg_tri_color(tri, tri_alpha),
+            colors: tri.vertex_colors.map(|color| ColorRgba { a: tri_alpha, ..color }),
         });
     }
-    sink.tri_batch_flat(&batch)?;
+    sink.tri_batch(&batch)?;
 
     if let Some(edge) = mesh_edge {
         if !edges.is_empty() {
@@ -583,10 +576,10 @@ fn lower_wrapped_polys<S: DisplaySink>(
             .iter()
             .map(|t| DisplayTri {
                 p: [xf.pt(t[0].x, t[0].y), xf.pt(t[1].x, t[1].y), xf.pt(t[2].x, t[2].y)],
-                color: tri_col,
+                colors: [tri_col; 3],
             })
             .collect();
-        sink.tri_batch_flat(&batch)?;
+        sink.tri_batch(&batch)?;
         if grouped {
             sink.pop_group()?;
         }
