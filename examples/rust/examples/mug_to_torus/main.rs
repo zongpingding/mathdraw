@@ -48,7 +48,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         fps_num: fps,
         fps_den: 1,
         coord_mode: CoordMode::I32PlanarDelta,
-        coord_scale: 64.,
+        coord_scale: 16.,
         playback_mode: PlaybackMode::Loop,
         export_policy: ExportPolicy::VectorOnly,
         compress_frames: true,

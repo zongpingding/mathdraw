@@ -14,4 +14,4 @@ cargo run --locked --release -p mathdraw-examples --example mug_to_torus
 
 运行 `cargo test --locked --release -p mathdraw-examples --example mug_to_torus` 可检查边的配对、欧拉示性数及形变采样中的局部面片朝向。该检查不证明任意两片曲面全程无自交。
 
-默认循环共 1200 帧。该示例在绘图阶段选择 32 层色带，并在 `append_ring` 中按 0.08 pt 容差简化轮廓。与 [Haskell 三维场景版](../../../plain/haskell/mug_to_torus/README.md)比较时，请区分画面表达和文件编码的影响。详见 [MDVA 优化方案](../../../../docs/MDVA_HASKELL_OPTIMIZATION_PLAN.md)。
+默认循环共 1200 帧。该示例在绘图阶段保留 32 层色带（`0.20 pt` 容差简化），将可见网格线与轮廓线拼接为连续折线后再做亚像素简化（网格 `0.10 pt`、外轮廓 `0.08 pt`），地面阴影改用 4 段精确三次贝塞尔椭圆，并将 `I32PlanarDelta` 坐标量化精度设为 `16`（`1/16 pt`）。与 [Haskell 三维场景版](../../../plain/haskell/mug_to_torus/README.md)比较时，请区分画面表达和文件编码的影响。详见 [MDVA 优化方案](../../../../docs/MDVA_HASKELL_OPTIMIZATION_PLAN.md)。
