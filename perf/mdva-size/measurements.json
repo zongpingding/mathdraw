@@ -1,0 +1,467 @@
+{
+  "baselines": [
+    {
+      "file": "comparison.mdva",
+      "mdva": 7346153,
+      "html": 9846845,
+      "shell": 51973,
+      "metadata": 14504,
+      "sizes": {
+        "deflate": 7331649,
+        "zstd": 7367942,
+        "raw": 32771400,
+        "zlib9_sample": 240960,
+        "deflate_sample": 244229,
+        "group30": 2051369,
+        "diff30": 894258
+      },
+      "field_sample": {
+        "paths": 6620,
+        "positions": 73240,
+        "indices": 45740,
+        "colours": 111007
+      },
+      "identical_previous": {
+        "paths": 599,
+        "positions": 599,
+        "indices": 599,
+        "colours": 0
+      }
+    },
+    {
+      "file": "rust600.mdva",
+      "mdva": 27565202,
+      "html": 36805571,
+      "shell": 51967,
+      "metadata": 14552,
+      "sizes": {
+        "deflate": 27550650,
+        "zstd": 26907930,
+        "raw": 112951646,
+        "zlib9_sample": 905990,
+        "deflate_sample": 918285,
+        "group30": 21564376,
+        "diff30": 21564376
+      },
+      "field_sample": {
+        "paths": 322658,
+        "strokes": 588670
+      },
+      "identical_previous": {
+        "paths": 0,
+        "strokes": 0
+      }
+    },
+    {
+      "file": "surface(32,1,64).mdva",
+      "mdva": 8745311,
+      "html": 11712383,
+      "shell": 51967,
+      "metadata": 14520,
+      "sizes": {
+        "deflate": 8730791,
+        "zstd": 8687962,
+        "raw": 22794768,
+        "zlib9_sample": 287403,
+        "deflate_sample": 290730,
+        "group30": 6279655,
+        "diff30": 6496525
+      },
+      "field_sample": {
+        "paths": 6804,
+        "positions": 43082,
+        "indices": 30833,
+        "colours": 30455,
+        "lines": 173777
+      },
+      "identical_previous": {
+        "paths": 0,
+        "positions": 0,
+        "indices": 20,
+        "colours": 0,
+        "lines": 0
+      }
+    },
+    {
+      "file": "surface(48,0,64).mdva",
+      "mdva": 6091524,
+      "html": 8173999,
+      "shell": 51967,
+      "metadata": 14504,
+      "sizes": {
+        "deflate": 6077020,
+        "zstd": 6029318,
+        "raw": 21580536,
+        "zlib9_sample": 198966,
+        "deflate_sample": 202262,
+        "group30": 3213811,
+        "diff30": 3366709
+      },
+      "field_sample": {
+        "paths": 9099,
+        "positions": 77849,
+        "indices": 48557,
+        "colours": 59918
+      },
+      "identical_previous": {
+        "paths": 0,
+        "positions": 0,
+        "indices": 3,
+        "colours": 0
+      }
+    },
+    {
+      "file": "surface(48,1,16).mdva",
+      "mdva": 16175498,
+      "html": 21619299,
+      "shell": 51967,
+      "metadata": 14520,
+      "sizes": {
+        "deflate": 16160978,
+        "zstd": 14850878,
+        "raw": 47873544,
+        "zlib9_sample": 527234,
+        "deflate_sample": 537965,
+        "group30": 10034205,
+        "diff30": 10249652
+      },
+      "field_sample": {
+        "paths": 7558,
+        "positions": 64712,
+        "indices": 48557,
+        "colours": 59918,
+        "lines": 307621
+      },
+      "identical_previous": {
+        "paths": 0,
+        "positions": 0,
+        "indices": 3,
+        "colours": 0,
+        "lines": 0
+      }
+    },
+    {
+      "file": "surface(48,1,64).mdva",
+      "mdva": 18567171,
+      "html": 24808195,
+      "shell": 51967,
+      "metadata": 14520,
+      "sizes": {
+        "deflate": 18552651,
+        "zstd": 17310442,
+        "raw": 47874060,
+        "zlib9_sample": 607936,
+        "deflate_sample": 617917,
+        "group30": 12944174,
+        "diff30": 13152381
+      },
+      "field_sample": {
+        "paths": 9099,
+        "positions": 77849,
+        "indices": 48557,
+        "colours": 59918,
+        "lines": 367779
+      },
+      "identical_previous": {
+        "paths": 0,
+        "positions": 0,
+        "indices": 3,
+        "colours": 0,
+        "lines": 0
+      }
+    },
+    {
+      "file": "surface(40,1,64).mdva",
+      "mdva": 12810800,
+      "html": 17133035,
+      "shell": 51967,
+      "metadata": 14520,
+      "sizes": {
+        "deflate": 12796280,
+        "zstd": 12704083,
+        "raw": 34246716,
+        "zlib9_sample": 418850,
+        "deflate_sample": 424279,
+        "group30": 9341400,
+        "diff30": 9500615
+      },
+      "field_sample": {
+        "paths": 8034,
+        "positions": 60155,
+        "indices": 40222,
+        "colours": 44345,
+        "lines": 260947
+      },
+      "identical_previous": {
+        "paths": 0,
+        "positions": 0,
+        "indices": 5,
+        "colours": 0,
+        "lines": 0
+      }
+    },
+    {
+      "file": "surface(64,1,64).mdva",
+      "mdva": 30077265,
+      "html": 40154987,
+      "shell": 51967,
+      "metadata": 14520,
+      "sizes": {
+        "deflate": 30062745,
+        "zstd": 28694646,
+        "raw": 82212444,
+        "zlib9_sample": 980991,
+        "deflate_sample": 1000419,
+        "group30": 21426270,
+        "diff30": 21510797
+      },
+      "field_sample": {
+        "paths": 11103,
+        "positions": 118500,
+        "indices": 65617,
+        "colours": 96653,
+        "lines": 629684
+      },
+      "identical_previous": {
+        "paths": 0,
+        "positions": 0,
+        "indices": 0,
+        "colours": 0,
+        "lines": 0
+      }
+    },
+    {
+      "file": "surface(20,1,64).mdva",
+      "mdva": 4002452,
+      "html": 5388571,
+      "shell": 51967,
+      "metadata": 14520,
+      "sizes": {
+        "deflate": 3987932,
+        "zstd": 3974256,
+        "raw": 10056132,
+        "zlib9_sample": 129858,
+        "deflate_sample": 131482,
+        "group30": 2777367,
+        "diff30": 2777776
+      },
+      "field_sample": {
+        "paths": 4920,
+        "positions": 21417,
+        "indices": 17358,
+        "colours": 14577,
+        "lines": 72721
+      },
+      "identical_previous": {
+        "paths": 0,
+        "positions": 0,
+        "indices": 112,
+        "colours": 0,
+        "lines": 0
+      }
+    },
+    {
+      "file": "surface(24,1,16).mdva",
+      "mdva": 4956183,
+      "html": 6660211,
+      "shell": 51967,
+      "metadata": 14520,
+      "sizes": {
+        "deflate": 4941663,
+        "zstd": 4914360,
+        "raw": 13628874,
+        "zlib9_sample": 162421,
+        "deflate_sample": 164627,
+        "group30": 2892537,
+        "diff30": 2931946
+      },
+      "field_sample": {
+        "paths": 5181,
+        "positions": 24166,
+        "indices": 21539,
+        "colours": 19216,
+        "lines": 92512
+      },
+      "identical_previous": {
+        "paths": 0,
+        "positions": 0,
+        "indices": 87,
+        "colours": 0,
+        "lines": 0
+      }
+    },
+    {
+      "file": "surface(24,1,64).mdva",
+      "mdva": 5363737,
+      "html": 7203619,
+      "shell": 51967,
+      "metadata": 14520,
+      "sizes": {
+        "deflate": 5349217,
+        "zstd": 5323470,
+        "raw": 13628946,
+        "zlib9_sample": 175910,
+        "deflate_sample": 178072,
+        "group30": 3742218,
+        "diff30": 3727433
+      },
+      "field_sample": {
+        "paths": 5456,
+        "positions": 27495,
+        "indices": 21539,
+        "colours": 19216,
+        "lines": 102206
+      },
+      "identical_previous": {
+        "paths": 0,
+        "positions": 0,
+        "indices": 87,
+        "colours": 0,
+        "lines": 0
+      }
+    },
+    {
+      "file": "surface(28,1,64).mdva",
+      "mdva": 6957460,
+      "html": 9328583,
+      "shell": 51967,
+      "metadata": 14520,
+      "sizes": {
+        "deflate": 6942940,
+        "zstd": 6906452,
+        "raw": 17954946,
+        "zlib9_sample": 228476,
+        "deflate_sample": 230903,
+        "group30": 4921328,
+        "diff30": 4968427
+      },
+      "field_sample": {
+        "paths": 6160,
+        "positions": 35223,
+        "indices": 25968,
+        "colours": 24102,
+        "lines": 135973
+      },
+      "identical_previous": {
+        "paths": 0,
+        "positions": 0,
+        "indices": 62,
+        "colours": 0,
+        "lines": 0
+      }
+    },
+    {
+      "file": "hs600.mdva",
+      "mdva": 89559783,
+      "html": 119465011,
+      "shell": 51967,
+      "metadata": 14536,
+      "sizes": {
+        "deflate": 89545247,
+        "zstd": 88387609,
+        "raw": 324765868,
+        "zlib9_sample": 2937906,
+        "deflate_sample": 2988319,
+        "group30": 64046624,
+        "diff30": 64046624
+      },
+      "field_sample": {
+        "paths": 30922,
+        "positions": 1443137,
+        "indices": 440505,
+        "colours": 480083,
+        "lines": 509380
+      },
+      "identical_previous": {
+        "paths": 0,
+        "positions": 0,
+        "indices": 0,
+        "colours": 0,
+        "lines": 0
+      }
+    }
+  ],
+  "experiments": {
+    "anchor": {
+      "binary": 1612244,
+      "html": 2202191
+    },
+    "uv24": {
+      "binary": 2702373,
+      "html": 3655914
+    },
+    "uv32": {
+      "binary": 4096838,
+      "html": 5515202
+    },
+    "uv48": {
+      "binary": 7136992,
+      "html": 9568742
+    },
+    "uv28": {
+      "binary": 3368206,
+      "html": 4543694
+    }
+  },
+  "reuse": [
+    {
+      "path": "target/mdva-size/surface(48,1,64).mdva",
+      "vertices": 29965,
+      "triangles": 53796,
+      "unique": 25165,
+      "endpoints": 97336,
+      "matched": 97336,
+      "repeats": 74296
+    },
+    {
+      "path": "target/mdva-size/surface(32,1,64).mdva",
+      "vertices": 14914,
+      "triangles": 25648,
+      "unique": 11679,
+      "endpoints": 44436,
+      "matched": 44436,
+      "repeats": 34196
+    },
+    {
+      "path": "target/mdva-size/hs600.mdva",
+      "vertices": 543076,
+      "triangles": 422824,
+      "unique": 206523,
+      "endpoints": 183689,
+      "matched": 57846,
+      "repeats": 18634
+    }
+  ],
+  "production_9bb8bbf": {
+    "spheres": {
+      "mdva": 1623578,
+      "html": 2219191,
+      "req_caps": 3
+    },
+    "uv24": {
+      "mdva": 2682175,
+      "html": 3630649,
+      "req_caps": 7
+    },
+    "uv28": {
+      "mdva": 3352531,
+      "html": 4524457,
+      "req_caps": 7
+    },
+    "uv32": {
+      "mdva": 4102646,
+      "html": 5524609,
+      "req_caps": 7
+    },
+    "uv48": {
+      "mdva": 7198340,
+      "html": 9652201,
+      "req_caps": 7
+    },
+    "mug": {
+      "mdva": 89559783,
+      "html": 119467467,
+      "req_caps": 1
+    }
+  }
+}
