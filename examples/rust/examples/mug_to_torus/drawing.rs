@@ -1,6 +1,6 @@
 //! Orthographic hidden-line drawing. Depth is affine on each projected
 //! triangle, so both line clipping and the wash boundaries stay vector paths.
-use crate::surface::Surface;
+use crate::{fit, surface::Surface};
 use glam::DVec3 as P;
 use mathdraw_core::{ColorRgba as C, Path2DItem, PathCmd, StrokeStyle};
 use std::collections::HashMap;
@@ -11,7 +11,9 @@ const RES: usize = 64;
 const TILE: f64 = 16.;
 const DEPTH_PT: f64 = 0.00001;
 const ELLIPSE_KAPPA: f64 = 0.5522847498307936;
-const CHAIN_SNAP: f64 = 1024.;
+const WASH_LAYERS: usize = 18;
+const SHADOW_LAYERS: usize = 8;
+
 fn tiles(p: &[P]) -> impl Iterator<Item = usize> {
     let lo = p.iter().copied().reduce(P::min).unwrap() / TILE;
     let hi = p.iter().copied().reduce(P::max).unwrap() / TILE;
@@ -53,52 +55,11 @@ pub struct View {
     bins: Vec<Vec<usize>>,
     rim: Vec<Edge>,
 }
-fn mv(p: P) -> PathCmd {
-    PathCmd::MoveTo { x: p.x, y: p.y }
-}
-fn ln(p: P) -> PathCmd {
-    PathCmd::LineTo { x: p.x, y: p.y }
-}
 fn style(cmds: Vec<PathCmd>, c: C, width: f32) -> Path2DItem {
     Path2DItem { cmds, fill: (width == 0.).then_some(c), stroke: (width > 0.).then(|| StrokeStyle::solid(c, width)) }
 }
-fn pt_key(p: P) -> PtKey {
-    ((p.x * CHAIN_SNAP).round() as i64, (p.y * CHAIN_SNAP).round() as i64)
-}
-// Simplify a polyline or closed ring with Douglas-Peucker under a screen-space tolerance.
-fn append_polyline(path: &mut Vec<PathCmd>, pts: &[P], closed: bool, error_pt: f64) {
-    if pts.len() < 2 {
-        return;
-    }
-    let last = pts.len() - 1;
-    let mut ranges = vec![(0, last)];
-    path.push(mv(pts[0]));
-    while let Some((a, b)) = ranges.pop() {
-        let start = pts[a].truncate();
-        let delta = pts[b].truncate() - start;
-        let denom = delta.length_squared().max(f64::EPSILON);
-        let distance = |i: usize| {
-            let v = pts[i].truncate() - start;
-            (v - delta * (v.dot(delta) / denom).clamp(0., 1.)).length_squared()
-        };
-        let mut best = error_pt * error_pt;
-        let mut split = None;
-        for i in a + 1..b {
-            let d = distance(i);
-            if d > best {
-                split = Some(i);
-                best = d;
-            }
-        }
-        if let Some(i) = split {
-            ranges.extend([(i, b), (a, i)]);
-        } else if !closed || b < last {
-            path.push(ln(pts[b]));
-        }
-    }
-    if closed {
-        path.push(PathCmd::Close);
-    }
+fn pt_key(p: P, snap: f64) -> PtKey {
+    ((p.x * snap).round() as i64, (p.y * snap).round() as i64)
 }
 fn next_unused(key: PtKey, adj: &HashMap<PtKey, Vec<(usize, bool)>>, used: &[bool]) -> Option<(usize, bool)> {
     adj.get(&key)?.iter().copied().find(|&(idx, _)| !used[idx])
@@ -109,28 +70,29 @@ fn trace_chain(
     segs: &[(P, P)],
     adj: &HashMap<PtKey, Vec<(usize, bool)>>,
     used: &mut [bool],
+    snap: f64,
 ) -> (Vec<P>, bool) {
     used[start_seg] = true;
     let (a, b) = segs[start_seg];
     let (first, mut cur) = if start_at_a { (a, b) } else { (b, a) };
-    let first_key = pt_key(first);
+    let first_key = pt_key(first, snap);
     let mut chain = vec![first, cur];
-    while let Some((idx, is_a)) = next_unused(pt_key(cur), adj, used) {
+    while let Some((idx, is_a)) = next_unused(pt_key(cur, snap), adj, used) {
         used[idx] = true;
         cur = if is_a { segs[idx].1 } else { segs[idx].0 };
         chain.push(cur);
-        if pt_key(cur) == first_key {
+        if pt_key(cur, snap) == first_key {
             return (chain, true);
         }
     }
     (chain, false)
 }
 // Stitch visible micro-segments into maximal polylines so MoveTo overhead drops sharply.
-fn chain_segments(segs: &[(P, P)], error_pt: f64) -> Vec<PathCmd> {
+fn chain_segments(segs: &[(P, P)], error_pt: f64, snap: f64) -> Vec<PathCmd> {
     let mut adj: HashMap<PtKey, Vec<(usize, bool)>> = HashMap::with_capacity(segs.len());
     for (idx, &(a, b)) in segs.iter().enumerate() {
-        adj.entry(pt_key(a)).or_default().push((idx, true));
-        adj.entry(pt_key(b)).or_default().push((idx, false));
+        adj.entry(pt_key(a, snap)).or_default().push((idx, true));
+        adj.entry(pt_key(b, snap)).or_default().push((idx, false));
     }
     let mut used = vec![false; segs.len()];
     let mut path = Vec::new();
@@ -138,17 +100,17 @@ fn chain_segments(segs: &[(P, P)], error_pt: f64) -> Vec<PathCmd> {
         if used[idx] {
             continue;
         }
-        let deg_a = adj[&pt_key(a)].len();
-        let deg_b = adj[&pt_key(b)].len();
+        let deg_a = adj[&pt_key(a, snap)].len();
+        let deg_b = adj[&pt_key(b, snap)].len();
         if deg_a != 2 || deg_b != 2 {
-            let (chain, closed) = trace_chain(idx, deg_a != 2, segs, &adj, &mut used);
-            append_polyline(&mut path, &chain, closed, error_pt);
+            let (chain, closed) = trace_chain(idx, deg_a != 2, segs, &adj, &mut used, snap);
+            fit::append_fitted(&mut path, &chain, closed, error_pt);
         }
     }
     for idx in 0..segs.len() {
         if !used[idx] {
-            let (chain, closed) = trace_chain(idx, true, segs, &adj, &mut used);
-            append_polyline(&mut path, &chain, closed, error_pt);
+            let (chain, closed) = trace_chain(idx, true, segs, &adj, &mut used, snap);
+            fit::append_fitted(&mut path, &chain, closed, error_pt);
         }
     }
     path
@@ -167,10 +129,10 @@ fn ellipse_cmds(cx: f64, cy: f64, rx: f64, ry: f64) -> Vec<PathCmd> {
 }
 fn shadow(bottom: f64) -> Vec<Path2DItem> {
     let mut items = vec![];
-    for j in 0..12 {
-        let radius = 210. - j as f64 * 11.;
+    for j in 0..SHADOW_LAYERS {
+        let radius = 210. - j as f64 * (121. / (SHADOW_LAYERS - 1) as f64);
         let cmds = ellipse_cmds(480., bottom - 13., radius, 0.12 * radius);
-        items.push(style(cmds, C::new(0.08, 0.25, 0.31, 0.015), 0.));
+        items.push(style(cmds, C::new(0.08, 0.25, 0.31, 0.18 / SHADOW_LAYERS as f32), 0.));
     }
     items
 }
@@ -277,16 +239,21 @@ impl View {
                     break;
                 }
             }
-            append_polyline(&mut path, &ring, true, 0.20);
+            if fit::ring_area(&ring) >= 0.5 {
+                fit::append_fitted(&mut path, &ring, true, 0.50);
+            }
         }
         style(path, c, 0.)
     }
     pub fn draw(&self, s: &Surface) -> Vec<Path2DItem> {
         let mut items = shadow(self.p.iter().map(|p| p.y).fold(720., f64::min));
-        for i in 0..32 {
-            let t = i as f32 / 31.;
+        for i in 0..WASH_LAYERS {
+            // Slightly denser spacing toward the bright highlight for smooth perceptual transition.
+            let u = i as f64 / (WASH_LAYERS - 1) as f64;
+            let t = u.powf(0.88) as f32;
             let c = C::rgb(0.11 + 0.87 * t, 0.43 + 0.56 * t, 0.58 + 0.37 * t);
-            let item = self.wash(if i == 0 { -900. } else { -160. + i as f64 * 14. }, c);
+            let level = if i == 0 { -900. } else { -160. + (t as f64) * 434. };
+            let item = self.wash(level, c);
             if !item.cmds.is_empty() {
                 items.push(item);
             }
@@ -298,9 +265,9 @@ impl View {
         for &(a, b) in &self.rim {
             self.line(a, b, &mut segs[2]);
         }
-        let u = chain_segments(&segs[0], 0.10);
-        let v = chain_segments(&segs[1], 0.10);
-        let r = chain_segments(&segs[2], 0.08);
+        let u = chain_segments(&segs[0], 0.30, 1024.);
+        let v = chain_segments(&segs[1], 0.30, 1024.);
+        let r = chain_segments(&segs[2], 0.24, 4.);
         items.push(style(u, C::rgb(0.10, 0.41, 0.46), 1.20));
         items.push(style(v, C::rgb(0.055, 0.26, 0.36), 1.25));
         items.push(style(r, C::rgb(0.035, 0.14, 0.22), 2.1));

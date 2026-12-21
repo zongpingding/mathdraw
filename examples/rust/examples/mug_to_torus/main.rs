@@ -1,5 +1,6 @@
 //! Run from the repository root with cargo run --release -p mathdraw-examples --example mug_to_torus
 mod drawing;
+mod fit;
 mod surface;
 use glam::DVec3 as P;
 use mathdraw_core::{ColorRgba as C, Overlay2DLayer, RenderedScene2D};
@@ -48,7 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         fps_num: fps,
         fps_den: 1,
         coord_mode: CoordMode::I32PlanarDelta,
-        coord_scale: 16.,
+        coord_scale: 2.,
         playback_mode: PlaybackMode::Loop,
         export_policy: ExportPolicy::VectorOnly,
         compress_frames: true,
