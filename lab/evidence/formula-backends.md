@@ -1,6 +1,6 @@
 # 定位字形与公式后端验收
 
-源码见 [Formula.hs](../src/MathDraw/Lab/Formula.hs)、[FormulaProof.hs](../scripts/FormulaProof.hs)、[桥接程序](../scripts/formula_bridge.py)与[独立检查器](../scripts/check_formula_backends.py)。原实验使用 Core RPC v5，当前客户端与 daemon 使用 v6。rtex 进程、Display List 和事件缓存只存在于 Lab。
+源码见 [Formula.hs](../src/MathDraw/Lab/Formula.hs)、[FormulaProof.hs](../scripts/FormulaProof.hs)、[桥接程序](../scripts/formula_bridge.py)与[独立检查器](../scripts/check_formula_backends.py)。原实验使用 Core RPC v5。复验时客户端与 daemon 使用同一版本。rtex 进程、Display List 和事件缓存只存在于 Lab。
 
 ## 复现
 
@@ -17,12 +17,12 @@ python3 -B lab/scripts/check_formula_backends.py --live
 
 ## 作品
 
-本轮 10 页文字与公式合并样张已通过人工目视审阅。人工复制测试确认，从 PDF 复制 rtex 公式会得到乱码。该缺陷与可见字形的嵌入结果分别记录。[合并样张](../../review/text/text-review.pdf) · [Roadmap](../../docs/ROADMAP.md#1-出版色彩与跨阅读器验证)
+本轮 10 页文字与公式合并样张已通过人工目视审阅。人工复制测试确认，从 PDF 复制 rtex 公式会得到乱码。该缺陷与可见字形的嵌入结果分别记录。历史合并样张路径为 `review/text/text-review.pdf`。[Roadmap](../../docs/ROADMAP.md#1-出版色彩与跨阅读器验证)
 
-- [定位对照](../../review/text/positioned.pdf)与[六项实验](text-studies.md)。
-- [三个后端 PDF](../../review/text/backends.pdf) · [SVG](../../review/text/backends.svg)。公式为 `\frac{x_i^2}{\sqrt{1+x}}`，Typst 输入为 `$frac(x_i^2, sqrt(1+x))$`。LaTeX、Typst 仅返回图形，墨迹尺寸分别为 28.200 × 22.429 和 20.840 × 17.660 bp，基线未知。rtex 逻辑宽、高、深为 21.631893、12.692880、7.226410 bp。
-- [rtex 原生 PDF](../../review/text/rtex.pdf) · [轮廓 PDF](../../review/text/rtex-outlines.pdf) · [SVG](../../review/text/rtex.svg)。四段字形和两条规则线。七个字形共用一份 1072 字节的 CFF 子集。七个均无可靠 Unicode 映射，报告逐段计入未映射数量。对照页标题另有可检索的普通文字。
-- [回退参考页](../../review/text/whole-reference.pdf) · [重新导入后的图形](../../review/text/whole.pdf)。受控输入为 `x\pdfextension literal direct {q Q}+y`。原始全页不精确时重新生成同一公式的紧边界页，按内容寻址保存到证据目录，在 Draw 中用 pdfDocOpen 和 pdfDocPage 1 读取。整页只贴一次，未将预览字形再次覆盖。含图片、任意 XObject、裁剪或未验证图形状态的测试页会明确拒绝。任意 PDF 效果仍需独立核对。
+- 定位对照与六项文字实验的复现步骤见[文字排版与字形几何](text-studies.md)。
+- 三个后端对照生成 `backends.pdf` 和 `backends.svg`。公式为 `\frac{x_i^2}{\sqrt{1+x}}`，Typst 输入为 `$frac(x_i^2, sqrt(1+x))$`。LaTeX、Typst 仅返回图形，墨迹尺寸分别为 28.200 × 22.429 和 20.840 × 17.660 bp，基线未知。rtex 逻辑宽、高、深为 21.631893、12.692880、7.226410 bp。
+- rtex 对照生成 `rtex.pdf`、`rtex-outlines.pdf` 和 `rtex.svg`。四段字形和两条规则线。七个字形共用一份 1072 字节的 CFF 子集。七个均无可靠 Unicode 映射，报告逐段计入未映射数量。对照页标题另有可检索的普通文字。
+- 回退参考页为 `whole-reference.pdf`，重新导入结果为 `whole.pdf`。受控输入为 `x\pdfextension literal direct {q Q}+y`。原始全页不精确时重新生成同一公式的紧边界页，按内容寻址保存到证据目录，在 Draw 中用 pdfDocOpen 和 pdfDocPage 1 读取。整页只贴一次，未将预览字形再次覆盖。含图片、任意 XObject、裁剪或未验证图形状态的测试页会明确拒绝。任意 PDF 效果仍需独立核对。
 
 ## 自动验收
 

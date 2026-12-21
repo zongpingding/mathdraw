@@ -4,7 +4,7 @@
 
 ## 1. 出版色彩与跨阅读器验证
 
-普通平面文字支持子集嵌入和轮廓对照，自动回读覆盖项目 PDF 解析器与 Poppler。完整多阅读器验证仍需分平台执行。[文字验收记录](TEXT_IMPLEMENTATION_REPORT.md)
+普通平面文字支持子集嵌入和轮廓对照，自动回读覆盖项目 PDF 解析器与 Poppler。完整多阅读器验证仍需分平台执行。[文字复验](../scripts/check_text_exports.py)
 
 - **rtex 公式的 PDF 复制与提取**：当前 rtex 输出可嵌入字体子集并正确显示。由于定位字形缺少可靠的 Unicode 映射，人工审阅时从 PDF 复制公式得到乱码。后续需从排版后端取得可验证的字形与原文对应关系，再写入 PDF 的 `ToUnicode` 或 `ActualText`。以实际复制和文本提取结果核对预期 Unicode 序列。[公式验收记录](../lab/evidence/formula-backends.md)
 - **CMYK 与专色支持**：在现有 sRGB（`Color`）之外扩展印刷级 `DeviceCMYK` / ICC 色彩空间导出，满足传统纸媒与学术专著的印刷分色需求。
@@ -27,10 +27,10 @@ Core 支持 `prepareScene`、持久网格节点 ID、`measurePreparedFrame` 和 
 
 动画功能面向离线导出。PDF 动画可由 LaTeX `animate` 封装，SVG 动画可将离散帧组织成单个文件，视频可由 FFmpeg 编码。当前路线聚焦于复用场景和逐帧导出，实时渲染、局部 BVH 复用、动态曲线和几何替换尚未列入计划。[十二面体 SVG](../assets/animations/dodecahedron-unfolding.svg) · [轨道观测台视频](OBSERVATORY.md)
 
-- **MDVA 矢量动画导出性能与体积优化**：现已打通 `shipoutMdva` / `shipoutRigMdva` → Daemon 流式动画 RPC → `.mdva`（v1.1）→ `mathdraw wrap-html` 自包含 HTML5 Canvas 播放器全链路。在 60 帧双球体绕轨 3D 场景冒烟测试中（388 × 298 pt、`I32PlanarDelta`，双球默认 `48 × 24` 细分合计约 `4,416` 个三角面），`--release` 构建 daemon 下端到端总耗时约 `1.72 s`（扣掉 `ghc -e` 启动解释后 Daemon 侧约 `1.43 s`、`~23.8 ms/帧`，Haskell 客户端 CPU `0.22 s`；作为对照，debug 构建为 `22.6 s`），原始帧数据 `4.86 MB`、DEFLATE 压缩后 `1.30 MB`（最重单帧约 `23.5 KB`）。后续优化方向：
-  - **分阶段耗时剖析**：在 `--release` 基线上定量拆分每帧在 3D HLR 渲染、Display List 降级与 `flate2` 压缩三阶段的真实占比；
-  - **多帧并行流水线**：在不破坏单帧作用域内存边界与原子发布的前提下，探索有界多帧并行渲染与并行压缩（按 `frame_idx` 保序写盘），消除当前逐帧串行等待；
-  - **压缩档位与跨帧复用**：已支持参考帧差分与网格线端点索引，详见[架构手册](ARCHITECTURE.md)。后续评估压缩档位、变化拓扑下的坐标预测和独立颜色索引。
+- **当前支持**　Core 的 `shipoutMdva` 和 Lab 的 `shipoutRigMdva` 可流式导出 MDVA v1.1。配套的 `mathdraw wrap-html` 生成离线 HTML 播放器。写入器与播放器已支持 Gouraud、参考帧差分和网格线端点索引。[格式与播放语义](ARCHITECTURE.md#pdf-和-svg-合成)
+- **无损体积优化**　待验证折线批次共享坐标、同色相邻三角形合并及已有色带边界提取。后续研究独立颜色索引和跨帧拓扑复用。[实施方案](MDVA_HASKELL_OPTIMIZATION_PLAN.md)
+- **有界帧级并行**　Rust 马克杯示例已有并行生成与按序写入。daemon 当前逐帧渲染并推送。先复测历史双球对照，再评估准备场景的有界并行，记录端到端耗时与峰值内存，并核对预算、帧序、出错时的回收与原子发布。历史样本的压缩开销较低，暂缓增加可配置压缩档位。[历史计时与并行对照](../perf/mdva-size/README.md#历史分阶段计时与并行对照)
+- **独立扩展实验**　ThorVG 的 WebGPU/WebGL 播放后端、多页 PDF 分镜、2D dotLottie 分别评估。dotLottie 需验证降为独立帧前能否保留对象身份与路径对应。每项单独提供可复现的收益和实现成本，再决定是否接入。
 
 ### 3.2 任意曲面与多面体的展开（评估现有 `unwrap` 接口）
 

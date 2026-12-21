@@ -38,7 +38,7 @@ flowchart LR
 
 `mapping/text` 固定字体快照，按字节摘要、集合 face 和规范化设计轴标识实例。rustybuzz 处理单段塑形，外部定位入口直接验证最终字形。二者共享字形段、精确曲线、资产、租约和导出。度量用 Bézier 极值，按需提取轮廓，布尔或挤出时才离散化。文字资源和面板复用现有预算。文字颜色属于资产，同一段可以重复使用。
 
-PDF 按实际面板收集文字，按字体实例预检权限并构建子集。重复面板共享 Form，字符映射冲突在编码资源层隔离。SVG 使用曲线。通用 PDF 导入按页面尺寸保留留白，沿 SVG 节点树合成局部矩阵，避免重复应用引用变换。导入的图形无法恢复原文。详见[接口与策略](PRIMITIVES.zh-CN.md#单段文字与-pdf-策略)、[实施报告](TEXT_IMPLEMENTATION_REPORT.md)和[公式实验](../lab/evidence/formula-backends.md)。
+PDF 按实际面板收集文字，按字体实例预检权限并构建子集。重复面板共享 Form，字符映射冲突在编码资源层隔离。SVG 使用曲线。通用 PDF 导入按页面尺寸保留留白，沿 SVG 节点树合成局部矩阵，避免重复应用引用变换。导入的图形无法恢复原文。详见[接口与策略](PRIMITIVES.zh-CN.md#单段文字与-pdf-策略)和[公式实验](../lab/evidence/formula-backends.md)。
 
 ### CAS 和公式
 
@@ -292,7 +292,7 @@ python3 scripts/check_hygiene.py
 python3 scripts/build_all_demos.py --test
 ```
 
-改动字形、二维贴印或 PDF 时再运行 `python3 -B scripts/check_text_exports.py --out target/text-audit/after`。通用导入回归使用 `python3 -B scripts/text_audit/atlas.py`，需先构建 release daemon。依赖与 Lab 复验见[实施报告](TEXT_IMPLEMENTATION_REPORT.md#复跑与证据)。
+改动字形、二维贴印或 PDF 时再运行 `python3 -B scripts/check_text_exports.py --out target/text-audit/after`。通用导入回归使用 `python3 -B scripts/text_audit/atlas.py`，需先构建 release daemon。Lab 的复验步骤和依赖见[文字排版与字形几何](../lab/evidence/text-studies.md#独立复验)。
 
 示例脚本还会运行 Rust 测试与 Haskell `DualSpec`（含实时 daemon 集成测试），由脚本启动临时 daemon。通过独立套接字避免干扰正在运行的服务，必要时用 `--socket` 指定空闲路径。默认使用 Cabal 构建全部匹配的 Haskell 目标，也支持 `--use-ghc`。后者要求 `ghc-pkg` 或 `GHC_PACKAGE_PATH` 能找到 `network` 等依赖。
 
@@ -353,11 +353,11 @@ python3 scripts/test_release.py
 
 ### 内核实现约定
 
-**描边接口已重新冻结**（2026-12-20，Core RPC v6，CAS v2）。[修复计划](MATHDRAW_STROKE_CORE_FIX_PLAN.md)第 1 节获批的范围是 `LineJoin`、`LineCap`、`StrokeStyle` 三个字段和 `AssetFlattenSpec` 删除旧斜接参数。直接描边保留数学路径，PDF 与 SVG 共用几何语义。填充与描边透明度分开。矢量资产在局部坐标按虚线、轮廓展开、变换、填充规则合并、归一化的次序处理。投影视轮廓保留链边界，独立网格边按独立子路径绘制。物理端点和描边对齐留给 Plain 专题。未新增 Draw 原语、节点字段或请求种类。第 14 组 6 页及 Lab 09、透明度、资产、三维帧 6 页均已通过目视审核。Core-Gap-01 已关闭，后续变更按 AGENTS.md 第 8 条重新裁定。详见[验证与迁移记录](STROKE_IMPLEMENTATION_REPORT.md)。
+**描边接口已重新冻结**（2026-12-20，Core RPC v6，CAS v2）。本次获批的范围为 `LineJoin`、`LineCap`、`StrokeStyle` 三个字段和 `AssetFlattenSpec` 删除旧斜接参数。直接描边保留数学路径，PDF 与 SVG 共用几何语义。填充与描边透明度分开。矢量资产在局部坐标按虚线、轮廓展开、变换、填充规则合并、归一化的次序处理。投影视轮廓保留链边界，独立网格边按独立子路径绘制。物理端点和描边对齐留给 Plain 专题。未新增 Draw 原语、节点字段或请求种类。第 14 组 6 页及 Lab 09、透明度、资产、三维帧 6 页均已通过目视审核。Core-Gap-01 已关闭，后续变更按 AGENTS.md 第 8 条重新裁定。[描边复验入口](../scripts/check_stroke_exports.py)
 
-**原生文字与 PDF 接口已重新冻结**（2026-12-20）。从 `67aa0189df98aee076347ec52cbea028b3e184b4` 的 Core RPC v4 起，按[实施计划第 1.2 节](MATHDRAW_NATIVE_TEXT_AND_PDF_AGENT_PLAN.md#12-已裁定的接口变更)迁移至 v5。范围限于字体与单段塑形、字形度量和轮廓、语义文字资产及其资源引用，以及唯一的 `shipoutPdf` 策略与报告接口。普通文字的便捷构造和默认预设由 Plain 提供。原有 `assetSizePt`、`Label3D`、`StampedAsset2D`、`TexLabel`、SVG 和 GLB 调用形式保持不变。CAS 仍为 v2。本轮定向变更已结束，后续改动按 AGENTS.md 第 8 条重新裁定。[自动验证与人工审阅范围](TEXT_IMPLEMENTATION_REPORT.md)
+**原生文字与 PDF 接口已重新冻结**（2026-12-20）。从 `67aa0189df98aee076347ec52cbea028b3e184b4` 的 Core RPC v4 起，迁移至 v5。范围限于字体与单段塑形、字形度量和轮廓、语义文字资产及其资源引用，以及唯一的 `shipoutPdf` 策略与报告接口。普通文字的便捷构造和默认预设由 Plain 提供。原有 `assetSizePt`、`Label3D`、`StampedAsset2D`、`TexLabel`、SVG 和 GLB 调用形式保持不变。CAS 仍为 v2。本轮定向变更已结束，后续改动按 AGENTS.md 第 8 条重新裁定。[文字导出复验入口](../scripts/check_text_exports.py)
 
-[定位字形增补任务](MATHDRAW_POSITIONED_GLYPHS_AND_FORMULA_BACKENDS.md)同批批准 `glyphRunFromPositioned` 和必要的数据类型，复用相同的 run、快照及租约。realtime-tex 的协议和进程只属于 Lab。二维叠层按输入次序绘制，每层先路径 items，随后按 stamps 的原顺序绘制矢量、文字和位图。普通场景与准备场景共用此规则。
+定位字形增补同批批准 `glyphRunFromPositioned` 和必要的数据类型，复用相同的 run、快照及租约。realtime-tex 的协议和进程只属于 Lab。二维叠层按输入次序绘制，每层先路径 items，随后按 stamps 的原顺序绘制矢量、文字和位图。普通场景与准备场景共用此规则。[定位字形与公式验收](../lab/evidence/formula-backends.md)
 
 Haskell 的 `MathDraw.Core` 原语已冻结。实体切分在提交结果前执行数值精度和拓扑一致性检查。离线动画的性能以具体场景为准。[轨道观测台示例与测量数据](OBSERVATORY.md)
 

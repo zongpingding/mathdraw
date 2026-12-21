@@ -98,4 +98,4 @@ The findings below describe the v5 baseline.
 
 The audit above describes the v5 baseline. The new wire fields are required. Lab's `strokeOf` and `dashedStroke` retain round joins, round caps and a miter limit of 4. `StyleSpec` now resolves `stLineJoin`, `stLineCap` and `stMiterLimit` through the ordinary theme and override rules. GeometryMarks explicitly uses miter joins and limit 20 on its closed triangles. The same path now has independent fill and stroke opacity in PDF.
 
-All twelve sheets passed user review on 2026-12-20, including the six stress sheets and the Lab comparison, alpha, asset and prepared-frame proofs. Core-Gap-01 is closed. The approved Haskell Core interface is frozen again. See the [implementation report](../../docs/STROKE_IMPLEMENTATION_REPORT.md) and [comparison script](../../scripts/check_stroke_exports.py).
+All twelve sheets passed user review on 2026-12-20, including the six stress sheets and the Lab comparison, alpha, asset and prepared-frame proofs. Core-Gap-01 is closed. The approved Haskell Core interface is frozen again. [Stroke comparison script](../../scripts/check_stroke_exports.py)
