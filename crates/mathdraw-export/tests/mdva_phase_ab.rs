@@ -697,8 +697,8 @@ fn phase_b_malformed_inputs_and_budgets_rejected() {
 
     // 3. Unsupported req_caps
     let mut bad = good.clone();
-    bad[8..12].copy_from_slice(&2u32.to_le_bytes());
-    assert!(matches!(MdvaReader::open(&bad, MdvaLimits::default()), Err(MdvaError::UnsupportedCapability(2))));
+    bad[8..12].copy_from_slice(&8u32.to_le_bytes());
+    assert!(matches!(MdvaReader::open(&bad, MdvaLimits::default()), Err(MdvaError::UnsupportedCapability(8))));
 
     // 4. CRC mismatch
     let mut bad = good.clone();
@@ -787,7 +787,7 @@ fn phase_b_cross_language_js_decoder_and_html_wrapper() {
     let _ = fs::remove_dir(&dir);
 }
 
-fn shaded_square(mode: CoordMode) -> Vec<u8> {
+fn square_scene() -> RenderedScene2D {
     use glam::DVec2 as V;
     let mut scene = RenderedScene2D::empty((16., 16.));
     scene.tuning.panel_border_width_pt = 0.;
@@ -814,6 +814,11 @@ fn shaded_square(mode: CoordMode) -> Vec<u8> {
     second.vertex_colors = [blue, red, green];
     mesh.front_tris = vec![first, second];
     scene.meshes.push(mesh);
+    scene
+}
+
+fn shaded_square(mode: CoordMode) -> Vec<u8> {
+    let scene = square_scene();
     let panels = [ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene: &scene }];
     let page = ResolvedPage { width_pt: 16., height_pt: 16., background: ColorRgba::rgb(1., 1., 1.), panels: &panels };
     let mut writer = MdvaWriter::new(Cursor::new(vec![]), MdvaSpec { coord_mode: mode, ..Default::default() }).unwrap();
@@ -849,4 +854,100 @@ fn gouraud_corner_colours_roundtrip_and_shared_edges_cover_once() {
         let reader = MdvaReader::open(&buf, MdvaLimits::default()).unwrap();
         assert!(matches!(reader.decode_frame(0), Err(MdvaError::InvalidFormat(_))));
     }
+}
+
+fn animated_grid(mode: CoordMode, compress_frames: bool) -> Vec<u8> {
+    use mathdraw_core::scene::ProjectedEdge2D;
+
+    let mut scene = square_scene();
+    let mesh = &mut scene.meshes[0];
+    mesh.material.mesh_edge = Some(MeshEdge::ParameterGrid(StrokeStyle::solid(ColorRgba::rgb(0., 0., 0.), 1.)));
+    let [a, b, c] = mesh.front_tris[0].p;
+    mesh.front_mesh_edges =
+        [(a, b), (b, c), (c, a)].map(|(a, b)| ProjectedEdge2D { source_face: 0, a, b, depth: 0. }).to_vec();
+    let spec = MdvaSpec { coord_mode: mode, compress_frames, expected_frames: 17, ..Default::default() };
+    let mut writer = MdvaWriter::new(Cursor::new(vec![]), spec).unwrap();
+    for i in 0..17 {
+        let mesh = &mut scene.meshes[0];
+        // A clipped endpoint on frame 2 requires explicit coordinates for the whole batch.
+        mesh.front_mesh_edges[0].a.x = if i == 2 { 0.5 } else { 0. };
+        mesh.front_tris[0].vertex_colors[0].r = (255 - i) as f32 / 255.;
+        let panels = [ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene: &scene }];
+        let page =
+            ResolvedPage { width_pt: 16., height_pt: 16., background: ColorRgba::rgb(1., 1., 1.), panels: &panels };
+        writer.push_frame(i, &page).unwrap();
+    }
+    writer.finish().unwrap().0.into_inner()
+}
+
+#[test]
+fn delta_seek_and_indexed_edges_match_independent_frames() {
+    use mathdraw_export::mdva::types::{CAP_FRAME_DELTA, CAP_INDEXED_LINES, FRAME_DELTA_BIT};
+    use std::io::Write;
+    for mode in [CoordMode::F32Planar, CoordMode::I32PlanarDelta] {
+        let bytes = animated_grid(mode, true);
+        let plain = animated_grid(mode, false);
+        let reader = MdvaReader::open(&bytes, MdvaLimits::default()).unwrap();
+        let reference = MdvaReader::open(&plain, MdvaLimits::default()).unwrap();
+        assert_eq!(
+            reader.metadata().header.req_caps & (CAP_FRAME_DELTA | CAP_INDEXED_LINES),
+            CAP_FRAME_DELTA | CAP_INDEXED_LINES
+        );
+        assert_eq!(reference.metadata().header.req_caps & CAP_FRAME_DELTA, 0);
+        for i in [16, 2, 0, 1, 15, 14] {
+            let frame = reader.decode_frame(i).unwrap();
+            assert_eq!(frame, reference.decode_frame(i).unwrap());
+            let offset = reader.metadata().index[i as usize].block_offset as usize;
+            let id = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+            assert_eq!(id & FRAME_DELTA_BIT != 0, !matches!(i, 0 | 2 | 15));
+            let lines = frame
+                .ops
+                .iter()
+                .find_map(|op| match op {
+                    DecodedOp::PolylineBatch { lines, .. } => Some(lines),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(
+                lines,
+                &[
+                    vec![[if i == 2 { 0.5 } else { 0. }, 0.], [16., 0.]],
+                    vec![[16., 0.], [0., 16.]],
+                    vec![[0., 16.], [0., 0.]]
+                ]
+            );
+        }
+        let mut node =
+            Command::new("node").arg("tests/mdva_compact.js").stdin(std::process::Stdio::piped()).spawn().unwrap();
+        node.stdin.take().unwrap().write_all(&bytes).unwrap();
+        assert!(node.wait().unwrap().success());
+    }
+}
+
+#[test]
+fn reject_bad_references_and_missing_capabilities() {
+    use mathdraw_export::mdva::types::{CAP_FRAME_DELTA, CAP_INDEXED_LINES, FRAME_DELTA_BIT};
+    let bytes = animated_grid(CoordMode::I32PlanarDelta, true);
+    let decode = |data: &[u8], i| MdvaReader::open(data, MdvaLimits::default()).unwrap().decode_frame(i);
+    for bit in [CAP_FRAME_DELTA, CAP_INDEXED_LINES] {
+        let mut bad = bytes.clone();
+        bad[8] &= !(bit as u8);
+        assert!(decode(&bad, 1).is_err());
+    }
+    let mut corrupt = bytes.clone();
+    corrupt[MDVA_HEADER_BYTES + 4] ^= 1;
+    assert!(matches!(decode(&corrupt, 1), Err(MdvaError::CrcMismatch { frame_idx: 0, .. })));
+    assert!(decode(&corrupt, 16).is_ok());
+    corrupt[MDVA_HEADER_BYTES..MDVA_HEADER_BYTES + 4].copy_from_slice(&FRAME_DELTA_BIT.to_le_bytes());
+    assert!(matches!(decode(&corrupt, 1), Err(MdvaError::InvalidFormat(_))));
+    let mut raw = animated_grid(CoordMode::F32Planar, false);
+    let reader = MdvaReader::open(&raw, MdvaLimits::default()).unwrap();
+    let first = &reader.metadata().index[0];
+    let start = first.block_offset as usize + 8;
+    let end = start + first.raw_len as usize;
+    // Last line index high byte, followed by POP_CLIP.
+    raw[end - 2] = 0x40;
+    let crc = crc32_ieee(&raw[start..end]);
+    raw[start - 4..start].copy_from_slice(&crc.to_le_bytes());
+    assert!(matches!(decode(&raw, 0), Err(MdvaError::InvalidFormat(_))));
 }

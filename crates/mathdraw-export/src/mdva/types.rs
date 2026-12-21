@@ -27,11 +27,19 @@ pub const OP_POP_CLIP: u8 = 0x02;
 pub const OP_PUSH_GROUP: u8 = 0x03;
 pub const OP_POP_GROUP: u8 = 0x04;
 pub const CAP_GOURAUD: u32 = 1 << 0;
+pub const CAP_FRAME_DELTA: u32 = 1 << 1;
+pub const CAP_INDEXED_LINES: u32 = 1 << 2;
+pub const SUPPORTED_CAPS: u32 = CAP_GOURAUD | CAP_FRAME_DELTA | CAP_INDEXED_LINES;
+/// With CAP_FRAME_DELTA, bit 31 in the block frame number selects a byte delta.
+/// The first frame of each group is always independent.
+pub const FRAME_DELTA_BIT: u32 = 1 << 31;
+pub const ANCHOR_INTERVAL: u32 = 15;
 pub const OP_TRI_BATCH_GOURAUD: u8 = 0x11;
 pub const OP_TRI_BATCH_FLAT: u8 = 0x10;
 pub const OP_PATH_FILL: u8 = 0x20;
 pub const OP_PATH_STROKE: u8 = 0x21;
 pub const OP_POLYLINE_BATCH: u8 = 0x22;
+pub const OP_INDEXED_LINES: u8 = 0x23;
 pub const OP_DRAW_RASTER: u8 = 0x30;
 
 pub const PATH_CMD_MOVE_TO: u8 = 0;

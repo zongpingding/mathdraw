@@ -92,6 +92,12 @@ fn check_finite_f32(v: f64, frame_idx: u32) -> Result<f32, MdvaError> {
     Ok(v as f32)
 }
 
+fn deflate(payload: &[u8]) -> Result<Vec<u8>, MdvaError> {
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(payload)?;
+    Ok(encoder.finish()?)
+}
+
 /// Streaming MDVA v1.1 encoder writing sequentially into any seekable writer `W`.
 pub struct MdvaWriter<W: Write + Seek> {
     out: W,
@@ -111,6 +117,7 @@ pub struct MdvaWriter<W: Write + Seek> {
     total_raw_bytes: u64,
     heaviest_idx: u32,
     heaviest_comp: u32,
+    anchor: Vec<u8>,
     required_caps: u32,
     finished: bool,
 }
@@ -153,6 +160,7 @@ impl<W: Write + Seek> MdvaWriter<W> {
             total_raw_bytes: 0,
             heaviest_idx: 0,
             heaviest_comp: 0,
+            anchor: Vec::new(),
             required_caps: 0,
             finished: false,
         })
@@ -191,40 +199,36 @@ impl<W: Write + Seek> MdvaWriter<W> {
             }
         }
 
-        let mut frame_enc =
-            FrameEncoder { writer: self, frame_idx, op_count: 0, raw_ops: Vec::with_capacity(8192), stack_depth: 0 };
-        lower_page_to_sink(page, &mut frame_enc)?;
-        if frame_enc.stack_depth != 0 {
+        let mut raw_payload = Vec::with_capacity(8192);
+        raw_payload.extend_from_slice(&0u32.to_le_bytes());
+        let mut frame = FrameEncoder {
+            writer: self,
+            frame_idx,
+            op_count: 0,
+            raw_ops: raw_payload,
+            stack_depth: 0,
+            last_batch: None,
+        };
+        lower_page_to_sink(page, &mut frame)?;
+        if frame.stack_depth != 0 {
             return Err(MdvaError::InvalidFormat(format!(
                 "unclosed clip/group stack (depth {}) at end of frame {frame_idx}",
-                frame_enc.stack_depth
+                frame.stack_depth
             )));
         }
-        let op_count = frame_enc.op_count;
-        let raw_ops = frame_enc.raw_ops;
-
-        let mut raw_payload = Vec::with_capacity(4 + raw_ops.len());
-        raw_payload.extend_from_slice(&op_count.to_le_bytes());
-        raw_payload.extend_from_slice(&raw_ops);
-
+        frame.raw_ops[..4].copy_from_slice(&frame.op_count.to_le_bytes());
+        let raw_payload = frame.raw_ops;
         let raw_len = u32::try_from(raw_payload.len())
             .map_err(|_| MdvaError::BudgetExceeded("frame raw payload exceeds u32".into()))?;
         let crc = crc32_ieee(&raw_payload);
 
-        let compressed = if self.spec.compress_frames {
-            let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
-            enc.write_all(&raw_payload)?;
-            enc.finish()?
-        } else {
-            raw_payload
-        };
-
+        let (block_id, compressed) = self.encode_frame(frame_idx, raw_payload)?;
         let comp_len = u32::try_from(compressed.len())
             .map_err(|_| MdvaError::BudgetExceeded("compressed frame payload exceeds u32".into()))?;
         let block_offset = self.out.stream_position()?;
 
-        // FrameBlockHeader (8 bytes): frame_idx + crc32_raw
-        self.out.write_all(&frame_idx.to_le_bytes())?;
+        // The CRC covers the reconstructed frame, including its operation count.
+        self.out.write_all(&block_id.to_le_bytes())?;
         self.out.write_all(&crc.to_le_bytes())?;
         self.out.write_all(&compressed)?;
 
@@ -237,6 +241,31 @@ impl<W: Write + Seek> MdvaWriter<W> {
         }
         self.next_frame_idx += 1;
         Ok(())
+    }
+
+    fn encode_frame(&mut self, index: u32, mut raw: Vec<u8>) -> Result<(u32, Vec<u8>), MdvaError> {
+        if !self.spec.compress_frames {
+            return Ok((index, raw));
+        }
+        let independent = deflate(&raw)?;
+        if self.spec.expected_frames > FRAME_DELTA_BIT {
+            return Ok((index, independent));
+        }
+        if index.is_multiple_of(ANCHOR_INTERVAL) {
+            self.anchor = raw;
+            return Ok((index, independent));
+        }
+        if self.anchor.len() == raw.len() {
+            for (value, base) in raw.iter_mut().zip(&self.anchor) {
+                *value = value.wrapping_sub(*base);
+            }
+            let delta = deflate(&raw)?;
+            if delta.len() < independent.len() {
+                self.required_caps |= CAP_FRAME_DELTA;
+                return Ok((index | FRAME_DELTA_BIT, delta));
+            }
+        }
+        Ok((index, independent))
     }
 
     /// Finalize the MDVA stream: write Global Tables, Frame Index Table, Footer, and patch Header.
@@ -466,9 +495,40 @@ struct FrameEncoder<'a, W: Write + Seek> {
     op_count: u32,
     raw_ops: Vec<u8>,
     stack_depth: usize,
+    // The operation count prevents references across a clip, group or paint operation.
+    last_batch: Option<(u32, Vec<[f64; 2]>)>,
 }
 
 impl<W: Write + Seek> FrameEncoder<'_, W> {
+    fn position_key(&self, point: [f64; 2]) -> Result<[u32; 2], MdvaError> {
+        let encode = |value| match self.writer.spec.coord_mode {
+            CoordMode::F32Planar => check_finite_f32(value, self.frame_idx).map(f32::to_bits),
+            CoordMode::I32PlanarDelta => {
+                quantize_coord_i32(value, self.writer.spec.coord_scale, self.frame_idx).map(|v| v as u32)
+            }
+        };
+        Ok([encode(point[0])?, encode(point[1])?])
+    }
+
+    fn indexed_lines(&mut self, lines: &[&Vec<[f64; 2]>]) -> Result<Option<Vec<u16>>, MdvaError> {
+        let Some((op, vertices)) = self.last_batch.take() else { return Ok(None) };
+        if op != self.op_count || lines.iter().any(|line| line.len() != 2) {
+            return Ok(None);
+        }
+        let mut ids = HashMap::with_capacity(vertices.len());
+        for (i, point) in vertices.into_iter().enumerate() {
+            ids.insert(self.position_key(point)?, i as u16);
+        }
+        let mut encoded = Vec::with_capacity(2 * lines.len());
+        let mut previous = 0;
+        for &point in lines.iter().flat_map(|line| line.iter()) {
+            let Some(&id) = ids.get(&self.position_key(point)?) else { return Ok(None) };
+            encoded.push(zigzag_encode_i16(id.wrapping_sub(previous) as i16));
+            previous = id;
+        }
+        Ok(Some(encoded))
+    }
+
     fn encode_coord_stream_abs(&mut self, pts: &[[f64; 2]]) -> Result<(), MdvaError> {
         match self.writer.spec.coord_mode {
             CoordMode::F32Planar => {
@@ -704,29 +764,15 @@ impl<W: Write + Seek> DisplaySink for FrameEncoder<'_, W> {
         // Split chunks above 65,535 vertices
         // strictly in draw order without closing any enclosing clip or transparency group.
         let mut verts: Vec<[f64; 2]> = Vec::new();
-        let mut vmap: HashMap<((u64, u64), [u8; 4]), u16> = HashMap::new();
+        let mut vmap: HashMap<([u32; 2], [u8; 4]), u16> = HashMap::new();
         let mut indices: Vec<[u16; 3]> = Vec::new();
         let mut colors: Vec<[u8; 4]> = Vec::new();
 
-        let mode = self.writer.spec.coord_mode;
-        let scale = self.writer.spec.coord_scale;
-
         for tri in tris {
-            let mut keys = [((0u64, 0u64), [0; 4]); 3];
-            for (k, &[x, y]) in tri.p.iter().enumerate() {
+            let mut keys = [([0u32; 2], [0; 4]); 3];
+            for (k, &point) in tri.p.iter().enumerate() {
                 keys[k].1 = if gouraud { color_to_rgba8(tri.colors[k]) } else { [0; 4] };
-                keys[k].0 = match mode {
-                    CoordMode::F32Planar => {
-                        let fx = check_finite_f32(x, self.frame_idx)?;
-                        let fy = check_finite_f32(y, self.frame_idx)?;
-                        (u64::from(fx.to_bits()), u64::from(fy.to_bits()))
-                    }
-                    CoordMode::I32PlanarDelta => {
-                        let qx = quantize_coord_i32(x, scale, self.frame_idx)?;
-                        let qy = quantize_coord_i32(y, scale, self.frame_idx)?;
-                        (qx as i64 as u64, qy as i64 as u64)
-                    }
-                };
+                keys[k].0 = self.position_key(point)?;
             }
             let new_needed = keys.iter().filter(|k| !vmap.contains_key(k)).count();
             if verts.len() + new_needed > MAX_TRI_BATCH_VERTS {
@@ -753,7 +799,9 @@ impl<W: Write + Seek> DisplaySink for FrameEncoder<'_, W> {
             }
         }
 
-        self.emit_tri_chunk(gouraud, &verts, &indices, &colors)
+        self.emit_tri_chunk(gouraud, &verts, &indices, &colors)?;
+        self.last_batch = Some((self.op_count, verts));
+        Ok(())
     }
 
     fn path_fill(
@@ -806,11 +854,17 @@ impl<W: Write + Seek> DisplaySink for FrameEncoder<'_, W> {
             return Err(MdvaError::InvalidFormat("non-finite dash_offset_pt".into()));
         }
         let style_id = self.writer.intern_style(style)?;
+        let indices = self.indexed_lines(&non_empty)?;
         self.op_count += 1;
-        self.raw_ops.push(OP_POLYLINE_BATCH);
+        self.raw_ops.push(if indices.is_some() { OP_INDEXED_LINES } else { OP_POLYLINE_BATCH });
         self.raw_ops.extend_from_slice(&style_id.to_le_bytes());
         self.raw_ops.extend_from_slice(&dash_offset_pt.to_le_bytes());
         self.raw_ops.extend_from_slice(&(non_empty.len() as u32).to_le_bytes());
+        if let Some(indices) = indices {
+            self.writer.required_caps |= CAP_INDEXED_LINES;
+            write_u16_planes(&mut self.raw_ops, &indices);
+            return Ok(());
+        }
         let mut total_pts = 0usize;
         for line in &non_empty {
             let cnt = u16::try_from(line.len())

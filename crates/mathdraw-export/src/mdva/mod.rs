@@ -1,7 +1,7 @@
 //! MDVA v1.1 (MathDraw Vector Animation) binary frame-stream encoder and decoder.
 //!
 //! Pure-Rust, zero-C++ implementation of the MDVA v1.1 RFC:
-//! - Independent, random-access raw-DEFLATE frame blocks with IEEE CRC-32 integrity checks.
+//! - Random-access raw-DEFLATE blocks (at most one reference frame) with IEEE CRC-32 integrity checks.
 //! - Two unambiguous coordinate encodings: `F32Planar` (reference) and `I32PlanarDelta` (compact).
 //! - Tail-placed tagged Global Tables (`STYL`, `RAST`) and 16-byte Frame Index Table for
 //!   strictly streaming writes and O(1) random-access seeking.

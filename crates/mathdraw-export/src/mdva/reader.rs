@@ -133,6 +133,11 @@ impl<'a> MdvaReader<'a> {
         let header = Self::parse_header(&data[..MDVA_HEADER_BYTES])?;
         let footer_start = data.len() - MDVA_FOOTER_BYTES;
         let footer = Self::parse_footer(data, footer_start)?;
+        if header.req_caps & CAP_FRAME_DELTA != 0
+            && (footer.frame_count > FRAME_DELTA_BIT || header.flags & FLAG_COMPRESSED_DEFLATE_RAW == 0)
+        {
+            return Err(MdvaError::InvalidFormat("invalid frame delta stream".into()));
+        }
         let tables_slice = &data[footer.tables_offset as usize..footer.index_offset as usize];
         let (styles, rasters) = Self::parse_global_tables(tables_slice, &limits)?;
         let index_slice = &data[footer.index_offset as usize..footer_start];
@@ -155,7 +160,7 @@ impl<'a> MdvaReader<'a> {
             return Err(MdvaError::InvalidFormat(format!("unknown MDVA header flags: 0x{flags:04x}")));
         }
         let req_caps = hc.read_u32()?;
-        if req_caps & !CAP_GOURAUD != 0 {
+        if req_caps & !SUPPORTED_CAPS != 0 {
             return Err(MdvaError::UnsupportedCapability(req_caps));
         }
         let width_pt = hc.read_f32()?;
@@ -332,7 +337,7 @@ impl<'a> MdvaReader<'a> {
         let mut ops = Vec::with_capacity(op_count.min(4096));
         let mut stack: Vec<StackKind> = Vec::new();
         for _ in 0..op_count {
-            ops.push(self.decode_op(&mut c, &mut stack)?);
+            ops.push(self.decode_op(&mut c, &mut stack, ops.last())?);
         }
         if !stack.is_empty() {
             return Err(MdvaError::InvalidFormat(format!(
@@ -363,12 +368,14 @@ impl<'a> MdvaReader<'a> {
         let mut bh = ByteCursor::new(&self.data[blk_start..payload_start]);
         let hdr_frame_idx = bh.read_u32()?;
         let crc_expected = bh.read_u32()?;
-        if hdr_frame_idx != frame_idx {
-            return Err(MdvaError::FrameIndexMismatch { expected: frame_idx, actual: hdr_frame_idx });
+        let delta = self.meta.header.req_caps & CAP_FRAME_DELTA != 0 && hdr_frame_idx & FRAME_DELTA_BIT != 0;
+        let actual = if delta { hdr_frame_idx & !FRAME_DELTA_BIT } else { hdr_frame_idx };
+        if actual != frame_idx {
+            return Err(MdvaError::FrameIndexMismatch { expected: frame_idx, actual });
         }
 
         let comp_slice = &self.data[payload_start..payload_end];
-        let raw_payload = if (self.meta.header.flags & FLAG_COMPRESSED_DEFLATE_RAW) != 0 {
+        let mut raw_payload = if (self.meta.header.flags & FLAG_COMPRESSED_DEFLATE_RAW) != 0 {
             let expected_raw = entry.raw_len as usize;
             let cap = expected_raw.min(self.limits.max_frame_raw_bytes);
             let mut decoder = DeflateDecoder::new(comp_slice).take(cap as u64 + 1);
@@ -397,6 +404,17 @@ impl<'a> MdvaReader<'a> {
             comp_slice.to_vec()
         };
 
+        if delta {
+            let anchor_idx = frame_idx - frame_idx % ANCHOR_INTERVAL;
+            if anchor_idx == frame_idx || self.meta.index[anchor_idx as usize].raw_len != entry.raw_len {
+                return Err(MdvaError::InvalidFormat("invalid MDVA delta reference".into()));
+            }
+            // The group head cannot itself be a delta, bounding recursion at one hop.
+            let anchor = self.decompress_frame_payload(anchor_idx)?;
+            for (byte, base) in raw_payload.iter_mut().zip(anchor) {
+                *byte = byte.wrapping_add(base);
+            }
+        }
         let crc_actual = crc32_ieee(&raw_payload);
         if crc_actual != crc_expected {
             return Err(MdvaError::CrcMismatch { frame_idx, expected: crc_expected, actual: crc_actual });
@@ -404,7 +422,12 @@ impl<'a> MdvaReader<'a> {
         Ok(raw_payload)
     }
 
-    fn decode_op(&self, c: &mut ByteCursor<'_>, stack: &mut Vec<StackKind>) -> Result<DecodedOp, MdvaError> {
+    fn decode_op(
+        &self,
+        c: &mut ByteCursor<'_>,
+        stack: &mut Vec<StackKind>,
+        previous: Option<&DecodedOp>,
+    ) -> Result<DecodedOp, MdvaError> {
         let opcode = c.read_u8()?;
         match opcode {
             OP_PUSH_CLIP => self.decode_push_clip(c, stack),
@@ -415,7 +438,14 @@ impl<'a> MdvaReader<'a> {
             OP_TRI_BATCH_GOURAUD if self.meta.header.req_caps & CAP_GOURAUD != 0 => self.decode_tri_batch(c, true),
             OP_PATH_FILL => self.decode_path_fill(c),
             OP_PATH_STROKE => self.decode_path_stroke(c),
-            OP_POLYLINE_BATCH => self.decode_polyline_batch(c),
+            OP_POLYLINE_BATCH => self.decode_polyline_batch(c, None),
+            OP_INDEXED_LINES if self.meta.header.req_caps & CAP_INDEXED_LINES != 0 => {
+                let verts = match previous {
+                    Some(DecodedOp::TriBatchFlat { verts, .. } | DecodedOp::TriBatchGouraud { verts, .. }) => verts,
+                    _ => return Err(MdvaError::InvalidFormat("indexed lines must follow a triangle batch".into())),
+                };
+                self.decode_polyline_batch(c, Some(verts))
+            }
             OP_DRAW_RASTER => self.decode_draw_raster(c),
             _ => Err(MdvaError::InvalidFormat(format!("unknown frame opcode: 0x{opcode:02x}"))),
         }
@@ -463,10 +493,7 @@ impl<'a> MdvaReader<'a> {
         let v_cnt = c.read_u16()? as usize;
         let verts = self.decode_coord_stream_abs(c, v_cnt)?;
         let t_cnt = c.read_u32()? as usize;
-        let idx_cnt =
-            t_cnt.checked_mul(3).ok_or_else(|| MdvaError::BudgetExceeded("triangle index count overflow".into()))?;
-        let zz_idx = c.read_u16_planes(idx_cnt)?;
-        let indices = Self::decode_tri_indices(&zz_idx, v_cnt, t_cnt)?;
+        let indices = Self::decode_indices::<3>(c, v_cnt, t_cnt)?;
         let count = if gouraud { v_cnt } else { t_cnt };
         let color_bytes = c.read_bytes(
             count.checked_mul(4).ok_or_else(|| MdvaError::BudgetExceeded("triangle color count overflow".into()))?,
@@ -486,21 +513,28 @@ impl<'a> MdvaReader<'a> {
         Ok(DecodedOp::TriBatchFlat { verts, indices, colors })
     }
 
-    fn decode_tri_indices(zz_idx: &[u16], v_cnt: usize, t_cnt: usize) -> Result<Vec<[u16; 3]>, MdvaError> {
-        let mut indices = Vec::with_capacity(t_cnt);
+    fn decode_indices<const N: usize>(
+        c: &mut ByteCursor<'_>,
+        v_cnt: usize,
+        count: usize,
+    ) -> Result<Vec<[u16; N]>, MdvaError> {
+        let total =
+            count.checked_mul(N).ok_or_else(|| MdvaError::BudgetExceeded("vertex index count overflow".into()))?;
+        let zz_idx = c.read_u16_planes(total)?;
+        let mut indices = Vec::with_capacity(count);
         let mut prev = 0u16;
-        for tri in zz_idx.as_chunks::<3>().0 {
-            let mut out_tri = [0u16; 3];
-            for (k, &zz) in tri.iter().enumerate() {
+        for group in zz_idx.as_chunks::<N>().0 {
+            let mut decoded = [0u16; N];
+            for (k, &zz) in group.iter().enumerate() {
                 let d = zigzag_decode_u16(zz) as u16;
                 let cur = prev.wrapping_add(d);
                 if usize::from(cur) >= v_cnt {
-                    return Err(MdvaError::InvalidFormat(format!("triangle vertex index {cur} >= v_cnt {v_cnt}")));
+                    return Err(MdvaError::InvalidFormat(format!("vertex index {cur} >= v_cnt {v_cnt}")));
                 }
-                out_tri[k] = cur;
+                decoded[k] = cur;
                 prev = cur;
             }
-            indices.push(out_tri);
+            indices.push(decoded);
         }
         Ok(indices)
     }
@@ -525,7 +559,11 @@ impl<'a> MdvaReader<'a> {
         Ok(DecodedOp::PathStroke { style_id, dash_offset_pt, path })
     }
 
-    fn decode_polyline_batch(&self, c: &mut ByteCursor<'_>) -> Result<DecodedOp, MdvaError> {
+    fn decode_polyline_batch(
+        &self,
+        c: &mut ByteCursor<'_>,
+        vertices: Option<&[[f64; 2]]>,
+    ) -> Result<DecodedOp, MdvaError> {
         let style_id = c.read_u16()?;
         if usize::from(style_id) >= self.meta.styles.len() {
             return Err(MdvaError::InvalidFormat(format!(
@@ -535,6 +573,11 @@ impl<'a> MdvaReader<'a> {
         }
         let dash_offset_pt = c.read_f32()?;
         let line_cnt = c.read_u32()? as usize;
+        if let Some(verts) = vertices {
+            let indices = Self::decode_indices::<2>(c, verts.len(), line_cnt)?;
+            let lines = indices.into_iter().map(|[a, b]| vec![verts[a as usize], verts[b as usize]]).collect();
+            return Ok(DecodedOp::PolylineBatch { style_id, dash_offset_pt, lines });
+        }
         let mut counts = Vec::with_capacity(line_cnt.min(4096));
         let mut total_pts = 0usize;
         for _ in 0..line_cnt {

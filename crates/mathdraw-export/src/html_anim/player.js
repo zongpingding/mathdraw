@@ -20,11 +20,17 @@
   const OP_PUSH_GROUP = 0x03;
   const OP_POP_GROUP = 0x04;
   const CAP_GOURAUD = 1;
+  const CAP_FRAME_DELTA = 2;
+  const CAP_INDEXED_LINES = 4;
+  const SUPPORTED_CAPS = CAP_GOURAUD | CAP_FRAME_DELTA | CAP_INDEXED_LINES;
+  const FRAME_DELTA_BIT = 0x80000000;
+  const ANCHOR_INTERVAL = 15;
   const OP_TRI_BATCH_GOURAUD = 0x11;
   const OP_TRI_BATCH_FLAT = 0x10;
   const OP_PATH_FILL = 0x20;
   const OP_PATH_STROKE = 0x21;
   const OP_POLYLINE_BATCH = 0x22;
+  const OP_INDEXED_LINES = 0x23;
   const OP_DRAW_RASTER = 0x30;
 
   const DEFAULT_LIMITS = {
@@ -471,7 +477,7 @@
         throw new Error(`Unknown MDVA header flags: 0x${flags.toString(16)}`);
       }
       const reqCaps = hc.readU32();
-      if ((reqCaps & ~CAP_GOURAUD) !== 0) {
+      if ((reqCaps & ~SUPPORTED_CAPS) !== 0) {
         throw new Error(`Unsupported required MDVA capability bits: 0x${reqCaps.toString(16)}`);
       }
       const widthPt = hc.readF32();
@@ -529,6 +535,9 @@
       }
       if (indexOffset + frameCount * MDVA_FRAME_INDEX_ENTRY_BYTES !== footerStart) {
         throw new Error("Frame index table size mismatch");
+      }
+      if ((reqCaps & CAP_FRAME_DELTA) && (frameCount > FRAME_DELTA_BIT || !(flags & FLAG_COMPRESSED_DEFLATE_RAW))) {
+        throw new Error("Invalid frame delta stream");
       }
       this.footer = { tablesOffset, indexOffset, frameCount };
 
@@ -645,7 +654,12 @@
     }
 
     async decodeFrame(frameIdx) {
-      if (frameIdx < 0 || frameIdx >= this.footer.frameCount) {
+      const payload = await this._framePayload(frameIdx);
+      return this._parseFrameOps(frameIdx, payload);
+    }
+
+    async _framePayload(frameIdx) {
+      if (!Number.isInteger(frameIdx) || frameIdx < 0 || frameIdx >= this.footer.frameCount) {
         throw new Error(`frameIdx ${frameIdx} out of range`);
       }
       const entry = this.index[frameIdx];
@@ -656,7 +670,9 @@
       );
       const hdrIdx = bh.readU32();
       const crcExpected = bh.readU32();
-      if (hdrIdx !== frameIdx) {
+      const delta = (this.header.reqCaps & CAP_FRAME_DELTA) && hdrIdx >= FRAME_DELTA_BIT;
+      const actual = delta ? hdrIdx - FRAME_DELTA_BIT : hdrIdx;
+      if (actual !== frameIdx) {
         throw new Error(`FrameBlockHeader frame_idx ${hdrIdx} !== ${frameIdx}`);
       }
       const compStart = entry.blockOffset + MDVA_FRAME_BLOCK_HEADER_BYTES;
@@ -668,13 +684,26 @@
         if (entry.compLen !== entry.rawLen) throw new Error("Uncompressed compLen !== rawLen");
         rawPayload = compSlice;
       }
+      if (delta) {
+        const base = frameIdx - frameIdx % ANCHOR_INTERVAL;
+        if (base === frameIdx || entry.rawLen !== this.index[base].rawLen) {
+          throw new Error("Invalid MDVA delta reference");
+        }
+        // Concurrent seeks can replace the cache while this request is suspended.
+        // Await the local promise and keep at most one group head in the cache.
+        if (this.anchor?.index !== base) {
+          this.anchor = { index: base, payload: this._framePayload(base) };
+        }
+        const anchor = await this.anchor.payload;
+        for (let j = 0; j < rawPayload.length; j++) rawPayload[j] += anchor[j];
+      }
       const crcActual = crc32Ieee(rawPayload);
       if (crcActual !== crcExpected) {
         throw new Error(
           `CRC-32 mismatch at frame ${frameIdx}: expected 0x${crcExpected.toString(16)}, got 0x${crcActual.toString(16)}`
         );
       }
-      return this._parseFrameOps(frameIdx, rawPayload);
+      return rawPayload;
     }
 
     _decodeCoordStreamAbs(c, count) {
@@ -774,6 +803,32 @@
       return { cmds, xs, ys };
     }
 
+    _decodeIndices(c, count, vertexCount) {
+      const indices = c.readU16Planes(count);
+      let previous = 0;
+      for (let k = 0; k < indices.length; k++) {
+        previous = (previous + zigzagDecodeU16(indices[k])) & 0xffff;
+        if (previous >= vertexCount) throw new Error(`Vertex index ${previous} >= ${vertexCount}`);
+        indices[k] = previous;
+      }
+      return indices;
+    }
+
+    _indexedLines(c, mesh, styleId, dashOffsetPt, count) {
+      if (!(this.header.reqCaps & CAP_INDEXED_LINES) || !mesh || !isTriangle(mesh.op)) {
+        throw new Error("Indexed lines require CAP_INDEXED_LINES and a preceding triangle batch");
+      }
+      const indices = this._decodeIndices(c, 2 * count, mesh.vCnt);
+      const xs = new Float64Array(indices.length);
+      const ys = new Float64Array(indices.length);
+      for (let j = 0; j < indices.length; j++) {
+        xs[j] = mesh.verts.xs[indices[j]];
+        ys[j] = mesh.verts.ys[indices[j]];
+      }
+      const counts = new Uint16Array(count).fill(2);
+      return { op: OP_POLYLINE_BATCH, styleId, dashOffsetPt, counts, xs, ys };
+    }
+
     _parseFrameOps(frameIdx, rawPayload) {
       const c = new ByteCursor(rawPayload, 0, rawPayload.byteLength);
       const opCount = c.readU32();
@@ -806,14 +861,7 @@
           const vCnt = c.readU16();
           const verts = this._decodeCoordStreamAbs(c, vCnt);
           const tCnt = c.readU32();
-          const zzIdx = c.readU16Planes(tCnt * 3);
-          const indices = new Uint16Array(tCnt * 3);
-          let prev = 0;
-          for (let k = 0; k < zzIdx.length; k++) {
-            prev = (prev + zigzagDecodeU16(zzIdx[k])) & 0xffff;
-            if (prev >= vCnt) throw new Error(`Triangle index ${prev} >= vCnt ${vCnt}`);
-            indices[k] = prev;
-          }
+          const indices = this._decodeIndices(c, tCnt * 3, vCnt);
           const colBytes = c.readBytes((opcode === OP_TRI_BATCH_FLAT ? tCnt : vCnt) * 4);
           ops[i] = { op: opcode, vCnt, verts, tCnt, indices, colBytes };
         } else if (opcode === OP_PATH_FILL) {
@@ -833,11 +881,16 @@
           const dashOffsetPt = c.readF32();
           const path = this._decodeCompactPath(c);
           ops[i] = { op: opcode, styleId, dashOffsetPt, path };
-        } else if (opcode === OP_POLYLINE_BATCH) {
+        } else if (opcode === OP_POLYLINE_BATCH || opcode === OP_INDEXED_LINES) {
           const styleId = c.readU16();
           if (styleId >= this.styles.length) throw new Error(`styleId ${styleId} out of range`);
           const dashOffsetPt = c.readF32();
           const lineCnt = c.readU32();
+          if (opcode === OP_INDEXED_LINES) {
+            ops[i] = this._indexedLines(c, ops[i-1], styleId, dashOffsetPt, lineCnt);
+            continue;
+          }
+          c.ensure(lineCnt * 2);
           const counts = new Uint16Array(lineCnt);
           let totalPts = 0;
           for (let l = 0; l < lineCnt; l++) {
@@ -846,6 +899,7 @@
             counts[l] = n;
             totalPts += n;
           }
+          c.ensure(totalPts * 8);
           const xs = new Float64Array(totalPts);
           const ys = new Float64Array(totalPts);
           if (this.header.coordMode === 0) {

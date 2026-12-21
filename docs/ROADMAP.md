@@ -30,7 +30,7 @@ Core 支持 `prepareScene`、持久网格节点 ID、`measurePreparedFrame` 和 
 - **MDVA 矢量动画导出性能与体积优化**：现已打通 `shipoutMdva` / `shipoutRigMdva` → Daemon 流式动画 RPC → `.mdva`（v1.1）→ `mathdraw wrap-html` 自包含 HTML5 Canvas 播放器全链路。在 60 帧双球体绕轨 3D 场景冒烟测试中（388 × 298 pt、`I32PlanarDelta`，双球默认 `48 × 24` 细分合计约 `4,416` 个三角面），`--release` 构建 daemon 下端到端总耗时约 `1.72 s`（扣掉 `ghc -e` 启动解释后 Daemon 侧约 `1.43 s`、`~23.8 ms/帧`，Haskell 客户端 CPU `0.22 s`；作为对照，debug 构建为 `22.6 s`），原始帧数据 `4.86 MB`、DEFLATE 压缩后 `1.30 MB`（最重单帧约 `23.5 KB`）。后续优化方向：
   - **分阶段耗时剖析**：在 `--release` 基线上定量拆分每帧在 3D HLR 渲染、Display List 降级与 `flate2` 压缩三阶段的真实占比；
   - **多帧并行流水线**：在不破坏单帧作用域内存边界与原子发布的前提下，探索有界多帧并行渲染与并行压缩（按 `frame_idx` 保序写盘），消除当前逐帧串行等待；
-  - **压缩档位与跨帧复用**：开放 `flate2` 压缩级别配置（快速预览档 vs 出版归档档），并在不增加解码器复杂度的前提下评估静态背景/高频复用几何的跨帧去重。
+  - **压缩档位与跨帧复用**：已支持参考帧差分与网格线端点索引，详见[架构手册](ARCHITECTURE.md)。后续评估压缩档位、变化拓扑下的坐标预测和独立颜色索引。
 
 ### 3.2 任意曲面与多面体的展开（评估现有 `unwrap` 接口）
 
