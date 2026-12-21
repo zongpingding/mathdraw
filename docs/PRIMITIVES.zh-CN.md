@@ -1,8 +1,8 @@
-# MathDraw 核心原语参考（Core / Protocol v6）
+# MathDraw 核心原语参考（Core / Protocol v7）
 
 > English version: [`PRIMITIVES.md`](PRIMITIVES.md)
 
-`MathDraw.Core` 是一个类 TeX 风格的不可约纯矢量三维数学绘图微核，通过 Unix Domain Socket 上的 MessagePack RPC（Protocol v6）与 `mathdraw-daemon` 通信。
+`MathDraw.Core` 是一个类 TeX 风格的不可约纯矢量三维数学绘图微核，通过 Unix Domain Socket 上的 MessagePack RPC（Protocol v7）与 `mathdraw-daemon` 通信。
 
 ## 1. 架构与模块接口
 
@@ -91,7 +91,7 @@ wrappedResource  :: Wrapped3D -> ResourceRef
 preparedResource :: PreparedScene -> ResourceRef
 ```
 
-- `runMathDraw` 连接 Unix 套接字并执行 Protocol v6 握手。会话退出时尝试发送 `EndSession` 并关闭连接。连接失败等 I/O 异常可以由调用方捕获。
+- `runMathDraw` 连接 Unix 套接字并执行 Protocol v7 握手。会话退出时尝试发送 `EndSession` 并关闭连接。连接失败等 I/O 异常可以由调用方捕获。
 - `withScope` 创建词法资源作用域。`ReleaseAll` 释放本层引用。`TransferToParent` 从成功结果中选取资源引用，原子交接给直接父作用域。无效或过期引用返回 `INVALID_HANDLE`，对应数据即使仍在 LRU 中也一样。
 - `boxResources` 从排版树提取面板引用。例如 `withScope (TransferToParent boxResources) buildFigure` 将排版盒交给外层导出。`meshResource`、`regionResource`、`assetResource`、`pdfDocResource`、`wrappedResource` 和 `preparedResource` 是纯引用访问器。
 - `drawError`：在本地以结构化 `DrawError` 短路终止 `Draw` 计算。
@@ -169,24 +169,24 @@ measureScene          :: CameraSpec -> Viewport -> Scene3D -> Draw (Maybe SceneM
 ### 2.5 二维资源构造、导入与访问器
 
 ```haskell
-assetImport     :: AssetImportKind -> FilePath -> Draw Asset2D
-pdfDocOpen      :: FilePath -> Draw PdfDoc
-pdfDocPage      :: Int -> PdfDoc -> Draw Asset2D
-assetFormula    :: FormulaBackend -> String -> Draw Asset2D
-shapeText :: TextSpec -> String -> Draw GlyphRun
+assetImport            :: AssetImportKind -> FilePath -> Draw Asset2D
+pdfDocOpen             :: FilePath -> Draw PdfDoc
+pdfDocPage             :: Int -> PdfDoc -> Draw Asset2D
+assetFormula           :: FormulaBackend -> String -> Draw Asset2D
+shapeText              :: TextSpec -> String -> Draw GlyphRun
 glyphRunFromPositioned :: PositionedRunSpec -> [PositionedGlyph] -> Draw GlyphRun
-glyphRunMetrics :: GlyphRun -> TextMetrics
-glyphRunResource :: GlyphRun -> ResourceRef
-glyphRunItems :: GlyphRun -> Draw [PositionedGlyph]
-assetGlyphRun :: Color -> GlyphRun -> Draw Asset2D
-glyphOutline :: FontSpec -> GlyphId -> Draw [PathCmd]
-glyphRunOutlines :: GlyphRun -> Draw [[PathCmd]]
-assetPath       :: [Path2DItem] -> Draw Asset2D
-assetSvgPath    :: AssetFlattenSpec -> String -> Maybe Color -> Maybe StrokeStyle -> Draw Asset2D
-assetPixels     :: PixelSpec -> ByteString -> Draw Asset2D
+glyphRunMetrics        :: GlyphRun -> TextMetrics
+glyphRunResource       :: GlyphRun -> ResourceRef
+glyphRunItems          :: GlyphRun -> Draw [PositionedGlyph]
+assetGlyphRun          :: Color -> GlyphRun -> Draw Asset2D
+glyphOutline           :: FontSpec -> GlyphId -> Draw [PathCmd]
+glyphRunOutlines       :: GlyphRun -> Draw [[PathCmd]]
+assetPath              :: [Path2DItem] -> Draw Asset2D
+assetSvgPath           :: AssetFlattenSpec -> String -> Maybe Color -> Maybe StrokeStyle -> Draw Asset2D
+assetPixels            :: PixelSpec -> ByteString -> Draw Asset2D
 
-assetSizePt     :: Asset2D -> (Double, Double)
-pdfDocPageCount :: PdfDoc -> Int
+assetSizePt            :: Asset2D -> (Double, Double)
+pdfDocPageCount        :: PdfDoc -> Int
 ```
 
 - `AssetAuto` 按扩展名识别 SVG、PNG、JPEG 及 PDF，PDF 返回首页。指定页码时使用 `pdfDocOpen` 和 `pdfDocPage`，页码从 1 开始。`AssetSvg` 与 `AssetImage` 分别直接调用 SVG 和位图加载器。
@@ -225,7 +225,7 @@ strutY :: Double -> Box2D
 - `ViewSpec` 包含 `viewCamera`、`viewLighting`、`viewRender`（`curveVisibility`、`outlineVisibility`、`bgColor`、`renderFog`）与 `viewTuning :: Maybe TuningSpec`：
   - `CameraSpec` 采用**右手坐标系**（`look_at_rh`），默认上方向为 `(0, 0, 1)`（`+Z` 朝上）；当视线方向与 Z 轴近似共线时自动回退至 `(0, 1, 0)`。
 
-### 2.8 渲染与输出（5）
+### 2.8 渲染与输出（6）
 
 ```haskell
 renderScene   :: ViewSpec -> Viewport -> Scene3D -> Draw Box2D
@@ -233,10 +233,12 @@ renderOverlay :: Viewport -> Overlay2DLayer -> Draw Box2D
 shipoutPdf    :: FilePath -> PdfSpec -> Box2D -> Draw PdfReport
 shipoutSvg    :: FilePath -> Box2D -> Draw ()
 shipoutGlb    :: FilePath -> Scene3D -> Draw ()
+shipoutMdva   :: FilePath -> MdvaSpec -> Int -> (Int -> Draw Box2D) -> Draw AnimReport
 ```
 
 - `Label3D` 将 `Asset2D` 公告牌锚定在三维空间中：资源的**左下角 `(0, 0)`** 对齐至 `project(labelAnchor) + labelOffsetPt`，偏移采用 PostScript `pt` 坐标系（`+X` 向右、`+Y` 向上）。相比之下，`shipoutPdf` 中的 `TexLabel` 会输出配套的 `.pdf_tex` 叠层文件供外部 LaTeX 编译。
 - `shipoutGlb` 仅导出 `sceneMeshes`，并将 `nodeTransform` 应用到导出的网格顶点和法向（二维叠层、曲线与标注不导出至 `.glb`）。
+- `shipoutMdva path spec frameCount frameAt` 流式写出纯矢量 MDVA v1.1 二进制动画（要求 `frameCount >= 1` 且 `mdvaFpsNum` / `mdvaFpsDen` 为正）。每帧回调 `frameAt k`（`0 <= k < frameCount`）运行在独立的 `withScope ReleaseAll` 作用域内，推送完成后即时回收该帧临时面板；目标文件经临时文件原子发布，若流式生成中途出错或断连则自动触发 `AbortAnim` 并保留原有文件。生成的 `.mdva` 可配合 `mathdraw wrap-html <IN.mdva> <OUT.html> [--title TITLE]` 封装为自包含 HTML5 Canvas 播放器。
 
 
 ### 单段文字与 PDF 策略
@@ -254,9 +256,9 @@ shipoutGlb    :: FilePath -> Scene3D -> Draw ()
 ### 2.9 准备场景与帧
 
 ```haskell
-prepareScene :: Scene3D -> Draw PreparedScene
-preparedMeshNodes :: PreparedScene -> [MeshNodeId]
-renderPreparedFrame :: PreparedScene -> ViewSpec -> Viewport -> [NodeUpdate] -> Draw Box2D
+prepareScene         :: Scene3D -> Draw PreparedScene
+preparedMeshNodes    :: PreparedScene -> [MeshNodeId]
+renderPreparedFrame  :: PreparedScene -> ViewSpec -> Viewport -> [NodeUpdate] -> Draw Box2D
 measurePreparedFrame :: PreparedScene -> CameraSpec -> Viewport -> [NodeUpdate] -> Draw (Maybe SceneMeasure)
 
 data NodeUpdate = NodeUpdate
@@ -273,28 +275,28 @@ data NodeUpdate = NodeUpdate
 ### 二维正则化区域（6 个）
 
 ```haskell
-regionFromPath   :: FillRule -> AssetFlattenSpec -> [PathCmd] -> Draw Region2
-regionFromAsset  :: Double -> Asset2D -> Draw Region2
-regionFromField  :: Field2Spec -> Double -> ByteString -> Draw Region2
-regionBool       :: RegionOp -> Region2 -> Region2 -> Draw Region2
-regionComponents :: Region2 -> Draw [ProfileRegion]
-regionSign         :: Region2 -> [Pt2] -> Draw [PointClass]
+regionFromPath       :: FillRule -> AssetFlattenSpec -> [PathCmd] -> Draw Region2
+regionFromAsset      :: Double -> Asset2D -> Draw Region2
+regionFromField      :: Field2Spec -> Double -> ByteString -> Draw Region2
+regionBool           :: RegionOp -> Region2 -> Region2 -> Draw Region2
+regionComponents     :: Region2 -> Draw [ProfileRegion]
+regionSign           :: Region2 -> [Pt2] -> Draw [PointClass]
 regionSignedDistance :: Region2 -> [Pt2] -> Draw [Double]
 ```
 
 - `Region2` 为守护进程托管的不透明正则化二维点集句柄（数学 Y-up：外环 CCW、孔洞 CW，支持空集、多孤岛、孔中岛），自动纳入 `withScope` 词法释放与内容哈希缓存。
 - `regionFromPath` 为 Core 唯一路径构造入口，支持曲线自适应展平、未闭合子路径隐式闭合与 `FillNonZero`/`FillEvenOdd` 正则化；`regionFromAsset` 将矢量资产提取为 `Region2`；`regionFromField` 从行主序小端 `f64` 标量场提取 `f(x, y) <= level` 子水平集；`regionBool` 执行并/交/差/异或；`regionComponents`、`regionSign` 与 `regionSignedDistance` 提供分量读取、批量点内外/边界符号分类与基于 2D BVH 的精确带符号欧氏距离查询。
 
-## 3. 守护进程 Protocol v6（`RpcRequest`）
+## 3. 守护进程 Protocol v7（`RpcRequest`）
 
-- **会话与作用域**：`RequireProtocol`（`version: 6`）、`BeginScope`、`EndScope`（`transfer`）、`EndSession`
+- **会话与作用域**：`RequireProtocol`（`version: 7`）、`BeginScope`、`EndScope`（`transfer`）、`EndSession`
 - **三维网格构造**：`RegisterPrimitive`（`Cylinder` / `Sphere` / `Cone`）、`RegisterParamSurface`、`RegisterPolyhedron`、`RegisterRevolve`、`RegisterLoft`、`RegisterRegion`、`Sweep`、`ImportMesh3D`、`BuildInstancedMesh`
 - **二维正则化区域**：`RegionFromPath`、`RegionFromAsset`、`RegionFromField`、`RegionBool`、`RegionComponents`、`RegionSign`、`RegionSignedDistance`
 - **三维网格算子与查询**：`TransformMesh`、`SetVertexColors`、`Split`、`BoolOp`、`ProjectMesh`、`IntersectSurfaces`、`IntersectCurveSurface`、`BoundingBox`、`ProjectPoint`、`MeasureScene`
 - **二维资源**：`ImportAsset`、`ImportPdfDoc`、`ExtractPdfPage`、`FormulaAsset`、`ShapeText`、`BuildPositionedGlyphRun`、`GetGlyphRunItems`、`BuildGlyphRunAsset`、`GetGlyphOutline`、`GetRunOutlines`、`BuildPath2D`、`ParseSvgPath`、`BuildPixelAsset`
 - **UV 映射与渲染**：`WrapWith`、`UnwrapItems`、`Render2DOverlay`、`RenderWith`
 - **准备场景**：`PrepareScene`、`MeasurePreparedFrame`、`RenderPreparedFrame`
-- **导出**：`ExportPdf`、`ExportSvg`、`ExportGlb`
+- **导出与动画**：`ExportPdf`、`ExportSvg`、`ExportGlb`、`BeginAnim`、`PushAnimFrame`、`FinishAnim`、`AbortAnim`
 
 `ExportPdf` 请求含 `path`、`diagram` 和 `pdf_spec`。在 `pdf_spec` 中设置 `text_mode` 和可为 nil 的 `tex_labels`。成功响应为 `status: PdfReport`，结果位于 `report`。线协议字段见 [protocol.rs](../crates/mathdraw-daemon/src/protocol.rs)。
 
@@ -431,33 +433,33 @@ data AssetFlattenSpec = AssetFlattenSpec { flattenCurveSteps :: Int }
 data FontSource = BundledFont | FontFile FilePath
 
 data FontSpec = FontSpec
-  { fontSource :: FontSource
-  , fontFaceIndex :: Int
+  { fontSource     :: FontSource
+  , fontFaceIndex  :: Int
   , fontVariations :: [(String, Double)]
   }
 
 data TextDirection = LeftToRight | RightToLeft
 
 data ShapingSpec = ShapingSpec
-  { shapeFeatures :: [(String, Int)]
-  , shapeLanguage :: Maybe String
-  , shapeScript :: Maybe String
+  { shapeFeatures  :: [(String, Int)]
+  , shapeLanguage  :: Maybe String
+  , shapeScript    :: Maybe String
   , shapeDirection :: Maybe TextDirection
   }
 
 data TextSpec = TextSpec
-  { textFont :: FontSpec
+  { textFont    :: FontSpec
   , textShaping :: ShapingSpec
-  , textSizePt :: Double
+  , textSizePt  :: Double
   }
 
 data TextMetrics = TextMetrics
   { textAdvancePt :: Pt2
-  , inkBounds :: Maybe (Double, Double, Double, Double)
-  , ascentPt :: Double
-  , descentPt :: Double
-  , lineGapPt :: Double
-  , baselinePt :: Pt2
+  , inkBounds     :: Maybe (Double, Double, Double, Double)
+  , ascentPt      :: Double
+  , descentPt     :: Double
+  , lineGapPt     :: Double
+  , baselinePt    :: Pt2
   }
 
 type GlyphId = Int
@@ -467,35 +469,35 @@ newtype TextMapping = TextMapping String
 data GlyphTransform = GlyphTransform Double Double Double Double
 
 data PositionedGlyph = PositionedGlyph
-  { glyphId :: GlyphId
-  , glyphOriginPt :: Pt2
+  { glyphId        :: GlyphId
+  , glyphOriginPt  :: Pt2
   , glyphAdvancePt :: Pt2
   , glyphTransform :: GlyphTransform
-  , glyphOffsetPt :: Pt2
-  , glyphCluster :: Maybe (Int, Int)
-  , glyphFontId :: Maybe [Word8]
+  , glyphOffsetPt  :: Pt2
+  , glyphCluster   :: Maybe (Int, Int)
+  , glyphFontId    :: Maybe [Word8]
   }
 
 data PositionedRunSpec = PositionedRunSpec
-  { runFont :: FontSpec
-  , runSizePt :: Double
+  { runFont      :: FontSpec
+  , runSizePt    :: Double
   , runAdvancePt :: Pt2
-  , runTextMap :: Maybe TextMapping
+  , runTextMap   :: Maybe TextMapping
   }
 
 data PdfTextMode = PdfOutlines | PdfPreferEmbedded | PdfRequireEmbedded
 
 data PdfSpec = PdfSpec
-  { pdfTextMode :: PdfTextMode
+  { pdfTextMode  :: PdfTextMode
   , pdfTexLabels :: Maybe [TexLabel]
   }
 
 data PdfFont = PdfFont
-  { pdfFontInstance :: String
-  , pdfSubsetName :: String
-  , pdfSubsetGlyphs :: Int
-  , pdfSubsetBytes :: Int
-  , pdfFontFormat :: String
+  { pdfFontInstance   :: String
+  , pdfSubsetName     :: String
+  , pdfSubsetGlyphs   :: Int
+  , pdfSubsetBytes    :: Int
+  , pdfFontFormat     :: String
   , pdfFontPermission :: String
   }
 
@@ -503,21 +505,65 @@ data PdfOccurrence = PdfOccurrence
   { pdfPanelIndex :: Int
   , pdfLayerIndex :: Int
   , pdfStampIndex :: Int
-  , pdfInstance :: String
+  , pdfInstance   :: String
   , pdfGlyphCount :: Int
   , pdfHasMapping :: Bool
   , pdfIsEmbedded :: Bool
-  , pdfFallback :: Maybe String
+  , pdfFallback   :: Maybe String
   }
 
 data PdfReport = PdfReport
-  { pdfFonts :: [PdfFont]
-  , pdfOccurrences :: [PdfOccurrence]
+  { pdfFonts          :: [PdfFont]
+  , pdfOccurrences    :: [PdfOccurrence]
   , pdfEmbeddedGlyphs :: Int
   , pdfOutlinedGlyphs :: Int
-  , pdfMappedGlyphs :: Int
+  , pdfMappedGlyphs   :: Int
   , pdfUnmappedGlyphs :: Int
-  , pdfTexWritten :: Bool
+  , pdfTexWritten     :: Bool
+  }
+
+data CoordMode
+  = CoordF32Planar
+  | CoordI32PlanarDelta
+
+data PlaybackMode
+  = PlaybackOnce
+  | PlaybackLoop
+  | PlaybackPingPong
+
+data ExportPolicy
+  = PolicyVectorOnly
+  | PolicyPreserveAssets
+
+data MdvaSpec = MdvaSpec
+  { mdvaFpsNum       :: Int
+  , mdvaFpsDen       :: Int
+  , mdvaCoordMode    :: CoordMode
+  , mdvaCoordScale   :: Double
+  , mdvaPlaybackMode :: PlaybackMode
+  , mdvaExportPolicy :: ExportPolicy
+  , mdvaBackground   :: Color
+  }
+
+data AnimReport = AnimReport
+  { animWidthPt                   :: Double
+  , animHeightPt                  :: Double
+  , animFrameCount                :: Int
+  , animFpsNum                    :: Int
+  , animFpsDen                    :: Int
+  , animCoordMode                 :: CoordMode
+  , animCoordScale                :: Double
+  , animPlaybackMode              :: PlaybackMode
+  , animExportPolicy              :: ExportPolicy
+  , animTotalCompressedFrameBytes :: Word64
+  , animTotalRawFrameBytes        :: Word64
+  , animTotalFileBytes            :: Word64
+  , animHeaviestFrameIdx          :: Int
+  , animHeaviestFrameCompBytes    :: Int
+  , animUniqueStyles              :: Int
+  , animUniqueRasters             :: Int
+  , animRasterSources             :: [String]
+  , animWarnings                  :: [String]
   }
 
 data PathCmd

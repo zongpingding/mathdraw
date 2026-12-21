@@ -1,8 +1,8 @@
-# MathDraw Core Primitives Reference (Core / Protocol v6)
+# MathDraw Core Primitives Reference (Core / Protocol v7)
 
 > 中文版：[`PRIMITIVES.zh-CN.md`](PRIMITIVES.zh-CN.md)
 
-`MathDraw.Core` is a TeX-style irreducible microkernel for pure-vector 3D mathematical graphics, paired with `mathdraw-daemon` over Unix Domain Socket MessagePack RPC (Protocol v6).
+`MathDraw.Core` is a TeX-style irreducible microkernel for pure-vector 3D mathematical graphics, paired with `mathdraw-daemon` over Unix Domain Socket MessagePack RPC (Protocol v7).
 
 ## 1. Architecture & Module Surface
 
@@ -91,7 +91,7 @@ wrappedResource  :: Wrapped3D -> ResourceRef
 preparedResource :: PreparedScene -> ResourceRef
 ```
 
-- `runMathDraw` connects to the Unix socket and performs the Protocol v6 handshake. On session exit it attempts `EndSession` and closes the connection. Connection failures can raise an I/O exception.
+- `runMathDraw` connects to the Unix socket and performs the Protocol v7 handshake. On session exit it attempts `EndSession` and closes the connection. Connection failures can raise an I/O exception.
 - `withScope` brackets a lexical resource scope. `ReleaseAll` releases its references. `TransferToParent` selects references from the successful result and atomically transfers them one level outward. Invalid or expired references fail with `INVALID_HANDLE` even if the payload still resides in the LRU.
 - `boxResources` extracts panel references from a layout tree. For example, `withScope (TransferToParent boxResources) buildFigure` lets the caller export the resulting box. `meshResource`, `regionResource`, `assetResource`, `pdfDocResource`, `wrappedResource` and `preparedResource` are pure reference accessors.
 - `drawError`: Short-circuits `Draw` locally with a structured `DrawError`.
@@ -170,24 +170,24 @@ measureScene          :: CameraSpec -> Viewport -> Scene3D -> Draw (Maybe SceneM
 ### 2.5 2D Asset Constructors, Import & Accessors
 
 ```haskell
-assetImport     :: AssetImportKind -> FilePath -> Draw Asset2D
-pdfDocOpen      :: FilePath -> Draw PdfDoc
-pdfDocPage      :: Int -> PdfDoc -> Draw Asset2D
-assetFormula    :: FormulaBackend -> String -> Draw Asset2D
-shapeText :: TextSpec -> String -> Draw GlyphRun
+assetImport            :: AssetImportKind -> FilePath -> Draw Asset2D
+pdfDocOpen             :: FilePath -> Draw PdfDoc
+pdfDocPage             :: Int -> PdfDoc -> Draw Asset2D
+assetFormula           :: FormulaBackend -> String -> Draw Asset2D
+shapeText              :: TextSpec -> String -> Draw GlyphRun
 glyphRunFromPositioned :: PositionedRunSpec -> [PositionedGlyph] -> Draw GlyphRun
-glyphRunMetrics :: GlyphRun -> TextMetrics
-glyphRunResource :: GlyphRun -> ResourceRef
-glyphRunItems :: GlyphRun -> Draw [PositionedGlyph]
-assetGlyphRun :: Color -> GlyphRun -> Draw Asset2D
-glyphOutline :: FontSpec -> GlyphId -> Draw [PathCmd]
-glyphRunOutlines :: GlyphRun -> Draw [[PathCmd]]
-assetPath       :: [Path2DItem] -> Draw Asset2D
-assetSvgPath    :: AssetFlattenSpec -> String -> Maybe Color -> Maybe StrokeStyle -> Draw Asset2D
-assetPixels     :: PixelSpec -> ByteString -> Draw Asset2D
+glyphRunMetrics        :: GlyphRun -> TextMetrics
+glyphRunResource       :: GlyphRun -> ResourceRef
+glyphRunItems          :: GlyphRun -> Draw [PositionedGlyph]
+assetGlyphRun          :: Color -> GlyphRun -> Draw Asset2D
+glyphOutline           :: FontSpec -> GlyphId -> Draw [PathCmd]
+glyphRunOutlines       :: GlyphRun -> Draw [[PathCmd]]
+assetPath              :: [Path2DItem] -> Draw Asset2D
+assetSvgPath           :: AssetFlattenSpec -> String -> Maybe Color -> Maybe StrokeStyle -> Draw Asset2D
+assetPixels            :: PixelSpec -> ByteString -> Draw Asset2D
 
-assetSizePt     :: Asset2D -> (Double, Double)
-pdfDocPageCount :: PdfDoc -> Int
+assetSizePt            :: Asset2D -> (Double, Double)
+pdfDocPageCount        :: PdfDoc -> Int
 ```
 
 - `AssetAuto` recognizes SVG, PNG, JPEG, and PDF by extension. For PDF it returns the first page. To select a page, use `pdfDocOpen` and `pdfDocPage` with 1-based page numbers. `AssetSvg` and `AssetImage` call the SVG and raster loaders directly.
@@ -226,7 +226,7 @@ strutY :: Double -> Box2D
 - `ViewSpec` carries `viewCamera`, `viewLighting`, `viewRender` (`curveVisibility`, `outlineVisibility`, `bgColor`, `renderFog`), and `viewTuning :: Maybe TuningSpec`.
   - `CameraSpec` uses a **right-handed** coordinate system (`look_at_rh`) with default up vector `(0, 0, 1)` (`+Z` up), automatically falling back to `(0, 1, 0)` when the viewing direction is nearly collinear with the Z axis.
 
-### 2.8 Rendering & Shipout (5)
+### 2.8 Rendering & Shipout (6)
 
 ```haskell
 renderScene   :: ViewSpec -> Viewport -> Scene3D -> Draw Box2D
@@ -234,10 +234,12 @@ renderOverlay :: Viewport -> Overlay2DLayer -> Draw Box2D
 shipoutPdf    :: FilePath -> PdfSpec -> Box2D -> Draw PdfReport
 shipoutSvg    :: FilePath -> Box2D -> Draw ()
 shipoutGlb    :: FilePath -> Scene3D -> Draw ()
+shipoutMdva   :: FilePath -> MdvaSpec -> Int -> (Int -> Draw Box2D) -> Draw AnimReport
 ```
 
 - `Label3D` places an `Asset2D` billboard anchored in 3D space: the asset's **bottom-left corner `(0, 0)`** is placed at `project(labelAnchor) + labelOffsetPt` in PostScript `pt` coordinates (`+X` right, `+Y` up). By contrast, `TexLabel` in `shipoutPdf` emits a `.pdf_tex` sidecar overlay for external LaTeX compilation.
 - `shipoutGlb` exports `sceneMeshes` only, applying `nodeTransform` to the exported mesh positions and normals (2D overlays, curves, and labels are not exported to `.glb`).
+- `shipoutMdva path spec frameCount frameAt` streams a pure-vector MDVA v1.1 binary animation (`frameCount >= 1`, positive `mdvaFpsNum`/`mdvaFpsDen`). Each frame callback `frameAt k` (`0 <= k < frameCount`) runs inside an isolated `withScope ReleaseAll` so temporary frame panels are reclaimed immediately after `PushAnimFrame`. Publishing is atomic via a temporary file: any mid-stream error or disconnect triggers `AbortAnim` and preserves any pre-existing target file. Pair the `.mdva` output with `mathdraw wrap-html <IN.mdva> <OUT.html> [--title TITLE]` to package a self-contained HTML5 Canvas player.
 
 
 ### Text runs and PDF policy
@@ -255,9 +257,9 @@ The public facade is `haskell/src/MathDraw/Core.hs`. See `Core/Text.hs` for run 
 ### 2.9 Prepared scene frames
 
 ```haskell
-prepareScene :: Scene3D -> Draw PreparedScene
-preparedMeshNodes :: PreparedScene -> [MeshNodeId]
-renderPreparedFrame :: PreparedScene -> ViewSpec -> Viewport -> [NodeUpdate] -> Draw Box2D
+prepareScene         :: Scene3D -> Draw PreparedScene
+preparedMeshNodes    :: PreparedScene -> [MeshNodeId]
+renderPreparedFrame  :: PreparedScene -> ViewSpec -> Viewport -> [NodeUpdate] -> Draw Box2D
 measurePreparedFrame :: PreparedScene -> CameraSpec -> Viewport -> [NodeUpdate] -> Draw (Maybe SceneMeasure)
 
 data NodeUpdate = NodeUpdate
@@ -274,12 +276,12 @@ Render and export a frame within `withScope ReleaseAll` to reclaim its temporary
 ### 2D Regularized Regions (6)
 
 ```haskell
-regionFromPath   :: FillRule -> AssetFlattenSpec -> [PathCmd] -> Draw Region2
-regionFromAsset  :: Double -> Asset2D -> Draw Region2
-regionFromField  :: Field2Spec -> Double -> ByteString -> Draw Region2
-regionBool       :: RegionOp -> Region2 -> Region2 -> Draw Region2
-regionComponents :: Region2 -> Draw [ProfileRegion]
-regionSign         :: Region2 -> [Pt2] -> Draw [PointClass]
+regionFromPath       :: FillRule -> AssetFlattenSpec -> [PathCmd] -> Draw Region2
+regionFromAsset      :: Double -> Asset2D -> Draw Region2
+regionFromField      :: Field2Spec -> Double -> ByteString -> Draw Region2
+regionBool           :: RegionOp -> Region2 -> Region2 -> Draw Region2
+regionComponents     :: Region2 -> Draw [ProfileRegion]
+regionSign           :: Region2 -> [Pt2] -> Draw [PointClass]
 regionSignedDistance :: Region2 -> [Pt2] -> Draw [Double]
 ```
 
@@ -302,16 +304,16 @@ regionSignedDistance :: Region2 -> [Pt2] -> Draw [Double]
 
 - **Known boundary**: The only uncovered combination is interior continuous `colorFunction` shading on an **arbitrary holed `Region2`** under a strict **"zero `/Subtype /Image` objects in PDF" (mandatory Type 4)** constraint. In practice, `Region2` vector clipping paired with `assetPixels` (`pixelInterpolate = True`) preserves the outer and hole boundaries as vectors. The interior remains a raster image, and gradient quality depends on image resolution and viewer interpolation.
 
-## 3. Daemon Protocol v6 (`RpcRequest`)
+## 3. Daemon Protocol v7 (`RpcRequest`)
 
-- **Session & Scope**: `RequireProtocol` (`version: 6`), `BeginScope`, `EndScope` (`transfer`), `EndSession`
+- **Session & Scope**: `RequireProtocol` (`version: 7`), `BeginScope`, `EndScope` (`transfer`), `EndSession`
 - **3D Mesh Construction**: `RegisterPrimitive` (`Cylinder` / `Sphere` / `Cone`), `RegisterParamSurface`, `RegisterPolyhedron`, `RegisterRevolve`, `RegisterLoft`, `RegisterRegion`, `Sweep`, `ImportMesh3D`, `BuildInstancedMesh`
 - **2D Regularized Regions**: `RegionFromPath`, `RegionFromAsset`, `RegionFromField`, `RegionBool`, `RegionComponents`, `RegionSign`, `RegionSignedDistance`
 - **3D Mesh Ops & Queries**: `TransformMesh`, `SetVertexColors`, `Split`, `BoolOp`, `ProjectMesh`, `IntersectSurfaces`, `IntersectCurveSurface`, `BoundingBox`, `ProjectPoint`, `MeasureScene`
 - **2D Assets**: `ImportAsset`, `ImportPdfDoc`, `ExtractPdfPage`, `FormulaAsset`, `ShapeText`, `BuildPositionedGlyphRun`, `GetGlyphRunItems`, `BuildGlyphRunAsset`, `GetGlyphOutline`, `GetRunOutlines`, `BuildPath2D`, `ParseSvgPath`, `BuildPixelAsset`
 - **UV Mapping & Rendering**: `WrapWith`, `UnwrapItems`, `Render2DOverlay`, `RenderWith`
 - **Prepared scenes**: `PrepareScene`, `MeasurePreparedFrame`, `RenderPreparedFrame`
-- **Export**: `ExportPdf`, `ExportSvg`, `ExportGlb`
+- **Export & Animation**: `ExportPdf`, `ExportSvg`, `ExportGlb`, `BeginAnim`, `PushAnimFrame`, `FinishAnim`, `AbortAnim`
 
 `ExportPdf` takes `path`, `diagram` and `pdf_spec`. Set `text_mode` and nullable `tex_labels` inside `pdf_spec`. Success has `status: PdfReport` and carries the result in `report`. See [protocol.rs](../crates/mathdraw-daemon/src/protocol.rs) for the wire fields.
 
@@ -448,33 +450,33 @@ data AssetFlattenSpec = AssetFlattenSpec { flattenCurveSteps :: Int }
 data FontSource = BundledFont | FontFile FilePath
 
 data FontSpec = FontSpec
-  { fontSource :: FontSource
-  , fontFaceIndex :: Int
+  { fontSource     :: FontSource
+  , fontFaceIndex  :: Int
   , fontVariations :: [(String, Double)]
   }
 
 data TextDirection = LeftToRight | RightToLeft
 
 data ShapingSpec = ShapingSpec
-  { shapeFeatures :: [(String, Int)]
-  , shapeLanguage :: Maybe String
-  , shapeScript :: Maybe String
+  { shapeFeatures  :: [(String, Int)]
+  , shapeLanguage  :: Maybe String
+  , shapeScript    :: Maybe String
   , shapeDirection :: Maybe TextDirection
   }
 
 data TextSpec = TextSpec
-  { textFont :: FontSpec
+  { textFont    :: FontSpec
   , textShaping :: ShapingSpec
-  , textSizePt :: Double
+  , textSizePt  :: Double
   }
 
 data TextMetrics = TextMetrics
   { textAdvancePt :: Pt2
-  , inkBounds :: Maybe (Double, Double, Double, Double)
-  , ascentPt :: Double
-  , descentPt :: Double
-  , lineGapPt :: Double
-  , baselinePt :: Pt2
+  , inkBounds     :: Maybe (Double, Double, Double, Double)
+  , ascentPt      :: Double
+  , descentPt     :: Double
+  , lineGapPt     :: Double
+  , baselinePt    :: Pt2
   }
 
 type GlyphId = Int
@@ -484,35 +486,35 @@ newtype TextMapping = TextMapping String
 data GlyphTransform = GlyphTransform Double Double Double Double
 
 data PositionedGlyph = PositionedGlyph
-  { glyphId :: GlyphId
-  , glyphOriginPt :: Pt2
+  { glyphId        :: GlyphId
+  , glyphOriginPt  :: Pt2
   , glyphAdvancePt :: Pt2
   , glyphTransform :: GlyphTransform
-  , glyphOffsetPt :: Pt2
-  , glyphCluster :: Maybe (Int, Int)
-  , glyphFontId :: Maybe [Word8]
+  , glyphOffsetPt  :: Pt2
+  , glyphCluster   :: Maybe (Int, Int)
+  , glyphFontId    :: Maybe [Word8]
   }
 
 data PositionedRunSpec = PositionedRunSpec
-  { runFont :: FontSpec
-  , runSizePt :: Double
+  { runFont      :: FontSpec
+  , runSizePt    :: Double
   , runAdvancePt :: Pt2
-  , runTextMap :: Maybe TextMapping
+  , runTextMap   :: Maybe TextMapping
   }
 
 data PdfTextMode = PdfOutlines | PdfPreferEmbedded | PdfRequireEmbedded
 
 data PdfSpec = PdfSpec
-  { pdfTextMode :: PdfTextMode
+  { pdfTextMode  :: PdfTextMode
   , pdfTexLabels :: Maybe [TexLabel]
   }
 
 data PdfFont = PdfFont
-  { pdfFontInstance :: String
-  , pdfSubsetName :: String
-  , pdfSubsetGlyphs :: Int
-  , pdfSubsetBytes :: Int
-  , pdfFontFormat :: String
+  { pdfFontInstance   :: String
+  , pdfSubsetName     :: String
+  , pdfSubsetGlyphs   :: Int
+  , pdfSubsetBytes    :: Int
+  , pdfFontFormat     :: String
   , pdfFontPermission :: String
   }
 
@@ -520,21 +522,65 @@ data PdfOccurrence = PdfOccurrence
   { pdfPanelIndex :: Int
   , pdfLayerIndex :: Int
   , pdfStampIndex :: Int
-  , pdfInstance :: String
+  , pdfInstance   :: String
   , pdfGlyphCount :: Int
   , pdfHasMapping :: Bool
   , pdfIsEmbedded :: Bool
-  , pdfFallback :: Maybe String
+  , pdfFallback   :: Maybe String
   }
 
 data PdfReport = PdfReport
-  { pdfFonts :: [PdfFont]
-  , pdfOccurrences :: [PdfOccurrence]
+  { pdfFonts          :: [PdfFont]
+  , pdfOccurrences    :: [PdfOccurrence]
   , pdfEmbeddedGlyphs :: Int
   , pdfOutlinedGlyphs :: Int
-  , pdfMappedGlyphs :: Int
+  , pdfMappedGlyphs   :: Int
   , pdfUnmappedGlyphs :: Int
-  , pdfTexWritten :: Bool
+  , pdfTexWritten     :: Bool
+  }
+
+data CoordMode
+  = CoordF32Planar
+  | CoordI32PlanarDelta
+
+data PlaybackMode
+  = PlaybackOnce
+  | PlaybackLoop
+  | PlaybackPingPong
+
+data ExportPolicy
+  = PolicyVectorOnly
+  | PolicyPreserveAssets
+
+data MdvaSpec = MdvaSpec
+  { mdvaFpsNum       :: Int
+  , mdvaFpsDen       :: Int
+  , mdvaCoordMode    :: CoordMode
+  , mdvaCoordScale   :: Double
+  , mdvaPlaybackMode :: PlaybackMode
+  , mdvaExportPolicy :: ExportPolicy
+  , mdvaBackground   :: Color
+  }
+
+data AnimReport = AnimReport
+  { animWidthPt                   :: Double
+  , animHeightPt                  :: Double
+  , animFrameCount                :: Int
+  , animFpsNum                    :: Int
+  , animFpsDen                    :: Int
+  , animCoordMode                 :: CoordMode
+  , animCoordScale                :: Double
+  , animPlaybackMode              :: PlaybackMode
+  , animExportPolicy              :: ExportPolicy
+  , animTotalCompressedFrameBytes :: Word64
+  , animTotalRawFrameBytes        :: Word64
+  , animTotalFileBytes            :: Word64
+  , animHeaviestFrameIdx          :: Int
+  , animHeaviestFrameCompBytes    :: Int
+  , animUniqueStyles              :: Int
+  , animUniqueRasters             :: Int
+  , animRasterSources             :: [String]
+  , animWarnings                  :: [String]
   }
 
 data PathCmd
