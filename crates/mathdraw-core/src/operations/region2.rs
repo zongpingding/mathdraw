@@ -776,34 +776,22 @@ fn bvh_min_dist_sq(segs: &[Seg2], nodes: &[BvhNode2], p: DVec2) -> f64 {
         }
         if node.is_leaf {
             for seg in &segs[node.first..node.second] {
-                let d2 = dist_sq_point_segment(p, seg.a, seg.b);
-                if d2 < best {
-                    best = d2;
-                }
+                best = best.min(dist_sq_point_segment(p, seg.a, seg.b));
             }
-        } else {
-            let dl = aabb_dist_sq(p, nodes[node.first].min, nodes[node.first].max);
-            let dr = aabb_dist_sq(p, nodes[node.second].min, nodes[node.second].max);
-            // Push farther child first so closer child is popped first
-            if dl < dr {
-                if dr < best && sp < stack.len() {
-                    stack[sp] = node.second;
-                    sp += 1;
-                }
-                if dl < best && sp < stack.len() {
-                    stack[sp] = node.first;
-                    sp += 1;
-                }
-            } else {
-                if dl < best && sp < stack.len() {
-                    stack[sp] = node.first;
-                    sp += 1;
-                }
-                if dr < best && sp < stack.len() {
-                    stack[sp] = node.second;
-                    sp += 1;
-                }
-            }
+            continue;
+        }
+        let dl = aabb_dist_sq(p, nodes[node.first].min, nodes[node.first].max);
+        let dr = aabb_dist_sq(p, nodes[node.second].min, nodes[node.second].max);
+        // Push farther child first so closer child is popped first
+        let (far, dfar, near, dnear) =
+            if dl < dr { (node.second, dr, node.first, dl) } else { (node.first, dl, node.second, dr) };
+        if dfar < best && sp < stack.len() {
+            stack[sp] = far;
+            sp += 1;
+        }
+        if dnear < best && sp < stack.len() {
+            stack[sp] = near;
+            sp += 1;
         }
     }
     best
