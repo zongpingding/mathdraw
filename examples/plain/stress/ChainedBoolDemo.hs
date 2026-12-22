@@ -227,10 +227,10 @@ buildLatticeBandAsset goldCol accentCol = do
       thickPen = StrokeStyle goldCol 0.95 [] JoinRound CapRound 4
       finePen  = StrokeStyle goldCol 0.55 [] JoinRound CapRound 4
   assetPath
-    [ Path2DItem (rail 5.0 ++ rail 9.0 ++ rail (h - 9.0) ++ rail (h - 5.0)) Nothing (Just thickPen)
-    , Path2DItem ticks Nothing (Just finePen)
-    , Path2DItem medallions (Just (withAlpha 0.85 accentCol)) (Just thickPen)
-    , Path2DItem stars (Just goldCol) Nothing
+    [ Path2DItem (rail 5.0 ++ rail 9.0 ++ rail (h - 9.0) ++ rail (h - 5.0)) Nothing FillNonZero (Just thickPen)
+    , Path2DItem ticks Nothing FillNonZero (Just finePen)
+    , Path2DItem medallions (Just (withAlpha 0.85 accentCol)) FillNonZero (Just thickPen)
+    , Path2DItem stars (Just goldCol) FillNonZero Nothing
     ]
 
 -- | Circular emblem frame decal for the upper-front spherical dome.
@@ -249,8 +249,8 @@ buildDomeEmblemAsset inkCol = do
         ]
       pen = StrokeStyle inkCol 0.90 [] JoinRound CapRound 4
   assetPath
-    [ Path2DItem (circle 35.0 ++ circle 24.0) Nothing (Just pen)
-    , Path2DItem spokes Nothing (Just (StrokeStyle inkCol 0.65 [] JoinRound CapRound 4))
+    [ Path2DItem (circle 35.0 ++ circle 24.0) Nothing FillNonZero (Just pen)
+    , Path2DItem spokes Nothing FillNonZero (Just (StrokeStyle inkCol 0.65 [] JoinRound CapRound 4))
     ]
 
 titleOverlay :: Double -> Double -> String -> Draw Scene3D
@@ -261,7 +261,7 @@ titleOverlay vpW vpH txt = do
   let (aw, ah) = assetSizePt a
       w = 8.5 * aw / max 1.0e-6 ah
       label = StampedAsset2D ((vpW - w) / 2.0) (vpH - 16.5) w 8.5 a (Just inkCol)
-  pure (mempty { sceneOverlays2d = [Overlay2DLayer Nothing [] [label]] })
+  pure (mempty { sceneOverlays2d = [Overlay2DLayer Nothing FillNonZero 1.0 [OverlayStamp (label)]] })
 
 buildPanel
   :: String

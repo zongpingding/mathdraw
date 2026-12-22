@@ -211,17 +211,17 @@ buildNetOverlay hinges vp@(Viewport vw vh) = do
       polyCmds [] = []
       polyCmds (p : ps) = MoveTo p : map LineTo ps ++ [ClosePath]
       fillItems =
-        [ Path2DItem (polyCmds poly) (Just (rgb 0.96 0.93 0.87)) Nothing
+        [ Path2DItem (polyCmds poly) (Just (rgb 0.96 0.93 0.87)) FillNonZero Nothing
         | poly <- screenPolys
         ]
       creaseStroke = strokeDashed (rgb 0.22 0.38 0.64) 0.75 3.5 2.5
       cutStroke = strokeSolid ink 1.05
       creaseItems =
-        [ Path2DItem [MoveTo a, LineTo b] Nothing (Just creaseStroke)
+        [ Path2DItem [MoveTo a, LineTo b] Nothing FillNonZero (Just creaseStroke)
         | (a, b) <- hingeSegs
         ]
       cutItems =
-        [ Path2DItem [MoveTo a, LineTo b] Nothing (Just cutStroke)
+        [ Path2DItem [MoveTo a, LineTo b] Nothing FillNonZero (Just cutStroke)
         | (a, b) <- cutSegs
         ]
 
@@ -234,7 +234,7 @@ buildNetOverlay hinges vp@(Viewport vw vh) = do
           in StampedAsset2D (cx - 0.5 * aw) (cy - 0.5 * ah) aw ah ast Nothing
         | (poly, ast) <- zip screenPolys labelAssets
         ]
-      layer = Overlay2DLayer Nothing (fillItems ++ creaseItems ++ cutItems) stamps
+      layer = Overlay2DLayer Nothing FillNonZero 1.0 (map OverlayPath (fillItems ++ creaseItems ++ cutItems) ++ map OverlayStamp stamps)
   renderOverlay vp layer
 
 buildNetPage :: Draw Box2D
@@ -260,8 +260,8 @@ buildNetPage = do
 -- 70-Frame Unfolding + Rotation Sequence (Unified Camera via fitViewFrames)
 -- =========================================================================
 
-animFrameCount :: Int
-animFrameCount = 70
+dodecaAnimFrames :: Int
+dodecaAnimFrames = 70
 
 renderAnimFrames :: FilePath -> String -> Draw ()
 renderAnimFrames tmpDir fmt = do
@@ -269,10 +269,10 @@ renderAnimFrames tmpDir fmt = do
       vp = Viewport 240.0 240.0
   meshes <- buildFaceMeshes
   let frames =
-        [ let t = fromIntegral (min k (animFrameCount - k)) / 35.0
-              rotZ = 2.0 * pi * fromIntegral k / fromIntegral animFrameCount
+        [ let t = fromIntegral (min k (dodecaAnimFrames - k)) / 35.0
+              rotZ = 2.0 * pi * fromIntegral k / fromIntegral dodecaAnimFrames
           in poseScene meshes hinges t rotZ
-        | k <- [0 .. animFrameCount - 1]
+        | k <- [0 .. dodecaAnimFrames - 1]
         ]
       baseCam = defaultCamera
         { camEye    = (4.0, -4.2, 3.0)
@@ -332,14 +332,14 @@ packageAnim tmpDir "pdf" outPath = do
   runPass
   copyFile (tmpDir </> "animate.pdf") outPath
 packageAnim tmpDir "svg" outPath = do
-  raws <- mapM (\k -> readFile (tmpDir </> printf "frame-%03d.svg" k)) [0 .. animFrameCount - 1]
+  raws <- mapM (\k -> readFile (tmpDir </> printf "frame-%03d.svg" k)) [0 .. dodecaAnimFrames - 1]
   case raws of
     [] -> die "no SVG frames rendered"
     (firstSvg : _) -> do
       let openTag = extractSvgOpen firstSvg
-          durSec = fromIntegral animFrameCount / 20.0 :: Double
+          durSec = fromIntegral dodecaAnimFrames / 20.0 :: Double
           groups =
-            [ wrapSvgFrame k animFrameCount durSec (prefixSvgIds (printf "f%03d_" k) (extractSvgInner s))
+            [ wrapSvgFrame k dodecaAnimFrames durSec (prefixSvgIds (printf "f%03d_" k) (extractSvgInner s))
             | (k, s) <- zip [0 :: Int ..] raws
             ]
       writeFile outPath (openTag ++ "\n" ++ concat groups ++ "</svg>\n")

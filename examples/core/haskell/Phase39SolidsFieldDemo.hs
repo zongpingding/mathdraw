@@ -174,7 +174,7 @@ panelTitle :: String -> Double -> Draw Overlay2DLayer
 panelTitle txt w = do
   let ink = rgb 0.10 0.16 0.24
   a <- shapeText (defaultTextLayout { textSizePt = 9.0 }) txt >>= assetGlyphRun ink
-  pure (Overlay2DLayer Nothing [] [StampedAsset2D 12.0 162.0 w 10.0 a (Just ink)])
+  pure (Overlay2DLayer Nothing FillNonZero 1.0 [OverlayStamp (StampedAsset2D 12.0 162.0 w 10.0 a (Just ink))])
 
 buildDemo :: Draw ()
 buildDemo = do

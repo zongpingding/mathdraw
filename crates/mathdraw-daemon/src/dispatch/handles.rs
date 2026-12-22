@@ -11,7 +11,14 @@ fn mesh(input: &mut GeomInput, map: &mut Map<'_>) -> Result<(), EngineError> {
 }
 
 fn overlay(layer: &mut Overlay2DLayerRef, map: &mut Map<'_>) -> Result<(), EngineError> {
-    layer.stamps.iter_mut().try_for_each(|s| map(&mut s.asset))
+    for node in &mut layer.nodes {
+        match node {
+            OverlayNodeRef::Path { .. } => {}
+            OverlayNodeRef::Stamp { stamp } => map(&mut stamp.asset)?,
+            OverlayNodeRef::Group { layer: child } => overlay(child, map)?,
+        }
+    }
+    Ok(())
 }
 
 fn curve(curve: &mut Curve3DRef, map: &mut Map<'_>) -> Result<(), EngineError> {
@@ -116,6 +123,13 @@ pub(crate) fn request(req: &mut RpcRequest, map: &mut Map<'_>) -> Result<(), Eng
             diagram(d, map)
         }
         Render2DOverlay { layer, .. } => overlay(layer, map),
+        TransformBox { diagram: d, .. } => diagram(d, map),
+        StackBoxes { diagrams } => {
+            for d in diagrams {
+                diagram(d, map)?;
+            }
+            Ok(())
+        }
         RequireProtocol { .. }
         | BeginScope
         | EndScope { .. }

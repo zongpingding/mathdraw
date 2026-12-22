@@ -46,7 +46,7 @@ title txt = do
   let (aw, ah) = assetSizePt a
       w = 9.0 * aw / ah
       label = StampedAsset2D ((200.0 - w) / 2.0) 153.0 w 9.0 a (Just ink)
-  pure (Overlay2DLayer Nothing [] [label])
+  pure (Overlay2DLayer Nothing FillNonZero 1.0 [OverlayStamp (label)])
 
 panel :: String -> Mesh3D -> Bool -> Double -> Draw Box2D
 panel label obj grid zoom = do

@@ -14,7 +14,7 @@ study = do
       paper = layer [fill mist border] []
       render layers = panel 175 220 (paper:layers)
       source = unwords (concat (replicate 14 (words "a line of type can fit in a B and let its two eyes see")))
-  clipped <- render [C.Overlay2DLayer (Just border) [fill teal bars] []]
+  clipped <- render [C.Overlay2DLayer (Just border) C.FillEvenOdd 1.0 [C.OverlayPath (fill teal bars)]]
   patternRegion <- region bars
   cut <- C.regionBool C.RegionIntersect patternRegion container >>= C.regionComponents
   real <- render [layer [fill gold (concatMap polygon (rings cut))] []]

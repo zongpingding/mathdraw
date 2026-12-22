@@ -3,6 +3,8 @@ use glam::DVec2;
 use serde::{Deserialize, Serialize};
 
 use crate::asset::{load_svg_bytes, load_svg_bytes_with};
+use crate::region2::FillRule;
+use crate::scene::ProjectedTri2D;
 use crate::types::{Asset2D, AssetFlattenSpec, VectorShape2D};
 use crate::types::{ColorRgba, StrokeStyle};
 
@@ -18,22 +20,47 @@ pub enum PathCmd {
     Close,
 }
 
-/// Styled 2D path primitive carrying optional fill and stroke.
+/// Styled 2D path primitive carrying optional fill, fill rule, and stroke.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Path2DItem {
     pub cmds: Vec<PathCmd>,
     #[serde(default)]
     pub fill: Option<ColorRgba>,
     #[serde(default)]
+    pub fill_rule: FillRule,
+    #[serde(default)]
     pub stroke: Option<StrokeStyle>,
 }
 
-/// Paths followed by ordered stamps in a common clip.
-#[derive(Clone, Debug, Default)]
+/// Ordered 2D scene-graph node inside an `Overlay2DLayer`.
+#[derive(Clone, Debug)]
+pub enum OverlayNode {
+    Path(Path2DItem),
+    Stamp(StampedAsset2D),
+    TriBatch(Vec<ProjectedTri2D>),
+    Group(Overlay2DLayer),
+}
+
+/// Unified recursive 2D layer with clip rule, isolated transparency group, and ordered nodes.
+#[derive(Clone, Debug)]
 pub struct Overlay2DLayer {
     pub clip_cmds: Option<Vec<PathCmd>>,
-    pub items: Vec<Path2DItem>,
-    pub stamped_assets: Vec<StampedAsset2D>,
+    pub clip_rule: FillRule,
+    pub opacity: f32,
+    pub nodes: Vec<OverlayNode>,
+}
+
+impl Default for Overlay2DLayer {
+    fn default() -> Self {
+        Self { clip_cmds: None, clip_rule: FillRule::NonZero, opacity: 1.0, nodes: Vec::new() }
+    }
+}
+
+impl Overlay2DLayer {
+    /// Creates an unclipped opaque layer from ordered nodes.
+    pub fn from_nodes(nodes: Vec<OverlayNode>) -> Self {
+        Self { nodes, ..Self::default() }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -267,6 +294,7 @@ mod tests {
                 PathCmd::Close,
             ],
             fill: Some(ColorRgba::new(0.2, 0.4, 0.8, 1.0)),
+            fill_rule: FillRule::NonZero,
             stroke: None,
         }];
         let a1 = build_path2d_asset(&items).unwrap();

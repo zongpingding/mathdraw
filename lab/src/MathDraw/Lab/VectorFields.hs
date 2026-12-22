@@ -317,8 +317,8 @@ arrowHeadItems col w (x0, y0) (x1, y1) =
              pL = (x1 - hl * ux - hw * uy, y1 - hl * uy + hw * ux)
              pR = (x1 - hl * ux + hw * uy, y1 - hl * uy - hw * ux)
              st = strokeOf col w
-         in [ C.Path2DItem [C.MoveTo (x0, y0), C.LineTo (x1, y1)] Nothing (Just st)
-            , C.Path2DItem [C.MoveTo pL, C.LineTo (x1, y1), C.LineTo pR] Nothing (Just st)
+         in [ C.Path2DItem [C.MoveTo (x0, y0), C.LineTo (x1, y1)] Nothing C.FillNonZero (Just st)
+            , C.Path2DItem [C.MoveTo pL, C.LineTo (x1, y1), C.LineTo pR] Nothing C.FillNonZero (Just st)
             ]
 
 rectPath :: Double -> Double -> Double -> Double -> Maybe C.Color -> Maybe C.StrokeStyle -> C.Path2DItem
@@ -331,6 +331,7 @@ rectPath x y w h mFill mStroke =
     , C.ClosePath
     ]
     mFill
+    C.FillNonZero
     mStroke
 
 circlePath2D :: C.Pt2 -> Double -> [C.PathCmd]
@@ -383,11 +384,11 @@ renderFieldValid fp = do
               let pA = toS (segStart s)
                   pB = toS (segEnd s)
                   t = (segLevel s - cMin) / spanV
-              in C.Path2DItem [C.MoveTo pA, C.LineTo pB] Nothing (Just (strokeOf (colorRamp t) 0.95))
+              in C.Path2DItem [C.MoveTo pA, C.LineTo pB] Nothing C.FillNonZero (Just (strokeOf (colorRamp t) 0.95))
         in map mkSeg (fpContours fp)
       arrowItems = concatMap (\a -> arrowHeadItems (fpArrowColor fp) 0.65 (toS (arrowBase a)) (toS (arrowTip a))) (fpArrows fp)
       streamItems = concatMap (drawStream bnds rect (fpStreamStyle fp)) (fpStreams fp)
-      ptItems = [C.Path2DItem (circlePath2D (toS pt) r) (Just col) (Just (strokeOf paperWhite 0.6)) | (pt, col, r) <- fpPoints fp]
+      ptItems = [C.Path2DItem (circlePath2D (toS pt) r) (Just col) C.FillNonZero (Just (strokeOf paperWhite 0.6)) | (pt, col, r) <- fpPoints fp]
       barItems = case (fpShowBar fp, fpContourRange fp) of
         (True, Just rng) -> colorbarItems rect rng
         _                -> []
@@ -395,14 +396,14 @@ renderFieldValid fp = do
       yTicks = niceTicks (y0, y1) 5
       tickItems = buildFieldTicks bnds rect xTicks yTicks
   stamps <- buildFieldStamps fp bnds rect xTicks yTicks
-  let layer = C.Overlay2DLayer Nothing (bg ++ contourItems ++ arrowItems ++ streamItems ++ ptItems ++ frame ++ tickItems ++ barItems) stamps
+  let layer = C.Overlay2DLayer Nothing C.FillNonZero 1.0 (map C.OverlayPath (bg ++ contourItems ++ arrowItems ++ streamItems ++ ptItems ++ frame ++ tickItems ++ barItems) ++ map C.OverlayStamp stamps)
   C.renderOverlay vp layer
 
 drawStream :: PlotBounds -> PlotRect -> C.StrokeStyle -> Streamline -> [C.Path2DItem]
 drawStream bnds rect st sl =
   let clipped = clipPolylineToRect bnds (streamPoints sl)
       segs = map (map (dataToScreen bnds rect)) clipped
-      paths = [C.Path2DItem (polylineToPathCmds seg) Nothing (Just st) | seg <- segs, length seg >= 2]
+      paths = [C.Path2DItem (polylineToPathCmds seg) Nothing C.FillNonZero (Just st) | seg <- segs, length seg >= 2]
       midArrow = case segs of
         (seg : _) | length seg >= 4 ->
           let k = length seg `div` 2
@@ -414,10 +415,10 @@ buildFieldTicks :: PlotBounds -> PlotRect -> [Double] -> [Double] -> [C.Path2DIt
 buildFieldTicks bnds rect xs ys =
   let st = strokeOf inkBlack 0.65
       xt = [ let (sx, _) = dataToScreen bnds rect (x, pbYMin bnds)
-             in C.Path2DItem [C.MoveTo (sx, prY0 rect), C.LineTo (sx, prY0 rect - 3.5)] Nothing (Just st)
+             in C.Path2DItem [C.MoveTo (sx, prY0 rect), C.LineTo (sx, prY0 rect - 3.5)] Nothing C.FillNonZero (Just st)
            | x <- xs ]
       yt = [ let (_, sy) = dataToScreen bnds rect (pbXMin bnds, y)
-             in C.Path2DItem [C.MoveTo (prX0 rect, sy), C.LineTo (prX0 rect - 3.5, sy)] Nothing (Just st)
+             in C.Path2DItem [C.MoveTo (prX0 rect, sy), C.LineTo (prX0 rect - 3.5, sy)] Nothing C.FillNonZero (Just st)
            | y <- ys ]
   in xt ++ yt
 

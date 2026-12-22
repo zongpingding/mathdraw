@@ -195,7 +195,7 @@ fn draw_panel_visible_pass(
         draw_filled_poly_stream(content, lbl, ox, oy, vp, ctx);
     }
     for layer in &scene.overlays_2d {
-        overlay::emit_layer(content, layer, ox, oy, ctx);
+        overlay::emit_layer(content, layer, ox, oy, vp, ctx);
     }
 }
 

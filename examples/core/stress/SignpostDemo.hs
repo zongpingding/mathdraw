@@ -112,7 +112,7 @@ arrowHead2d (x0, y0) (x1, y1) len halfW col =
       by = y1 - len * uy
       pL = (bx + halfW * px, by + halfW * py)
       pR = (bx - halfW * px, by - halfW * py)
-  in Path2DItem [MoveTo (x1, y1), LineTo pL, LineTo pR, ClosePath] (Just col) Nothing
+  in Path2DItem [MoveTo (x1, y1), LineTo pL, LineTo pR, ClosePath] (Just col) FillNonZero Nothing
 
 -- Center a stamped Asset2D at (cx, cy) using its natural pdflatex height * scale
 stampNatural :: Double -> Double -> Double -> Color -> Asset2D -> StampedAsset2D
@@ -155,17 +155,17 @@ buildLeftPanel external = do
       fillRing = Color 0.92 0.92 0.93 1.0
       fillHole = Color 1.0 1.0 1.0 1.0
 
-      outerDisk = Path2DItem (circlePath2d cx cy rO 96) (Just fillRing) (Just stThin)
-      innerDisk = Path2DItem (circlePath2d cx cy rI 96) (Just fillHole) (Just stThin)
+      outerDisk = Path2DItem (circlePath2d cx cy rO 96) (Just fillRing) FillNonZero (Just stThin)
+      innerDisk = Path2DItem (circlePath2d cx cy rI 96) (Just fillHole) FillNonZero (Just stThin)
 
-      diLine  = Path2DItem [MoveTo (cx - rI, cy), LineTo (cx + rI, cy)] Nothing (Just stThin)
+      diLine  = Path2DItem [MoveTo (cx - rI, cy), LineTo (cx + rI, cy)] Nothing FillNonZero (Just stThin)
       diHeadL = arrowHead2d (cx, cy) (cx - rI, cy) 5.0 1.8 blk
       diHeadR = arrowHead2d (cx, cy) (cx + rI, cy) 5.0 1.8 blk
 
       yDimO   = cy + rO * 1.25
-      extL    = Path2DItem [MoveTo (cx - rO, cy + rO * 0.15), LineTo (cx - rO, cy + rO * 1.48)] Nothing (Just stThin)
-      extR    = Path2DItem [MoveTo (cx + rO, cy + rO * 0.15), LineTo (cx + rO, cy + rO * 1.48)] Nothing (Just stThin)
-      doLine  = Path2DItem [MoveTo (cx - rO, yDimO), LineTo (cx + rO, yDimO)] Nothing (Just stThin)
+      extL    = Path2DItem [MoveTo (cx - rO, cy + rO * 0.15), LineTo (cx - rO, cy + rO * 1.48)] Nothing FillNonZero (Just stThin)
+      extR    = Path2DItem [MoveTo (cx + rO, cy + rO * 0.15), LineTo (cx + rO, cy + rO * 1.48)] Nothing FillNonZero (Just stThin)
+      doLine  = Path2DItem [MoveTo (cx - rO, yDimO), LineTo (cx + rO, yDimO)] Nothing FillNonZero (Just stThin)
       doHeadL = arrowHead2d (cx, yDimO) (cx - rO, yDimO) 5.0 1.8 blk
       doHeadR = arrowHead2d (cx, yDimO) (cx + rO, yDimO) 5.0 1.8 blk
 
@@ -182,9 +182,8 @@ buildLeftPanel external = do
         , stampNatural cx (cy - rO - 15.0) labelScale blk capAsset
         ]
 
-      ov = Overlay2DLayer Nothing
-             [outerDisk, innerDisk, diLine, diHeadL, diHeadR, extL, extR, doLine, doHeadL, doHeadR]
-             stamps
+      ov = Overlay2DLayer Nothing FillNonZero 1.0
+             (map OverlayPath [outerDisk, innerDisk, diLine, diHeadL, diHeadR, extL, extR, doLine, doHeadL, doHeadR] ++ map OverlayStamp stamps)
 
       leftScene = mempty { sceneOverlays2d = [ov] }
       leftView = ViewSpec
@@ -401,6 +400,7 @@ mkLatexArrow wPt hPt col = do
             , ClosePath
             ]
         , pathFill   = Just col
+      , pathFillRule = FillNonZero
         , pathStroke = Nothing
         }
   a <- assetPath [item]

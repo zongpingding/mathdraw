@@ -135,7 +135,7 @@ fn label(layer: &mut Overlay2DLayer, text: &str, x: f64, y: f64, size: f64, colo
     let run = std::sync::Arc::new(text::shape_text(&spec, text).unwrap());
     let asset = run.asset(color);
     let (w, h) = asset.size_pt();
-    layer.stamped_assets.push(StampedAsset2D::from_asset(&asset, [x, y, w, h], None));
+    layer.nodes.push(mathdraw_core::OverlayNode::Stamp(StampedAsset2D::from_asset(&asset, [x, y, w, h], None)));
 }
 fn headings() -> RenderedScene2D {
     let mut s = scene(P::Z * 6., 1.);

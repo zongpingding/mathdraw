@@ -7,8 +7,8 @@
 use mathdraw_core::clip_contour::ClipContour2D;
 use mathdraw_core::scene::{ProjectedMesh2D, ProjectedPoly2D, ProjectedTri2D};
 use mathdraw_core::{
-    flatten_cmd_to_pdf_ops, ColorRgba, Ink, LineCap, LineJoin, Overlay2DLayer, Paint, PathCmd, ProjectedRaster2D,
-    StampContent, StrokeStyle, TransparencyMode, VectorShape2D,
+    flatten_cmd_to_pdf_ops, ColorRgba, FillRule, Ink, LineCap, LineJoin, Overlay2DLayer, OverlayNode, Paint, PathCmd,
+    ProjectedRaster2D, StampContent, StrokeStyle, TransparencyMode, VectorShape2D,
 };
 
 use crate::ViewportPanel;
@@ -655,52 +655,91 @@ fn lower_wrapped_raster<S: DisplaySink>(
     })
 }
 
+fn map_fill_rule(rule: FillRule) -> DisplayFillRule {
+    match rule {
+        FillRule::NonZero => DisplayFillRule::NonZero,
+        FillRule::EvenOdd => DisplayFillRule::EvenOdd,
+    }
+}
+
 fn lower_overlay_layer<S: DisplaySink>(
     layer: &Overlay2DLayer,
     xf: PanelTransform,
     sink: &mut S,
 ) -> Result<(), S::Error> {
     // Distinguish None (no clip) vs Some([]) (empty clip -> skip entire layer)
-    if layer.clip_cmds.as_deref().is_some_and(|c| c.is_empty()) {
+    if layer.clip_cmds.as_deref().is_some_and(|c| c.is_empty()) || layer.opacity <= 0.0 {
         return Ok(());
+    }
+    let grouped = layer.opacity < 1.0;
+    if grouped {
+        sink.push_group(layer.opacity)?;
     }
     let clip_path = layer.clip_cmds.as_deref().map(|cmds| path_cmds_flipped(cmds, xf));
     let has_clip = clip_path.as_ref().is_some_and(|p| !p.is_empty());
     if let Some(ref cp) = clip_path {
         if !cp.is_empty() {
-            sink.push_clip(DisplayFillRule::NonZero, cp)?;
+            sink.push_clip(map_fill_rule(layer.clip_rule), cp)?;
         }
     }
 
-    for item in &layer.items {
-        if item.cmds.is_empty() {
-            continue;
-        }
-        let cmds = path_cmds_flipped(&item.cmds, xf);
-        if cmds.is_empty() {
-            continue;
-        }
-        if let Some(fill) = item.fill {
-            sink.path_fill(DisplayFillRule::NonZero, fill, &cmds)?;
-        }
-        if let Some(ref stroke) = item.stroke {
-            let st = DisplayStroke::from_style(stroke);
-            sink.path_stroke(&st, 0.0, &cmds)?;
-        }
-    }
-
-    for stamp in &layer.stamped_assets {
-        match &stamp.content {
-            StampContent::Vector(shapes) => lower_vector_shapes(stamp.rect, shapes, xf, sink)?,
-            StampContent::Text(text) => lower_text_asset(stamp.rect, text, xf, sink)?,
-            StampContent::Raster(r) => lower_overlay_raster(stamp.rect, r, clip_path.as_deref(), xf, sink)?,
-        }
+    for node in &layer.nodes {
+        lower_overlay_node(node, clip_path.as_deref(), xf, sink)?;
     }
 
     if has_clip {
         sink.pop_clip()?;
     }
+    if grouped {
+        sink.pop_group()?;
+    }
     Ok(())
+}
+
+fn lower_overlay_node<S: DisplaySink>(
+    node: &OverlayNode,
+    clip_path: Option<&[DisplayPathCmd]>,
+    xf: PanelTransform,
+    sink: &mut S,
+) -> Result<(), S::Error> {
+    match node {
+        OverlayNode::Path(item) => {
+            if item.cmds.is_empty() {
+                return Ok(());
+            }
+            let cmds = path_cmds_flipped(&item.cmds, xf);
+            if cmds.is_empty() {
+                return Ok(());
+            }
+            if let Some(fill) = item.fill {
+                sink.path_fill(map_fill_rule(item.fill_rule), fill, &cmds)?;
+            }
+            if let Some(ref stroke) = item.stroke {
+                let st = DisplayStroke::from_style(stroke);
+                sink.path_stroke(&st, 0.0, &cmds)?;
+            }
+            Ok(())
+        }
+        OverlayNode::Stamp(stamp) => match &stamp.content {
+            StampContent::Vector(shapes) => lower_vector_shapes(stamp.rect, shapes, xf, sink),
+            StampContent::Text(text) => lower_text_asset(stamp.rect, text, xf, sink),
+            StampContent::Raster(r) => lower_overlay_raster(stamp.rect, r, clip_path, xf, sink),
+        },
+        OverlayNode::TriBatch(tris) => {
+            if tris.is_empty() {
+                return Ok(());
+            }
+            let batch: Vec<DisplayTri> = tris
+                .iter()
+                .map(|tri| DisplayTri {
+                    p: [xf.pt(tri.p[0].x, tri.p[0].y), xf.pt(tri.p[1].x, tri.p[1].y), xf.pt(tri.p[2].x, tri.p[2].y)],
+                    colors: tri.vertex_colors,
+                })
+                .collect();
+            sink.tri_batch(&batch)
+        }
+        OverlayNode::Group(child) => lower_overlay_layer(child, xf, sink),
+    }
 }
 
 fn lower_overlay_raster<S: DisplaySink>(

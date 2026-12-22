@@ -100,6 +100,7 @@ mkOpenTexArrow wPt hPt col = do
             , QuadTo (0.55 * wPt, 0.58 * hPt) (0.0, hPt)
             ]
         , pathFill   = Nothing
+      , pathFillRule = FillNonZero
         , pathStroke = Just (strokeSolid col 1.05)
         }
   a <- assetPath [item]

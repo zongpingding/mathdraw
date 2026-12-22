@@ -276,7 +276,7 @@ pub(super) struct PdfPanelFrame {
     pub vp: (f32, f32),
 }
 
-fn emit_gouraud_sheet(
+pub(super) fn emit_gouraud_sheet(
     page_content: &mut Content,
     tris: &[ProjectedTri2D],
     clip_contours: &[ClipContour2D],

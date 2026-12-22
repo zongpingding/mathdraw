@@ -65,8 +65,8 @@ buildDemo = do
         |> withSpecular 0.32
         |> withShading Gouraud
       mkView cam = defaultView |> withCamera cam |> withLighting lit
-      titleOverlay a = Overlay2DLayer Nothing []
-        [StampedAsset2D 10.0 168.0 200.0 9.5 a (Just titleInk)]
+      titleOverlay a = Overlay2DLayer Nothing FillNonZero 1.0
+        [OverlayStamp (StampedAsset2D 10.0 168.0 200.0 9.5 a (Just titleInk))]
 
   -- Panel 1: Smooth sphere & cone (no stroke, antialiased clip)
   t1 <- assetText (defaultTextSpec { textSizePt = 8.2 }) titleInk "1. Smooth Sphere & Cone (No Stroke, Antialiased Clip)"

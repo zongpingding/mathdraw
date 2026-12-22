@@ -43,10 +43,10 @@ rect :: Rect -> [C.PathCmd]
 rect (l,b,r,t) = polygon [(l,b),(r,b),(r,t),(l,t)]
 
 fill :: C.Color -> [C.PathCmd] -> C.Path2DItem
-fill col cmds = C.Path2DItem cmds (Just col) Nothing
+fill col cmds = C.Path2DItem cmds (Just col) C.FillNonZero Nothing
 
 layer :: [C.Path2DItem] -> [C.StampedAsset2D] -> C.Overlay2DLayer
-layer = C.Overlay2DLayer Nothing
+layer ps ss = C.Overlay2DLayer Nothing C.FillNonZero 1.0 (map C.OverlayPath ps ++ map C.OverlayStamp ss)
 
 panel :: Double -> Double -> [C.Overlay2DLayer] -> C.Draw C.Box2D
 panel w h layers = C.renderScene (defaultView (4,3,2) (0,0,0)) (C.Viewport w h) (mempty {C.sceneOverlays2d=layers})

@@ -1,5 +1,5 @@
 use mathdraw_core::scene::RenderedScene2D;
-use mathdraw_core::{ColorRgba, Overlay2DLayer, Path2DItem, PathCmd};
+use mathdraw_core::{ColorRgba, FillRule, Overlay2DLayer, OverlayNode, Path2DItem, PathCmd};
 use mathdraw_export::display_list::ResolvedPage;
 use mathdraw_export::{
     CoordMode, ExportPolicy, MdvaFileWriter, MdvaLimits, MdvaReader, MdvaSpec, PlaybackMode, ViewportPanel,
@@ -35,11 +35,12 @@ fn mathdraw_cli_wrap_html_publishes_self_contained_html() {
                 PathCmd::Close,
             ],
             fill: Some(ColorRgba::rgb(0.2, 0.5, 0.8)),
+            fill_rule: FillRule::NonZero,
             stroke: None,
         };
         let mut scene = RenderedScene2D::empty((80.0, 60.0));
         scene.background = Some(ColorRgba::rgb(1.0, 1.0, 1.0));
-        scene.overlays_2d.push(Overlay2DLayer { clip_cmds: None, items: vec![item], stamped_assets: Vec::new() });
+        scene.overlays_2d.push(Overlay2DLayer::from_nodes(vec![OverlayNode::Path(item)]));
         let vp = ViewportPanel { offset_x_pt: 0.0, offset_y_pt: 0.0, scene: &scene };
         let page =
             ResolvedPage { width_pt: 80.0, height_pt: 60.0, background: ColorRgba::rgb(1.0, 1.0, 1.0), panels: &[vp] };

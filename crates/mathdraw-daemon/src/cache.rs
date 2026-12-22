@@ -221,23 +221,7 @@ fn estimate_panel_bytes(p: &RenderedScene2D) -> usize {
         size += bytes(&r.clip_rings) + r.clip_rings.iter().map(bytes).sum::<usize>();
     }
     for layer in &p.overlays_2d {
-        size += bytes(&layer.items) + bytes(&layer.stamped_assets) + layer.clip_cmds.as_ref().map_or(0, bytes);
-        for item in &layer.items {
-            size += bytes(&item.cmds) + item.stroke.as_ref().map_or(0, |s| bytes(&s.dash_pt));
-        }
-        for stamp in &layer.stamped_assets {
-            size += match &stamp.content {
-                StampContent::Vector(v) => shapes_bytes(v),
-                StampContent::Text(_) => 0,
-                StampContent::Raster(r) => {
-                    size_of_val(&**r)
-                        + r.rgb.len()
-                        + r.alpha.len()
-                        + bytes(&r.clip_rings)
-                        + r.clip_rings.iter().map(bytes).sum::<usize>()
-                }
-            };
-        }
+        size += overlay_layer_bytes(layer);
     }
     size.max(256)
 }
@@ -251,12 +235,49 @@ fn shared_run(run: &Arc<GlyphRun>, shared: &mut HashMap<usize, usize>) {
     shared.insert(font.bytes().as_ptr() as usize, font.bytes().len());
 }
 
+fn overlay_layer_bytes(layer: &mathdraw_core::Overlay2DLayer) -> usize {
+    let mut size = bytes(&layer.nodes) + layer.clip_cmds.as_ref().map_or(0, bytes);
+    for node in &layer.nodes {
+        size += match node {
+            mathdraw_core::OverlayNode::Path(item) => {
+                bytes(&item.cmds) + item.stroke.as_ref().map_or(0, |s| bytes(&s.dash_pt))
+            }
+            mathdraw_core::OverlayNode::Stamp(stamp) => match &stamp.content {
+                StampContent::Vector(v) => shapes_bytes(v),
+                StampContent::Text(_) => 0,
+                StampContent::Raster(r) => {
+                    size_of_val(&**r)
+                        + r.rgb.len()
+                        + r.alpha.len()
+                        + bytes(&r.clip_rings)
+                        + r.clip_rings.iter().map(bytes).sum::<usize>()
+                }
+            },
+            mathdraw_core::OverlayNode::TriBatch(tris) => bytes(tris),
+            mathdraw_core::OverlayNode::Group(child) => overlay_layer_bytes(child),
+        };
+    }
+    size
+}
+
+fn collect_shared_overlay(layer: &mathdraw_core::Overlay2DLayer, shared: &mut HashMap<usize, usize>) {
+    for node in &layer.nodes {
+        match node {
+            mathdraw_core::OverlayNode::Stamp(stamp) => {
+                if let StampContent::Text(t) = &stamp.content {
+                    shared_run(&t.run, shared);
+                }
+            }
+            mathdraw_core::OverlayNode::Group(child) => collect_shared_overlay(child, shared),
+            _ => {}
+        }
+    }
+}
+
 fn shared_panel(panel: &RenderedScene2D) -> HashMap<usize, usize> {
     let mut shared = HashMap::new();
-    for stamp in panel.overlays_2d.iter().flat_map(|l| &l.stamped_assets) {
-        if let StampContent::Text(t) = &stamp.content {
-            shared_run(&t.run, &mut shared);
-        }
+    for layer in &panel.overlays_2d {
+        collect_shared_overlay(layer, &mut shared);
     }
     shared
 }

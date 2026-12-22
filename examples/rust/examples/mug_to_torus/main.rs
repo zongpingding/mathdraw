@@ -3,7 +3,7 @@ mod drawing;
 mod fit;
 mod surface;
 use glam::DVec3 as P;
-use mathdraw_core::{ColorRgba as C, Overlay2DLayer, RenderedScene2D};
+use mathdraw_core::{ColorRgba as C, Overlay2DLayer, OverlayNode, RenderedScene2D};
 use mathdraw_export::{display_list::ResolvedPage, *};
 use std::{f64::consts::TAU, fs, path::Path};
 const BG: C = C::rgb(0.975, 0.966, 0.935);
@@ -31,7 +31,7 @@ fn frame(s: &surface::Surface, t: f64) -> RenderedScene2D {
     let view = drawing::View::new(s, points);
     let mut scene = RenderedScene2D::empty((960., 720.));
     scene.tuning.panel_border_width_pt = 0.;
-    scene.overlays_2d.push(Overlay2DLayer { clip_cmds: None, items: view.draw(s), stamped_assets: vec![] });
+    scene.overlays_2d.push(Overlay2DLayer::from_nodes(view.draw(s).into_iter().map(OverlayNode::Path).collect()));
     scene
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {

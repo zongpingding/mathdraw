@@ -138,21 +138,38 @@ pub(super) struct TextPlan {
     pub(super) report: PdfReport,
 }
 
-fn stamps<'a>(panel: &ViewportPanel<'a>) -> impl Iterator<Item = (usize, usize, &'a StampedAsset2D, &'a TextAsset)> {
-    let (w, h) = panel.scene.viewport_pt;
-    panel
-        .scene
-        .overlays_2d
-        .iter()
-        .enumerate()
-        .filter(|(_, l)| !l.clip_cmds.as_ref().is_some_and(Vec::is_empty))
-        .flat_map(|(li, l)| l.stamped_assets.iter().enumerate().map(move |(si, s)| (li, si, s)))
-        .filter_map(move |(li, si, s)| {
-            let StampContent::Text(t) = &s.content else { return None };
-            let [x, y, sw, sh] = s.rect;
-            (t.color.a > 0. && x < w && y < h && x + sw > 0. && y + sh > 0. && t.placement(s.rect).is_some())
-                .then_some((li, si, s, t))
-        })
+fn collect_layer_stamps<'a>(
+    layer: &'a mathdraw_core::Overlay2DLayer,
+    li: usize,
+    vp: (f64, f64),
+    out: &mut Vec<(usize, usize, &'a StampedAsset2D, &'a TextAsset)>,
+) {
+    if layer.clip_cmds.as_ref().is_some_and(Vec::is_empty) || layer.opacity <= 0.0 {
+        return;
+    }
+    let (w, h) = vp;
+    for (si, node) in layer.nodes.iter().enumerate() {
+        match node {
+            mathdraw_core::OverlayNode::Stamp(s) => {
+                let StampContent::Text(t) = &s.content else { continue };
+                let [x, y, sw, sh] = s.rect;
+                if t.color.a > 0. && x < w && y < h && x + sw > 0. && y + sh > 0. && t.placement(s.rect).is_some() {
+                    out.push((li, si, s, t));
+                }
+            }
+            mathdraw_core::OverlayNode::Group(child) => collect_layer_stamps(child, li, vp, out),
+            _ => {}
+        }
+    }
+}
+
+fn stamps<'a>(panel: &ViewportPanel<'a>) -> Vec<(usize, usize, &'a StampedAsset2D, &'a TextAsset)> {
+    let vp = panel.scene.viewport_pt;
+    let mut out = Vec::new();
+    for (li, layer) in panel.scene.overlays_2d.iter().enumerate() {
+        collect_layer_stamps(layer, li, vp, &mut out);
+    }
+    out
 }
 
 impl TextPlan {

@@ -174,6 +174,7 @@ colorbarOverlay pal loTxt hiTxt titleTxt subTxt = do
             , ClosePath
             ]
             (Just (evalColormap pal ((fromIntegral i + 0.5) / fromIntegral nSegs)))
+            FillNonZero
             Nothing
         | i <- [0 .. nSegs - 1]
         ]
@@ -182,6 +183,7 @@ colorbarOverlay pal loTxt hiTxt titleTxt subTxt = do
         , LineTo (x0 + bw, y0 + bh), LineTo (x0, y0 + bh), ClosePath
         ]
         Nothing
+        FillNonZero
         (Just (strokeSolid (rgb 0.24 0.28 0.34) 0.55))
       tickH = 7.0
       loW = scaledW tickH aLo
@@ -190,12 +192,14 @@ colorbarOverlay pal loTxt hiTxt titleTxt subTxt = do
       hiX = min (221.0 - hiW) (x0 + bw * 0.5 - hiW * 0.5)
   pure $ Overlay2DLayer
     Nothing
-    (rects ++ [frame])
+    FillNonZero
+    1.0
+    (map OverlayPath (rects ++ [frame]) ++ map OverlayStamp
     [ StampedAsset2D 12.0 175.0 (min 185.0 (scaledW 9.5 aTit)) 9.5 aTit (Just inkTitle)
     , StampedAsset2D 12.0 163.0 (min 185.0 (scaledW 7.2 aSub)) 7.2 aSub (Just inkSub)
     , StampedAsset2D loX (y0 - 11.0) loW tickH aLo (Just inkTick)
     , StampedAsset2D hiX (y0 + bh + 4.0) hiW tickH aHi (Just inkTick)
-    ]
+    ])
 
 buildDemo :: Draw ()
 buildDemo = do

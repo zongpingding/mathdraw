@@ -310,7 +310,7 @@ warpRingAdaptive f ring@(p0:_) =
 
 compsToItems :: (Pt -> Pt) -> C.Color -> [C.ProfileRegion] -> [C.Path2DItem]
 compsToItems toPage col regs =
-  [ C.Path2DItem cmds (Just col) Nothing
+  [ C.Path2DItem cmds (Just col) C.FillNonZero Nothing
   | reg <- regs
   , let cmds = ringToCmds (map toPage (C.profileOuter reg))
             ++ concatMap (ringToCmds . map toPage) (C.profileHoles reg)
@@ -318,7 +318,7 @@ compsToItems toPage col regs =
 
 compsToStrokeItems :: (Pt -> Pt) -> C.StrokeStyle -> [C.ProfileRegion] -> [C.Path2DItem]
 compsToStrokeItems toPage st regs =
-  [ C.Path2DItem cmds Nothing (Just st)
+  [ C.Path2DItem cmds Nothing C.FillNonZero (Just st)
   | reg <- regs
   , let cmds = ringToCmds (map toPage (C.profileOuter reg))
             ++ concatMap (ringToCmds . map toPage) (C.profileHoles reg)
@@ -326,7 +326,7 @@ compsToStrokeItems toPage st regs =
 
 transform1VectorItems :: (Pt -> Pt) -> [ColoredLayer] -> [C.Path2DItem]
 transform1VectorItems toPage layers =
-  [ C.Path2DItem cmds (Just (layerColor lay)) Nothing
+  [ C.Path2DItem cmds (Just (layerColor lay)) C.FillNonZero Nothing
   | lay <- layers
   , i <- [0 .. 3], j <- [0 .. 3]
   , reg <- layerComps lay
@@ -373,7 +373,7 @@ superEllipseCCW n c
 
 transform2VectorItems :: (Pt -> Pt) -> [ColoredLayer] -> [C.Path2DItem]
 transform2VectorItems toPage layers =
-  [ C.Path2DItem cmds (Just (layerColor lay)) Nothing
+  [ C.Path2DItem cmds (Just (layerColor lay)) C.FillNonZero Nothing
   | lay <- layers
   , reg <- layerComps lay
   , (a, b) <- regionDiagonalIntervals reg
@@ -557,15 +557,15 @@ stampText sz col pt txt = C.shapeText (spec sz) txt >>= stamp col pt
 
 panelBoxItems :: Double -> Double -> Double -> [C.Path2DItem]
 panelBoxItems x0 y0 sz =
-  [ C.Path2DItem (rectCmds x0 y0 (x0 + sz) (y0 + sz)) (Just (C.Color 1 1 1 1)) Nothing ]
+  [ C.Path2DItem (rectCmds x0 y0 (x0 + sz) (y0 + sz)) (Just (C.Color 1 1 1 1)) C.FillNonZero Nothing ]
 
 panelFrameItem :: Double -> Double -> Double -> C.Path2DItem
 panelFrameItem x0 y0 sz =
-  C.Path2DItem (rectCmds x0 y0 (x0 + sz) (y0 + sz)) Nothing (Just (solidStroke (C.Color 0.28 0.32 0.38 1.0) 0.8))
+  C.Path2DItem (rectCmds x0 y0 (x0 + sz) (y0 + sz)) Nothing C.FillNonZero (Just (solidStroke (C.Color 0.28 0.32 0.38 1.0) 0.8))
 
 hRuleItem :: Double -> Double -> Double -> C.Path2DItem
 hRuleItem x0 x1 y =
-  C.Path2DItem [C.MoveTo (x0, y), C.LineTo (x1, y)] Nothing (Just (solidStroke colRule 0.7))
+  C.Path2DItem [C.MoveTo (x0, y), C.LineTo (x1, y)] Nothing C.FillNonZero (Just (solidStroke colRule 0.7))
 
 -- ============================================================================
 -- Exported Lab Figures
@@ -663,7 +663,7 @@ figure = do
   c43b <- stampText 7.2 colMuted (x3, yRow4 - 25) (printf "Max inscribed r = %.3f" poleR)
   c44b <- stampText 7.2 colMuted (x4, yRow4 - 25) "Circle (0 holes) -> 'B' (2 holes)"
 
-  let bg = C.Path2DItem (rectCmds 0 0 pageW pageH) (Just colBg) Nothing
+  let bg = C.Path2DItem (rectCmds 0 0 pageW pageH) (Just colBg) C.FillNonZero Nothing
       allPanelBgs = concat [ panelBoxItems x y cellSz | y <- [yRow1, yRow2, yRow3, yRow4], x <- xs ]
       allFrames   = [ panelFrameItem x y cellSz | y <- [yRow1, yRow2, yRow3, yRow4], x <- xs ]
       rules       = [ hRuleItem 24 (pageW - 24) 896.0
@@ -735,7 +735,7 @@ imageSubDemo = do
                , C.StampedAsset2D x3 y0 sz sz rT2  Nothing
                , C.StampedAsset2D x4 y0 sz sz rT3  Nothing
                ]
-  panel w h [layer (C.Path2DItem (rectCmds 0 0 w h) (Just colBg) Nothing : [panelFrameItem x y0 sz | x <- xs]) stamps]
+  panel w h [layer (C.Path2DItem (rectCmds 0 0 w h) (Just colBg) C.FillNonZero Nothing : [panelFrameItem x y0 sz | x <- xs]) stamps]
 
 -- | Standalone Sub-demo 2: Exact pure-vector pullback row.
 vectorSubDemo :: Figure
@@ -747,7 +747,7 @@ vectorSubDemo = do
   glyphB <- buildGlyphB
   vSrc   <- buildVectorSourceScene glyphB
   vExact <- mapM warpLayerExactT3 vSrc
-  let items = C.Path2DItem (rectCmds 0 0 w h) (Just colBg) Nothing
+  let items = C.Path2DItem (rectCmds 0 0 w h) (Just colBg) C.FillNonZero Nothing
             : concat [ panelBoxItems x y0 sz | x <- xs ]
             ++ concatMap (\l -> compsToItems (toCell x1) (layerColor l) (layerComps l)) vSrc
             ++ transform1VectorItems (toCell x2) vSrc
@@ -771,7 +771,7 @@ blackBoxSubDemo = do
   bbSdf160 <- mapM (blackBoxPullbackLayer True  160 mapT3) vSrc
   (_, xorBin96)  <- measureLayerError bbBin96  vExact
   (_, xorSdf160) <- measureLayerError bbSdf160 vExact
-  let items = C.Path2DItem (rectCmds 0 0 w h) (Just colBg) Nothing
+  let items = C.Path2DItem (rectCmds 0 0 w h) (Just colBg) C.FillNonZero Nothing
             : concat [ panelBoxItems x y0 sz | x <- xs ]
             ++ concatMap (\l -> compsToItems (toCell x1) (layerColor l) (layerComps l)) bbBin96
             ++ concatMap (\l -> compsToItems (toCell x2) (layerColor l) (layerComps l)) bbBin224
@@ -789,7 +789,7 @@ sdfSubDemo = do
       xs = [24.0, 206.0, 388.0, 570.0]
   glyphB <- buildGlyphB
   (row4Items, _) <- buildSdfShowcaseRow sz (24.0, 206.0, 388.0, 570.0) y0 glyphB
-  let items = C.Path2DItem (rectCmds 0 0 w h) (Just colBg) Nothing
+  let items = C.Path2DItem (rectCmds 0 0 w h) (Just colBg) C.FillNonZero Nothing
             : concat [ panelBoxItems x y0 sz | x <- xs ]
             ++ row4Items
             ++ [ panelFrameItem x y0 sz | x <- xs ]

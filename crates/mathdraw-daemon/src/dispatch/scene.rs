@@ -1,12 +1,12 @@
 use crate::cache::DaemonCache;
 use crate::protocol::{
-    CameraRef, CurveMarkerRef, EngineError, Marker3DRef, MarkerKindRef, Overlay2DLayerRef, Scene3DRef, SceneMeshRef,
-    ViewSpecRef,
+    CameraRef, CurveMarkerRef, EngineError, Marker3DRef, MarkerKindRef, Overlay2DLayerRef, OverlayNodeRef, Scene3DRef,
+    SceneMeshRef, ViewSpecRef,
 };
 use glam::{DMat4, DVec2, DVec3, DVec4};
 use mathdraw_core::{
-    CameraSpec, Curve3D, CurveMarker, GeomHandle, Label3D, LightingSpec, Marker3D, MarkerKind, Overlay2DLayer, Scene3D,
-    SceneMesh, StampedAsset2D, TriMesh3D, TuningSpec,
+    CameraSpec, Curve3D, CurveMarker, GeomHandle, Label3D, LightingSpec, Marker3D, MarkerKind, Overlay2DLayer,
+    OverlayNode, Scene3D, SceneMesh, StampedAsset2D, TriMesh3D, TuningSpec,
 };
 use std::collections::HashSet;
 
@@ -60,12 +60,16 @@ fn scene_assets(scene: &Scene3DRef) -> impl Iterator<Item = GeomHandle> + '_ {
         crate::protocol::MarkerKindRef::ScreenAsset { asset, .. } => Some(asset),
         _ => None,
     });
+    let mut overlay_assets = Vec::new();
+    for l in &scene.overlays_2d {
+        collect_overlay_asset_handles(l, &mut overlay_assets);
+    }
     scene
         .labels
         .iter()
         .map(|l| l.asset)
         .chain(scene.markers_3d.iter().map(|m| m.asset))
-        .chain(scene.overlays_2d.iter().flat_map(|l| l.stamps.iter().map(|s| s.asset)))
+        .chain(overlay_assets)
         .chain(markers)
 }
 
@@ -199,16 +203,42 @@ fn assemble_scene_3d(
     }
 }
 
+pub(super) fn collect_overlay_asset_handles(layer: &Overlay2DLayerRef, out: &mut Vec<GeomHandle>) {
+    for node in &layer.nodes {
+        match node {
+            OverlayNodeRef::Path { .. } => {}
+            OverlayNodeRef::Stamp { stamp } => out.push(stamp.asset),
+            OverlayNodeRef::Group { layer: child } => collect_overlay_asset_handles(child, out),
+        }
+    }
+}
+
 pub(super) fn resolve_overlay_layer(layer_ref: &Overlay2DLayerRef, cache: &mut DaemonCache) -> Overlay2DLayer {
-    let stamped_assets = layer_ref
-        .stamps
-        .iter()
-        .filter_map(|st| {
-            let asset = cache.get_asset(st.asset)?;
-            Some(StampedAsset2D::from_asset(asset, [st.x_pt, st.y_pt, st.width_pt, st.height_pt], st.color_override))
-        })
-        .collect();
-    Overlay2DLayer { clip_cmds: layer_ref.clip_cmds.clone(), items: layer_ref.items.clone(), stamped_assets }
+    let mut nodes = Vec::with_capacity(layer_ref.nodes.len());
+    for node in &layer_ref.nodes {
+        match node {
+            OverlayNodeRef::Path { item } => nodes.push(OverlayNode::Path(item.clone())),
+            OverlayNodeRef::Stamp { stamp: st } => {
+                if let Some(asset) = cache.get_asset(st.asset) {
+                    let resolved = StampedAsset2D::from_asset(
+                        asset,
+                        [st.x_pt, st.y_pt, st.width_pt, st.height_pt],
+                        st.color_override,
+                    );
+                    nodes.push(OverlayNode::Stamp(resolved));
+                }
+            }
+            OverlayNodeRef::Group { layer: child } => {
+                nodes.push(OverlayNode::Group(resolve_overlay_layer(child, cache)));
+            }
+        }
+    }
+    Overlay2DLayer {
+        clip_cmds: layer_ref.clip_cmds.clone(),
+        clip_rule: layer_ref.clip_rule,
+        opacity: layer_ref.opacity,
+        nodes,
+    }
 }
 
 pub(super) fn resolve_curve_markers(markers: &[CurveMarkerRef], cache: &mut DaemonCache) -> Vec<CurveMarker> {

@@ -110,7 +110,7 @@ titleBanner txt = do
       w = h * (w0 / max 1.0 h0)
       x = max 6.0 ((panelW - w) * 0.5)
       y = panelH - 14.5
-  pure (Overlay2DLayer Nothing [] [StampedAsset2D x y w h lbl Nothing])
+  pure (Overlay2DLayer Nothing FillNonZero 1.0 [OverlayStamp (StampedAsset2D x y w h lbl Nothing)])
 
 heatmapBytes :: Int -> Int -> BS.ByteString
 heatmapBytes w h = BS.pack (concat [px ix iy | iy <- [0 .. h - 1], ix <- [0 .. w - 1]])
@@ -197,17 +197,17 @@ panel1Booleans = do
         cx = ox + 34.0
         cy = oy + 38.0
         ptComps = map (mapCompToPt cx cy sx sy) comps
-        shapeItem = Path2DItem (compsToCmds ptComps) (Just (rgba r g b 0.80))
+        shapeItem = Path2DItem (compsToCmds ptComps) (Just (rgba r g b 0.80)) FillEvenOdd
                       (Just (strokeSolid (rgb 0.12 0.14 0.18) 0.55))
         dotItems =
-          [ Path2DItem (diskCmds (cx + x * sx, cy + y * sy) 2.1 12) (Just (classColor c))
+          [ Path2DItem (diskCmds (cx + x * sx, cy + y * sy) 2.1 12) (Just (classColor c)) FillNonZero
               (Just (strokeSolid (rgb 1.0 1.0 1.0) 0.45))
           | ((x, y), c) <- zip probePts cls
           ]
     pure (shapeItem : dotItems)
     ) ops
   banner <- titleBanner "1. 2D Booleans & Point Classify"
-  renderOverlay (Viewport panelW panelH) (Overlay2DLayer Nothing (concat quadItems) (overlayStamps banner))
+  renderOverlay (Viewport panelW panelH) (Overlay2DLayer Nothing FillNonZero 1.0 (map OverlayPath (concat quadItems) ++ overlayNodes banner))
 
 -- 1D color function (deep indigo -> cyan -> gold -> crimson) along t in [0, 1]
 curveColorFn :: Double -> Color
@@ -234,7 +234,7 @@ coloredMidlineItems x0 y0 sx sy =
       seg i (a, b) =
         let t = (fromIntegral i + 0.5) / fromIntegral n
             st = strokeSolid (curveColorFn t) 2.1
-        in Path2DItem [MoveTo a, LineTo b] Nothing (Just st)
+        in Path2DItem [MoveTo a, LineTo b] Nothing FillNonZero (Just st)
   in zipWith seg [0 :: Int ..] (zip pts (drop 1 pts))
 
 panel2FieldHeatmap :: Region2 -> Draw Box2D
@@ -255,12 +255,12 @@ panel2FieldHeatmap regFinal = do
   let (w0, h0) = assetSizePt lbl
       lh = 9.5
       lw = lh * (w0 / max 1.0 h0)
-      item = Path2DItem cmds Nothing (Just (strokeSolid (rgb 0.10 0.14 0.22) 0.85))
+      item = Path2DItem cmds Nothing FillNonZero (Just (strokeSolid (rgb 0.10 0.14 0.22) 0.85))
       stamp = StampedAsset2D (x0 - box * 0.5) (y0 - box * 0.5) box box hm Nothing
   hdr <- renderOverlay (Viewport panelW hdrH)
-    (Overlay2DLayer Nothing [] [StampedAsset2D (max 4.0 ((panelW - lw) * 0.5)) 4.0 lw lh lbl Nothing])
+    (Overlay2DLayer Nothing FillNonZero 1.0 [OverlayStamp (StampedAsset2D (max 4.0 ((panelW - lw) * 0.5)) 4.0 lw lh lbl Nothing)])
   let gradCurve = coloredMidlineItems x0 y0 sx sy
-  body <- renderOverlay (Viewport panelW bodyH) (Overlay2DLayer (Just cmds) (item : gradCurve) [stamp])
+  body <- renderOverlay (Viewport panelW bodyH) (Overlay2DLayer (Just cmds) FillEvenOdd 1.0 (OverlayStamp stamp : map OverlayPath (item : gradCurve)))
   pure (vcat [hdr, body])
 
 panel3WrapRegion :: Draw Box2D

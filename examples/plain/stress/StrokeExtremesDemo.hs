@@ -24,7 +24,7 @@ path [] = []
 path (p:ps) = MoveTo p : map LineTo ps
 
 draw :: StrokeStyle -> [PathCmd] -> Path2DItem
-draw pen cmds = Path2DItem cmds Nothing (Just pen)
+draw pen cmds = Path2DItem cmds Nothing FillNonZero (Just pen)
 
 line :: Color -> Double -> [Pt2] -> Path2DItem
 line col w = draw (strokeSolid col w) . path
@@ -38,7 +38,7 @@ sheet n title subtitle foot labels items = do
     ([(16,508,10,teal,"MATHDRAW     /     STROKE LAB                                      14     +     " ++ n),
       (16,467,27,navyInk,title), (16,442,12,muted,subtitle), (16,11,11,muted,foot)] ++ labels)
   let rules = [line grid 0.7 [(16,y),(764,y)] | y <- [425,35]]
-  renderOverlay (Viewport 780 540) (Overlay2DLayer Nothing (rules ++ items) texts)
+  renderOverlay (Viewport 780 540) (Overlay2DLayer Nothing FillNonZero 1.0 (map OverlayPath (rules ++ items) ++ map OverlayStamp texts))
 
 columns :: [(Double, LineCap, String)]
 columns = [(216,CapButt,"BUTT"),(432,CapRound,"ROUND"),(648,CapSquare,"SQUARE")]

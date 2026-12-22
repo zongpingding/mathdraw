@@ -220,7 +220,9 @@ pub(super) fn render_2d_overlay(
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
-    if layer_ref.stamps.iter().any(|s| cache.asset_ref(s.asset).is_none()) {
+    let mut handles = Vec::new();
+    super::scene::collect_overlay_asset_handles(layer_ref, &mut handles);
+    if handles.iter().any(|&h| cache.asset_ref(h).is_none()) {
         return RpcResponse::Err {
             error: crate::protocol::EngineError::new("INVALID_HANDLE", "expected Asset2D stamp"),
         };
@@ -248,11 +250,102 @@ pub(super) fn render_2d_overlay(
     }
 }
 
+fn transform_diagram_rec(
+    diagram: &Diagram2DRef,
+    spec: &mathdraw_export::BoxTransformSpec,
+    cache: &mut DaemonCache,
+    pins: &mut HashSet<GeomHandle>,
+) -> Result<Diagram2DRef, crate::protocol::EngineError> {
+    match diagram {
+        Diagram2DRef::Panel { id, width_pt, height_pt } => {
+            cache.touch(GeomHandle(*id));
+            let Some(scene) = cache.get_panel(GeomHandle(*id)) else {
+                return Err(crate::protocol::EngineError::new("INVALID_PANEL", format!("missing panel handle {id}")));
+            };
+            let out = mathdraw_export::transform_scene(scene, spec)
+                .map_err(|e| crate::protocol::EngineError::new("TRANSFORM_ERROR", e))?;
+            let h = hash_serde(&("transform_box", id, spec));
+            let new_id = cache.insert_panel(out, h, pins)?;
+            Ok(Diagram2DRef::Panel { id: new_id.0, width_pt: *width_pt, height_pt: *height_pt })
+        }
+        Diagram2DRef::HCat { items } => {
+            let mut out = Vec::with_capacity(items.len());
+            for c in items {
+                out.push(transform_diagram_rec(c, spec, cache, pins)?);
+            }
+            Ok(Diagram2DRef::HCat { items: out })
+        }
+        Diagram2DRef::VCat { items } => {
+            let mut out = Vec::with_capacity(items.len());
+            for c in items {
+                out.push(transform_diagram_rec(c, spec, cache, pins)?);
+            }
+            Ok(Diagram2DRef::VCat { items: out })
+        }
+        Diagram2DRef::StrutX { .. } | Diagram2DRef::StrutY { .. } => Ok(diagram.clone()),
+    }
+}
+
+pub(super) fn transform_box(
+    diagram: &Diagram2DRef,
+    spec: &mathdraw_export::BoxTransformSpec,
+    cache: &mut DaemonCache,
+    pins: &mut HashSet<GeomHandle>,
+) -> RpcResponse {
+    match transform_diagram_rec(diagram, spec, cache, pins) {
+        Ok(diagram) => RpcResponse::Diagram { diagram },
+        Err(error) => RpcResponse::Err { error },
+    }
+}
+
+pub(super) fn stack_boxes(
+    diagrams: &[Diagram2DRef],
+    cache: &mut DaemonCache,
+    pins: &mut HashSet<GeomHandle>,
+) -> RpcResponse {
+    let mut ids = Vec::with_capacity(diagrams.len());
+    for d in diagrams {
+        match d {
+            Diagram2DRef::Panel { id, .. } => ids.push(*id),
+            _ => {
+                return RpcResponse::Err {
+                    error: crate::protocol::EngineError::new(
+                        "INVALID_PANEL",
+                        "stackBoxes expects single-panel Box2D items",
+                    ),
+                };
+            }
+        }
+    }
+    for &id in &ids {
+        cache.touch(GeomHandle(id));
+    }
+    let mut refs = Vec::with_capacity(ids.len());
+    for &id in &ids {
+        let Some(scene) = cache.get_panel(GeomHandle(id)) else {
+            return RpcResponse::Err {
+                error: crate::protocol::EngineError::new("INVALID_PANEL", format!("missing panel handle {id}")),
+            };
+        };
+        refs.push(scene);
+    }
+    let stacked = match mathdraw_export::stack_scenes(&refs) {
+        Ok(s) => s,
+        Err(msg) => return RpcResponse::Err { error: crate::protocol::EngineError::new("STACK_ERROR", msg) },
+    };
+    let (width_pt, height_pt) = stacked.viewport_pt;
+    let h = hash_serde(&("stack_boxes", &ids));
+    match cache.insert_panel(stacked, h, pins) {
+        Ok(panel_id) => RpcResponse::Diagram { diagram: Diagram2DRef::Panel { id: panel_id.0, width_pt, height_pt } },
+        Err(error) => RpcResponse::Err { error },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::dispatch::raster::build_pixel_asset;
-    use crate::protocol::{PixelAssetRequest, StampedAssetRef};
+    use crate::protocol::{OverlayNodeRef, PixelAssetRequest, StampedAssetRef};
 
     #[test]
     fn overlay_renders_stamped_pixel_asset() {
@@ -271,16 +364,17 @@ mod tests {
         };
         assert_eq!((width_pt, height_pt), (2.0, 1.0));
         let layer = Overlay2DLayerRef {
-            clip_cmds: None,
-            items: vec![],
-            stamps: vec![StampedAssetRef {
-                x_pt: 5.0,
-                y_pt: 10.0,
-                width_pt: 40.0,
-                height_pt: 20.0,
-                asset: handle,
-                color_override: None,
+            nodes: vec![OverlayNodeRef::Stamp {
+                stamp: StampedAssetRef {
+                    x_pt: 5.0,
+                    y_pt: 10.0,
+                    width_pt: 40.0,
+                    height_pt: 20.0,
+                    asset: handle,
+                    color_override: None,
+                },
             }],
+            ..Default::default()
         };
         let RpcResponse::Diagram { diagram: Diagram2DRef::Panel { id, .. } } =
             render_2d_overlay([50.0, 40.0], &layer, &mut cache, &mut pins)
@@ -289,7 +383,12 @@ mod tests {
         };
         let panel = cache.get_panel(GeomHandle(id)).expect("panel cached");
         assert!(panel.wrapped_rasters.is_empty() && panel.paint.is_empty());
-        let mathdraw_core::StampContent::Raster(r) = &panel.overlays_2d[0].stamped_assets[0].content else {
+        let mathdraw_core::StampContent::Raster(r) = &match &panel.overlays_2d[0].nodes[0] {
+            mathdraw_core::OverlayNode::Stamp(st) => st,
+            _ => panic!("expected stamp"),
+        }
+        .content
+        else {
             panic!("missing ordered image")
         };
         assert!(!r.interpolate);
@@ -385,15 +484,17 @@ mod tests {
         ];
         let layer = Overlay2DLayerRef {
             clip_cmds: Some(clip_cmds),
-            items: vec![],
-            stamps: vec![StampedAssetRef {
-                x_pt: 0.0,
-                y_pt: 0.0,
-                width_pt: 100.0,
-                height_pt: 100.0,
-                asset: handle,
-                color_override: None,
+            nodes: vec![OverlayNodeRef::Stamp {
+                stamp: StampedAssetRef {
+                    x_pt: 0.0,
+                    y_pt: 0.0,
+                    width_pt: 100.0,
+                    height_pt: 100.0,
+                    asset: handle,
+                    color_override: None,
+                },
             }],
+            ..Default::default()
         };
         let RpcResponse::Diagram { diagram: Diagram2DRef::Panel { id, .. } } =
             render_2d_overlay([100.0, 100.0], &layer, &mut cache, &mut pins)
@@ -402,7 +503,9 @@ mod tests {
         };
         let panel = cache.get_panel(GeomHandle(id)).expect("panel cached");
         assert!(panel.wrapped_rasters.is_empty());
-        assert!(matches!(panel.overlays_2d[0].stamped_assets[0].content, mathdraw_core::StampContent::Raster(_)));
+        assert!(
+            matches!(panel.overlays_2d[0].nodes[0], mathdraw_core::OverlayNode::Stamp(ref st) if matches!(st.content, mathdraw_core::StampContent::Raster(_)))
+        );
         assert_eq!(
             panel.overlays_2d[0].clip_cmds.as_ref().unwrap().iter().filter(|cmd| matches!(cmd, PathCmd::Close)).count(),
             3
@@ -452,7 +555,10 @@ mod tests {
             decals: vec![],
             labels: vec![],
             markers_3d: vec![],
-            overlays_2d: vec![Overlay2DLayerRef { clip_cmds: None, items: vec![], stamps: vec![stamp.clone()] }],
+            overlays_2d: vec![Overlay2DLayerRef {
+                nodes: vec![OverlayNodeRef::Stamp { stamp: stamp.clone() }],
+                ..Default::default()
+            }],
         };
         let RpcResponse::Diagram { diagram: Diagram2DRef::Panel { id, .. } } =
             render_2d([100.0, 100.0], &scene_ref, &view, &mut cache, &mut pins)
@@ -461,7 +567,9 @@ mod tests {
         };
         let panel = cache.get_panel(GeomHandle(id)).expect("scene panel cached");
         assert!(panel.wrapped_rasters.is_empty());
-        assert!(matches!(panel.overlays_2d[0].stamped_assets[0].content, mathdraw_core::StampContent::Raster(_)));
+        assert!(
+            matches!(panel.overlays_2d[0].nodes[0], mathdraw_core::OverlayNode::Stamp(ref st) if matches!(st.content, mathdraw_core::StampContent::Raster(_)))
+        );
         let panels = [ViewportPanel { scene: panel, offset_x_pt: 0.0, offset_y_pt: 0.0 }];
         let pdf =
             write_vector_pdf(100.0, 100.0, &panels, mathdraw_export::PdfTextMode::PdfOutlines).expect("PDF export").0;
@@ -469,7 +577,11 @@ mod tests {
         let svg = write_vector_svg(100.0, 100.0, &panels);
         assert!(svg.contains("<image "));
 
-        let empty_clip_layer = Overlay2DLayerRef { clip_cmds: Some(vec![]), items: vec![], stamps: vec![stamp] };
+        let empty_clip_layer = Overlay2DLayerRef {
+            clip_cmds: Some(vec![]),
+            nodes: vec![OverlayNodeRef::Stamp { stamp }],
+            ..Default::default()
+        };
         let RpcResponse::Diagram { diagram: Diagram2DRef::Panel { id: eid, .. } } =
             render_2d_overlay([100.0, 100.0], &empty_clip_layer, &mut cache, &mut pins)
         else {

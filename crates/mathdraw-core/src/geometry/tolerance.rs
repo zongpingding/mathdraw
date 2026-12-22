@@ -233,3 +233,21 @@ pub(crate) mod seam {
     pub(crate) const MEDIAN_EDGE_MIN: f64 = 1e-9;
     pub(crate) const SIL_CROSS_PARAM_PAD: f64 = 1e-4;
 }
+
+/// Display-list vectorization, PCA channel projection, and RDO curve fitting tolerances.
+pub mod transform {
+    pub const RGB_CHROMA_MIN: f64 = 1e-8;
+    pub const RGB_CHANNEL_TIE_EPS: f64 = 1e-12;
+    pub const PCA_TRACE_MIN: f64 = 1e-8;
+    pub const PCA_NORM_MIN: f64 = 1e-15;
+    pub const SCALAR_SPAN_MIN: f64 = 1e-9;
+    pub const ISO_WEIGHT_MIN: f64 = 1e-8;
+    pub const ISO_STEP_EPS: f64 = 1e-12;
+    pub const ISO_BOUNDARY_EPS: f64 = 1e-6;
+    pub const VIEWPORT_MATCH_EPS: f64 = 1e-4;
+    pub const RDO_CHORD_LEN_SQ_MIN: f64 = 1e-12;
+    pub const RDO_TANGENT_LEN_MIN: f64 = 1e-6;
+    pub const RDO_FIT_DET_MIN: f64 = 1e-12;
+    pub const VIS2D_MIN_AREA_PT2: f64 = 1e-4;
+    pub const VIS2D_EDGE_EPS: f64 = 1e-9;
+}

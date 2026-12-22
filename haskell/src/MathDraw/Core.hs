@@ -1,4 +1,4 @@
--- TeX-style irreducible microkernel facade for MathDraw (Core / Protocol v7).
+-- TeX-style irreducible microkernel facade for MathDraw (Core / Protocol v8).
 -- Zero presets, zero defaults, zero syntax sugar, zero Std dependencies.
 module MathDraw.Core
   ( -- * Fundamental value types
@@ -171,6 +171,7 @@ module MathDraw.Core
   , Marker3D (..)
   , Label3D (..)
   , StampedAsset2D (..)
+  , OverlayNode (..)
   , Overlay2DLayer (..)
   , MeshNode (..)
   , CurveNode (..)
@@ -201,8 +202,17 @@ module MathDraw.Core
   , ExportPolicy (..)
   , MdvaSpec (..)
   , AnimReport (..)
+  , RdoProfile (..)
+  , ScalarChannel (..)
+  , IsoBandSpec (..)
+  , ContourSpec (..)
+  , TriVectorizeMode (..)
+  , RasterPolicy (..)
+  , BoxTransformSpec (..)
   , renderScene
   , renderOverlay
+  , transformBox
+  , stackBoxes
   , shipoutPdf
   , shipoutSvg
   , shipoutGlb

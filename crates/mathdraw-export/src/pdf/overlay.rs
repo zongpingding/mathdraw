@@ -1,6 +1,9 @@
+use super::drawing::PdfPanelFrame;
 use super::PdfRenderCtx;
-use mathdraw_core::StampContent;
-use mathdraw_core::{flatten_cmd_to_pdf_ops, Overlay2DLayer, PathCmd};
+use mathdraw_core::{
+    flatten_cmd_to_pdf_ops, FillRule, Overlay2DLayer, OverlayNode, Path2DItem, PathCmd, ProjectedTri2D, StampContent,
+    StampedAsset2D,
+};
 use pdf_writer::{Content, Name};
 
 pub(super) fn emit_pdf_path_cmds(content: &mut Content, cmds: &[PathCmd], ox: f32, oy: f32) {
@@ -36,74 +39,153 @@ fn set_alpha(content: &mut Content, ctx: &mut PdfRenderCtx, opacity: f32) {
     content.set_parameters(Name(name.as_bytes()));
 }
 
-pub(super) fn emit_layer(content: &mut Content, layer: &Overlay2DLayer, ox: f32, oy: f32, ctx: &mut PdfRenderCtx) {
-    if layer.clip_cmds.as_deref().is_some_and(|c| c.is_empty()) {
+fn apply_clip(content: &mut Content, cmds: &[PathCmd], rule: FillRule, ox: f32, oy: f32) {
+    emit_pdf_path_cmds(content, cmds, ox, oy);
+    match rule {
+        FillRule::NonZero => content.clip_nonzero(),
+        FillRule::EvenOdd => content.clip_even_odd(),
+    };
+    content.end_path();
+}
+
+pub(super) fn emit_layer(
+    content: &mut Content,
+    layer: &Overlay2DLayer,
+    ox: f32,
+    oy: f32,
+    vp: (f32, f32),
+    ctx: &mut PdfRenderCtx,
+) {
+    if layer.clip_cmds.as_deref().is_some_and(|c| c.is_empty()) || layer.opacity <= 0.0 {
         return;
     }
+    if layer.opacity < 1.0 {
+        ctx.begin_group();
+        let mut group = Content::new();
+        emit_layer_body(&mut group, layer, 0.0, 0.0, vp, ctx);
+        super::composite(content, group, layer.opacity, ox, oy, vp, ctx);
+        return;
+    }
+    emit_layer_body(content, layer, ox, oy, vp, ctx);
+}
+
+fn emit_layer_body(
+    content: &mut Content,
+    layer: &Overlay2DLayer,
+    ox: f32,
+    oy: f32,
+    vp: (f32, f32),
+    ctx: &mut PdfRenderCtx,
+) {
     content.save_state();
     if let Some(ref clip_cmds) = layer.clip_cmds {
         if !clip_cmds.is_empty() {
-            emit_pdf_path_cmds(content, clip_cmds, ox, oy);
-            content.clip_nonzero();
-            content.end_path();
+            apply_clip(content, clip_cmds, layer.clip_rule, ox, oy);
         }
     }
-
-    for item in &layer.items {
-        if item.cmds.is_empty() {
-            continue;
-        }
-        content.save_state();
-        let fa = item.fill.map(|c| c.a).unwrap_or(1.0);
-        let sa = item.stroke.as_ref().map(|s| s.color.a).unwrap_or(1.0);
-        content.set_parameters(Name(ctx.paint_state(fa, sa).as_bytes()));
-        if let Some(fill) = item.fill {
-            content.set_fill_rgb(fill.r, fill.g, fill.b);
-        }
-        if let Some(ref st) = item.stroke {
-            super::drawing::apply_pen(content, st);
-        }
-        emit_pdf_path_cmds(content, &item.cmds, ox, oy);
-        match (item.fill.is_some(), item.stroke.is_some()) {
-            (true, true) => {
-                content.fill_nonzero_and_stroke();
-            }
-            (true, false) => {
-                content.fill_nonzero();
-            }
-            (false, true) => {
-                content.stroke();
-            }
-            (false, false) => {
-                content.end_path();
-            }
-        }
-        content.restore_state();
-    }
-
-    for stamp in &layer.stamped_assets {
-        match &stamp.content {
-            StampContent::Vector(shapes) => emit_shapes(content, shapes, stamp.rect, ox, oy, ctx),
-            StampContent::Raster(r) => {
-                // Raster clips have always used parity, including same-winding islands.
-                content.save_state();
-                if let Some(path) = &layer.clip_cmds {
-                    emit_pdf_path_cmds(content, path, ox, oy);
-                    content.clip_even_odd();
-                    content.end_path();
-                }
-                super::draw_wrapped_raster_stream(content, r, ox, oy, ctx);
-                content.restore_state();
-            }
-            StampContent::Text(text) => {
-                if let Err(err) = super::text::draw(content, stamp, text, ox, oy, ctx) {
-                    ctx.failure = Some(err);
-                    return;
-                }
-            }
+    for node in &layer.nodes {
+        emit_node(content, node, layer.clip_cmds.as_deref(), ox, oy, vp, ctx);
+        if ctx.failure.is_some() {
+            break;
         }
     }
     content.restore_state();
+}
+
+fn emit_node(
+    content: &mut Content,
+    node: &OverlayNode,
+    parent_clip: Option<&[PathCmd]>,
+    ox: f32,
+    oy: f32,
+    vp: (f32, f32),
+    ctx: &mut PdfRenderCtx,
+) {
+    match node {
+        OverlayNode::Path(item) => emit_path_item(content, item, ox, oy, ctx),
+        OverlayNode::Stamp(stamp) => emit_stamp(content, stamp, parent_clip, ox, oy, ctx),
+        OverlayNode::TriBatch(tris) => emit_tri_batch(content, tris, ox, oy, vp, ctx),
+        OverlayNode::Group(child) => emit_layer(content, child, ox, oy, vp, ctx),
+    }
+}
+
+fn emit_path_item(content: &mut Content, item: &Path2DItem, ox: f32, oy: f32, ctx: &mut PdfRenderCtx) {
+    if item.cmds.is_empty() {
+        return;
+    }
+    content.save_state();
+    let fa = item.fill.map(|c| c.a).unwrap_or(1.0);
+    let sa = item.stroke.as_ref().map(|s| s.color.a).unwrap_or(1.0);
+    content.set_parameters(Name(ctx.paint_state(fa, sa).as_bytes()));
+    if let Some(fill) = item.fill {
+        content.set_fill_rgb(fill.r, fill.g, fill.b);
+    }
+    if let Some(ref st) = item.stroke {
+        super::drawing::apply_pen(content, st);
+    }
+    emit_pdf_path_cmds(content, &item.cmds, ox, oy);
+    match (item.fill.is_some(), item.stroke.is_some(), item.fill_rule) {
+        (true, true, FillRule::NonZero) => {
+            content.fill_nonzero_and_stroke();
+        }
+        (true, true, FillRule::EvenOdd) => {
+            content.fill_even_odd_and_stroke();
+        }
+        (true, false, FillRule::NonZero) => {
+            content.fill_nonzero();
+        }
+        (true, false, FillRule::EvenOdd) => {
+            content.fill_even_odd();
+        }
+        (false, true, _) => {
+            content.stroke();
+        }
+        (false, false, _) => {
+            content.end_path();
+        }
+    }
+    content.restore_state();
+}
+
+fn emit_stamp(
+    content: &mut Content,
+    stamp: &StampedAsset2D,
+    parent_clip: Option<&[PathCmd]>,
+    ox: f32,
+    oy: f32,
+    ctx: &mut PdfRenderCtx,
+) {
+    match &stamp.content {
+        StampContent::Vector(shapes) => emit_shapes(content, shapes, stamp.rect, ox, oy, ctx),
+        StampContent::Raster(r) => {
+            content.save_state();
+            if let Some(path) = parent_clip {
+                apply_clip(content, path, FillRule::EvenOdd, ox, oy);
+            }
+            super::draw_wrapped_raster_stream(content, r, ox, oy, ctx);
+            content.restore_state();
+        }
+        StampContent::Text(text) => {
+            if let Err(err) = super::text::draw(content, stamp, text, ox, oy, ctx) {
+                ctx.failure = Some(err);
+            }
+        }
+    }
+}
+
+fn emit_tri_batch(
+    content: &mut Content,
+    tris: &[ProjectedTri2D],
+    ox: f32,
+    oy: f32,
+    vp: (f32, f32),
+    ctx: &mut PdfRenderCtx,
+) {
+    if tris.is_empty() {
+        return;
+    }
+    let alpha = tris[0].vertex_colors[0].a;
+    super::drawing::emit_gouraud_sheet(content, tris, &[], alpha, PdfPanelFrame { ox, oy, vp }, ctx);
 }
 
 fn emit_shapes(

@@ -207,6 +207,36 @@ runLiveDaemonTests sock = do
     Right _ -> hPutStrLn stderr "  [FAIL] mid-stream abort unexpectedly succeeded" >> exitFailure
 
 
+  -- Scheme B: transformBox (IsoBands + ContourLines) + stackBoxes + 3-backend PDF/SVG/MDVA parity
+  let tbPdf = "/tmp/lab_transform_box_test.pdf"
+      tbSvg = "/tmp/lab_transform_box_test.svg"
+      tbMdva = "/tmp/lab_transform_box_test.mdva"
+      rdoP = C.RdoProfile 0.5 0.5 0.025
+      isoSpec = C.BoxTransformSpec
+        (C.TriIsoBands (C.IsoBandSpec 12 0.9 (C.ChannelAutoPca 0.95) 1.5 rdoP))
+        (Just rdoP) (Just rdoP) C.RasterKeep
+      clSpec = C.BoxTransformSpec
+        (C.TriContourLines (C.ContourSpec 6 1.0 C.ChannelLuminance (C.StrokeStyle (C.Color 0.1 0.1 0.2 1.0) 0.7 [] C.JoinRound C.CapRound 4.0) Nothing (Just rdoP)))
+        Nothing Nothing C.RasterKeep
+      mdvaCompact = (defaultMdvaSpec 30) { C.mdvaGopSize = 4, C.mdvaPredictivePaths = True }
+  resTb <- C.runMathDraw sock $
+    C.withScope C.ReleaseAll $ do
+      rawBox <- scene3d [ solid (matteMaterial steelBlue) (silhouetteOutline 0.5) (sphere 0.85) ]
+                  |> render3d (defaultView (4.0, -4.0, 2.0) (0.0, 0.0, 0.0)) (C.Viewport 140.0 110.0)
+      isoBox <- C.transformBox isoSpec rawBox
+      clBox  <- C.transformBox clSpec rawBox
+      stacked <- C.stackBoxes [isoBox, clBox]
+      _ <- C.shipoutPdf tbPdf (C.PdfSpec C.PdfPreferEmbedded Nothing) stacked
+      C.shipoutSvg tbSvg stacked
+      C.shipoutMdva tbMdva mdvaCompact 4 (\_ -> pure stacked)
+  case resTb of
+    Right rep -> do
+      assertTrue "transformBox+stackBoxes PDF exists" =<< doesFileExist tbPdf
+      assertTrue "transformBox+stackBoxes SVG exists" =<< doesFileExist tbSvg
+      assertEq "transformBox+stackBoxes MDVA frames" 4 (C.animFrameCount rep)
+      assertTrue "transformBox+stackBoxes MDVA bytes > 0" (C.animTotalFileBytes rep > 0)
+    Left err -> hPutStrLn stderr ("  [FAIL] transformBox+stackBoxes failed: " ++ show err) >> exitFailure
+
 runGroup4PureTests :: IO ()
 runGroup4PureTests = do
   putStrLn "=== Group 4 Mathematical Assertions (Works 10-15) ==="

@@ -43,7 +43,9 @@ defaultMdvaSpec fps = C.MdvaSpec
   , C.mdvaCoordScale   = 128.0
   , C.mdvaPlaybackMode = C.PlaybackLoop
   , C.mdvaExportPolicy = C.PolicyVectorOnly
-  , C.mdvaBackground   = C.Color 1.0 1.0 1.0 1.0
+  , C.mdvaBackground      = C.Color 1.0 1.0 1.0 1.0
+  , C.mdvaGopSize         = 0
+  , C.mdvaPredictivePaths = False
   }
 
 exportFigure :: FilePath -> FilePath -> Figure -> IO (Either C.DrawError ())

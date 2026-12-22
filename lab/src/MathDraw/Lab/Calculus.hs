@@ -180,7 +180,7 @@ render2d p = do
   stamps <- buildTextStamps p bounds rect vh xTicks yTicks legendEntries
   let allItems = [bgItem] ++ gridItems ++ shadeItems ++ axisItems ++ asymItems
                  ++ curveItems ++ markerItems ++ [frameItem] ++ legendItems ++ annItems
-      layer = C.Overlay2DLayer Nothing allItems (stamps ++ annStamps)
+      layer = C.Overlay2DLayer Nothing C.FillNonZero 1.0 (map C.OverlayPath allItems ++ map C.OverlayStamp (stamps ++ annStamps))
   C.renderOverlay vp layer
 
 validateAndBuildBounds :: HasCallStack => Plot2D -> C.Draw PlotBounds
@@ -234,10 +234,11 @@ rectItem x y w h fillCol st =
     , C.ClosePath
     ]
     fillCol
+    C.FillNonZero
     st
 
 lineItem :: C.Pt2 -> C.Pt2 -> C.StrokeStyle -> C.Path2DItem
-lineItem p0 p1 st = C.Path2DItem [C.MoveTo p0, C.LineTo p1] Nothing (Just st)
+lineItem p0 p1 st = C.Path2DItem [C.MoveTo p0, C.LineTo p1] Nothing C.FillNonZero (Just st)
 
 buildGridItems :: PlotBounds -> PlotRect -> [Double] -> [Double] -> [C.Path2DItem]
 buildGridItems b r xTicks yTicks =
@@ -271,7 +272,7 @@ buildShadeItems b r sh
                        xLast = fst (last clippedPts)
                        screenPts = map (dataToScreen b r) ([(xFirst, yBase)] ++ clippedPts ++ [(xLast, yBase)])
                        cmds = polylineToPathCmds screenPts ++ [C.ClosePath]
-                   in [C.Path2DItem cmds (Just (shColor sh)) Nothing]
+                   in [C.Path2DItem cmds (Just (shColor sh)) C.FillNonZero Nothing]
       in concatMap mkPoly segs
   where
     (a, bEnd) = shDomain sh
@@ -286,7 +287,7 @@ buildCurveItems :: PlotBounds -> PlotRect -> CurveSpec -> [C.Path2DItem]
 buildCurveItems b r c =
   let segs = sampleFunctionSegments defaultSampleConfig (csFunc c) (csDomain c) (csBreaks c) (Just (pbYMin b, pbYMax b))
       clipped = concatMap (clipPolylineToRect b) segs
-      toScreenPath pts = C.Path2DItem (polylineToPathCmds (map (dataToScreen b r) pts)) Nothing (Just (csStroke c))
+      toScreenPath pts = C.Path2DItem (polylineToPathCmds (map (dataToScreen b r) pts)) Nothing C.FillNonZero (Just (csStroke c))
   in map toScreenPath clipped
 
 buildMarkerItem :: PlotBounds -> PlotRect -> MarkerSpec2D -> C.Path2DItem
@@ -297,7 +298,7 @@ buildMarkerItem b r m =
              in (cx + rad * cos ang, cy + rad * sin ang)
             | i <- [0 :: Int .. 15]]
       cmds = polylineToPathCmds pts ++ [C.ClosePath]
-  in C.Path2DItem cmds (Just (mkColor m)) (Just (strokeOf paperWhite 0.7))
+  in C.Path2DItem cmds (Just (mkColor m)) C.FillNonZero (Just (strokeOf paperWhite 0.7))
 
 -- Place legend box in top-right corner of the plot frame (Y-up).
 buildLegendItems :: Plot2D -> PlotRect -> ([C.Path2DItem], [(Double, Double, String)], [Rect2D])

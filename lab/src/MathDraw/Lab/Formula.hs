@@ -88,7 +88,7 @@ build (Run [r,g,b] (path,face,size) items) = do
   pure (FormulaGlyphs (0,0) (C.Color r g b 1) run)
 build (Rule [r,g,b] x y w h) =
   let rect = [C.MoveTo (x,y),C.LineTo (x+w,y),C.LineTo (x+w,y+h),C.LineTo (x,y+h),C.ClosePath]
-  in pure (FormulaPath (C.Path2DItem rect (Just (C.Color r g b 1)) Nothing))
+  in pure (FormulaPath (C.Path2DItem rect (Just (C.Color r g b 1)) C.FillNonZero Nothing))
 build _ = labError "LAB_FORMULA" "Invalid color"
 
 move :: C.Pt2 -> C.PathCmd -> C.PathCmd
@@ -112,17 +112,17 @@ formulaToPaths (Formula _ items)
     paths (FormulaPath p) = pure [p]
     paths (FormulaGlyphs origin ink run) = do
       gs <- C.glyphRunOutlines run
-      pure [C.Path2DItem (map (move origin) g) (Just ink) Nothing | g <- gs, not (null g)]
+      pure [C.Path2DItem (map (move origin) g) (Just ink) C.FillNonZero Nothing | g <- gs, not (null g)]
     paths (FormulaStamp _) = labError "LAB_FORMULA" "Opaque stamp"
 
 formulaToOverlay :: C.Pt2 -> Formula -> C.Draw [C.Overlay2DLayer]
 formulaToOverlay origin@(x,y) (Formula _ items) = mapM layer items
   where
-    stamp s = C.Overlay2DLayer Nothing [] [s]
+    stamp s = C.Overlay2DLayer Nothing C.FillNonZero 1.0 [C.OverlayStamp s]
     layer (FormulaStamp s) = pure (stamp (s {C.stampXPt=x+C.stampXPt s,C.stampYPt=y+C.stampYPt s}))
-    layer (FormulaPath p) = pure (C.Overlay2DLayer Nothing [p {C.pathCmds=map (move origin) (C.pathCmds p)}] [])
+    layer (FormulaPath p) = pure (C.Overlay2DLayer Nothing C.FillNonZero 1.0 [C.OverlayPath (p {C.pathCmds=map (move origin) (C.pathCmds p)})])
     layer (FormulaGlyphs (dx,dy) ink run) = case C.inkBounds (C.glyphRunMetrics run) of
-      Nothing -> pure (C.Overlay2DLayer Nothing [] [])
+      Nothing -> pure (C.Overlay2DLayer Nothing C.FillNonZero 1.0 [])
       Just (l,b,r,t) -> do
         asset <- C.assetGlyphRun ink run
         pure (stamp (C.StampedAsset2D (x+dx+l) (y+dy+b) (r-l) (t-b) asset Nothing))

@@ -20,7 +20,7 @@ title txt = do
   let (aw, ah) = assetSizePt a
       w = 9.0 * aw / ah
       label = StampedAsset2D ((200.0 - w) / 2.0) 153.0 w 9.0 a (Just labelInk)
-  pure (Overlay2DLayer Nothing [] [label])
+  pure (Overlay2DLayer Nothing FillNonZero 1.0 [OverlayStamp (label)])
 
 row :: Mesh3D -> Wrapped3D -> Double -> Draw Box2D
 row host decal shift = do
@@ -55,7 +55,7 @@ caption txt = do
   let (aw, ah) = assetSizePt asset
       w = 10.0 * aw / ah
       stamp = StampedAsset2D ((200.0 - w) / 2.0) 6.0 w 10.0 asset (Just labelInk)
-  renderOverlay (Viewport 200.0 22.0) (Overlay2DLayer Nothing [] [stamp])
+  renderOverlay (Viewport 200.0 22.0) (Overlay2DLayer Nothing FillNonZero 1.0 [OverlayStamp (stamp)])
 
 example :: Draw ()
 example = do

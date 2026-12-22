@@ -47,19 +47,21 @@ fn scene_bytes(scene: &Scene3DRef) -> usize {
                 + c.hidden_stroke.as_ref().map_or(0, |s| heap(&s.dash_pt))
         })
         .sum::<usize>();
-    let overlays = scene
-        .overlays_2d
-        .iter()
-        .map(|l| {
-            heap(&l.items)
-                + heap(&l.stamps)
-                + l.clip_cmds.as_ref().map_or(0, heap)
-                + l.items
-                    .iter()
-                    .map(|i| heap(&i.cmds) + i.stroke.as_ref().map_or(0, |s| heap(&s.dash_pt)))
-                    .sum::<usize>()
-        })
-        .sum::<usize>();
+    fn overlay_ref_heap(l: &crate::protocol::Overlay2DLayerRef) -> usize {
+        heap(&l.nodes)
+            + l.clip_cmds.as_ref().map_or(0, heap)
+            + l.nodes
+                .iter()
+                .map(|n| match n {
+                    crate::protocol::OverlayNodeRef::Path { item } => {
+                        heap(&item.cmds) + item.stroke.as_ref().map_or(0, |s| heap(&s.dash_pt))
+                    }
+                    crate::protocol::OverlayNodeRef::Stamp { .. } => 0,
+                    crate::protocol::OverlayNodeRef::Group { layer } => overlay_ref_heap(layer),
+                })
+                .sum::<usize>()
+    }
+    let overlays = scene.overlays_2d.iter().map(overlay_ref_heap).sum::<usize>();
     heap(&scene.meshes)
         + mesh_styles
         + heap(&scene.curves)

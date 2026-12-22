@@ -442,6 +442,7 @@ fn empty_overlay_clip_suppresses_vector_drawing_in_pdf_and_svg() {
             PathCmd::Close,
         ],
         fill: Some(ColorRgba::rgb(0.0, 0.0, 0.0)),
+        fill_rule: mathdraw_core::FillRule::NonZero,
         stroke: None,
     };
     let mut panel = RenderedScene2D {
@@ -453,7 +454,11 @@ fn empty_overlay_clip_suppresses_vector_drawing_in_pdf_and_svg() {
         wrapped_polys: vec![],
         wrapped_rasters: vec![],
         labels: vec![],
-        overlays_2d: vec![Overlay2DLayer { clip_cmds: Some(vec![]), items: vec![tri], stamped_assets: vec![] }],
+        overlays_2d: vec![Overlay2DLayer {
+            clip_cmds: Some(vec![]),
+            nodes: vec![mathdraw_core::OverlayNode::Path(tri)],
+            ..Default::default()
+        }],
         tuning: TuningSpec::default(),
     };
     let ps = [ViewportPanel { offset_x_pt: 0.0, offset_y_pt: 0.0, scene: &panel }];
@@ -469,4 +474,65 @@ fn empty_overlay_clip_suppresses_vector_drawing_in_pdf_and_svg() {
     let pdf_open =
         write_vector_pdf(100.0, 100.0, &ps_unclipped, mathdraw_export::PdfTextMode::PdfOutlines).expect("PDF export").0;
     assert!(pdf_empty.len() < pdf_open.len(), "empty-clipped PDF must omit triangle stream");
+}
+
+#[test]
+fn unified_overlay_tree_transparency_group_evenodd_and_tribatch_across_pdf_svg_mdva() {
+    use glam::DVec2;
+    use mathdraw_core::{FillRule, Overlay2DLayer, OverlayNode, Path2DItem, PathCmd, ProjectedTri2D, RenderedScene2D};
+    use mathdraw_export::display_list::{lower_page_to_sink, DisplayFillRule, RecordedOp, RecordingSink, ResolvedPage};
+    use mathdraw_export::{write_vector_pdf, write_vector_svg, PdfTextMode, ViewportPanel};
+
+    let clip_rect = vec![
+        PathCmd::MoveTo { x: 10.0, y: 10.0 },
+        PathCmd::LineTo { x: 90.0, y: 10.0 },
+        PathCmd::LineTo { x: 90.0, y: 90.0 },
+        PathCmd::LineTo { x: 10.0, y: 90.0 },
+        PathCmd::Close,
+    ];
+    let tri = ProjectedTri2D::from_display(
+        [DVec2::new(20.0, 20.0), DVec2::new(80.0, 20.0), DVec2::new(50.0, 80.0)],
+        [ColorRgba::rgb(0.9, 0.2, 0.2), ColorRgba::rgb(0.2, 0.9, 0.2), ColorRgba::rgb(0.2, 0.2, 0.9)],
+    );
+    let inner_path = Path2DItem {
+        cmds: vec![
+            PathCmd::MoveTo { x: 25.0, y: 25.0 },
+            PathCmd::LineTo { x: 75.0, y: 25.0 },
+            PathCmd::LineTo { x: 75.0, y: 75.0 },
+            PathCmd::LineTo { x: 25.0, y: 75.0 },
+            PathCmd::Close,
+        ],
+        fill: Some(ColorRgba::rgb(0.1, 0.4, 0.8)),
+        fill_rule: FillRule::EvenOdd,
+        stroke: None,
+    };
+    let child_group = Overlay2DLayer {
+        clip_cmds: Some(clip_rect),
+        clip_rule: FillRule::EvenOdd,
+        opacity: 0.55,
+        nodes: vec![OverlayNode::Path(inner_path), OverlayNode::TriBatch(vec![tri])],
+    };
+    let mut scene = RenderedScene2D::empty((100.0, 100.0));
+    scene.overlays_2d.push(Overlay2DLayer::from_nodes(vec![OverlayNode::Group(child_group)]));
+
+    let panels = [ViewportPanel { scene: &scene, offset_x_pt: 0.0, offset_y_pt: 0.0 }];
+    let (pdf_bytes, _) = write_vector_pdf(100.0, 100.0, &panels, PdfTextMode::PdfOutlines).expect("PDF");
+    let pdf_str = String::from_utf8_lossy(&pdf_bytes);
+    assert!(pdf_bytes.starts_with(b"%PDF-"));
+    assert!(pdf_str.contains("/S /Transparency"), "PDF must emit isolated transparency group");
+    assert!(pdf_str.contains("/ShadingType 4"), "PDF must emit Type 4 Gouraud shading for OverlayNode::TriBatch");
+
+    let svg = write_vector_svg(100.0, 100.0, &panels);
+    assert!(svg.contains(r#"opacity="0.5500""#), "SVG must emit opacity group");
+    assert!(svg.contains(r#"clip-rule="evenodd""#), "SVG must emit evenodd clip rule");
+    assert!(svg.contains(r#"fill-rule="evenodd""#), "SVG must emit evenodd fill rule");
+
+    let page =
+        ResolvedPage { width_pt: 100.0, height_pt: 100.0, background: ColorRgba::rgb(1.0, 1.0, 1.0), panels: &panels };
+    let mut sink = RecordingSink::default();
+    lower_page_to_sink(&page, &mut sink).expect("lower");
+    assert!(sink.ops.iter().any(|op| matches!(op, RecordedOp::PushGroup(a) if (*a - 0.55).abs() < 1e-4)));
+    assert!(sink.ops.iter().any(|op| matches!(op, RecordedOp::PushClip(DisplayFillRule::EvenOdd, _))));
+    assert!(sink.ops.iter().any(|op| matches!(op, RecordedOp::PathFill(DisplayFillRule::EvenOdd, _, _))));
+    assert!(sink.ops.iter().any(|op| matches!(op, RecordedOp::TriBatch(ts) if ts.len() == 1)));
 }

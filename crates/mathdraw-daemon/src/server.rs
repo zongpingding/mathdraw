@@ -73,6 +73,8 @@ fn stage(req: &RpcRequest) -> &'static str {
         | MeasurePreparedFrame { .. }
         | RenderPreparedFrame { .. }
         | Render2DOverlay { .. }
+        | TransformBox { .. }
+        | StackBoxes { .. }
         | RenderWith { .. }
         | UnwrapItems { .. } => "render",
         ExportPdf { .. }
@@ -322,18 +324,20 @@ mod tests {
         RpcRequest::Render2DOverlay {
             viewport_pt: [120.0, 80.0],
             layer: crate::protocol::Overlay2DLayerRef {
-                clip_cmds: None,
-                items: vec![mathdraw_core::Path2DItem {
-                    cmds: vec![
-                        mathdraw_core::PathCmd::MoveTo { x: 10.0 + dx, y: 10.0 },
-                        mathdraw_core::PathCmd::LineTo { x: 60.0 + dx, y: 10.0 },
-                        mathdraw_core::PathCmd::LineTo { x: 35.0 + dx, y: 60.0 },
-                        mathdraw_core::PathCmd::Close,
-                    ],
-                    fill: Some(mathdraw_core::ColorRgba::rgb(0.2, 0.4, 0.8)),
-                    stroke: None,
+                nodes: vec![crate::protocol::OverlayNodeRef::Path {
+                    item: mathdraw_core::Path2DItem {
+                        cmds: vec![
+                            mathdraw_core::PathCmd::MoveTo { x: 10.0 + dx, y: 10.0 },
+                            mathdraw_core::PathCmd::LineTo { x: 60.0 + dx, y: 10.0 },
+                            mathdraw_core::PathCmd::LineTo { x: 35.0 + dx, y: 60.0 },
+                            mathdraw_core::PathCmd::Close,
+                        ],
+                        fill: Some(mathdraw_core::ColorRgba::rgb(0.2, 0.4, 0.8)),
+                        fill_rule: mathdraw_core::FillRule::NonZero,
+                        stroke: None,
+                    },
                 }],
-                stamps: Vec::new(),
+                ..Default::default()
             },
         }
     }
@@ -350,7 +354,7 @@ mod tests {
             RpcResponse::Err { error } if error.code == "PROTOCOL_MISMATCH"
         ));
         assert!(matches!(
-            dispatch_scoped(RpcRequest::RequireProtocol { version: 7 }, &mut cache, &mut pins, &mut cas, &mut anim),
+            dispatch_scoped(RpcRequest::RequireProtocol { version: 8 }, &mut cache, &mut pins, &mut cas, &mut anim),
             RpcResponse::Ok
         ));
     }
@@ -375,6 +379,8 @@ mod tests {
                 playback_mode: crate::protocol::RpcPlaybackMode::Loop,
                 export_policy: crate::protocol::RpcExportPolicy::VectorOnly,
                 background: mathdraw_core::ColorRgba::rgb(1.0, 1.0, 1.0),
+                gop_size: 0,
+                predictive_paths: false,
             },
             &mut cache,
             &mut pins,
@@ -397,6 +403,8 @@ mod tests {
                     playback_mode: crate::protocol::RpcPlaybackMode::Loop,
                     export_policy: crate::protocol::RpcExportPolicy::VectorOnly,
                     background: mathdraw_core::ColorRgba::rgb(1.0, 1.0, 1.0),
+                gop_size: 0,
+                predictive_paths: false,
                 },
                 &mut cache,
                 &mut pins,
@@ -473,6 +481,8 @@ mod tests {
                     playback_mode: crate::protocol::RpcPlaybackMode::Loop,
                     export_policy: crate::protocol::RpcExportPolicy::VectorOnly,
                     background: mathdraw_core::ColorRgba::rgb(1.0, 1.0, 1.0),
+                    gop_size: 0,
+                    predictive_paths: false,
                 },
                 &mut cache,
                 &mut pins,
@@ -503,6 +513,8 @@ mod tests {
                 playback_mode: crate::protocol::RpcPlaybackMode::Loop,
                 export_policy: crate::protocol::RpcExportPolicy::VectorOnly,
                 background: mathdraw_core::ColorRgba::rgb(1.0, 1.0, 1.0),
+                gop_size: 0,
+                predictive_paths: false,
             },
         );
         let mut stream = io::Cursor::new(frames);

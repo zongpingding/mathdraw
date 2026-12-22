@@ -43,7 +43,7 @@ rightAngleMark fr v p1 p2 reqSize =
       q1 = toScreen fr (vecAdd v u1)
       q2 = toScreen fr (vecAdd v (vecAdd u1 u2))
       q3 = toScreen fr (vecAdd v u2)
-  in C.Path2DItem [C.MoveTo q1, C.LineTo q2, C.LineTo q3] Nothing (Just (strokeOf crimsonRed 0.9))
+  in C.Path2DItem [C.MoveTo q1, C.LineTo q2, C.LineTo q3] Nothing C.FillNonZero (Just (strokeOf crimsonRed 0.9))
 
 angleArcMark :: Frame2D -> C.Pt2 -> C.Pt2 -> C.Pt2 -> Double -> C.Color -> C.Path2DItem
 angleArcMark fr v p1 p2 reqRad col =
@@ -60,7 +60,7 @@ angleArcMark fr v p1 p2 reqRad col =
       cmds = case pts of
         [] -> []
         (p : ps) -> C.MoveTo p : map C.LineTo ps
-  in C.Path2DItem cmds Nothing (Just (strokeOf col 0.95))
+  in C.Path2DItem cmds Nothing C.FillNonZero (Just (strokeOf col 0.95))
 
 wrapPi :: Double -> Double
 wrapPi a
@@ -82,9 +82,9 @@ dimensionLine fr p0 p1 off =
       sq1 = toScreen fr q1
       stDim = strokeOf slateGray 0.75
       stExt = strokeOf gridGray 0.65
-  in [ C.Path2DItem [C.MoveTo ext0a, C.LineTo ext0b] Nothing (Just stExt)
-     , C.Path2DItem [C.MoveTo ext1a, C.LineTo ext1b] Nothing (Just stExt)
-     , C.Path2DItem [C.MoveTo sq0, C.LineTo sq1] Nothing (Just stDim)
+  in [ C.Path2DItem [C.MoveTo ext0a, C.LineTo ext0b] Nothing C.FillNonZero (Just stExt)
+     , C.Path2DItem [C.MoveTo ext1a, C.LineTo ext1b] Nothing C.FillNonZero (Just stExt)
+     , C.Path2DItem [C.MoveTo sq0, C.LineTo sq1] Nothing C.FillNonZero (Just stDim)
      ]
 
 trianglePanel
@@ -135,7 +135,7 @@ trianglePanel title (vw, vh) fr (a, b, c) (offAB, offAC) (lblAB, lblAC, lblHyp) 
       placed = placeLabels bounds triObstacles specs
       (annItems, annStamps) = renderPlacedLabels placed
       titleStamp = C.StampedAsset2D (0.5 * (vw - mlWidthPt mTitle)) (vh - 17.0) (mlWidthPt mTitle) (mlHeightPt mTitle) (mlAsset mTitle) (Just inkBlack)
-      layer = C.Overlay2DLayer Nothing ([bg, tri, rtMark, arcB, arcC] ++ dims ++ annItems) (titleStamp : annStamps)
+      layer = C.Overlay2DLayer Nothing C.FillNonZero 1.0 (map C.OverlayPath ([bg, tri, rtMark, arcB, arcC] ++ dims ++ annItems) ++ map C.OverlayStamp (titleStamp : annStamps))
   C.renderOverlay (C.Viewport vw vh) layer
 
 standardPanel :: Figure

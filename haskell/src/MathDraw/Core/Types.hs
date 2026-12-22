@@ -404,9 +404,10 @@ data PathCmd
   deriving (Show, Eq)
 
 data Path2DItem = Path2DItem
-  { pathCmds   :: [PathCmd]
-  , pathFill   :: Maybe Color
-  , pathStroke :: Maybe StrokeStyle
+  { pathCmds     :: [PathCmd]
+  , pathFill     :: Maybe Color
+  , pathFillRule :: FillRule
+  , pathStroke   :: Maybe StrokeStyle
   } deriving (Show, Eq)
 
 data StampedAsset2D = StampedAsset2D
@@ -418,10 +419,17 @@ data StampedAsset2D = StampedAsset2D
   , stampColor    :: Maybe Color
   } deriving (Show, Eq)
 
+data OverlayNode
+  = OverlayPath Path2DItem
+  | OverlayStamp StampedAsset2D
+  | OverlayGroup Overlay2DLayer
+  deriving (Show, Eq)
+
 data Overlay2DLayer = Overlay2DLayer
-  { overlayClip   :: Maybe [PathCmd]
-  , overlayItems  :: [Path2DItem]
-  , overlayStamps :: [StampedAsset2D]
+  { overlayClip     :: Maybe [PathCmd]
+  , overlayClipRule :: FillRule
+  , overlayOpacity  :: Double
+  , overlayNodes    :: [OverlayNode]
   } deriving (Show, Eq)
 
 data ConeAlign
@@ -589,13 +597,63 @@ data ExportPolicy
   deriving (Show, Eq)
 
 data MdvaSpec = MdvaSpec
-  { mdvaFpsNum       :: Int
-  , mdvaFpsDen       :: Int
-  , mdvaCoordMode    :: CoordMode
-  , mdvaCoordScale   :: Double
-  , mdvaPlaybackMode :: PlaybackMode
-  , mdvaExportPolicy :: ExportPolicy
-  , mdvaBackground   :: Color
+  { mdvaFpsNum          :: Int
+  , mdvaFpsDen          :: Int
+  , mdvaCoordMode       :: CoordMode
+  , mdvaCoordScale      :: Double
+  , mdvaPlaybackMode    :: PlaybackMode
+  , mdvaExportPolicy    :: ExportPolicy
+  , mdvaBackground      :: Color
+  , mdvaGopSize         :: Int
+  , mdvaPredictivePaths :: Bool
+  } deriving (Show, Eq)
+
+data RdoProfile = RdoProfile
+  { rdoMaxErrPt :: Double
+  , rdoQpPt     :: Double
+  , rdoLambda   :: Double
+  } deriving (Show, Eq)
+
+data ScalarChannel
+  = ChannelAutoPca Double
+  | ChannelLuminance
+  | ChannelHue
+  deriving (Show, Eq)
+
+data IsoBandSpec = IsoBandSpec
+  { isoBands      :: Int
+  , isoGamma      :: Double
+  , isoChannel    :: ScalarChannel
+  , isoMinAreaPt2 :: Double
+  , isoRdo        :: RdoProfile
+  } deriving (Show, Eq)
+
+data ContourSpec = ContourSpec
+  { clLevels   :: Int
+  , clGamma    :: Double
+  , clChannel  :: ScalarChannel
+  , clStroke   :: StrokeStyle
+  , clBaseFill :: Maybe Color
+  , clRdo      :: Maybe RdoProfile
+  } deriving (Show, Eq)
+
+data TriVectorizeMode
+  = TriKeepRaw
+  | TriIsoBands IsoBandSpec
+  | TriContourLines ContourSpec
+  deriving (Show, Eq)
+
+data RasterPolicy
+  = RasterKeep
+  | RasterDropAll
+  | RasterDropWrappedOnly
+  deriving (Show, Eq)
+
+data BoxTransformSpec = BoxTransformSpec
+  { btTriMode      :: TriVectorizeMode
+  , btStrokeRdo    :: Maybe RdoProfile
+  , btPolyRdo      :: Maybe RdoProfile
+  , btRasterPolicy :: RasterPolicy
   } deriving (Show, Eq)
 
 data AnimReport = AnimReport

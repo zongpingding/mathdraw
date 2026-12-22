@@ -35,7 +35,13 @@ fn path_and_svg_dashes_preserve_gaps_and_caps() {
     use PointClass::*;
     let cmds = vec![PathCmd::MoveTo { x: 0., y: 0. }, PathCmd::LineTo { x: 100., y: 0. }];
     let p = StrokeStyle { dash_pt: vec![12., 5.], ..pen() };
-    let a = build_path2d_asset(&[Path2DItem { cmds, fill: None, stroke: Some(p.clone()) }]).unwrap();
+    let a = build_path2d_asset(&[Path2DItem {
+        cmds,
+        fill: None,
+        fill_rule: mathdraw_core::FillRule::NonZero,
+        stroke: Some(p.clone()),
+    }])
+    .unwrap();
     for ink in [a, path("M0 0 L100 0", p)] {
         extent(&ink, 97., 4.);
         let r = region(&ink);

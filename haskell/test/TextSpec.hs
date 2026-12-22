@@ -47,7 +47,7 @@ multiline input = do
             pure [C.StampedAsset2D (6+l) (y+b) (r-l) (t-b) ink Nothing]
       height = 12+step*fromIntegral (length rows)
   stamps <- concat <$> mapM stamp (zip [height-16,height-16-step..] rows)
-  C.renderOverlay (C.Viewport 130 height) (C.Overlay2DLayer Nothing [] stamps)
+  C.renderOverlay (C.Viewport 130 height) (C.Overlay2DLayer Nothing C.FillNonZero 1.0 (map C.OverlayStamp stamps))
 
 testTextSocket :: FilePath -> FilePath -> IO ()
 testTextSocket socket out = do

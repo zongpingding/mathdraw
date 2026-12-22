@@ -104,7 +104,7 @@ panelTitle :: String -> Double -> Draw Overlay2DLayer
 panelTitle txt w = do
   let titleInk = rgb 0.10 0.16 0.24
   a <- assetText (defaultTextSpec { textSizePt = 9.0 }) titleInk txt
-  pure (Overlay2DLayer Nothing [] [StampedAsset2D 12.0 162.0 w 10.0 a (Just titleInk)])
+  pure (Overlay2DLayer Nothing FillNonZero 1.0 [OverlayStamp (StampedAsset2D 12.0 162.0 w 10.0 a (Just titleInk))])
 
 buildDemo :: Draw ()
 buildDemo = do

@@ -23,10 +23,10 @@ polygonCmds [] = []
 polygonCmds ps = polylineCmds ps ++ [ClosePath]
 
 strokePath :: Color -> Double -> [Pt2] -> Path2DItem
-strokePath col w pts = Path2DItem (polylineCmds pts) Nothing (Just (strokeSolid col w))
+strokePath col w pts = Path2DItem (polylineCmds pts) Nothing FillNonZero (Just (strokeSolid col w))
 
 fillPolygon :: Color -> [Pt2] -> Path2DItem
-fillPolygon col pts = Path2DItem (polygonCmds pts) (Just col) Nothing
+fillPolygon col pts = Path2DItem (polygonCmds pts) (Just col) FillNonZero Nothing
 
 -- | Filled circle marker centered at a math coordinate with radius in pt.
 dotMarker :: Color -> Double -> Pt2 -> Path2DItem
@@ -142,15 +142,13 @@ buildDemo = do
       -- 2. Clipped hatch regions (rendered beneath curves)
       expClipPts = (2.0, 0.0) : sampleFn (\x -> x * exp (-x)) 2.0 8.0 160 ++ [(8.0, 0.0)]
       expHatchLayer = Overlay2DLayer
-        (Just (polygonCmds expClipPts))
-        (hatchLines45 (rgb 0.18 0.18 0.18) 0.42 0.16 (2.0, 8.0) (0.0, 1.0) False)
-        []
+        (Just (polygonCmds expClipPts)) FillEvenOdd 1.0
+        (map OverlayPath (hatchLines45 (rgb 0.18 0.18 0.18) 0.42 0.16 (2.0, 8.0) (0.0, 1.0) False))
 
       sinClipPts = (-6.0, 0.0) : sampleSinInv (-6.0) (-2.0) 160 ++ [(-2.0, 0.0)]
       sinHatchLayer = Overlay2DLayer
-        (Just (polygonCmds sinClipPts))
-        (hatchLines45 orangeCol 0.42 0.15 (-6.0, -2.0) (-2.0, 0.0) True)
-        []
+        (Just (polygonCmds sinClipPts)) FillEvenOdd 1.0
+        (map OverlayPath (hatchLines45 orangeCol 0.42 0.15 (-6.0, -2.0) (-2.0, 0.0) True))
 
       -- 3. Curves: lines, explicit functions, parametric ellipse
       orangeLine = strokePath orangeCol 0.70 [(-3.0, -5.0), (3.0, 7.0)]
@@ -216,10 +214,9 @@ buildDemo = do
         , stampAbove      aP4 9.0 black   p4         4.0
         ]
 
-      baseLayer = Overlay2DLayer Nothing (gridItems ++ axesItems) []
-      topLayer  = Overlay2DLayer Nothing
-        ([orangeLine, cyanLine, sinNeg, sinPos, expCurve, ellipseCurve] ++ pointItems)
-        labelStamps
+      baseLayer = Overlay2DLayer Nothing FillNonZero 1.0 (map OverlayPath (gridItems ++ axesItems))
+      topLayer  = Overlay2DLayer Nothing FillNonZero 1.0
+        (map OverlayPath ([orangeLine, cyanLine, sinNeg, sinPos, expCurve, ellipseCurve] ++ pointItems) ++ map OverlayStamp labelStamps)
 
       scene = mconcat
         [ overlayNode baseLayer

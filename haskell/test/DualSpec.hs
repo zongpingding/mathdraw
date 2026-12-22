@@ -102,7 +102,7 @@ runLiveIntegration sockPath outDir = do
     panel3d <- renderScene view vp scene
     pix <- assetPixels (PixelSpec 2 1 RGBA8 False) (BS.pack [255, 0, 0, 255, 0, 128, 255, 200])
     let stamp = StampedAsset2D 4.0 4.0 40.0 20.0 pix Nothing
-        ovLayer = Overlay2DLayer Nothing [] [stamp]
+        ovLayer = Overlay2DLayer Nothing FillNonZero 1.0 [OverlayStamp stamp]
     panel2d <- renderOverlay (Viewport 48.0 28.0) ovLayer
     let composed = hcat [panel3d, strutX 8.0, vcat [panel2d, strutY 4.0]]
     void (shipoutPdf pdfPath (PdfSpec PdfOutlines Nothing) composed)

@@ -7,6 +7,8 @@ module MathDraw.Core.Scene
   , measurePreparedFrame
   , preparedMeshNodes
   , renderOverlay
+  , transformBox
+  , stackBoxes
   , shipoutPdf
   , shipoutSvg
   , shipoutGlb
@@ -135,6 +137,35 @@ renderOverlay (Viewport vw vh) ov = panelRequest
   [ ("op", MpStr "Render2DOverlay")
   , ("viewport_pt", MpArr [MpFloat vw, MpFloat vh])
   , ("layer", encOverlay2D ov)
+  ]
+
+parseDiagram :: MpVal -> Either String Box2D
+parseDiagram val = do
+  d <- expectMap val
+  kind <- lookupKey "kind" d >>= expectStr
+  case kind of
+    "Panel" -> Panel2D <$> (lookupKey "id" d >>= expectUInt)
+                       <*> (lookupKey "width_pt" d >>= expectDouble)
+                       <*> (lookupKey "height_pt" d >>= expectDouble)
+    "HCat"  -> HCat2D <$> (lookupKey "items" d >>= expectArr >>= mapM parseDiagram)
+    "VCat"  -> VCat2D <$> (lookupKey "items" d >>= expectArr >>= mapM parseDiagram)
+    "StrutX" -> StrutX2D <$> (lookupKey "width_pt" d >>= expectDouble)
+    "StrutY" -> StrutY2D <$> (lookupKey "height_pt" d >>= expectDouble)
+    _ -> Left ("Unexpected diagram kind: " ++ kind)
+
+transformBox :: BoxTransformSpec -> Box2D -> Draw Box2D
+transformBox spec box = rpcDraw req (\kvs -> lookupKey "diagram" kvs >>= parseDiagram)
+  where
+    req = MpMap
+      [ ("op", MpStr "TransformBox")
+      , ("diagram", encBox2D box)
+      , ("spec", encBoxTransformSpec spec)
+      ]
+
+stackBoxes :: [Box2D] -> Draw Box2D
+stackBoxes boxes = panelRequest
+  [ ("op", MpStr "StackBoxes")
+  , ("diagrams", MpArr (map encBox2D boxes))
   ]
 
 -- Resolves relative output paths against the client CWD before sending to mathdraw-daemon.
@@ -280,6 +311,8 @@ shipoutMdva path spec frameCount renderFrame
             , ("playback_mode", encPlaybackMode (mdvaPlaybackMode spec))
             , ("export_policy", encExportPolicy (mdvaExportPolicy spec))
             , ("background", encColor (mdvaBackground spec))
+            , ("gop_size", MpUInt (fromIntegral (max 0 (mdvaGopSize spec))))
+            , ("predictive_paths", MpBool (mdvaPredictivePaths spec))
             ]
           parseSession kvs = lookupKey "anim_id" kvs >>= expectUInt
           abortBestEffort animId = void $ unDraw

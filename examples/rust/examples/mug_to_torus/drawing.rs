@@ -59,7 +59,12 @@ pub struct View {
     rim: Vec<Edge>,
 }
 fn style(cmds: Vec<PathCmd>, c: C, width: f32) -> Path2DItem {
-    Path2DItem { cmds, fill: (width == 0.).then_some(c), stroke: (width > 0.).then(|| StrokeStyle::solid(c, width)) }
+    Path2DItem {
+        cmds,
+        fill: (width == 0.).then_some(c),
+        fill_rule: mathdraw_core::FillRule::NonZero,
+        stroke: (width > 0.).then(|| StrokeStyle::solid(c, width)),
+    }
 }
 fn pt_key(p: P, snap: f64) -> PtKey {
     ((p.x * snap).round() as i64, (p.y * snap).round() as i64)

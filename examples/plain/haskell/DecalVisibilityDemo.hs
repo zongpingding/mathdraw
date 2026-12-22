@@ -27,7 +27,7 @@ title txt = do
   let (aw, ah) = assetSizePt a
       w = 9.0 * aw / max 1.0e-6 ah
       label = StampedAsset2D ((200.0 - w) / 2.0) 153.0 w 9.0 a (Just inkCol)
-  pure (overlayNode (Overlay2DLayer Nothing [] [label]))
+  pure (overlayNode (Overlay2DLayer Nothing FillNonZero 1.0 [OverlayStamp (label)]))
 
 strip :: Double -> Double -> Double -> Color -> Draw Scene3D
 strip x y width col = do

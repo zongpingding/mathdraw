@@ -99,21 +99,25 @@ fn build_test_overlays() -> Vec<Overlay2DLayer> {
             PathCmd::LineTo { x: 10.0, y: 190.0 },
             PathCmd::Close,
         ]),
-        items: vec![
-            Path2DItem {
+        clip_rule: FillRule::NonZero,
+        opacity: 1.0,
+        nodes: vec![
+            OverlayNode::Path(Path2DItem {
                 cmds: vec![
                     PathCmd::MoveTo { x: 20.0, y: 30.0 },
                     PathCmd::CubicTo { x1: 60.0, y1: 12.0, x2: 140.0, y2: 48.0, x: 180.0, y: 30.0 },
                 ],
                 fill: None,
+                fill_rule: FillRule::NonZero,
                 stroke: Some(dashed),
-            },
-            Path2DItem {
+            }),
+            OverlayNode::Path(Path2DItem {
                 cmds: vec![PathCmd::MoveTo { x: 20.0, y: 175.0 }, PathCmd::LineTo { x: 180.0, y: 175.0 }],
                 fill: None,
+                fill_rule: FillRule::NonZero,
                 stroke: Some(hairline),
-            },
-            Path2DItem {
+            }),
+            OverlayNode::Path(Path2DItem {
                 cmds: vec![
                     PathCmd::MoveTo { x: 22.0, y: 18.0 },
                     PathCmd::LineTo { x: 42.0, y: 18.0 },
@@ -121,29 +125,32 @@ fn build_test_overlays() -> Vec<Overlay2DLayer> {
                     PathCmd::Close,
                 ],
                 fill: Some(ColorRgba::new(0.95, 0.25, 0.35, 0.85)),
+                fill_rule: FillRule::NonZero,
                 stroke: None,
-            },
+            }),
+            OverlayNode::Stamp(StampedAsset2D {
+                rect: [145.0, 145.0, 32.0, 22.0],
+                content: StampContent::Vector(vec![VectorShape2D {
+                    exterior: vec![[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]],
+                    holes: vec![],
+                    fill: Some(ColorRgba::rgb(0.15, 0.45, 0.90)),
+                    stroke: None,
+                }]),
+            }),
         ],
-        stamped_assets: vec![StampedAsset2D {
-            rect: [145.0, 145.0, 32.0, 22.0],
-            content: StampContent::Vector(vec![VectorShape2D {
-                exterior: vec![[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]],
-                holes: vec![],
-                fill: Some(ColorRgba::rgb(0.15, 0.45, 0.90)),
-                stroke: None,
-            }]),
-        }],
     };
 
     // Empty clip layer MUST be skipped completely by lowering.
     let overlay_empty_clip = Overlay2DLayer {
         clip_cmds: Some(vec![]),
-        items: vec![Path2DItem {
+        clip_rule: FillRule::NonZero,
+        opacity: 1.0,
+        nodes: vec![OverlayNode::Path(Path2DItem {
             cmds: vec![PathCmd::MoveTo { x: 0.0, y: 0.0 }, PathCmd::LineTo { x: 99.0, y: 99.0 }],
             fill: Some(ColorRgba::rgb(1.0, 0.0, 1.0)),
+            fill_rule: FillRule::NonZero,
             stroke: Some(StrokeStyle::solid(ColorRgba::rgb(1.0, 0.0, 1.0), 3.0)),
-        }],
-        stamped_assets: vec![],
+        })],
     };
 
     vec![overlay_clipped, overlay_empty_clip]
@@ -423,9 +430,7 @@ fn phase_b_wire_contract_random_access_and_policies() {
     // 3. VectorOnly rejects visible raster; PreserveAssets embeds PNG and records in AnimReport
     let mut raster_scene = RenderedScene2D::empty((100.0, 100.0));
     raster_scene.overlays_2d.push(Overlay2DLayer {
-        clip_cmds: None,
-        items: vec![],
-        stamped_assets: vec![StampedAsset2D {
+        nodes: vec![OverlayNode::Stamp(StampedAsset2D {
             rect: [10.0, 10.0, 40.0, 40.0],
             content: StampContent::Raster(Box::new(ProjectedRaster2D {
                 width: 2,
@@ -437,7 +442,8 @@ fn phase_b_wire_contract_random_access_and_policies() {
                 clip_rings: vec![],
                 interpolate: true,
             })),
-        }],
+        })],
+        ..Default::default()
     });
     let rp = [ViewportPanel { offset_x_pt: 0.0, offset_y_pt: 0.0, scene: &raster_scene }];
     let rpage =

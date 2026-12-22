@@ -69,6 +69,7 @@ buildDemo = do
         , ClosePath
         ]
         (Just (rgb 0.78 0.14 0.18))
+        FillNonZero
         Nothing
     ]
 
@@ -106,10 +107,11 @@ buildDemo = do
             , LineTo (54.0 + d, 124.0)
             ]
             Nothing
+            FillNonZero
             (Just (strokeSolid (withAlpha 0.45 (rgb 0.22 0.48 0.76)) 3.2))
         | d <- [0.0, 10.0 .. 70.0]
         ]
-      clipBg = Path2DItem clipCircle (Just (rgb 0.92 0.96 0.99)) Nothing
+      clipBg = Path2DItem clipCircle (Just (rgb 0.92 0.96 0.99)) FillNonZero Nothing
       cubicRibbon = Path2DItem
         [ MoveTo (112.0, 122.0)
         , CubicTo (136.0, 158.0) (168.0, 88.0) (204.0, 134.0)
@@ -118,27 +120,30 @@ buildDemo = do
         , ClosePath
         ]
         (Just (withAlpha 0.85 (rgb 0.14 0.42 0.68)))
+        FillNonZero
         (Just (strokeSolid (rgb 0.08 0.22 0.38) 0.9))
       quadArch = Path2DItem
         [ MoveTo (112.0, 78.0)
         , QuadTo (158.0, 112.0) (204.0, 78.0)
         ]
         Nothing
+        FillNonZero
         (Just (strokeDashed (rgb 0.78 0.16 0.20) 1.4 4.0 2.4))
       svgCard = Path2DItem
         (roundedRectCmds 112.0 22.0 96.0 46.0 7.0)
         (Just (rgb 0.96 0.97 0.98))
+        FillNonZero
         (Just (strokeSolid (rgb 0.52 0.60 0.70) 0.8))
       circleOutline = Path2DItem
-        clipCircle
-        Nothing
-        (Just (strokeSolid (rgb 0.12 0.28 0.46) 1.25))
+        clipCircle Nothing FillNonZero (Just (strokeSolid (rgb 0.12 0.28 0.46) 1.25))
 
       leftScene = mconcat
-        [ overlayNode (Overlay2DLayer (Just clipCircle) (clipBg : stripeItems) [])
+        [ overlayNode (Overlay2DLayer (Just clipCircle) FillEvenOdd 1.0 (map OverlayPath (clipBg : stripeItems)))
         , overlayNode $ Overlay2DLayer
             Nothing
-            [circleOutline, cubicRibbon, quadArch, svgCard]
+            FillNonZero
+            1.0
+            (map OverlayPath [circleOutline, cubicRibbon, quadArch, svgCard] ++ map OverlayStamp
             [ StampedAsset2D 18.0 172.0 160.0 11.0 titleL (Just inkDark)
             , StampedAsset2D 28.0 34.0 68.0 8.5 lblClip (Just (rgb 0.12 0.28 0.46))
             , StampedAsset2D 124.0 144.0 68.0 8.5 lblCub (Just (rgb 0.14 0.36 0.56))
@@ -146,7 +151,7 @@ buildDemo = do
             , StampedAsset2D 120.0 26.0 26.0 26.0 svgStar Nothing
             , StampedAsset2D 154.0 31.0 18.0 16.0 stealthArrow Nothing
             , StampedAsset2D 180.0 30.0 18.0 18.0 svgDiamond Nothing
-            ]
+            ])
         ]
       leftView = defaultView |> withCamera panelCam |> withLighting panelLighting
   pLeft <- renderScene leftView vp leftScene
@@ -169,10 +174,10 @@ buildDemo = do
   calloutTxt <- assetText (defaultTextSpec { textSizePt = 7.8 }) (rgb 0.10 0.24 0.42) "projectPoint + overlay2d"
   titleR     <- assetText (defaultTextSpec { textSizePt = 9.5 }) inkDark "Custom 2D/3D Arrows + Callout"
 
-  let titleOverlay = Overlay2DLayer Nothing []
-        [StampedAsset2D 18.0 172.0 165.0 11.0 titleR (Just inkDark)]
+  let titleOverlay = Overlay2DLayer Nothing FillNonZero 1.0
+        [OverlayStamp (StampedAsset2D 18.0 172.0 165.0 11.0 titleR (Just inkDark))]
       calloutLayer = case mProj of
-        Nothing -> Overlay2DLayer Nothing [] []
+        Nothing -> Overlay2DLayer Nothing FillNonZero 1.0 []
         Just (px, py) ->
           let bx = 108.0
               by = 16.0
@@ -183,13 +188,15 @@ buildDemo = do
                 , LineTo (bx + 26.0, by + bh)
                 ]
                 Nothing
+                FillNonZero
                 (Just (strokeSolid (rgb 0.10 0.34 0.58) 0.85))
               box = Path2DItem
                 (roundedRectCmds bx by bw bh 4.0)
                 (Just (withAlpha 0.96 (rgb 0.97 0.98 1.0)))
+                FillNonZero
                 (Just (strokeSolid (rgb 0.14 0.38 0.62) 0.80))
-          in Overlay2DLayer Nothing [leader, box]
-               [StampedAsset2D (bx + 6.0) (by + 5.5) 90.0 8.5 calloutTxt (Just (rgb 0.10 0.24 0.42))]
+          in Overlay2DLayer Nothing FillNonZero 1.0
+               [OverlayPath leader, OverlayPath box, OverlayStamp (StampedAsset2D (bx + 6.0) (by + 5.5) 90.0 8.5 calloutTxt (Just (rgb 0.10 0.24 0.42)))]
 
       arcNode = CurveNode
         { curveGeometry    = arcC

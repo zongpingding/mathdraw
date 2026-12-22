@@ -228,6 +228,8 @@ pub(super) fn begin_anim(
     playback_mode: crate::protocol::RpcPlaybackMode,
     export_policy: crate::protocol::RpcExportPolicy,
     background: ColorRgba,
+    gop_size: u32,
+    predictive_paths: bool,
     anim: &mut AnimSessionState,
 ) -> RpcResponse {
     if anim.active.is_some() {
@@ -244,8 +246,9 @@ pub(super) fn begin_anim(
         playback_mode: playback_mode.into(),
         export_policy: export_policy.into(),
         compress_frames: true,
+        gop_size,
+        predictive_paths,
         page_background: background,
-        ..Default::default()
     };
     match MdvaFileWriter::create(path, spec) {
         Ok(writer) => {

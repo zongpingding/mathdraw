@@ -17,7 +17,7 @@ row (title,font,features) = do
   zoom <- stamp gold (420,8) run
   let enlarge = zoom {C.stampWidthPt=3*C.stampWidthPt zoom, C.stampHeightPt=3*C.stampHeightPt zoom}
       guides = [fill mist (rect (96+l,18+b,96+t,18+h)),fill gold (rect (96,17.6,96+width,18))]
-      clip = C.Overlay2DLayer (Just (rect (416,5,500,49))) [] [enlarge]
+      clip = C.Overlay2DLayer (Just (rect (416,5,500,49))) C.FillEvenOdd 1.0 [C.OverlayStamp enlarge]
   outlines <- C.glyphRunOutlines run
   let items = [fill teal (map (shift (255,18)) p) | p <- outlines, not (null p)]
   check (C.stampWidthPt base==C.stampWidthPt second) "Color changed metrics"

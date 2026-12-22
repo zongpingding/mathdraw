@@ -173,6 +173,7 @@ buildVillarceau = do
         , ClosePath
         ]
         (Just (rgb 0.08 0.08 0.08))
+        FillNonZero
         Nothing
     ]
   stealthBlackRev <- assetPath
@@ -184,6 +185,7 @@ buildVillarceau = do
         , ClosePath
         ]
         (Just (rgb 0.08 0.08 0.08))
+        FillNonZero
         Nothing
     ]
   dotAsset <- assetSvgPath

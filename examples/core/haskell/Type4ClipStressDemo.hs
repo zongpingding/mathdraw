@@ -145,8 +145,8 @@ buildDemo = do
         , matTransparency   = PerSheetGroup
         , matShading        = Gouraud
         }
-      titleOverlay a = Overlay2DLayer Nothing []
-        [StampedAsset2D 10.0 168.0 200.0 9.5 a (Just ink)]
+      titleOverlay a = Overlay2DLayer Nothing FillNonZero 1.0
+        [OverlayStamp (StampedAsset2D 10.0 168.0 200.0 9.5 a (Just ink))]
 
   -- Panel 1: Smooth sphere & cone (no stroke, antialiased clip)
   t1 <- shapeText (defaultTextLayout { textSizePt = 8.2 }) "1. Smooth Sphere & Cone (No Stroke, Antialiased Clip)" >>= assetGlyphRun ink

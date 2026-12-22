@@ -6,7 +6,7 @@ use mathdraw_core::{
 use mathdraw_core::{GeomHandle, GeomInput};
 use serde::{Deserialize, Serialize};
 
-pub const CORE_RPC_VERSION: u32 = 7;
+pub const CORE_RPC_VERSION: u32 = 8;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub enum RpcSolver {
@@ -168,14 +168,34 @@ pub struct StampedAssetRef {
     pub color_override: Option<ColorRgba>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+fn default_opacity() -> f32 {
+    1.0
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum OverlayNodeRef {
+    Path { item: Path2DItem },
+    Stamp { stamp: StampedAssetRef },
+    Group { layer: Overlay2DLayerRef },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Overlay2DLayerRef {
     #[serde(default)]
     pub clip_cmds: Option<Vec<PathCmd>>,
     #[serde(default)]
-    pub items: Vec<Path2DItem>,
+    pub clip_rule: FillRule,
+    #[serde(default = "default_opacity")]
+    pub opacity: f32,
     #[serde(default)]
-    pub stamps: Vec<StampedAssetRef>,
+    pub nodes: Vec<OverlayNodeRef>,
+}
+
+impl Default for Overlay2DLayerRef {
+    fn default() -> Self {
+        Self { clip_cmds: None, clip_rule: FillRule::NonZero, opacity: 1.0, nodes: Vec::new() }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -728,6 +748,13 @@ pub enum RpcRequest {
         viewport_pt: [f64; 2],
         layer: Overlay2DLayerRef,
     },
+    TransformBox {
+        diagram: Diagram2DRef,
+        spec: mathdraw_export::BoxTransformSpec,
+    },
+    StackBoxes {
+        diagrams: Vec<Diagram2DRef>,
+    },
     RenderWith {
         view: ViewSpecRef,
         viewport_pt: [f64; 2],
@@ -761,6 +788,10 @@ pub enum RpcRequest {
         export_policy: RpcExportPolicy,
         #[serde(default = "default_anim_background")]
         background: ColorRgba,
+        #[serde(default)]
+        gop_size: u32,
+        #[serde(default)]
+        predictive_paths: bool,
     },
     PushAnimFrame {
         anim_id: u64,

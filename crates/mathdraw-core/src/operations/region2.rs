@@ -12,8 +12,9 @@ use crate::geometry::tolerance::{region2 as tol, WorldTolerance};
 use crate::{Asset2D, AssetFlattenSpec, ExtrudeSpec, MeshVertex, PathCmd, ProfileRegion, TriMesh3D};
 
 /// Winding rule for interpreting raw 2D paths into a regularized region.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FillRule {
+    #[default]
     NonZero,
     EvenOdd,
 }

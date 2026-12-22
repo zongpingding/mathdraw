@@ -148,7 +148,7 @@ renderPlacedLabels placed = (concatMap mkLeader placed, map mkStamp placed)
           let anc = plAnchor pl
               tgt = nearestPointOnRect (expandRect 2.0 (plRect pl)) anc
               col = mlColor (plMeasured pl)
-              line = C.Path2DItem [C.MoveTo anc, C.LineTo tgt] Nothing (Just (strokeOf col 0.65))
+              line = C.Path2DItem [C.MoveTo anc, C.LineTo tgt] Nothing C.FillNonZero (Just (strokeOf col 0.65))
               dot = circleDot anc 1.8 col
           in [line, dot]
 
@@ -159,4 +159,4 @@ circleDot (cx, cy) r col =
       cmds = case pts of
         [] -> []
         (p : ps) -> C.MoveTo p : map C.LineTo ps ++ [C.ClosePath]
-  in C.Path2DItem cmds (Just col) Nothing
+  in C.Path2DItem cmds (Just col) C.FillNonZero Nothing

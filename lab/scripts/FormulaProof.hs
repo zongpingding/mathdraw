@@ -42,7 +42,7 @@ label text = do
   let spec = C.TextSpec (C.FontSpec C.BundledFont 0 []) (C.ShapingSpec [] Nothing Nothing Nothing) 9
   ink <- C.shapeText spec text >>= C.assetGlyphRun (C.Color 0.08 0.17 0.31 1)
   let (w,h) = C.assetSizePt ink
-  C.renderOverlay (C.Viewport 178 18) (C.Overlay2DLayer Nothing [] [C.StampedAsset2D 6 5 w h ink Nothing])
+  C.renderOverlay (C.Viewport 178 18) (C.Overlay2DLayer Nothing C.FillNonZero 1.0 [C.OverlayStamp (C.StampedAsset2D 6 5 w h ink Nothing)])
 
 comparison :: Formula -> Formula -> Formula -> Figure
 comparison a b c = do

@@ -41,7 +41,7 @@ pub use newell::{sort_newell_scc, tarjan_scc, NewellTri};
 pub use operations::unwrap::{unwrap_items, UVItem, UVView};
 pub use path2d::{
     build_path2d_asset, flatten_cmd_to_pdf_ops, parse_svg_path_asset, parse_svg_path_asset_with, path_cmds_to_svg_d,
-    Overlay2DLayer, Path2DItem, PathCmd, StampContent, StampedAsset2D,
+    Overlay2DLayer, OverlayNode, Path2DItem, PathCmd, StampContent, StampedAsset2D,
 };
 pub use primitives::region::{ExtrudeSpec, ProfileRegion};
 pub use project::{project_curve_onto_plane, project_mesh_onto_plane};

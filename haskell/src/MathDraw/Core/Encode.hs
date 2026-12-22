@@ -271,6 +271,7 @@ encPath2DItem :: Path2DItem -> MpVal
 encPath2DItem it = MpMap
   [ ("cmds", MpArr (map encPathCmd (pathCmds it)))
   , ("fill", maybe MpNil encColor (pathFill it))
+  , ("fill_rule", encFillRule (pathFillRule it))
   , ("stroke", maybe MpNil encStroke (pathStroke it))
   ]
 
@@ -284,11 +285,26 @@ encStampedAsset st = MpMap
   , ("color_override", maybe MpNil encColor (stampColor st))
   ]
 
+encOverlayNode :: OverlayNode -> MpVal
+encOverlayNode (OverlayPath it) = MpMap
+  [ ("kind", MpStr "Path")
+  , ("item", encPath2DItem it)
+  ]
+encOverlayNode (OverlayStamp st) = MpMap
+  [ ("kind", MpStr "Stamp")
+  , ("stamp", encStampedAsset st)
+  ]
+encOverlayNode (OverlayGroup g) = MpMap
+  [ ("kind", MpStr "Group")
+  , ("layer", encOverlay2D g)
+  ]
+
 encOverlay2D :: Overlay2DLayer -> MpVal
 encOverlay2D ov = MpMap
   [ ("clip_cmds", maybe MpNil (MpArr . map encPathCmd) (overlayClip ov))
-  , ("items", MpArr (map encPath2DItem (overlayItems ov)))
-  , ("stamps", MpArr (map encStampedAsset (overlayStamps ov)))
+  , ("clip_rule", encFillRule (overlayClipRule ov))
+  , ("opacity", MpFloat (overlayOpacity ov))
+  , ("nodes", MpArr (map encOverlayNode (overlayNodes ov)))
   ]
 
 encConeAlign :: ConeAlign -> MpVal
@@ -343,4 +359,52 @@ encExtrude (ExtrudeSpec h n cap) = MpMap
   [ ("height", MpFloat h)
   , ("v_segs", MpInt n)
   , ("capped", MpBool cap)
+  ]
+
+encRdoProfile :: RdoProfile -> MpVal
+encRdoProfile r = MpMap
+  [ ("max_err_pt", MpFloat (rdoMaxErrPt r))
+  , ("qp_pt", MpFloat (rdoQpPt r))
+  , ("lambda", MpFloat (rdoLambda r))
+  ]
+
+encScalarChannel :: ScalarChannel -> MpVal
+encScalarChannel (ChannelAutoPca ratio) = MpMap
+  [ ("kind", MpStr "AutoPca")
+  , ("min_variance_ratio", MpFloat ratio)
+  ]
+encScalarChannel ChannelLuminance = MpMap [("kind", MpStr "Luminance")]
+encScalarChannel ChannelHue       = MpMap [("kind", MpStr "Hue")]
+
+encTriVectorizeMode :: TriVectorizeMode -> MpVal
+encTriVectorizeMode TriKeepRaw = MpMap [("kind", MpStr "KeepRaw")]
+encTriVectorizeMode (TriIsoBands b) = MpMap
+  [ ("kind", MpStr "IsoBands")
+  , ("bands", MpUInt (fromIntegral (isoBands b)))
+  , ("gamma", MpFloat (isoGamma b))
+  , ("channel", encScalarChannel (isoChannel b))
+  , ("min_area_pt2", MpFloat (isoMinAreaPt2 b))
+  , ("rdo", encRdoProfile (isoRdo b))
+  ]
+encTriVectorizeMode (TriContourLines c) = MpMap
+  [ ("kind", MpStr "ContourLines")
+  , ("levels", MpUInt (fromIntegral (clLevels c)))
+  , ("gamma", MpFloat (clGamma c))
+  , ("channel", encScalarChannel (clChannel c))
+  , ("stroke", encStroke (clStroke c))
+  , ("base_fill", maybe MpNil encColor (clBaseFill c))
+  , ("rdo", maybe MpNil encRdoProfile (clRdo c))
+  ]
+
+encRasterPolicy :: RasterPolicy -> MpVal
+encRasterPolicy RasterKeep            = MpStr "Keep"
+encRasterPolicy RasterDropAll         = MpStr "DropAll"
+encRasterPolicy RasterDropWrappedOnly = MpStr "DropWrappedOnly"
+
+encBoxTransformSpec :: BoxTransformSpec -> MpVal
+encBoxTransformSpec s = MpMap
+  [ ("tri_mode", encTriVectorizeMode (btTriMode s))
+  , ("stroke_rdo", maybe MpNil encRdoProfile (btStrokeRdo s))
+  , ("poly_rdo", maybe MpNil encRdoProfile (btPolyRdo s))
+  , ("raster_policy", encRasterPolicy (btRasterPolicy s))
   ]

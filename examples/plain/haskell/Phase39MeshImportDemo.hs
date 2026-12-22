@@ -26,10 +26,10 @@ panelTitle mainTxt subTxt = do
       (sw, sh) = assetSizePt aSub
       wMain = 9.5 * mw / max 1.0e-3 mh
       wSub  = 7.4 * sw / max 1.0e-3 sh
-  pure $ Overlay2DLayer Nothing []
+  pure $ Overlay2DLayer Nothing FillNonZero 1.0 (map OverlayStamp
     [ StampedAsset2D 12.0 174.0 (min 200.0 wMain) 9.5 aMain (Just inkMain)
     , StampedAsset2D 12.0 162.0 (min 200.0 wSub) 7.4 aSub (Just inkSub)
-    ]
+    ])
 
 buildDemo :: Draw ()
 buildDemo = do

@@ -345,7 +345,7 @@ titleOverlay2d vpWidth title = Item3D $ do
   asset <- C.shapeText (spec { C.textSizePt = 9.5 }) title >>= C.assetGlyphRun inkBlack
   let (w, h) = C.assetSizePt asset
       stamp = C.StampedAsset2D (0.5 * (vpWidth - w)) 6.0 w h asset (Just inkBlack)
-  pure (mempty { C.sceneOverlays2d = [C.Overlay2DLayer Nothing [] [stamp]] })
+  pure (mempty { C.sceneOverlays2d = [C.Overlay2DLayer Nothing C.FillNonZero 1.0 [C.OverlayStamp stamp]] })
 
 scene3d :: [Item3D] -> C.Draw C.Scene3D
 scene3d items = mconcat <$> traverse (\(Item3D act) -> act) items

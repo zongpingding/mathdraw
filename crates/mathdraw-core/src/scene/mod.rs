@@ -18,7 +18,7 @@ use crate::markers::{
 };
 use crate::mesh::TriMesh3D;
 use crate::newell::tarjan_scc;
-use crate::path2d::Overlay2DLayer;
+use crate::path2d::{Overlay2DLayer, OverlayNode};
 use crate::raster_proj::{project_label_3d, Label3D, ProjectedRaster2D};
 use crate::silhouette::SilhouettePaths;
 use crate::types::{ColorRgba, MaterialSpec, ShadingMode, StrokeStyle, TuningSpec};
@@ -98,6 +98,21 @@ pub struct ProjectedTri2D {
     pub color: ColorRgba,
     pub vertex_colors: [ColorRgba; 3],
     pub front_facing: bool,
+}
+
+impl ProjectedTri2D {
+    /// Builds a 2D overlay triangle directly from screen-space coordinates and vertex colors.
+    pub fn from_display(p: [DVec2; 3], vertex_colors: [ColorRgba; 3]) -> Self {
+        Self {
+            p,
+            depth: 0.0,
+            depth_key: DVec3::ZERO,
+            source_face: 0,
+            color: vertex_colors[0],
+            vertex_colors,
+            front_facing: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -290,7 +305,9 @@ impl Scene3D {
         let stamped_assets: Vec<_> =
             self.labels.iter().filter_map(|l| project_label_3d(l, &self.camera, viewport_pt)).collect();
         if !stamped_assets.is_empty() {
-            panel.overlays_2d.push(Overlay2DLayer { stamped_assets, ..Default::default() });
+            panel
+                .overlays_2d
+                .push(Overlay2DLayer::from_nodes(stamped_assets.into_iter().map(OverlayNode::Stamp).collect()));
         }
     }
 

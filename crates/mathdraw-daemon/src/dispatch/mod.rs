@@ -89,6 +89,8 @@ pub(super) fn dispatch_request(
         | RenderPreparedFrame { .. }
         | MeasurePreparedFrame { .. }
         | Render2DOverlay { .. }
+        | TransformBox { .. }
+        | StackBoxes { .. }
         | RenderWith { .. }) => dispatch_render(req, cache, pins),
 
         req @ (ExportPdf { .. }
@@ -206,6 +208,8 @@ fn dispatch_render(req: RpcRequest, cache: &mut DaemonCache, pins: &mut HashSet<
             prepared::measure(h, &updates, camera, viewport_pt, cache)
         }
         Render2DOverlay { viewport_pt, layer } => render::render_2d_overlay(viewport_pt, &layer, cache, pins),
+        TransformBox { diagram, spec } => render::transform_box(&diagram, &spec, cache, pins),
+        StackBoxes { diagrams } => render::stack_boxes(&diagrams, cache, pins),
         RenderWith { view, viewport_pt, scene } => render::render_2d(viewport_pt, &scene, &view, cache, pins),
         _ => unreachable!(),
     }
@@ -232,6 +236,8 @@ fn dispatch_export(
             playback_mode,
             export_policy,
             background,
+            gop_size,
+            predictive_paths,
         } => export::begin_anim(
             &path,
             frame_count,
@@ -242,6 +248,8 @@ fn dispatch_export(
             playback_mode,
             export_policy,
             background,
+            gop_size,
+            predictive_paths,
             anim,
         ),
         PushAnimFrame { anim_id, frame_idx, diagram } => {

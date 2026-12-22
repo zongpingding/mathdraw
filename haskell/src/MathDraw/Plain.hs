@@ -130,9 +130,23 @@ module MathDraw.Plain
   , regionHalfPlane
   , regionFromScalarFn
   , regionToPathCmds
+  , pathItem
+  , defaultOverlayLayer
+  , overlayFromNodes
+  , overlayFromPaths
+  , overlayFromStamps
   , paintRegion
   , clipByRegion
   , extrudeAsset
+
+    -- * Display-list transform and animation presets
+  , rdoWash
+  , rdoGrid
+  , rdoRim
+  , transformCompact
+  , transformBalanced
+  , transformContours
+  , animSpecCompact
 
     -- * 2D box layout combinators
   , hcatSep
@@ -714,14 +728,95 @@ regionToPathCmds :: [ProfileRegion] -> [PathCmd]
 regionToPathCmds comps =
   concatMap (\(ProfileRegion o hs) -> ringToPathCmds o ++ concatMap ringToPathCmds hs) comps
 
+pathItem :: [PathCmd] -> Maybe Color -> Maybe StrokeStyle -> Path2DItem
+pathItem cmds mFill mStroke = Path2DItem cmds mFill FillNonZero mStroke
+
+defaultOverlayLayer :: Overlay2DLayer
+defaultOverlayLayer = Overlay2DLayer Nothing FillNonZero 1.0 []
+
+overlayFromNodes :: [OverlayNode] -> Overlay2DLayer
+overlayFromNodes ns = Overlay2DLayer Nothing FillNonZero 1.0 ns
+
+overlayFromPaths :: [Path2DItem] -> Overlay2DLayer
+overlayFromPaths ps = Overlay2DLayer Nothing FillNonZero 1.0 (map OverlayPath ps)
+
+overlayFromStamps :: [StampedAsset2D] -> Overlay2DLayer
+overlayFromStamps ss = Overlay2DLayer Nothing FillNonZero 1.0 (map OverlayStamp ss)
+
 paintRegion :: Maybe Color -> Maybe StrokeStyle -> [ProfileRegion] -> Overlay2DLayer
 paintRegion mFill mStroke comps =
   case regionToPathCmds comps of
-    []   -> Overlay2DLayer Nothing [] []
-    cmds -> Overlay2DLayer Nothing [Path2DItem cmds mFill mStroke] []
+    []   -> defaultOverlayLayer
+    cmds -> overlayFromPaths [Path2DItem cmds mFill FillNonZero mStroke]
 
 clipByRegion :: [ProfileRegion] -> Overlay2DLayer -> Overlay2DLayer
-clipByRegion comps layer = layer { overlayClip = Just (regionToPathCmds comps) }
+clipByRegion comps layer =
+  layer { overlayClip = Just (regionToPathCmds comps), overlayClipRule = FillEvenOdd }
+
+rdoWash :: RdoProfile
+rdoWash = RdoProfile 0.65 0.5 0.035
+
+rdoGrid :: RdoProfile
+rdoGrid = RdoProfile 0.45 0.5 0.025
+
+rdoRim :: RdoProfile
+rdoRim = RdoProfile 0.25 0.25 0.01
+
+transformCompact :: BoxTransformSpec
+transformCompact = BoxTransformSpec
+  { btTriMode = TriIsoBands IsoBandSpec
+      { isoBands = 16
+      , isoGamma = 0.86
+      , isoChannel = ChannelAutoPca 0.96
+      , isoMinAreaPt2 = 2.0
+      , isoRdo = rdoWash
+      }
+  , btStrokeRdo = Just rdoRim
+  , btPolyRdo = Just rdoGrid
+  , btRasterPolicy = RasterKeep
+  }
+
+transformBalanced :: BoxTransformSpec
+transformBalanced = BoxTransformSpec
+  { btTriMode = TriIsoBands IsoBandSpec
+      { isoBands = 24
+      , isoGamma = 0.90
+      , isoChannel = ChannelAutoPca 0.96
+      , isoMinAreaPt2 = 1.0
+      , isoRdo = RdoProfile 0.40 0.25 0.015
+      }
+  , btStrokeRdo = Just rdoRim
+  , btPolyRdo = Just (RdoProfile 0.30 0.25 0.015)
+  , btRasterPolicy = RasterKeep
+  }
+
+transformContours :: Int -> StrokeStyle -> BoxTransformSpec
+transformContours levels st = BoxTransformSpec
+  { btTriMode = TriContourLines ContourSpec
+      { clLevels = levels
+      , clGamma = 1.0
+      , clChannel = ChannelLuminance
+      , clStroke = st
+      , clBaseFill = Nothing
+      , clRdo = Just rdoGrid
+      }
+  , btStrokeRdo = Just rdoRim
+  , btPolyRdo = Just rdoGrid
+  , btRasterPolicy = RasterKeep
+  }
+
+animSpecCompact :: Int -> MdvaSpec
+animSpecCompact fps = MdvaSpec
+  { mdvaFpsNum = fps
+  , mdvaFpsDen = 1
+  , mdvaCoordMode = CoordI32PlanarDelta
+  , mdvaCoordScale = 128.0
+  , mdvaPlaybackMode = PlaybackLoop
+  , mdvaExportPolicy = PolicyVectorOnly
+  , mdvaBackground = rgb 1.0 1.0 1.0
+  , mdvaGopSize = 60
+  , mdvaPredictivePaths = True
+  }
 
 extrudeAsset :: ExtrudeSpec -> Double -> Asset2D -> Draw Mesh3D
 extrudeAsset spec h asset = regionFromAsset h asset >>= meshRegion (Just spec)

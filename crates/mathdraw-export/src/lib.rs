@@ -5,6 +5,7 @@ pub mod html_anim;
 pub mod mdva;
 pub mod pdf;
 pub mod svg;
+pub mod transform;
 
 pub use glb::write_scene_glb;
 pub use html_anim::{write_self_contained_html, write_self_contained_html_from_reader};
@@ -15,6 +16,10 @@ pub use mdva::{
 };
 pub use pdf::{write_vector_pdf, PdfError, PdfReport, PdfTextMode};
 pub use svg::write_vector_svg;
+pub use transform::{
+    stack_scenes, transform_scene, BoxTransformSpec, ContourSpec, IsoBandSpec, RasterPolicy, RdoProfile, ScalarChannel,
+    TriVectorizeMode,
+};
 
 use mathdraw_core::scene::RenderedScene2D;
 

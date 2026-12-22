@@ -27,7 +27,7 @@ titleBanner txt = do
       w = h * (w0 / max 1.0 h0)
       x = max 6.0 ((panelW - w) * 0.5)
       y = panelH - 14.5
-  pure (Overlay2DLayer Nothing [] [StampedAsset2D x y w h lbl Nothing])
+  pure (Overlay2DLayer Nothing FillNonZero 1.0 [OverlayStamp (StampedAsset2D x y w h lbl Nothing)])
 
 mapCompToPt :: Double -> Double -> Double -> Double -> ProfileRegion -> ProfileRegion
 mapCompToPt x0 y0 sx sy (ProfileRegion o hs) =
@@ -122,17 +122,17 @@ panel1Booleans = do
         cx = ox + 34.0
         cy = oy + 38.0
         ptComps = map (mapCompToPt cx cy sx sy) comps
-        shapeItem = Path2DItem (regionToPathCmds ptComps) (Just (withAlpha 0.80 col))
+        shapeItem = Path2DItem (regionToPathCmds ptComps) (Just (withAlpha 0.80 col)) FillEvenOdd
                       (Just (strokeSolid (rgb 0.12 0.14 0.18) 0.55))
         dotItems =
-          [ Path2DItem (dotCmds (cx + x * sx, cy + y * sy) 2.1) (Just (classColor c))
+          [ Path2DItem (dotCmds (cx + x * sx, cy + y * sy) 2.1) (Just (classColor c)) FillNonZero
               (Just (strokeSolid white 0.45))
           | ((x, y), c) <- zip probePts cls
           ]
     pure (shapeItem : dotItems)
     ) ops
   banner <- titleBanner "1. 2D Booleans & Point Classify"
-  let layer = Overlay2DLayer Nothing (concat quadItems) (overlayStamps banner)
+  let layer = Overlay2DLayer Nothing FillNonZero 1.0 (map OverlayPath (concat quadItems) ++ overlayNodes banner)
   renderOverlay (Viewport panelW panelH) layer
 
 -- 1D color function (deep indigo -> cyan -> gold -> crimson) along t in [0, 1]
@@ -160,7 +160,7 @@ coloredMidlineItems x0 y0 sx sy =
       seg i (a, b) =
         let t = (fromIntegral i + 0.5) / fromIntegral n
             st = strokeSolid (curveColorFn t) 2.1
-        in Path2DItem [MoveTo a, LineTo b] Nothing (Just st)
+        in Path2DItem [MoveTo a, LineTo b] Nothing FillNonZero (Just st)
   in zipWith seg [0 :: Int ..] (zip pts (drop 1 pts))
 
 -- Panel 2: Scalar field + glyph cutout + masked assetPixels heatmap
@@ -182,13 +182,13 @@ panel2FieldHeatmap regFinal = do
       lh = 9.5
       lw = lh * (w0 / max 1.0 h0)
       clipLayer = clipByRegion ptComps
-        (Overlay2DLayer Nothing [] [StampedAsset2D (x0 - box * 0.5) (y0 - box * 0.5) box box hm Nothing])
+        (Overlay2DLayer Nothing FillNonZero 1.0 [OverlayStamp (StampedAsset2D (x0 - box * 0.5) (y0 - box * 0.5) box box hm Nothing)])
       outline = paintRegion Nothing (Just (strokeSolid (rgb 0.10 0.14 0.22) 0.85)) ptComps
       gradCurve = coloredMidlineItems x0 y0 sx sy
   hdr <- renderOverlay (Viewport panelW hdrH)
-    (Overlay2DLayer Nothing [] [StampedAsset2D (max 4.0 ((panelW - lw) * 0.5)) 4.0 lw lh lbl Nothing])
+    (Overlay2DLayer Nothing FillNonZero 1.0 [OverlayStamp (StampedAsset2D (max 4.0 ((panelW - lw) * 0.5)) 4.0 lw lh lbl Nothing)])
   body <- renderOverlay (Viewport panelW bodyH)
-    (Overlay2DLayer (overlayClip clipLayer) (overlayItems outline ++ gradCurve) (overlayStamps clipLayer))
+    (Overlay2DLayer (overlayClip clipLayer) FillEvenOdd 1.0 (overlayNodes clipLayer ++ overlayNodes outline ++ map OverlayPath gradCurve))
   pure (vcat [hdr, body])
 
 -- Panel 3: WrapRegion onto a curved 3D cylinder

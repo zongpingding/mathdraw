@@ -93,7 +93,7 @@ buildOverlayItems gridN maxIter sizePt =
            x1  = farEdge ix
            y1  = farEdge iy
            cmds = [MoveTo (x0, y0), LineTo (x1, y0), LineTo (x1, y1), LineTo (x0, y1), ClosePath]
-       in Path2DItem cmds (Just col) Nothing
+       in Path2DItem cmds (Just col) FillNonZero Nothing
      | iy <- [0 .. gridN - 1]
      , ix <- [0 .. gridN - 1]
      ]
@@ -113,10 +113,10 @@ buildRasterBytes n limit =
 
 buildScene :: String -> Int -> Int -> Draw Box2D
 buildScene "overlay" gridN maxIter =
-  renderOverlay (Viewport 300.0 300.0) (Overlay2DLayer Nothing (buildOverlayItems gridN maxIter 300.0) [])
+  renderOverlay (Viewport 300.0 300.0) (Overlay2DLayer Nothing FillNonZero 1.0 (map OverlayPath (buildOverlayItems gridN maxIter 300.0)))
 buildScene "raster" n limit = do
   img <- assetPixels (PixelSpec n n RGB8 False) (buildRasterBytes n limit)
-  renderOverlay (Viewport 300.0 300.0) (Overlay2DLayer Nothing [] [StampedAsset2D 0.0 0.0 300.0 300.0 img Nothing])
+  renderOverlay (Viewport 300.0 300.0) (Overlay2DLayer Nothing FillNonZero 1.0 [OverlayStamp (StampedAsset2D 0.0 0.0 300.0 300.0 img Nothing)])
 buildScene _ gridN maxIter = do
   let invN = 3.0 / fromIntegral gridN
       uVals = [fromIntegral ix * invN - 2.0 | ix <- [0 .. gridN]]
