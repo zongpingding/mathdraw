@@ -80,7 +80,7 @@ tangentPlanePatch p0 nVec halfSize = shapeFromDraw $ do
           e2 = cross3 n e1
           mk s1 s2 = add3 p0 (add3 (scaleVec3 (s1 * halfSize) e1) (scaleVec3 (s2 * halfSize) e2))
           verts = [mk (-1) (-1), mk 1 (-1), mk 1 1, mk (-1) 1]
-      C.meshPolyhedron verts [[0, 1, 2, 3]]
+      C.meshPolyhedron (C.PolyhedronSpec Nothing) verts [[0, 1, 2, 3]]
 
 -- Half-space implicit cutter: negative = { f(x,y,z) <= level }, positive = { f(x,y,z) >= level }.
 -- Strictly for splitting existing solids via Core.ImplicitCutter (not a standalone isosurface mesher).

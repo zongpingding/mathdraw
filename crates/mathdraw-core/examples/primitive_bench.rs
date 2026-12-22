@@ -167,6 +167,7 @@ fn mapping() {
             &[[-1., -1., 1.2], [0., -1., 1.2], [0., 1., 1.4], [-1., 1., 1.4]]
                 .map(|p| P::from_array(p) + P::new(0.25 * k as f64, 0., k as f64)),
             &[vec![0, 1, 2, 3]],
+            Default::default(),
         )
         .unwrap();
         wall.material.base_color.a = 0.5;

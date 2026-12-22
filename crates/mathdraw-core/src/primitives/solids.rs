@@ -8,6 +8,7 @@ use crate::geometry::rotation;
 use crate::geometry::topology::TopologyMap;
 use crate::mesh::{MeshVertex, ParamSurfaceGrid, TriMesh3D};
 use crate::surface::{FaceSource, SurfaceInstance, TransformError};
+use crate::types::PolyhedronSpec;
 
 /// Built-in perceptual colormaps for scalar-field per-vertex shading.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -294,8 +295,47 @@ pub(crate) fn triangulate_face(pts: &[DVec3], base: usize) -> Result<Vec<[usize;
         .collect())
 }
 
-/// Builds a faceted polyhedron from explicit vertices and polygonal faces with crisp sharp creases.
-pub fn build_polyhedron(vertices: &[DVec3], faces: &[Vec<usize>]) -> Result<TriMesh3D, String> {
+fn polygon_points(vertices: &[DVec3], face: &[usize]) -> Result<Vec<DVec3>, String> {
+    face.iter()
+        .map(|&i| vertices.get(i).copied().ok_or_else(|| format!("polyhedron face index {i} out of range")))
+        .collect()
+}
+
+/// Triangulate the input polygons without moving any points and compute area-weighted
+/// corner normals. As in OBJ import, the crease angle is in degrees and only shared
+/// vertex indices participate. No underlying analytic surface is assumed.
+fn build_smooth_polyhedron(
+    vertices: &[DVec3],
+    faces: &[Vec<usize>],
+    crease_angle_deg: f64,
+) -> Result<TriMesh3D, String> {
+    if !(0.0..=180.0).contains(&crease_angle_deg) {
+        return Err("crease angle must be between 0 and 180 degrees".into());
+    }
+    if vertices.len() < 3 || vertices.iter().any(|p| !p.is_finite()) || faces.is_empty() {
+        return Err("smooth polyhedron requires finite vertices and at least one face".into());
+    }
+    let count = u32::try_from(vertices.len()).map_err(|_| "too many polyhedron vertices")?;
+    let mut tris = Vec::with_capacity(faces.len());
+    for face in faces {
+        if face.len() < 3 {
+            return Err("polyhedron face requires at least three indices".into());
+        }
+        let points = polygon_points(vertices, face)?;
+        let local = triangulate_face(&points, 0)?;
+        tris.extend(local.into_iter().map(|triangle| triangle.map(|i| face[i])));
+    }
+    let ids: Vec<_> = (0..count).collect();
+    let mesh = crate::geometry::normals::compute_crease_normals(vertices, &ids, &[], &tris, crease_angle_deg);
+    mesh.validate().map_err(|e| e.to_string())?;
+    Ok(mesh)
+}
+
+/// Construct an indexed polygon mesh with either polygon normals or crease-aware corner normals.
+pub fn build_polyhedron(vertices: &[DVec3], faces: &[Vec<usize>], opts: PolyhedronSpec) -> Result<TriMesh3D, String> {
+    if let Some(deg) = opts.crease_angle_deg {
+        return build_smooth_polyhedron(vertices, faces, deg);
+    }
     if vertices.len() < 3 || faces.is_empty() {
         return Err("polyhedron requires at least 3 vertices and 1 face".to_string());
     }
@@ -309,11 +349,7 @@ pub fn build_polyhedron(vertices: &[DVec3], faces: &[Vec<usize>]) -> Result<TriM
         if face.len() < 3 {
             continue;
         }
-        let mut fpts = Vec::with_capacity(face.len());
-        for &idx in face {
-            let p = vertices.get(idx).ok_or_else(|| format!("polyhedron face index {} out of range", idx))?;
-            fpts.push(*p);
-        }
+        let fpts = polygon_points(vertices, face)?;
         let norm = newell_face_normal(&fpts);
         let base = out_verts.len();
         for (&idx, p) in face.iter().zip(fpts.iter()) {
@@ -607,6 +643,7 @@ mod tests {
                 DVec3::new(0.0, 0.0, 1.0),
             ],
             &[vec![0, 2, 1], vec![0, 1, 3], vec![1, 2, 3], vec![2, 0, 3]],
+            Default::default(),
         )
         .unwrap();
         assert_eq!(poly.indices.len(), 4);

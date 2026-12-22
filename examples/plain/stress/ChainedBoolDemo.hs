@@ -180,7 +180,7 @@ buildTruncatedOctahedron = do
               in atan2 (vDot d vAxis) (vDot d uAxis)
         in sortBy (comparing ang) hits
       faces = [buildFace n 2.0 | n <- squareNormals] ++ [buildFace n 3.0 | n <- hexNormals]
-  raw <- meshPolyhedron verts faces
+  raw <- meshPolyhedron (PolyhedronSpec Nothing) verts faces
   let xf = mulMat4 (rotZMat4 14.0) (mulMat4 (rotYMat4 26.0) (rotXMat4 20.0))
   meshTransform xf raw
   where

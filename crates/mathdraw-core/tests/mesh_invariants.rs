@@ -64,6 +64,7 @@ fn closed_generators() -> Vec<(&'static str, TriMesh3D)> {
             DVec3::new(-0.5, -0.8660254, -0.5),
         ],
         &[vec![0, 1, 2], vec![0, 2, 3], vec![0, 3, 1], vec![1, 3, 2]],
+        Default::default(),
     )
     .expect("polyhedron");
     let rev = build_revolve_with(

@@ -3,7 +3,7 @@
 默认输出 60 fps × 10 秒的完整往返动画，共 600 帧。画布为 960 × 720 pt。与 [Rust 路径版](../../../rust/examples/mug_to_torus/README.md)共用形变思路，着色与消隐交给 MathDraw 三维渲染器。
 
 - [MugSurface.hs](MugSurface.hs) 用共享顶点连接杯把和杯壁，求解调和坐标，做两轮 Catmull–Clark 细分。杯底升起、杯腔收拢、曲面展开为圆环，UV 线随同一网格移动。
-- [MugToTorus.hs](MugToTorus.hs) 用 `meshPolyhedron`、`meshNode`、`poly3d` 和 `renderScene` 生成 Gouraud 着色的帧。仅会话和封装使用 [Lab Runner](../../../../lab/src/MathDraw/Lab/Runner.hs) 的 `runAnimHtml`，内部调用 `shipoutMdva` 和 `mathdraw wrap-html`。
+- [MugToTorus.hs](MugToTorus.hs) 用 `meshPolyhedron (PolyhedronSpec (Just 100))` 生成平滑角点法线，并用 `meshNode`、`poly3d` 和 `renderScene` 生成 Gouraud 着色的帧。仅会话和封装使用 [Lab Runner](../../../../lab/src/MathDraw/Lab/Runner.hs) 的 `runAnimHtml`，内部调用 `shipoutMdva` 和 `mathdraw wrap-html`。
 
 ## 构建
 
@@ -40,4 +40,4 @@ target/mug-haskell-example/mug
 | `compact` | 30 fps × 10 s | 300 | `review/mug-haskell/compact` |
 | `sample` | 1 fps × 20 s | 20 | `review/mug-haskell/sample` |
 
-各档都按 `t = k / 帧数` 取样，末尾不重复首帧。默认档直接计算 `full` 的第 0、2、…、1198 帧，保留 60 fps，同一个循环用时减半。历史体积和后续验收见 [MDVA 优化方案](../../../../docs/MDVA_HASKELL_OPTIMIZATION_PLAN.md)。
+各档都按 `t = k / 帧数` 取样，末尾不重复首帧。默认档直接计算 `full` 的第 0、2、…、1198 帧，保留 60 fps，同一个循环用时减半。导出器会比较混合角点色、区域边界和折线坐标表，无需调整场景。用同版 `mathdraw wrap-html` 封装新的帧流。详见[体积与像素对照](../../../../perf/vector-animation/P0.md)和 [MDVA 优化方案](../../../../docs/MDVA_HASKELL_OPTIMIZATION_PLAN.md)。

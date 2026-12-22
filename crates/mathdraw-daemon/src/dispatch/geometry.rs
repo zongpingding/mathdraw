@@ -3,7 +3,7 @@ use crate::protocol::{EngineError, RpcResponse};
 use glam::{DMat4, DVec3};
 use mathdraw_core::{
     build_cone, build_loft, build_polyhedron, build_revolve_with, ConeSpec, CylinderSpec, GeomHandle, GeomInput,
-    ParamSurfaceGrid, PrimitiveSpec, RevolveSpec, SphereSpec, TriMesh3D,
+    ParamSurfaceGrid, PolyhedronSpec, PrimitiveSpec, RevolveSpec, SphereSpec, TriMesh3D,
 };
 use std::collections::HashSet;
 
@@ -194,17 +194,18 @@ pub(super) fn register_loft(
 pub(super) fn register_polyhedron(
     vertices: &[[f64; 3]],
     faces: &[Vec<usize>],
+    opts: PolyhedronSpec,
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
-    let params_hash = hash_serde(&(vertices, faces));
+    let params_hash = hash_serde(&(vertices, faces, opts));
     cache_mesh_with_key(
         "RegisterPolyhedron",
         Vec::new(),
         params_hash,
         |_| {
-            let verts: Vec<DVec3> = vertices.iter().map(|&p| DVec3::from_array(p)).collect();
-            build_polyhedron(&verts, faces)
+            let verts: Vec<_> = vertices.iter().map(|&p| DVec3::from_array(p)).collect();
+            build_polyhedron(&verts, faces, opts)
         },
         cache,
         pins,

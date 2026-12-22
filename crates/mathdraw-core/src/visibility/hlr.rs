@@ -442,6 +442,7 @@ mod tests {
                 crate::build_polyhedron(
                     &[DVec3::new(-1., -1., z), DVec3::new(1., -1., z), DVec3::new(0., 1., z)],
                     &[vec![0, 1, 2]],
+                    Default::default(),
                 )
                 .unwrap()
             })
@@ -461,11 +462,16 @@ mod tests {
                 crate::build_polyhedron(
                     &[DVec3::new(x, -1., -1.) * scale, DVec3::new(x, 1., -1.) * scale, DVec3::new(x, 0., 1.) * scale],
                     &[vec![0, 1, 2]],
+                    Default::default(),
                 )
                 .unwrap()
             };
-            let floor =
-                crate::build_polyhedron(&[DVec3::ZERO, DVec3::X * scale, DVec3::Y * scale], &[vec![0, 1, 2]]).unwrap();
+            let floor = crate::build_polyhedron(
+                &[DVec3::ZERO, DVec3::X * scale, DVec3::Y * scale],
+                &[vec![0, 1, 2]],
+                Default::default(),
+            )
+            .unwrap();
             let (bvh, _) = build_occluder_bvh(&[&floor, &wall(0.5), &wall(0.5000001)]).unwrap();
             let mut ts = vec![];
             collect_3d_penetration_ts(DVec3::ZERO, DVec3::X * scale, &bvh, 1e-9 * scale, &mut ts);

@@ -438,6 +438,7 @@ mod scene_ordering_tests {
                 DVec3::new(4.1, 0.0, 2.0),
             ],
             &[vec![0, 1, 2, 3]],
+            Default::default(),
         )
         .unwrap();
         // Small opaque cube at x in [3.0, 4.0], y in [0.0, 1.4] (strictly behind x = 4.1, closer centroid!)
@@ -460,6 +461,7 @@ mod scene_ordering_tests {
                 vec![2, 3, 7, 6],
                 vec![3, 0, 4, 7],
             ],
+            Default::default(),
         )
         .unwrap();
         let wall_mat = MaterialSpec {
@@ -533,6 +535,7 @@ mod scene_ordering_tests {
                     vec![2, 3, 7, 6],
                     vec![3, 0, 4, 7],
                 ],
+                Default::default(),
             )
             .unwrap()
         };

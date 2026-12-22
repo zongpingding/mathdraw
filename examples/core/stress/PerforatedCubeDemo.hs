@@ -108,7 +108,7 @@ buildPerforatedCube flipWinding halfS rHole = do
         in (accV ++ verts3d, accF ++ faces3d)
 
       (allV, allF) = foldl' addFace ([], []) faceFrames
-  meshPolyhedron allV allF
+  meshPolyhedron (PolyhedronSpec Nothing) allV allF
 
 buildScene :: Bool -> Draw Box2D
 buildScene control = do

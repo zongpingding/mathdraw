@@ -405,61 +405,57 @@
     return out;
   }
 
-  let _hasDeflateRawStream = null;
-  function supportsDeflateRawStream() {
-    if (_hasDeflateRawStream !== null) return _hasDeflateRawStream;
+  // Probe the format with the actual stream. Some browsers only support zlib-wrapped data.
+  let canStreamRaw = typeof DecompressionStream === "function";
+  function rawInflater() {
+    if (!canStreamRaw) return null;
     try {
-      if (!supportsDeflateRawStream()) {
-        _hasDeflateRawStream = false;
-      } else {
-        new DecompressionStream("deflate-raw");
-        _hasDeflateRawStream = true;
-      }
+      return new DecompressionStream("deflate-raw");
     } catch (_) {
-      _hasDeflateRawStream = false;
+      canStreamRaw = false;
+      return null;
     }
-    return _hasDeflateRawStream;
+  }
+
+  async function feedInflater(writer, input) {
+    // Keep backpressure on highly compressible input until the reader checks the output size.
+    const chunk = 16 * 1024;
+    for (let i = 0; i < input.length; i += chunk) {
+      await writer.write(input.subarray(i, i + chunk));
+    }
+    await writer.close();
+  }
+
+  async function readInflated(reader, length) {
+    const out = new Uint8Array(length);
+    let written = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value.byteLength > length - written) {
+        const error = new Error(`Decompressed frame size exceeds expected ${length}`);
+        await reader.cancel(error);
+        throw error;
+      }
+      out.set(value, written);
+      written += value.byteLength;
+    }
+    if (written !== length) throw new Error(`Decompressed size ${written} !== expected raw_len ${length}`);
+    return out;
   }
 
   async function inflateRawBounded(compBytes, expectedRawLen, maxRawBytes) {
     if (expectedRawLen > maxRawBytes) {
       throw new Error(`raw_len ${expectedRawLen} exceeds maxFrameRawBytes ${maxRawBytes}`);
     }
-    // Browser path: DecompressionStream('deflate-raw')
-    if (supportsDeflateRawStream()) {
-      const ds = new DecompressionStream("deflate-raw");
-      const writer = ds.writable.getWriter();
-      const writePromise = writer.write(compBytes).then(() => writer.close());
-      const reader = ds.readable.getReader();
-      const chunks = [];
-      let total = 0;
-      try {
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          total += value.byteLength;
-          if (total > maxRawBytes || total > expectedRawLen) {
-            await reader.cancel();
-            throw new Error(`Decompressed frame size exceeds expected ${expectedRawLen}`);
-          }
-          chunks.push(value);
-        }
-      } finally {
-        await writePromise.catch(() => {});
-      }
-      if (total !== expectedRawLen) {
-        throw new Error(`Decompressed size ${total} !== expected raw_len ${expectedRawLen}`);
-      }
-      const out = new Uint8Array(total);
-      let off = 0;
-      for (const ch of chunks) {
-        out.set(ch, off);
-        off += ch.byteLength;
-      }
-      return out;
-    }
-    // Zero-dependency pure-JS RFC 1951 fallback (works in sandboxed iframes, file://, older browsers, and Node)
-    return inflateRawPureJs(compBytes, expectedRawLen, maxRawBytes);
+    const ds = rawInflater();
+    if (!ds) return inflateRawPureJs(compBytes, expectedRawLen, maxRawBytes);
+    // Only an unsupported format permits fallback. Never retry a failed or oversized stream.
+    const [out] = await Promise.all([
+      readInflated(ds.readable.getReader(), expectedRawLen),
+      feedInflater(ds.writable.getWriter(), compBytes),
+    ]);
+    return out;
   }
 
   class MdvaDocument {
@@ -864,26 +860,37 @@
       let count = tCnt;
       for (let i = 0; i < tCnt; i++) count += 2 * mixed(i);
       const bytes = c.readBytes(4*count);
-      const ids = new Map(), positions = [], colours = [];
-      let cursor = 0;
+      // Most positions have very few colours. Probe a bounded list of one-based
+      // vertex IDs, then spill to a map for high-valence or hostile inputs.
+      const limit = Math.min(indices.length, 65535);
+      const heads = new Uint16Array(n), next = new Uint16Array(limit);
+      const positions = new Uint16Array(limit), colours = new Int32Array(limit);
+      const spill = new Map();
+      let vCnt = 0, cursor = 0;
       for (let k = 0; k < indices.length; k++) {
         const pos = indices[k];
         const rgba = bytes[cursor] | (bytes[cursor+count] << 8) |
           (bytes[cursor+2*count] << 16) | (bytes[cursor+3*count] << 24);
-        // A 16-bit position ID and RGBA8 fit exactly in a JS number.
-        const key = pos * 4294967296 + (rgba >>> 0);
-        let id = ids.get(key);
-        if (id === undefined) {
-          id = ids.size;
-          if (id >= 65535) throw new Error("Expanded mixed vertex count exceeds u16");
-          ids.set(key, id);
-          positions.push(pos);
-          colours.push(rgba);
+        let id = heads[pos], tried = 0;
+        while (id && colours[id-1] !== rgba) {
+          id = next[id-1];
+          tried++;
         }
-        indices[k] = id;
+        const overflow = tried === 8;
+        const key = overflow ? pos * 4294967296 + (rgba >>> 0) : 0;
+        if (overflow) id = spill.get(key);
+        if (!id) {
+          if (vCnt === 65535) throw new Error("Expanded mixed vertex count exceeds u16");
+          positions[vCnt] = pos;
+          colours[vCnt] = rgba;
+          next[vCnt] = heads[pos];
+          id = ++vCnt;
+          if (overflow) spill.set(key, id);
+          else heads[pos] = id;
+        }
+        indices[k] = id - 1;
         if (k % 3 === 2 || mixed(Math.floor(k/3))) cursor++;
       }
-      const vCnt = ids.size;
       const xs = new Float64Array(vCnt), ys = new Float64Array(vCnt);
       const colBytes = new Uint8Array(vCnt*4);
       for (let i = 0; i < vCnt; i++) {
@@ -1135,6 +1142,15 @@
     let g = c[1] + u * dx[1] + v * dy[1];
     let b = c[2] + u * dx[2] + v * dy[2];
     let a = c[3] + u * dx[3] + v * dy[3];
+    // Constant full opacity replaces every covered sample. Keep the same
+    // incremental colour arithmetic for gradients as in the general path.
+    if (a === 255 && dx[3] === 0 && dy[3] === 0) {
+      for (let i = 0; i < count; i++, pos += 4) {
+        buf[pos] = r; buf[pos+1] = g; buf[pos+2] = b; buf[pos+3] = 255;
+        r += dx[0]; g += dx[1]; b += dx[2];
+      }
+      return;
+    }
     for (let i = 0; i < count; i++, pos += 4) {
       const opacity = Math.min(1, Math.max(0, a / 255));
       const keep = 1 - opacity;
@@ -1242,6 +1258,9 @@
       const x0 = 2*(xs[i]*m.a + m.e - box.x), y0 = 2*(ys[i]*m.d + m.f - box.y);
       const x1 = 2*(xs[j]*m.a + m.e - box.x), y1 = 2*(ys[j]*m.d + m.f - box.y);
       const x2 = 2*(xs[k]*m.a + m.e - box.x), y2 = 2*(ys[k]*m.d + m.f - box.y);
+      const first = Math.max(0, Math.ceil(y0-0.5));
+      const stop = Math.min(h, Math.ceil(y2-0.5));
+      if (first >= stop) continue;
       const area = (x1-x0)*(y2-y0) - (x2-x0)*(y1-y0);
       if (!area) continue;
       for (let ch = 0; ch < 4; ch++) {
@@ -1252,8 +1271,7 @@
         dx[ch] = (d1*(y2-y0) - d2*(y1-y0)) / area;
         dy[ch] = (d2*(x1-x0) - d1*(x2-x0)) / area;
       }
-      const stop = Math.min(h, Math.ceil(y2-0.5));
-      for (let row = Math.max(0, Math.ceil(y0-0.5)); row < stop; row++) {
+      for (let row = first; row < stop; row++) {
         const y = row + 0.5;
         const a = x0 + (y-y0)*(x2-x0)/(y2-y0);
         const b = y < y1 ? x0 + (y-y0)*(x1-x0)/(y1-y0) : x1 + (y-y1)*(x2-x1)/(y2-y1);
@@ -1272,9 +1290,9 @@
         const q = p + stride;
         const alpha = buf[p+3] + buf[p+7] + buf[q+3] + buf[q+7];
         const scale = alpha ? 255 / alpha : 0;
-        for (let ch = 0; ch < 3; ch++) {
-          out[dst+ch] = scale * (buf[p+ch] + buf[p+4+ch] + buf[q+ch] + buf[q+4+ch]);
-        }
+        out[dst]   = scale * (buf[p]   + buf[p+4] + buf[q]   + buf[q+4]);
+        out[dst+1] = scale * (buf[p+1] + buf[p+5] + buf[q+1] + buf[q+5]);
+        out[dst+2] = scale * (buf[p+2] + buf[p+6] + buf[q+2] + buf[q+6]);
         out[dst+3] = alpha / 4;
       }
     }
@@ -1299,10 +1317,10 @@
     ctx.resetTransform();
     for (let row = 0; row < box.h; row += rows) {
       const strip = { ...box, y: box.y + row, h: Math.min(rows, box.h-row) };
-      samples.fill(0, 0, size);
+      samples.fill(0, 0, box.w * strip.h * 16);
       for (let i = start; i < end; i++) sampleBatch(ops[i], m, strip, samples);
       resolveSamples(samples, box.w, strip.h, pixels.data);
-      scratch.putImageData(pixels, 0, 0);
+      scratch.putImageData(pixels, 0, 0, 0, 0, box.w, strip.h);
       ctx.drawImage(triangleCanvas, 0, 0, box.w, strip.h, box.x, strip.y, box.w, strip.h);
     }
     ctx.restore();
@@ -1428,8 +1446,8 @@
   }
 
   function decodeBase64(b64) {
-    const clean = b64.replace(/\s+/g, "");
-    const bin = atob(clean);
+    if (typeof Uint8Array.fromBase64 === "function") return Uint8Array.fromBase64(b64);
+    const bin = atob(b64);
     const out = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
     return out;
@@ -1617,7 +1635,7 @@
   }
 
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { sampleBatch, resolveSamples, MdvaDocument, crc32Ieee, inflateRawPureJs, DEFAULT_LIMITS };
+    module.exports = { decodeBase64, sampleBatch, resolveSamples, MdvaDocument, crc32Ieee, inflateRawPureJs, DEFAULT_LIMITS };
   } else {
     globalScope.MdvaPlayer = { MdvaDocument, renderFrameToCanvas2D, bootBrowserPlayer };
     if (typeof document !== "undefined") {

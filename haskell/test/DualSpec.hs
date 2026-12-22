@@ -55,8 +55,32 @@ translateMat4 (tx, ty, tz) =
   , tx, ty, tz, 1
   ]
 
+testPolyhedronSocket :: FilePath -> FilePath -> IO ()
+testPolyhedronSocket sock out = do
+  let points = [(0,0,0), (1,0,0), (0,1,0), (0,0,1)]
+      faces = [[0,1,2], [1,0,3]]
+      camera = P.defaultCamera { camTarget = (0,0,0), camOrthoHalfHeight = Just 1.5 }
+      view = P.defaultView { viewCamera = camera, viewLighting = LightingSpec (0,0,1) 0.2 0.8 }
+      material = P.defaultMaterial { matShading = Gouraud, matSpecular = 0 }
+      spec = MdvaSpec 1 1 CoordI32PlanarDelta 64 PlaybackLoop PolicyVectorOnly P.white
+      path name = out ++ "/polyhedron-" ++ name ++ ".mdva"
+      sample (name, opts) = shipoutMdva (path name) spec 1 $ \_ -> do
+        mesh <- meshPolyhedron opts points faces
+        renderScene view (Viewport 120 120) (P.meshNode mesh material P.noSilhouette)
+      cases = [("flat", P.defaultPolyhedron), ("sharp", PolyhedronSpec (Just 45)),
+               ("smooth", PolyhedronSpec (Just 100)), ("again", P.defaultPolyhedron)]
+  result <- runMathDraw sock (mapM_ sample cases)
+  assertTrue ("polyhedron RPC " ++ show result) (result == Right ())
+  files <- mapM (BS.readFile . path . fst) cases
+  case files of
+    [flat, sharp, smooth, again] -> do
+      assertTrue "crease limit preserves hard faces" (flat == sharp && flat == again)
+      assertTrue "smooth corners change the Gouraud payload" (smooth /= flat)
+    _ -> exitFailure
+
 runLiveIntegration :: FilePath -> FilePath -> IO ()
 runLiveIntegration sockPath outDir = do
+  testPolyhedronSocket sockPath outDir
   testTextSocket sockPath outDir
   let pdfPath = outDir ++ "/core_v3_test.pdf"
       svgPath = outDir ++ "/core_v3_test.svg"
@@ -175,7 +199,7 @@ runLiveIntegration sockPath outDir = do
         assertTrue ("output exists: " ++ p) ex
         sz <- getFileSize p
         assertTrue ("output non-empty: " ++ p) (sz > 0)) [pdfPath, svgPath, glbPath]
-      putStrLn "Live Core v3 daemon integration test passed."
+      putStrLn "Live Core daemon integration test passed."
 
 testPlainLayer :: Double -> IO ()
 testPlainLayer eps = do
@@ -216,6 +240,13 @@ testPlainLayer eps = do
   assertTrue "defaultRender uses OpaqueOnly" (outlineVisibility P.defaultRender == OpaqueOnly)
   assertTrue "defaultSplit uses SolverAuto" (splitSolver P.defaultSplit == SolverAuto)
   assertTrue "defaultMeshImport normalizes unit" (importNormalizeUnit P.defaultMeshImport)
+  assertTrue "polyhedron defaults to face normals" (P.defaultPolyhedron == PolyhedronSpec Nothing)
+  let checkAngle angle = do
+        result <- unDraw (meshPolyhedron (PolyhedronSpec (Just angle)) [] []) (error "unexpected RPC")
+        assertTrue "invalid polyhedron crease angle" (case result of
+          Left (DrawError "INVALID_SPEC" _) -> True
+          _ -> False)
+  mapM_ checkAngle [-1,181,0/0,1/0]
   let mat = P.defaultMaterial
         |> P.withBaseColor (P.rgb 0.2 0.3 0.4)
         |> P.withShading Gouraud

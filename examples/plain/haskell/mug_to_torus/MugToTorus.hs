@@ -13,7 +13,7 @@ ease lo hi x = t*t*(3-2*t)
 
 frame :: Double -> Draw Box2D
 frame t = do
-  mesh <- meshPolyhedron vertices faces
+  mesh <- meshPolyhedron (PolyhedronSpec (Just 100)) vertices faces
   let body = meshNode mesh material (SilhouetteSpec (Just outline) Nothing)
       grid = mconcat [poly3d (if dir then penU else penV) Nothing pts | (dir,pts) <- curves]
   renderScene view (Viewport 960 720) (body <> grid)

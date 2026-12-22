@@ -1,0 +1,73 @@
+Baseline e761de3, release builds, Linux x86_64, Intel i3-10110U, four logical CPUs
+Rust 1.100.1, GHC 9.6.7, Node v22.24.0, Chrome 159.0.8154.112
+
+600-frame mixed only before enabling regions and dictionaries
+MDVA 65647322 B, original player of the mixed stage 87586453 B, 255.93 s, client peak 169188 KiB, daemon high-water 794888 KiB.
+
+running 1 test
+600 frames, 12681408 triangles, 38044224 corners
+test compare_frame_streams ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.73s
+
+{"frameCount":600,"corners":38044224,"windows":200,"bytes":65647322,"caps":9,"medianMs":13.430759999999282,"p95Ms":22.560302000001684}
+js 19.42s 298256KiB
+
+Chrome with the final player, mug followed by four grid cases
+<html><head></head><body>{"checks":48,"pixels":42508800,"differences":0}</body></html>
+<html><head></head><body>{"checks":20,"pixels":17712000,"differences":0}</body></html>
+<html><head></head><body>{"checks":20,"pixels":17712000,"differences":0}</body></html>
+<html><head></head><body>{"checks":20,"pixels":17712000,"differences":0}</body></html>
+<html><head></head><body>{"checks":20,"pixels":17712000,"differences":0}</body></html>
+
+Fixture payload sizes (bytes)
+F32Planar shared=false clip=false caps=32 1753 -> 943
+F32Planar shared=true clip=false caps=64 10306 -> 4996
+F32Planar shared=true clip=true caps=0 10377 -> 10377
+I32PlanarDelta shared=false clip=false caps=32 1247 -> 721
+I32PlanarDelta shared=true clip=false caps=64 947 -> 509
+I32PlanarDelta shared=true clip=true caps=0 1005 -> 1005
+bands=false, mirror=false, compressed 371 -> 122
+bands=true, mirror=false, compressed 396 -> 164
+bands=false, mirror=true, compressed 368 -> 120
+bands=true, mirror=true, compressed 392 -> 158
+
+Daemon VmHWM, KiB, cumulative per process. Values from the first run's /proc/PID/status.
+base sample 314628
+base short 804156
+base full 865856
+base spheres 865856
+base uv 865856
+base-gradient gradient 424704
+final sample 313680
+final short 782252
+other spheres 383440
+other uv 508048
+gradient gradient 421480
+
+Final regression
+cargo fmt --all -- --check  PASS
+cargo clippy --workspace --all-targets --locked -- -D warnings  PASS
+cargo test --workspace --locked  266 passed, 0 failed, 2 external-data checks run separately
+cargo test --locked -p mathdraw-export --test mdva_phase_ab  17 passed
+cargo test --locked --release -p mathdraw-examples --example mug_to_torus  1 passed
+cabal test mathdraw-test  1 of 1 test suites passed
+python3 scripts/check_hygiene.py  PASS (145 Rust files)
+python3 scripts/build_all_demos.py --test  33 tasks passed in 240.68s
+final-long full 861996 KiB daemon VmHWM, 168976 KiB client, 874.62 seconds.
+The wrapper encountered EOF after logging the high-water mark because the script changed mid-run.
+The published 1200-frame HTML was byte-identical to a fresh wrap-html export.
+
+Serial 20-frame comparison, both MDVA and HTML matched corresponding original runs.
+base
+7.32s client 169244KiB
+VmHWM:	  314508 kB
+final
+8.88s client 169404KiB
+VmHWM:	  316880 kB
+final
+8.83s client 169372KiB
+VmHWM:	  315924 kB
+base
+7.33s client 169352KiB
+VmHWM:	  315540 kB

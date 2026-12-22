@@ -1,0 +1,769 @@
+{
+  "full": {
+    "file": "target/mdva-p0/final-long/review/mug-haskell/full.mdva",
+    "count": 1200,
+    "bytes": 130692778,
+    "body": 24115200,
+    "rim": 1247524,
+    "varying": 0,
+    "outlines": 0,
+    "mixedSheets": 2400,
+    "styles": [
+      {
+        "width": 1.25,
+        "rgba": [
+          14,
+          66,
+          92,
+          255
+        ],
+        "strokes": 0,
+        "curves": 364325
+      },
+      {
+        "width": 1.2000000476837158,
+        "rgba": [
+          26,
+          105,
+          117,
+          255
+        ],
+        "strokes": 0,
+        "curves": 353186
+      }
+    ],
+    "varyingRim": 474574,
+    "frontPalette": [
+      394,
+      442,
+      610
+    ],
+    "details": [
+      {
+        "f": 0,
+        "back": {
+          "body": 9887,
+          "rim": 436,
+          "varying": 0,
+          "varyingRim": 180,
+          "colours": 351,
+          "bodyHash": "59d897d4baadf9ee545c4c113afc0b740c0b54780dea8ff9d0a2252a13bf1dc0",
+          "rgbaHash": "2d53cef8ceca204e02cf1e49621174dd96f6006dd558eb2eac8a16b57e9d5868"
+        },
+        "front": {
+          "body": 10209,
+          "rim": 436,
+          "varying": 0,
+          "varyingRim": 180,
+          "colours": 407,
+          "bodyHash": "753918ece41ecc2df9aba4d7f36080472dd9c93bfe79bd8c4cd2af132de2e501",
+          "rgbaHash": "a4336f74ad81aa8f716ebab730e4bffdb718ac93ba18cb2266f87cc02b67d53e"
+        }
+      },
+      {
+        "f": 1,
+        "back": {
+          "body": 9889,
+          "rim": 436,
+          "varying": 0,
+          "varyingRim": 180,
+          "colours": 351,
+          "bodyHash": "7797313007a68a91e6b24ed51fea58831738bfceb428ed71e0e91c52153fb936",
+          "rgbaHash": "dc8917ff4f501658276611c18f59229efa9286ec09062ab94ff8eb2f5ac04f2c"
+        },
+        "front": {
+          "body": 10207,
+          "rim": 436,
+          "varying": 0,
+          "varyingRim": 180,
+          "colours": 405,
+          "bodyHash": "3f92065d8b9b2176bcd08ba9a59678324bf5dc5bf48711f26b886fd55ac58a47",
+          "rgbaHash": "7c057f8a2b72e01887a8aa6bebb1cf9069c4a2908a1bd2809ebbb8f0f0173f7d"
+        }
+      },
+      {
+        "f": 150,
+        "back": {
+          "body": 9827,
+          "rim": 418,
+          "varying": 0,
+          "varyingRim": 160,
+          "colours": 335,
+          "bodyHash": "eb22c16e53a7a446b05cc9fa6c2b0eea610d0737605bd13e502ae26544f4e8c0",
+          "rgbaHash": "c4e827bf90e1e8a8b156ecf4ecc0ee3f743078b4d765ad755bbb76933eaef6c5"
+        },
+        "front": {
+          "body": 10269,
+          "rim": 418,
+          "varying": 0,
+          "varyingRim": 176,
+          "colours": 436,
+          "bodyHash": "7490465acc4c375ce94cb12e6c47c5957de4d22e7a015e8aa18459a8ca1460c3",
+          "rgbaHash": "48b3221aee049561d81d7038969bfbed681bda5f020ce9cbac58899c046f9caf"
+        }
+      },
+      {
+        "f": 311,
+        "back": {
+          "body": 8058,
+          "rim": 460,
+          "varying": 0,
+          "varyingRim": 180,
+          "colours": 356,
+          "bodyHash": "5d9a4d6ff0a39347bfcf2b1cccc1d897826c10d33f2f9eab1210e26bf32074d4",
+          "rgbaHash": "213e6222863e2dd17dc281bd11be8d88bf1828771c5ad547f68b775d369a13db"
+        },
+        "front": {
+          "body": 12038,
+          "rim": 460,
+          "varying": 0,
+          "varyingRim": 200,
+          "colours": 475,
+          "bodyHash": "d9cc40327503a6ec013f93e99bf555c9effd3bfde183afb9f95fbf1013140eb8",
+          "rgbaHash": "a30f236488148b768c6c4737a9ef12a53ffee2a070c318498c58a7ebcc8eb812"
+        }
+      },
+      {
+        "f": 540,
+        "back": {
+          "body": 13454,
+          "rim": 628,
+          "varying": 0,
+          "varyingRim": 174,
+          "colours": 403,
+          "bodyHash": "d0e0c61b41d3fb069dd6574dc4ca2dbd5d1fa27229e215726436e2636a279abf",
+          "rgbaHash": "5a6d2cf8fea5568aa3b148d2d9aa5a850495309535445156dbe1826be8f4aeb7"
+        },
+        "front": {
+          "body": 6642,
+          "rim": 628,
+          "varying": 0,
+          "varyingRim": 300,
+          "colours": 425,
+          "bodyHash": "2957c7c82dfb6da663cbb6bd831d7d71df1b2de3af80d04e9dd7cb5cfa55121d",
+          "rgbaHash": "35cb4e9efbfba6d926e5ac2b989213a8c19a7f5a4b1dac95f9e0a530fa418c80"
+        }
+      },
+      {
+        "f": 750,
+        "back": {
+          "body": 9111,
+          "rim": 632,
+          "varying": 0,
+          "varyingRim": 166,
+          "colours": 400,
+          "bodyHash": "e1616687ed82b308f45be33b4531586f43420c8c99a1769be2e0bbe28089b60a",
+          "rgbaHash": "758a76d3bb2d4fab1607a6e7563eb71364677605a895a697f29d127812f46a51"
+        },
+        "front": {
+          "body": 10985,
+          "rim": 632,
+          "varying": 0,
+          "varyingRim": 318,
+          "colours": 522,
+          "bodyHash": "6b1b65231adfc625783e586796beb55578c8809fce08831e5d0988d583c9238f",
+          "rgbaHash": "b78753eb1e70951c63f11ccc559782407c340c3067e445431354537f31a91e1d"
+        }
+      },
+      {
+        "f": 1001,
+        "back": {
+          "body": 9803,
+          "rim": 470,
+          "varying": 0,
+          "varyingRim": 174,
+          "colours": 360,
+          "bodyHash": "dbb9754adc8a6e6bbfdca412be8e813fa6aae532847dec6fffc15587294b35fc",
+          "rgbaHash": "df53b55b7bdf2cf022583b8b01dc922ce248340d365e642271aaa8196ebf3e84"
+        },
+        "front": {
+          "body": 10293,
+          "rim": 470,
+          "varying": 0,
+          "varyingRim": 174,
+          "colours": 424,
+          "bodyHash": "ef09a83d551b9a81f741d8598b896619ea05aaebc77f21a1b3d81f5dfdb1b966",
+          "rgbaHash": "affc9a27c55d0eacd2a0339967443fed21c83509f337e5ea10f3f4e0f7d8aa45"
+        }
+      }
+    ]
+  },
+  "before": {
+    "file": "target/mdva-p0/base/review/mug-haskell/full.mdva",
+    "count": 1200,
+    "bytes": 179122516,
+    "body": 24115200,
+    "rim": 1247524,
+    "varying": 0,
+    "outlines": 0,
+    "mixedSheets": 2400,
+    "styles": [
+      {
+        "width": 1.25,
+        "rgba": [
+          14,
+          66,
+          92,
+          255
+        ],
+        "strokes": 0,
+        "curves": 364325
+      },
+      {
+        "width": 1.2000000476837158,
+        "rgba": [
+          26,
+          105,
+          117,
+          255
+        ],
+        "strokes": 0,
+        "curves": 353186
+      }
+    ],
+    "varyingRim": 474574,
+    "frontPalette": [
+      394,
+      442,
+      610
+    ],
+    "details": [
+      {
+        "f": 0,
+        "back": {
+          "body": 9887,
+          "rim": 436,
+          "varying": 0,
+          "varyingRim": 180,
+          "colours": 351,
+          "bodyHash": "59d897d4baadf9ee545c4c113afc0b740c0b54780dea8ff9d0a2252a13bf1dc0",
+          "rgbaHash": "2d53cef8ceca204e02cf1e49621174dd96f6006dd558eb2eac8a16b57e9d5868"
+        },
+        "front": {
+          "body": 10209,
+          "rim": 436,
+          "varying": 0,
+          "varyingRim": 180,
+          "colours": 407,
+          "bodyHash": "753918ece41ecc2df9aba4d7f36080472dd9c93bfe79bd8c4cd2af132de2e501",
+          "rgbaHash": "a4336f74ad81aa8f716ebab730e4bffdb718ac93ba18cb2266f87cc02b67d53e"
+        }
+      },
+      {
+        "f": 1,
+        "back": {
+          "body": 9889,
+          "rim": 436,
+          "varying": 0,
+          "varyingRim": 180,
+          "colours": 351,
+          "bodyHash": "7797313007a68a91e6b24ed51fea58831738bfceb428ed71e0e91c52153fb936",
+          "rgbaHash": "dc8917ff4f501658276611c18f59229efa9286ec09062ab94ff8eb2f5ac04f2c"
+        },
+        "front": {
+          "body": 10207,
+          "rim": 436,
+          "varying": 0,
+          "varyingRim": 180,
+          "colours": 405,
+          "bodyHash": "3f92065d8b9b2176bcd08ba9a59678324bf5dc5bf48711f26b886fd55ac58a47",
+          "rgbaHash": "7c057f8a2b72e01887a8aa6bebb1cf9069c4a2908a1bd2809ebbb8f0f0173f7d"
+        }
+      },
+      {
+        "f": 150,
+        "back": {
+          "body": 9827,
+          "rim": 418,
+          "varying": 0,
+          "varyingRim": 160,
+          "colours": 335,
+          "bodyHash": "eb22c16e53a7a446b05cc9fa6c2b0eea610d0737605bd13e502ae26544f4e8c0",
+          "rgbaHash": "c4e827bf90e1e8a8b156ecf4ecc0ee3f743078b4d765ad755bbb76933eaef6c5"
+        },
+        "front": {
+          "body": 10269,
+          "rim": 418,
+          "varying": 0,
+          "varyingRim": 176,
+          "colours": 436,
+          "bodyHash": "7490465acc4c375ce94cb12e6c47c5957de4d22e7a015e8aa18459a8ca1460c3",
+          "rgbaHash": "48b3221aee049561d81d7038969bfbed681bda5f020ce9cbac58899c046f9caf"
+        }
+      },
+      {
+        "f": 311,
+        "back": {
+          "body": 8058,
+          "rim": 460,
+          "varying": 0,
+          "varyingRim": 180,
+          "colours": 356,
+          "bodyHash": "5d9a4d6ff0a39347bfcf2b1cccc1d897826c10d33f2f9eab1210e26bf32074d4",
+          "rgbaHash": "213e6222863e2dd17dc281bd11be8d88bf1828771c5ad547f68b775d369a13db"
+        },
+        "front": {
+          "body": 12038,
+          "rim": 460,
+          "varying": 0,
+          "varyingRim": 200,
+          "colours": 475,
+          "bodyHash": "d9cc40327503a6ec013f93e99bf555c9effd3bfde183afb9f95fbf1013140eb8",
+          "rgbaHash": "a30f236488148b768c6c4737a9ef12a53ffee2a070c318498c58a7ebcc8eb812"
+        }
+      },
+      {
+        "f": 540,
+        "back": {
+          "body": 13454,
+          "rim": 628,
+          "varying": 0,
+          "varyingRim": 174,
+          "colours": 403,
+          "bodyHash": "d0e0c61b41d3fb069dd6574dc4ca2dbd5d1fa27229e215726436e2636a279abf",
+          "rgbaHash": "5a6d2cf8fea5568aa3b148d2d9aa5a850495309535445156dbe1826be8f4aeb7"
+        },
+        "front": {
+          "body": 6642,
+          "rim": 628,
+          "varying": 0,
+          "varyingRim": 300,
+          "colours": 425,
+          "bodyHash": "2957c7c82dfb6da663cbb6bd831d7d71df1b2de3af80d04e9dd7cb5cfa55121d",
+          "rgbaHash": "35cb4e9efbfba6d926e5ac2b989213a8c19a7f5a4b1dac95f9e0a530fa418c80"
+        }
+      },
+      {
+        "f": 750,
+        "back": {
+          "body": 9111,
+          "rim": 632,
+          "varying": 0,
+          "varyingRim": 166,
+          "colours": 400,
+          "bodyHash": "e1616687ed82b308f45be33b4531586f43420c8c99a1769be2e0bbe28089b60a",
+          "rgbaHash": "758a76d3bb2d4fab1607a6e7563eb71364677605a895a697f29d127812f46a51"
+        },
+        "front": {
+          "body": 10985,
+          "rim": 632,
+          "varying": 0,
+          "varyingRim": 318,
+          "colours": 522,
+          "bodyHash": "6b1b65231adfc625783e586796beb55578c8809fce08831e5d0988d583c9238f",
+          "rgbaHash": "b78753eb1e70951c63f11ccc559782407c340c3067e445431354537f31a91e1d"
+        }
+      },
+      {
+        "f": 1001,
+        "back": {
+          "body": 9803,
+          "rim": 470,
+          "varying": 0,
+          "varyingRim": 174,
+          "colours": 360,
+          "bodyHash": "dbb9754adc8a6e6bbfdca412be8e813fa6aae532847dec6fffc15587294b35fc",
+          "rgbaHash": "df53b55b7bdf2cf022583b8b01dc922ce248340d365e642271aaa8196ebf3e84"
+        },
+        "front": {
+          "body": 10293,
+          "rim": 470,
+          "varying": 0,
+          "varyingRim": 174,
+          "colours": 424,
+          "bodyHash": "ef09a83d551b9a81f741d8598b896619ea05aaebc77f21a1b3d81f5dfdb1b966",
+          "rgbaHash": "affc9a27c55d0eacd2a0339967443fed21c83509f337e5ea10f3f4e0f7d8aa45"
+        }
+      }
+    ]
+  },
+  "faces": {
+    "file": "target/mdva-mug-study/control-faces.mdva",
+    "count": 7,
+    "bytes": 792562,
+    "body": 140672,
+    "rim": 6960,
+    "varying": 0,
+    "outlines": 0,
+    "mixedSheets": 14,
+    "styles": [
+      {
+        "width": 1.25,
+        "rgba": [
+          14,
+          66,
+          92,
+          255
+        ],
+        "strokes": 0,
+        "curves": 2056
+      },
+      {
+        "width": 1.2000000476837158,
+        "rgba": [
+          26,
+          105,
+          117,
+          255
+        ],
+        "strokes": 0,
+        "curves": 1971
+      }
+    ],
+    "varyingRim": 2742,
+    "frontPalette": [
+      405,
+      425,
+      522
+    ],
+    "details": [
+      {
+        "f": 0,
+        "back": {
+          "body": 9887,
+          "rim": 436,
+          "varying": 0,
+          "varyingRim": 180,
+          "colours": 351,
+          "bodyHash": "59d897d4baadf9ee545c4c113afc0b740c0b54780dea8ff9d0a2252a13bf1dc0",
+          "rgbaHash": "2d53cef8ceca204e02cf1e49621174dd96f6006dd558eb2eac8a16b57e9d5868"
+        },
+        "front": {
+          "body": 10209,
+          "rim": 436,
+          "varying": 0,
+          "varyingRim": 180,
+          "colours": 407,
+          "bodyHash": "753918ece41ecc2df9aba4d7f36080472dd9c93bfe79bd8c4cd2af132de2e501",
+          "rgbaHash": "a4336f74ad81aa8f716ebab730e4bffdb718ac93ba18cb2266f87cc02b67d53e"
+        }
+      },
+      {
+        "f": 1,
+        "back": {
+          "body": 9889,
+          "rim": 436,
+          "varying": 0,
+          "varyingRim": 180,
+          "colours": 351,
+          "bodyHash": "7797313007a68a91e6b24ed51fea58831738bfceb428ed71e0e91c52153fb936",
+          "rgbaHash": "dc8917ff4f501658276611c18f59229efa9286ec09062ab94ff8eb2f5ac04f2c"
+        },
+        "front": {
+          "body": 10207,
+          "rim": 436,
+          "varying": 0,
+          "varyingRim": 180,
+          "colours": 405,
+          "bodyHash": "3f92065d8b9b2176bcd08ba9a59678324bf5dc5bf48711f26b886fd55ac58a47",
+          "rgbaHash": "7c057f8a2b72e01887a8aa6bebb1cf9069c4a2908a1bd2809ebbb8f0f0173f7d"
+        }
+      },
+      {
+        "f": 150,
+        "back": {
+          "body": 9827,
+          "rim": 418,
+          "varying": 0,
+          "varyingRim": 160,
+          "colours": 335,
+          "bodyHash": "eb22c16e53a7a446b05cc9fa6c2b0eea610d0737605bd13e502ae26544f4e8c0",
+          "rgbaHash": "c4e827bf90e1e8a8b156ecf4ecc0ee3f743078b4d765ad755bbb76933eaef6c5"
+        },
+        "front": {
+          "body": 10269,
+          "rim": 418,
+          "varying": 0,
+          "varyingRim": 176,
+          "colours": 436,
+          "bodyHash": "7490465acc4c375ce94cb12e6c47c5957de4d22e7a015e8aa18459a8ca1460c3",
+          "rgbaHash": "48b3221aee049561d81d7038969bfbed681bda5f020ce9cbac58899c046f9caf"
+        }
+      },
+      {
+        "f": 311,
+        "back": {
+          "body": 8058,
+          "rim": 460,
+          "varying": 0,
+          "varyingRim": 180,
+          "colours": 356,
+          "bodyHash": "5d9a4d6ff0a39347bfcf2b1cccc1d897826c10d33f2f9eab1210e26bf32074d4",
+          "rgbaHash": "213e6222863e2dd17dc281bd11be8d88bf1828771c5ad547f68b775d369a13db"
+        },
+        "front": {
+          "body": 12038,
+          "rim": 460,
+          "varying": 0,
+          "varyingRim": 200,
+          "colours": 475,
+          "bodyHash": "d9cc40327503a6ec013f93e99bf555c9effd3bfde183afb9f95fbf1013140eb8",
+          "rgbaHash": "a30f236488148b768c6c4737a9ef12a53ffee2a070c318498c58a7ebcc8eb812"
+        }
+      },
+      {
+        "f": 540,
+        "back": {
+          "body": 13454,
+          "rim": 628,
+          "varying": 0,
+          "varyingRim": 174,
+          "colours": 403,
+          "bodyHash": "d0e0c61b41d3fb069dd6574dc4ca2dbd5d1fa27229e215726436e2636a279abf",
+          "rgbaHash": "5a6d2cf8fea5568aa3b148d2d9aa5a850495309535445156dbe1826be8f4aeb7"
+        },
+        "front": {
+          "body": 6642,
+          "rim": 628,
+          "varying": 0,
+          "varyingRim": 300,
+          "colours": 425,
+          "bodyHash": "2957c7c82dfb6da663cbb6bd831d7d71df1b2de3af80d04e9dd7cb5cfa55121d",
+          "rgbaHash": "35cb4e9efbfba6d926e5ac2b989213a8c19a7f5a4b1dac95f9e0a530fa418c80"
+        }
+      },
+      {
+        "f": 750,
+        "back": {
+          "body": 9111,
+          "rim": 632,
+          "varying": 0,
+          "varyingRim": 166,
+          "colours": 400,
+          "bodyHash": "e1616687ed82b308f45be33b4531586f43420c8c99a1769be2e0bbe28089b60a",
+          "rgbaHash": "758a76d3bb2d4fab1607a6e7563eb71364677605a895a697f29d127812f46a51"
+        },
+        "front": {
+          "body": 10985,
+          "rim": 632,
+          "varying": 0,
+          "varyingRim": 318,
+          "colours": 522,
+          "bodyHash": "6b1b65231adfc625783e586796beb55578c8809fce08831e5d0988d583c9238f",
+          "rgbaHash": "b78753eb1e70951c63f11ccc559782407c340c3067e445431354537f31a91e1d"
+        }
+      },
+      {
+        "f": 1001,
+        "back": {
+          "body": 9803,
+          "rim": 470,
+          "varying": 0,
+          "varyingRim": 174,
+          "colours": 360,
+          "bodyHash": "dbb9754adc8a6e6bbfdca412be8e813fa6aae532847dec6fffc15587294b35fc",
+          "rgbaHash": "df53b55b7bdf2cf022583b8b01dc922ce248340d365e642271aaa8196ebf3e84"
+        },
+        "front": {
+          "body": 10293,
+          "rim": 470,
+          "varying": 0,
+          "varyingRim": 174,
+          "colours": 424,
+          "bodyHash": "ef09a83d551b9a81f741d8598b896619ea05aaebc77f21a1b3d81f5dfdb1b966",
+          "rgbaHash": "affc9a27c55d0eacd2a0339967443fed21c83509f337e5ea10f3f4e0f7d8aa45"
+        }
+      }
+    ]
+  },
+  "smooth": {
+    "file": "target/mdva-mug-study/control-smooth.mdva",
+    "count": 7,
+    "bytes": 727206,
+    "body": 140672,
+    "rim": 6960,
+    "varying": 106085,
+    "outlines": 7,
+    "mixedSheets": 14,
+    "styles": [
+      {
+        "width": 2.0999999046325684,
+        "rgba": [
+          9,
+          36,
+          56,
+          255
+        ],
+        "strokes": 7,
+        "curves": 0
+      },
+      {
+        "width": 1.25,
+        "rgba": [
+          14,
+          66,
+          92,
+          255
+        ],
+        "strokes": 0,
+        "curves": 2056
+      },
+      {
+        "width": 1.2000000476837158,
+        "rgba": [
+          26,
+          105,
+          117,
+          255
+        ],
+        "strokes": 0,
+        "curves": 1971
+      }
+    ],
+    "varyingRim": 4536,
+    "frontPalette": [
+      434,
+      450,
+      545
+    ],
+    "details": [
+      {
+        "f": 0,
+        "back": {
+          "body": 9887,
+          "rim": 436,
+          "varying": 7302,
+          "varyingRim": 304,
+          "colours": 336,
+          "bodyHash": "59d897d4baadf9ee545c4c113afc0b740c0b54780dea8ff9d0a2252a13bf1dc0",
+          "rgbaHash": "2dfef0196aba4f2b0e296696ef9400444a5569ed508f28a7c1f34740c8e7bc65"
+        },
+        "front": {
+          "body": 10209,
+          "rim": 436,
+          "varying": 8770,
+          "varyingRim": 304,
+          "colours": 448,
+          "bodyHash": "753918ece41ecc2df9aba4d7f36080472dd9c93bfe79bd8c4cd2af132de2e501",
+          "rgbaHash": "9274d2a58fea1c671a1e96857622a03c2bbe81b9d8e285e5207879473c44685b"
+        }
+      },
+      {
+        "f": 1,
+        "back": {
+          "body": 9889,
+          "rim": 436,
+          "varying": 7310,
+          "varyingRim": 306,
+          "colours": 337,
+          "bodyHash": "7797313007a68a91e6b24ed51fea58831738bfceb428ed71e0e91c52153fb936",
+          "rgbaHash": "81d31fd3e6c09cc11d743e8f10dd98918c71ddabf0d91cadfef5e9efffd51ca1"
+        },
+        "front": {
+          "body": 10207,
+          "rim": 436,
+          "varying": 8766,
+          "varyingRim": 306,
+          "colours": 446,
+          "bodyHash": "3f92065d8b9b2176bcd08ba9a59678324bf5dc5bf48711f26b886fd55ac58a47",
+          "rgbaHash": "d9494e1709ee26f20ffaddbb999857faf19c5dd98b54e342456590b9e2972d9d"
+        }
+      },
+      {
+        "f": 150,
+        "back": {
+          "body": 9827,
+          "rim": 418,
+          "varying": 6755,
+          "varyingRim": 274,
+          "colours": 344,
+          "bodyHash": "eb22c16e53a7a446b05cc9fa6c2b0eea610d0737605bd13e502ae26544f4e8c0",
+          "rgbaHash": "d540fdadd9789dfad3fb8e05cf55a5bcaf482b4cb65b2aeaf663e3aa3ef7c5b1"
+        },
+        "front": {
+          "body": 10269,
+          "rim": 418,
+          "varying": 8368,
+          "varyingRim": 274,
+          "colours": 462,
+          "bodyHash": "7490465acc4c375ce94cb12e6c47c5957de4d22e7a015e8aa18459a8ca1460c3",
+          "rgbaHash": "5b5207464555147b068b53ae59dfbba8980e733456a28242354766ad0596cf1d"
+        }
+      },
+      {
+        "f": 311,
+        "back": {
+          "body": 8058,
+          "rim": 460,
+          "varying": 6308,
+          "varyingRim": 306,
+          "colours": 354,
+          "bodyHash": "5d9a4d6ff0a39347bfcf2b1cccc1d897826c10d33f2f9eab1210e26bf32074d4",
+          "rgbaHash": "0f843aee230be2b5af15ef6d6bf162566e7be8829f9af5403079b873f024d143"
+        },
+        "front": {
+          "body": 12038,
+          "rim": 460,
+          "varying": 10226,
+          "varyingRim": 306,
+          "colours": 497,
+          "bodyHash": "d9cc40327503a6ec013f93e99bf555c9effd3bfde183afb9f95fbf1013140eb8",
+          "rgbaHash": "fe0ab28dbde558b8183f5194a50b6e1f09be6804b8f6b2809fa78ef99f3cf7fe"
+        }
+      },
+      {
+        "f": 540,
+        "back": {
+          "body": 13454,
+          "rim": 628,
+          "varying": 4985,
+          "varyingRim": 392,
+          "colours": 409,
+          "bodyHash": "d0e0c61b41d3fb069dd6574dc4ca2dbd5d1fa27229e215726436e2636a279abf",
+          "rgbaHash": "db1ce9e4748aca861121f1f357dd0aed945a74c8900de9b3f893271c33dc481c"
+        },
+        "front": {
+          "body": 6642,
+          "rim": 628,
+          "varying": 5894,
+          "varyingRim": 430,
+          "colours": 434,
+          "bodyHash": "2957c7c82dfb6da663cbb6bd831d7d71df1b2de3af80d04e9dd7cb5cfa55121d",
+          "rgbaHash": "ffd3d4bad951a06c4802894757695142fcee467169cdad61444a6a5c57aa2c07"
+        }
+      },
+      {
+        "f": 750,
+        "back": {
+          "body": 9111,
+          "rim": 632,
+          "varying": 5119,
+          "varyingRim": 346,
+          "colours": 414,
+          "bodyHash": "e1616687ed82b308f45be33b4531586f43420c8c99a1769be2e0bbe28089b60a",
+          "rgbaHash": "3c10a311efb35d407165a81e17e0e7cbe4a1b163c9f65f29db9f0ac14bd7bfd5"
+        },
+        "front": {
+          "body": 10985,
+          "rim": 632,
+          "varying": 9729,
+          "varyingRim": 394,
+          "colours": 545,
+          "bodyHash": "6b1b65231adfc625783e586796beb55578c8809fce08831e5d0988d583c9238f",
+          "rgbaHash": "54f5e349316ff569c5164aa902c57fd80ad8121797175c79f2951c3180f69ed9"
+        }
+      },
+      {
+        "f": 1001,
+        "back": {
+          "body": 9803,
+          "rim": 470,
+          "varying": 7419,
+          "varyingRim": 296,
+          "colours": 361,
+          "bodyHash": "dbb9754adc8a6e6bbfdca412be8e813fa6aae532847dec6fffc15587294b35fc",
+          "rgbaHash": "4fc11f0a43421a4b8c63696fb9708021cd4e47cb60876e18f306b35b4560e7b4"
+        },
+        "front": {
+          "body": 10293,
+          "rim": 470,
+          "varying": 9134,
+          "varyingRim": 298,
+          "colours": 450,
+          "bodyHash": "ef09a83d551b9a81f741d8598b896619ea05aaebc77f21a1b3d81f5dfdb1b966",
+          "rgbaHash": "31a73664775f5a0f5a5218e575697d0b8c27dc7d2176ea386106aad0b98351d8"
+        }
+      }
+    ]
+  }
+}

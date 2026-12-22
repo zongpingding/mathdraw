@@ -65,6 +65,7 @@ module MathDraw.Plain
   , defaultLoft
   , defaultExtrude
   , defaultSweep
+  , defaultPolyhedron
   , defaultRevolve
   , defaultSplit
   , defaultPlaneCut
@@ -414,6 +415,9 @@ defaultExtrude = ExtrudeSpec 1.0 1 True
 
 defaultSweep :: SweepSpec
 defaultSweep = SweepSpec True Nothing Tol.sweepClosureDefault
+
+defaultPolyhedron :: PolyhedronSpec
+defaultPolyhedron = PolyhedronSpec Nothing
 
 defaultRevolve :: RevolveSpec
 defaultRevolve = RevolveSpec True False

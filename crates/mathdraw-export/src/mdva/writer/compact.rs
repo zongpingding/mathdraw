@@ -1,5 +1,7 @@
 // Candidate encodings replace byte ranges of one already validated baseline frame.
 // Resources and style IDs are interned exactly once, before any trial compression.
+mod planes;
+
 use super::*;
 use std::ops::Range;
 
@@ -43,11 +45,12 @@ pub(super) struct Candidates {
     pub enabled: bool,
     edits: Vec<Replacement>,
     original: Vec<(usize, u32)>,
+    pub(super) planes: planes::Planes,
 }
 
 impl Candidates {
     pub fn new(enabled: bool) -> Self {
-        Self { enabled, edits: Vec::new(), original: vec![] }
+        Self { enabled, edits: Vec::new(), original: vec![], planes: planes::Planes::default() }
     }
 
     pub fn record(&mut self, start: usize, cap: u32) {
@@ -101,12 +104,10 @@ impl Candidates {
     pub fn choose(mut self, index: u32, raw: &[u8], compress: bool, anchor: &[u8]) -> Result<Encoded, MdvaError> {
         let caps = self.original.iter().fold(0, |all, (_, cap)| all | cap);
         let mut best = Encoded::encode(index, raw, caps, compress, anchor)?;
-        if self.edits.is_empty() {
-            return Ok(best);
-        }
+        let mut winner = None;
         self.edits.sort_by_key(|e| (e.range.start, std::cmp::Reverse(e.option)));
         let mut tried = vec![];
-        let mut out = Vec::with_capacity(raw.len());
+        let mut out = Vec::new();
         let surfaces = CAP_MIXED | CAP_REGION;
         for mask in [
             CAP_MIXED,
@@ -131,7 +132,18 @@ impl Candidates {
             let candidate = Encoded::encode(index, &out, required, compress, anchor)?;
             if candidate.bytes.len() < best.bytes.len() {
                 best = candidate;
+                winner = Some(tried.len() - 1);
             }
+        }
+        if compress && self.planes.available() && best.block_id == index {
+            let chosen = winner.map_or(&[][..], |i| tried[i].as_slice());
+            let payload = if chosen.is_empty() {
+                raw
+            } else {
+                self.assemble(raw, chosen, &mut out).expect("winning candidate already validated");
+                &out
+            };
+            self.planes.improve(&mut best, payload, chosen.iter().map(|&i| &self.edits[i]))?;
         }
         Ok(best)
     }
@@ -185,10 +197,17 @@ impl<W: Write + Seek> FrameEncoder<'_, W> {
         self.raw_ops.push(OP_TRI_BATCH_MIXED);
         self.raw_ops.extend_from_slice(&(unique.len() as u16).to_le_bytes());
         self.raw_ops.extend_from_slice(&(indices.len() as u32).to_le_bytes());
+        let coords = self.raw_ops.len();
         self.encode_coord_stream_abs(&unique)?;
+        let index = self.raw_ops.len();
         write_indices(&mut self.raw_ops, indices.iter().flatten().map(|id| ids[*id as usize]));
+        let index_range = index..self.raw_ops.len();
         self.raw_ops.extend_from_slice(&flags);
+        let color = self.raw_ops.len();
         write_colours(&mut self.raw_ops, &values);
+        if self.writer.spec.compress_frames {
+            self.candidates.planes.record(start, Some(end), coords..index, index_range, color..self.raw_ops.len());
+        }
         self.candidates.add(start..end, CAP_MIXED, self.raw_ops.split_off(end), CAP_MIXED | CAP_GOURAUD, 0);
         Ok(())
     }

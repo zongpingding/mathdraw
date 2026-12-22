@@ -34,7 +34,7 @@ main :: IO ()
 main = runMathDrawDefault work >>= either (error . show) pure
   where
     work = do
-      tri <- meshPolyhedron [(0, 0, 0), (1.4, 0, 0), (0.5, 1.2, 0.8)] [[0, 1, 2]]
+      tri <- meshPolyhedron defaultPolyhedron [(0, 0, 0), (1.4, 0, 0), (0.5, 1.2, 0.8)] [[0, 1, 2]]
       ball <- meshSphere defaultSphere { sphRadius = 0.35 }
       let scene = seg3d (strokeSolid ink 1.0) Nothing (-1, 0, 0) (1.6, 0, 0)
                <> meshNode tri defaultMaterial (silSolid (strokeSolid ink 0.8))
@@ -172,6 +172,7 @@ defaultCone       :: ConeSpec
 defaultLoft       :: LoftSpec
 defaultExtrude    :: ExtrudeSpec
 defaultSweep      :: SweepSpec
+defaultPolyhedron :: PolyhedronSpec
 defaultRevolve    :: RevolveSpec
 defaultSplit      :: SplitSpec
 defaultPlaneCut   :: PlaneCutSpec
@@ -203,6 +204,7 @@ defaultSsi        :: SsiSpec
 | `defaultLoft` | `LoftSpec` | `loftUSegs = 32`、`loftVSubdivs = 1`、`loftClosedU = True`、`loftSmoothV = True` |
 | `defaultExtrude` | `ExtrudeSpec` | `extrudeHeight = 1.0`、`extrudeVSegs = 1`、`extrudeCapped = True` |
 | `defaultSweep` | `SweepSpec` | `sweepCap = True`、`sweepClosed = Nothing`、`sweepClosureEps = 1.0e-4` |
+| `defaultPolyhedron` | `PolyhedronSpec` | `polyCreaseAngleDeg = Nothing` |
 | `defaultRevolve` | `RevolveSpec` | `revolveClampFull = True`、`revolveClosedV = False` |
 | `defaultSplit` | `SplitSpec` | `splitSolver = SolverAuto`、`splitCreaseAngleDeg = 32.0` |
 | `defaultPlaneCut` | `PlaneCutSpec` | `planeCutCap = True`、`planeCutEps = 1.0e-8` |

@@ -122,14 +122,20 @@ meshParamSurface g
             ]
       in rpcDraw req parseMeshHandle
 
-meshPolyhedron :: [Pt3] -> [[Int]] -> Draw Mesh3D
-meshPolyhedron verts faces =
-  let req = MpMap
-        [ ("op", MpStr "RegisterPolyhedron")
-        , ("vertices", MpArr (map encVec3 verts))
-        , ("faces", MpArr (map (MpArr . map (MpUInt . fromIntegral)) faces))
-        ]
-  in rpcDraw req parseMeshHandle
+meshPolyhedron :: PolyhedronSpec -> [Pt3] -> [[Int]] -> Draw Mesh3D
+meshPolyhedron opts verts faces
+  | maybe False invalidAngle angle =
+      drawError (DrawError "INVALID_SPEC" "polyCreaseAngleDeg must be in [0, 180] degrees")
+  | otherwise = rpcDraw req parseMeshHandle
+  where
+    angle = polyCreaseAngleDeg opts
+    invalidAngle x = not (0 <= x && x <= 180)
+    req = MpMap
+      [ ("op", MpStr "RegisterPolyhedron")
+      , ("opts", MpMap [("crease_angle_deg", maybe MpNil MpFloat angle)])
+      , ("vertices", MpArr (map encVec3 verts))
+      , ("faces", MpArr (map (MpArr . map (MpUInt . fromIntegral)) faces))
+      ]
 
 meshRevolve :: RevolveSpec -> [(Double, Double)] -> (Double, Double) -> Int -> Draw Mesh3D
 meshRevolve opts profRz (a0, a1) uSegs

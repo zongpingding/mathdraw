@@ -31,7 +31,7 @@ row host decal shift = do
         |> withTransparency PerFacet
       surfMat = baseMat |> withBaseColor (withAlpha 0.5 cobalt) |> withShading Gouraud
       barMat  = baseMat |> withBaseColor coral
-  bar <- meshPolyhedron [p 0.0 (-0.98), p 0.0 0.98, p 0.22 0.98, p 0.22 (-0.98)] [[0, 1, 2, 3]]
+  bar <- meshPolyhedron defaultPolyhedron [p 0.0 (-0.98), p 0.0 0.98, p 0.22 0.98, p 0.22 (-0.98)] [[0, 1, 2, 3]]
   heading <- title "Camera"
   let cam = defaultCamera { camEye = (-6.0, 0.0, 0.6), camTarget = (0.0, 0.0, 0.08) } |> withOrtho 1.32
       viewSpec = defaultView |> withCamera cam |> withLighting demoLighting

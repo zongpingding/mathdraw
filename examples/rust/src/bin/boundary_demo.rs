@@ -48,7 +48,7 @@ fn line(points: Vec<P>, color: ColorRgba, width: f32) -> Curve3D {
     }
 }
 fn sheet(pts: [P; 4], color: ColorRgba) -> SceneMesh {
-    object(build_polyhedron(&pts, &[vec![0, 1, 2, 3]]).unwrap(), color)
+    object(build_polyhedron(&pts, &[vec![0, 1, 2, 3]], Default::default()).unwrap(), color)
 }
 fn crossed() -> Scene3D {
     let mut s = scene(P::new(2., -7., 4.), 1.82);

@@ -232,5 +232,5 @@ polyNetItems net t rootXf mat sil = do
   let verts = netVertices net
       faces = netFaces net
       xfs = unfoldTransforms net t rootXf
-  meshes <- mapM (\idxs -> C.meshPolyhedron (map (verts !!) idxs) [[0 .. length idxs - 1]]) faces
+  meshes <- mapM (\idxs -> C.meshPolyhedron (C.PolyhedronSpec Nothing) (map (verts !!) idxs) [[0 .. length idxs - 1]]) faces
   pure [solidAt (transformFromMat4 xf) mat sil (shapeFromDraw (pure m)) | (xf, m) <- zip xfs meshes]

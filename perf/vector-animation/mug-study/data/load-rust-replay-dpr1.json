@@ -1,0 +1,382 @@
+{
+ "version": {
+  "protocolVersion": "1.3",
+  "product": "Chrome/159.0.8154.112",
+  "revision": "@320e043c27115e490236803d38a3bac84239eff5",
+  "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+  "jsVersion": "15.9.128.73"
+ },
+ "mode": "load",
+ "dpr": 1,
+ "gpu": false,
+ "samples": [
+  {
+   "name": "rust",
+   "run": 0,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 903.5999999940395,
+    "dataStart": 904.2999999821186,
+    "dataEnd": 912.1999999880791,
+    "characters": 73491888,
+    "atobStart": 924.4000000059605,
+    "atobEnd": 979.9000000059605,
+    "decodeStart": 1169.2999999821186,
+    "size": 55118916,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 0,
+     "widthPt": 960,
+     "heightPt": 720,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 1187.9000000059605,
+    "submitted": 1193.7999999821186,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 1227.4000000059605,
+    "responseEnd": 514.1999999880791,
+    "domInteractive": 903.1999999880791
+   },
+   "result": {}
+  },
+  {
+   "name": "replay",
+   "run": 0,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 755.3000000119209,
+    "dataStart": 755.7000000178814,
+    "dataEnd": 761.8000000119209,
+    "characters": 73536996,
+    "atobStart": 773,
+    "atobEnd": 830.9000000059605,
+    "decodeStart": 1010.4000000059605,
+    "size": 55152745,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 0,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 1030.2000000178814,
+    "submitted": 1034.5,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 1069.2000000178814,
+    "responseEnd": 366.90000000596046,
+    "domInteractive": 755.1000000238419
+   },
+   "result": {}
+  },
+  {
+   "name": "replay",
+   "run": 1,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 747.7999999821186,
+    "dataStart": 748.2999999821186,
+    "dataEnd": 753.5999999940395,
+    "characters": 73536996,
+    "atobStart": 763.2999999821186,
+    "atobEnd": 823,
+    "decodeStart": 1001.4000000059605,
+    "size": 55152745,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 0,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 1020.5999999940395,
+    "submitted": 1026.0999999940395,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 1059.9000000059605,
+    "responseEnd": 352.5,
+    "domInteractive": 747.5999999940395
+   },
+   "result": {}
+  },
+  {
+   "name": "rust",
+   "run": 1,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 812.5,
+    "dataStart": 813.0999999940395,
+    "dataEnd": 820.5999999940395,
+    "characters": 73491888,
+    "atobStart": 837.9000000059605,
+    "atobEnd": 933.8000000119209,
+    "decodeStart": 1152.0999999940395,
+    "size": 55118916,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 0,
+     "widthPt": 960,
+     "heightPt": 720,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 1186.800000011921,
+    "submitted": 1195.0999999940395,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 1237.300000011921,
+    "responseEnd": 372.5,
+    "domInteractive": 812.2000000178814
+   },
+   "result": {}
+  },
+  {
+   "name": "rust",
+   "run": 2,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 782.4000000059605,
+    "dataStart": 782.6999999880791,
+    "dataEnd": 787.6999999880791,
+    "characters": 73491888,
+    "atobStart": 798.5,
+    "atobEnd": 868.5,
+    "decodeStart": 1057.199999988079,
+    "size": 55118916,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 0,
+     "widthPt": 960,
+     "heightPt": 720,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 1081.4000000059605,
+    "submitted": 1085.5999999940395,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 1114.2999999821186,
+    "responseEnd": 394.69999998807907,
+    "domInteractive": 782.0999999940395
+   },
+   "result": {}
+  },
+  {
+   "name": "replay",
+   "run": 2,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 759.0999999940395,
+    "dataStart": 759.5,
+    "dataEnd": 764.6999999880791,
+    "characters": 73536996,
+    "atobStart": 774.1999999880791,
+    "atobEnd": 830.2999999821186,
+    "decodeStart": 1012.1999999880791,
+    "size": 55152745,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 0,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 1033.7999999821186,
+    "submitted": 1038.0999999940395,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 1070.2999999821186,
+    "responseEnd": 375.19999998807907,
+    "domInteractive": 758.7999999821186
+   },
+   "result": {}
+  },
+  {
+   "name": "replay",
+   "run": 3,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 760.4000000059605,
+    "dataStart": 760.9000000059605,
+    "dataEnd": 767.5,
+    "characters": 73536996,
+    "atobStart": 777.2999999821186,
+    "atobEnd": 832.2999999821186,
+    "decodeStart": 1010.6999999880791,
+    "size": 55152745,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 0,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 1034.5,
+    "submitted": 1040.199999988079,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 1074.7999999821186,
+    "responseEnd": 367.19999998807907,
+    "domInteractive": 760.2999999821186
+   },
+   "result": {}
+  },
+  {
+   "name": "rust",
+   "run": 3,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 742.5999999940395,
+    "dataStart": 743.0999999940395,
+    "dataEnd": 748.5999999940395,
+    "characters": 73491888,
+    "atobStart": 757.5,
+    "atobEnd": 818.9000000059605,
+    "decodeStart": 1001.5,
+    "size": 55118916,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 0,
+     "widthPt": 960,
+     "heightPt": 720,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 1020.7000000178814,
+    "submitted": 1026.5999999940395,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 1054.4000000059605,
+    "responseEnd": 354.5,
+    "domInteractive": 742.3000000119209
+   },
+   "result": {}
+  }
+ ]
+}

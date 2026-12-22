@@ -670,11 +670,18 @@ impl<W: Write + Seek> FrameEncoder<'_, W> {
             self.raw_ops.push(OP_TRI_BATCH_FLAT);
         }
         self.raw_ops.extend_from_slice(&(verts.len() as u16).to_le_bytes());
+        let coords = self.raw_ops.len();
         self.encode_coord_stream_abs(verts)?;
+        let coords = coords..self.raw_ops.len();
         self.raw_ops.extend_from_slice(&(indices.len() as u32).to_le_bytes());
 
+        let index = self.raw_ops.len();
         compact::write_indices(&mut self.raw_ops, indices.iter().flatten().copied());
+        let color = self.raw_ops.len();
         compact::write_colours(&mut self.raw_ops, colors);
+        if self.writer.spec.compress_frames {
+            self.candidates.planes.record(start, None, coords, index..color, color..self.raw_ops.len());
+        }
         if self.candidates.enabled {
             self.region_candidate(start, gouraud, verts, indices, colors)?;
         }

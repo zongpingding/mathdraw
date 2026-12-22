@@ -150,8 +150,8 @@ buildRadialCone useTwoRings rad oppVert rawLoop =
       bands = concat [band k face | k <- [0, 1], face <- sideFaces]
       facesTwoRing = sideFaces ++ bands ++ map (map (+ (2 * n))) capFaces
   in if useTwoRings
-       then meshPolyhedron vertsTwoRing facesTwoRing
-       else meshPolyhedron ((0.0, 0.0, 0.0) : outerPts) (sideFaces ++ capFaces)
+       then meshPolyhedron defaultPolyhedron vertsTwoRing facesTwoRing
+       else meshPolyhedron defaultPolyhedron ((0.0, 0.0, 0.0) : outerPts) (sideFaces ++ capFaces)
 
 buildScene :: Bool -> Pt3 -> Draw Scene3D
 buildScene useTwoRings _eye = do

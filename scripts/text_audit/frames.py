@@ -3,7 +3,7 @@ from pathlib import Path
 import json
 import re
 
-from session import daemon, panel, stamp
+from session import CORE_RPC_VERSION, daemon, panel, stamp
 from lifecycle import DEST, asset, shape
 
 
@@ -11,7 +11,7 @@ def stress(binary, changing):
     name = "changing" if changing else "fixed"
     log = DEST/(name+".frames.log")
     samples = []
-    with daemon(binary,7,log,1) as rpc:
+    with daemon(binary,CORE_RPC_VERSION,log,1) as rpc:
         for n in range(1000):
             rpc("BeginScope")
             ink = asset(rpc,shape(rpc,f"Frame {n if changing else 0:04}"))

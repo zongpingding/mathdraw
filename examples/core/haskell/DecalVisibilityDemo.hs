@@ -70,7 +70,7 @@ title txt = do
 strip :: Double -> Double -> Double -> Color -> Draw Scene3D
 strip x y width col = do
   let p d z = (x, y + d + 0.27 * z, z)
-  patch <- meshPolyhedron [p 0.0 (-0.94), p width (-0.94), p width 0.94, p 0.0 0.94] [[0, 1, 2, 3]]
+  patch <- meshPolyhedron (PolyhedronSpec Nothing) [p 0.0 (-0.94), p width (-0.94), p width 0.94, p 0.0 0.94] [[0, 1, 2, 3]]
   pure (mempty { sceneMeshes = [MeshNode patch idMat4 (baseMaterial col 0.0 Faceted) noSil] })
 
 panel :: Asset2D -> String -> WrapStyle -> Bool -> Scene3D -> Draw Box2D

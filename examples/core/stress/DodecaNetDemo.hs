@@ -211,7 +211,7 @@ faceTransforms hinges t rootXf =
 
 buildFaceMeshes :: Draw [Mesh3D]
 buildFaceMeshes =
-  mapM (\idxs -> meshPolyhedron (map (dodecaVerts !!) idxs) [[0, 1, 2, 3, 4]]) dodecaFaces
+  mapM (\idxs -> meshPolyhedron (PolyhedronSpec Nothing) (map (dodecaVerts !!) idxs) [[0, 1, 2, 3, 4]]) dodecaFaces
 
 poseScene :: [Mesh3D] -> [Hinge] -> Double -> Double -> Scene3D
 poseScene meshes hinges t rotZ =

@@ -1155,7 +1155,7 @@ mod tests {
             vec![1, 2, 6, 5],
             vec![3, 0, 4, 7],
         ];
-        crate::solids::build_polyhedron(&verts, &faces).unwrap()
+        crate::solids::build_polyhedron(&verts, &faces, Default::default()).unwrap()
     }
 
     fn bezier_max_chord_dev(b: CubicBezier2D) -> f64 {

@@ -1,8 +1,8 @@
-# MathDraw Core Primitives Reference (Core / Protocol v7)
+# MathDraw Core Primitives Reference (Core / Protocol v8)
 
 > 中文版：[`PRIMITIVES.zh-CN.md`](PRIMITIVES.zh-CN.md)
 
-`MathDraw.Core` is a TeX-style irreducible microkernel for pure-vector 3D mathematical graphics, paired with `mathdraw-daemon` over Unix Domain Socket MessagePack RPC (Protocol v7).
+`MathDraw.Core` is a TeX-style irreducible microkernel for pure-vector 3D mathematical graphics, paired with `mathdraw-daemon` over Unix Domain Socket MessagePack RPC (Protocol v8).
 
 ## 1. Architecture & Module Surface
 
@@ -91,7 +91,7 @@ wrappedResource  :: Wrapped3D -> ResourceRef
 preparedResource :: PreparedScene -> ResourceRef
 ```
 
-- `runMathDraw` connects to the Unix socket and performs the Protocol v7 handshake. On session exit it attempts `EndSession` and closes the connection. Connection failures can raise an I/O exception.
+- `runMathDraw` connects to the Unix socket and performs the Protocol v8 handshake. On session exit it attempts `EndSession` and closes the connection. Connection failures can raise an I/O exception.
 - `withScope` brackets a lexical resource scope. `ReleaseAll` releases its references. `TransferToParent` selects references from the successful result and atomically transfers them one level outward. Invalid or expired references fail with `INVALID_HANDLE` even if the payload still resides in the LRU.
 - `boxResources` extracts panel references from a layout tree. For example, `withScope (TransferToParent boxResources) buildFigure` lets the caller export the resulting box. `meshResource`, `regionResource`, `assetResource`, `pdfDocResource`, `wrappedResource` and `preparedResource` are pure reference accessors.
 - `drawError`: Short-circuits `Draw` locally with a structured `DrawError`.
@@ -103,7 +103,7 @@ meshCylinder     :: CylinderSpec -> Draw Mesh3D
 meshSphere       :: SphereSpec -> Draw Mesh3D
 meshCone         :: ConeSpec -> Draw Mesh3D
 meshParamSurface :: ParamGridSpec -> Draw Mesh3D
-meshPolyhedron   :: [Pt3] -> [[Int]] -> Draw Mesh3D
+meshPolyhedron   :: PolyhedronSpec -> [Pt3] -> [[Int]] -> Draw Mesh3D
 meshRevolve      :: RevolveSpec -> [(Double, Double)] -> (Double, Double) -> Int -> Draw Mesh3D
 meshLoft         :: LoftSpec -> [[Pt3]] -> Draw Mesh3D
 meshRegion       :: Maybe ExtrudeSpec -> Region2 -> Draw Mesh3D
@@ -111,7 +111,8 @@ meshSweep        :: SweepSpec -> Profile2D -> Curve3D -> Draw Mesh3D
 meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 ```
 
-- `meshPolyhedron vertices faces`: face vertex indices are **0-based** (`0 .. length vertices - 1`) with **counter-clockwise (CCW) outward-facing** winding under the right-hand rule.
+- `meshPolyhedron opts vertices faces`: face vertex indices are **0-based** (`0 .. length vertices - 1`) with **counter-clockwise (CCW) outward-facing** winding under the right-hand rule.
+- `PolyhedronSpec Nothing` uses one normal per polygon. `PolyhedronSpec (Just deg)` uses area-weighted normals from triangles sharing the same source vertex index and within the crease angle. The angle must be finite and in [0, 180] degrees. For example, `meshPolyhedron (PolyhedronSpec (Just 100)) vertices faces` smooths joins within that threshold while preserving the triangulated coordinates.
 - `meshRegion Nothing region` builds a planar thin sheet from all components of a `Region2` (empty `Region2` yields a valid empty `Mesh3D`); `meshRegion (Just spec) region` extrudes every component along `+Z` by `extrudeHeight` (watertight when `extrudeCapped = True`).
 - Vector assets (LaTeX/Typst formulas, text glyphs, SVG) are converted to `Region2` via `regionFromAsset` before optional 2D booleans or `meshRegion` extrusion.
 - `meshParamSurface` sends the points and normals on each request. The daemon can reuse a registered mesh by content. Reuse the returned handle within the session to avoid resending the arrays.
@@ -240,8 +241,8 @@ shipoutMdva   :: FilePath -> MdvaSpec -> Int -> (Int -> Draw Box2D) -> Draw Anim
 - `Label3D` places an `Asset2D` billboard anchored in 3D space: the asset's **bottom-left corner `(0, 0)`** is placed at `project(labelAnchor) + labelOffsetPt` in PostScript `pt` coordinates (`+X` right, `+Y` up). By contrast, `TexLabel` in `shipoutPdf` emits a `.pdf_tex` sidecar overlay for external LaTeX compilation.
 - `shipoutGlb` exports `sceneMeshes` only, applying `nodeTransform` to the exported mesh positions and normals (2D overlays, curves, and labels are not exported to `.glb`).
 - `shipoutMdva path spec frameCount frameAt` streams a pure-vector MDVA v1.1 binary animation (`frameCount >= 1`, positive `mdvaFpsNum`/`mdvaFpsDen`). Each frame callback `frameAt k` (`0 <= k < frameCount`) runs inside an isolated `withScope ReleaseAll` so temporary frame panels are reclaimed immediately after `PushAnimFrame`. Publishing is atomic via a temporary file: any mid-stream error or disconnect triggers `AbortAnim` and preserves any pre-existing target file. Pair the `.mdva` output with `mathdraw wrap-html <IN.mdva> <OUT.html> [--title TITLE]` to package a self-contained HTML Canvas player.
-- `shipoutMdva` automatically selects reference-frame deltas and indexed mesh edges while preserving the selected coordinate precision and draw order. Use the matching version of `mathdraw wrap-html` for new files. The current player reads older files. Older players reject files that require unsupported capabilities.
-- MDVA preserves distinct per-vertex colours for `Gouraud` as straight sRGB RGBA8. The HTML player interpolates these colours inside triangles. `meshPolyhedron` constructs face normals, so adjacent faces can still differ in brightness. For continuous lighting, supply smooth normals via `meshParamSurface`. Older players reject files requiring Gouraud support. Re-export old flat-colour animations to recover vertex shading.
+- `shipoutMdva` automatically compares reference-frame deltas, indexed mesh edges, shared triangle positions, solid regions and polyline coordinate tables. It preserves the selected coordinate precision, draw order and separate strokes. Only consecutive opaque faces with identical final corner colours can form a region. Continuous gradients retain their vertex colours. Use the matching version of `mathdraw wrap-html` for new files. The current player reads older files. Older players reject files that require unsupported capabilities.
+- MDVA preserves distinct per-vertex colours for `Gouraud` as straight sRGB RGBA8. The HTML player interpolates these colours inside triangles. Use smooth corner normals via `PolyhedronSpec (Just deg)` for polygon meshes, or pass analytic normals via `meshParamSurface`. Older players reject files requiring Gouraud support. Re-export old flat-colour animations to recover vertex shading.
 
 
 ### Text runs and PDF policy
@@ -306,9 +307,9 @@ regionSignedDistance :: Region2 -> [Pt2] -> Draw [Double]
 
 - **Known boundary**: The only uncovered combination is interior continuous `colorFunction` shading on an **arbitrary holed `Region2`** under a strict **"zero `/Subtype /Image` objects in PDF" (mandatory Type 4)** constraint. In practice, `Region2` vector clipping paired with `assetPixels` (`pixelInterpolate = True`) preserves the outer and hole boundaries as vectors. The interior remains a raster image, and gradient quality depends on image resolution and viewer interpolation.
 
-## 3. Daemon Protocol v7 (`RpcRequest`)
+## 3. Daemon Protocol v8 (`RpcRequest`)
 
-- **Session & Scope**: `RequireProtocol` (`version: 7`), `BeginScope`, `EndScope` (`transfer`), `EndSession`
+- **Session & Scope**: `RequireProtocol` (`version: 8`), `BeginScope`, `EndScope` (`transfer`), `EndSession`
 - **3D Mesh Construction**: `RegisterPrimitive` (`Cylinder` / `Sphere` / `Cone`), `RegisterParamSurface`, `RegisterPolyhedron`, `RegisterRevolve`, `RegisterLoft`, `RegisterRegion`, `Sweep`, `ImportMesh3D`, `BuildInstancedMesh`
 - **2D Regularized Regions**: `RegionFromPath`, `RegionFromAsset`, `RegionFromField`, `RegionBool`, `RegionComponents`, `RegionSign`, `RegionSignedDistance`
 - **3D Mesh Ops & Queries**: `TransformMesh`, `SetVertexColors`, `Split`, `BoolOp`, `ProjectMesh`, `IntersectSurfaces`, `IntersectCurveSurface`, `BoundingBox`, `ProjectPoint`, `MeasureScene`
@@ -316,6 +317,8 @@ regionSignedDistance :: Region2 -> [Pt2] -> Draw [Double]
 - **UV Mapping & Rendering**: `WrapWith`, `UnwrapItems`, `Render2DOverlay`, `RenderWith`
 - **Prepared scenes**: `PrepareScene`, `MeasurePreparedFrame`, `RenderPreparedFrame`
 - **Export & Animation**: `ExportPdf`, `ExportSvg`, `ExportGlb`, `BeginAnim`, `PushAnimFrame`, `FinishAnim`, `AbortAnim`
+
+`RegisterPolyhedron` takes `vertices`, `faces`, and an `opts` map with `crease_angle_deg` set to nil or degrees.
 
 `ExportPdf` takes `path`, `diagram` and `pdf_spec`. Set `text_mode` and nullable `tex_labels` inside `pdf_spec`. Success has `status: PdfReport` and carries the result in `report`. See [protocol.rs](../crates/mathdraw-daemon/src/protocol.rs) for the wire fields.
 
@@ -353,6 +356,8 @@ data PointClass     = PtOutside | PtBoundary | PtInside
 data Field2Spec     = Field2Spec { fieldCols :: Int, fieldRows :: Int, fieldMin :: Pt2, fieldMax :: Pt2 }
 data Profile2D      = ClosedProfile [Pt2] | OpenProfile [Pt2]
 data SweepSpec      = SweepSpec { sweepCap :: Bool, sweepClosed :: Maybe Bool, sweepClosureEps :: Double }
+data PolyhedronSpec = PolyhedronSpec { polyCreaseAngleDeg :: Maybe Double }
+
 data RevolveSpec    = RevolveSpec { revolveClampFull :: Bool, revolveClosedV :: Bool }
 data GeometrySolver = SolverAuto | SolverLightCut | SolverManifold
 data BoolOp         = BoolUnion | BoolIntersect | BoolDifference

@@ -1,0 +1,13 @@
+{
+  "frames": 1200,
+  "delta": 0,
+  "wins": 1200,
+  "windows": 360,
+  "raw": 497774629,
+  "rawSha": "0d3dc772a4b251ab2a81c0feade79866e53143384c44901f76659aa5c3f2fcba",
+  "caps": 105,
+  "before": 130692778,
+  "after": 124228933,
+  "oldSha": "a01598ad5687c37d70a40d07395a596b53160fd100c7d2235679dcf7e7fae173",
+  "newSha": "dc8abb6279761db11d3421f3a0d4cb0b327d611a15aa89dd57f41e7c5d7ebee6"
+}

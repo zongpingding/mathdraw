@@ -14,6 +14,7 @@ For everyday drawing, import `MathDraw.Plain`. It re-exports Core and defines th
 | `black`, `white` | `Color` | 不透明的黑色和白色。Opaque black and white. |
 | `defaultView` | `ViewSpec` | 默认相机、光照及渲染配置。Default camera, lighting and rendering. |
 | `defaultTuning` | `TuningSpec` | 用于记录更新的默认调优参数。Default tuning values for record updates. |
+| `defaultPolyhedron` | `PolyhedronSpec` | 使用逐面法线。Use per-polygon normals. |
 | `defaultMaterial` | `MaterialSpec` | 默认网格材质。Default mesh material. |
 | `defaultTextSpec` | `TextSpec` | `assetText` 的默认排版设置。Default layout options for `assetText`. |
 | `assetText` | `TextSpec -> Color -> String -> Draw Asset2D` | 单段文字。Single run. |

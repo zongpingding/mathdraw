@@ -166,7 +166,7 @@ buildHollowFrame flipWinding circumR holeRatio rawVerts faces = do
               ]
         in (newV, accF ++ quads)
       (allV, allF) = foldl' buildFace ([], []) faces
-  meshPolyhedron allV allF
+  meshPolyhedron (PolyhedronSpec Nothing) allV allF
 
 -- Build miter seam lines (outer-vertex -> inner-hole-vertex) for crisp videsolid corners
 buildHollowMiterLines :: Double -> Double -> [Pt3] -> [[Int]] -> StrokeStyle -> Scene3D

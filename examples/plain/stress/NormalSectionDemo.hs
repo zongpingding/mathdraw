@@ -163,7 +163,7 @@ buildScene = do
             q1 = vAdd ctr (vAdd (vScale   hw  tk) (vScale (-hh) nVec))
             q2 = vAdd ctr (vAdd (vScale   hw  tk) (vScale   hh  nVec))
             q3 = vAdd ctr (vAdd (vScale (-hw) tk) (vScale   hh  nVec))
-        in meshPolyhedron [q0, q1, q2, q3] [[0, 1, 2, 3]]
+        in meshPolyhedron defaultPolyhedron [q0, q1, q2, q3] [[0, 1, 2, 3]]
   planes <- mapM mkPlane angles
 
   -- 4. Normal-section curves C_k (complete unsplit curves on z = x * y)

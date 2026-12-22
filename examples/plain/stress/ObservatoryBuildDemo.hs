@@ -31,7 +31,7 @@ turquoise = Color 0.12 0.66 0.63 1
 porcelain = Color 0.84 0.94 0.90 1
 
 box :: Vec3 -> Draw Mesh3D
-box (x, y, z) = meshPolyhedron
+box (x, y, z) = meshPolyhedron defaultPolyhedron
   [(-x,-y,-z), (x,-y,-z), (x,y,-z), (-x,y,-z), (-x,-y,z), (x,-y,z), (x,y,z), (-x,y,z)]
   [[3,2,1,0], [4,5,6,7], [0,1,5,4], [1,2,6,5], [2,3,7,6], [3,0,4,7]]
 

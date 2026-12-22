@@ -274,7 +274,7 @@ buildDemo = do
 
   -- Panel 3: polyhedron (icosahedron) + revolve (vase) + extrude (star prism)
   let (icoV, icoF) = icosahedronData
-  ico0 <- meshPolyhedron icoV icoF
+  ico0 <- meshPolyhedron (PolyhedronSpec Nothing) icoV icoF
   let vaseProf =
         [ (0.36 + 0.18 * sin (pi * fromIntegral i / 20.0) - 0.12 * cos (2.0 * pi * fromIntegral i / 20.0)
           , -0.75 + 1.50 * fromIntegral i / 20.0)

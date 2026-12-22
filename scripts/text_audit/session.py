@@ -10,6 +10,8 @@ import subprocess
 
 import msgpack
 
+CORE_RPC_VERSION = 8
+
 
 class Session:
     def __init__(self, conn, stream, pid):

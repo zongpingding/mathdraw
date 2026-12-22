@@ -832,7 +832,6 @@ fn shaded_square(mode: CoordMode) -> Vec<u8> {
 #[test]
 fn gouraud_corner_colours_roundtrip_and_shared_edges_cover_once() {
     use mathdraw_export::mdva::types::CAP_GOURAUD;
-    use std::io::Write;
     for mode in [CoordMode::I32PlanarDelta, CoordMode::F32Planar] {
         let mut buf = shaded_square(mode);
         let reader = MdvaReader::open(&buf, MdvaLimits::default()).unwrap();
@@ -849,10 +848,7 @@ fn gouraud_corner_colours_roundtrip_and_shared_edges_cover_once() {
         assert_eq!(verts.len(), 5);
         assert_eq!(indices, &[[0, 1, 2], [2, 3, 4]]);
         assert_eq!(colors, &[[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 0, 0, 255], [0, 255, 0, 255]]);
-        let mut node =
-            Command::new("node").arg("tests/mdva_pixels.js").stdin(std::process::Stdio::piped()).spawn().unwrap();
-        node.stdin.take().unwrap().write_all(&buf).unwrap();
-        assert!(node.wait().unwrap().success());
+        run_node(&buf, &["tests/mdva_pixels.js"]);
         buf[8..12].fill(0);
         let reader = MdvaReader::open(&buf, MdvaLimits::default()).unwrap();
         assert!(matches!(reader.decode_frame(0), Err(MdvaError::InvalidFormat(_))));
@@ -886,7 +882,6 @@ fn animated_grid(mode: CoordMode, compress_frames: bool) -> Vec<u8> {
 #[test]
 fn delta_seek_and_indexed_edges_match_independent_frames() {
     use mathdraw_export::mdva::types::{CAP_FRAME_DELTA, CAP_INDEXED_LINES, FRAME_DELTA_BIT};
-    use std::io::Write;
     for mode in [CoordMode::F32Planar, CoordMode::I32PlanarDelta] {
         let bytes = animated_grid(mode, true);
         let plain = animated_grid(mode, false);
@@ -920,10 +915,7 @@ fn delta_seek_and_indexed_edges_match_independent_frames() {
                 ]
             );
         }
-        let mut node =
-            Command::new("node").arg("tests/mdva_compact.js").stdin(std::process::Stdio::piped()).spawn().unwrap();
-        node.stdin.take().unwrap().write_all(&bytes).unwrap();
-        assert!(node.wait().unwrap().success());
+        run_node(&bytes, &["tests/mdva_compact.js"]);
     }
 }
 
@@ -955,12 +947,21 @@ fn reject_bad_references_and_missing_capabilities() {
     assert!(matches!(decode(&raw, 0), Err(MdvaError::InvalidFormat(_))));
 }
 
-fn node_check(bytes: &[u8], mode: &str) {
+fn run_node(bytes: &[u8], args: &[&str]) {
     use std::io::Write;
-    let mut node =
-        Command::new("node").args(["tests/mdva_compact.js", mode]).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut node = Command::new("node").args(args).stdin(std::process::Stdio::piped()).spawn().unwrap();
     node.stdin.take().unwrap().write_all(bytes).unwrap();
     assert!(node.wait().unwrap().success());
+}
+
+fn node_check(bytes: &[u8], mode: &str) {
+    run_node(bytes, &["tests/mdva_compact.js", mode]);
+}
+
+#[test]
+fn browser_decoders_enforce_raw_lengths_with_native_and_fallback_codecs() {
+    let (bytes, _) = encode_multipanel_anim(CoordMode::I32PlanarDelta, 2);
+    run_node(&bytes, &["tests/mdva_runtime.js"]);
 }
 
 fn mixed_fixture(mode: CoordMode, compress_frames: bool, expected_frames: u32) -> Vec<u8> {

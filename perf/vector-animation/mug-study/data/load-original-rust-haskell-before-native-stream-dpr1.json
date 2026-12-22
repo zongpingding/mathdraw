@@ -1,0 +1,1670 @@
+{
+ "version": {
+  "protocolVersion": "1.3",
+  "product": "Chrome/159.0.8154.112",
+  "revision": "@320e043c27115e490236803d38a3bac84239eff5",
+  "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+  "jsVersion": "15.9.128.73"
+ },
+ "mode": "load",
+ "dpr": 1,
+ "gpu": false,
+ "samples": [
+  {
+   "name": "original",
+   "run": 0,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 896.0999999940395,
+    "dataStart": 896.5,
+    "dataEnd": 902.1999999880791,
+    "characters": 73491888,
+    "atobStart": 911.8999999761581,
+    "atobEnd": 970.1999999880791,
+    "decodeStart": 1156.699999988079,
+    "size": 55118916,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 0,
+     "widthPt": 960,
+     "heightPt": 720,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 1175,
+    "submitted": 1180.8999999761581,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 1214.8999999761581,
+    "responseEnd": 482,
+    "domInteractive": 895.8999999761581
+   },
+   "result": {}
+  },
+  {
+   "name": "rust",
+   "run": 0,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 757.3999999761581,
+    "dataStart": 757.6999999880791,
+    "dataEnd": 763,
+    "characters": 73491888,
+    "atobStart": 774.5999999940395,
+    "atobEnd": 835.2999999821186,
+    "decodeStart": 1019.0999999940395,
+    "size": 55118916,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 0,
+     "widthPt": 960,
+     "heightPt": 720,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 1040.5999999940395,
+    "submitted": 1046.199999988079,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 1075.8999999761581,
+    "responseEnd": 365.39999997615814,
+    "domInteractive": 757.1999999880791
+   },
+   "result": {}
+  },
+  {
+   "name": "haskell",
+   "run": 0,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 1873.4000000059605,
+    "dataStart": 1873.7999999821186,
+    "dataEnd": 1886.9000000059605,
+    "characters": 174257040,
+    "atobStart": 1909.199999988079,
+    "atobEnd": 2085.7999999821186,
+    "decodeStart": 2514.9000000059605,
+    "size": 130692778,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 105,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 2549,
+    "submitted": 2636.0999999940395,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 2672.7999999821186,
+    "responseEnd": 867.1999999880791,
+    "domInteractive": 1873.2999999821186
+   },
+   "result": {}
+  },
+  {
+   "name": "before",
+   "run": 0,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 2678.4000000059605,
+    "dataStart": 2679.5,
+    "dataEnd": 2700.0999999940395,
+    "characters": 238830024,
+    "atobStart": 2733.9000000059605,
+    "atobEnd": 2976.7000000178814,
+    "decodeStart": 3574.7000000178814,
+    "size": 179122516,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 1,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 3612,
+    "submitted": 3701.800000011921,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 3750.7000000178814,
+    "responseEnd": 1382.300000011921,
+    "domInteractive": 2677.9000000059605
+   },
+   "result": {}
+  },
+  {
+   "name": "native",
+   "run": 0,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 1801.2999999821186,
+    "dataStart": 1801.7999999821186,
+    "dataEnd": 1814.3999999761581,
+    "characters": 174257040,
+    "nativeStart": 1814.5,
+    "nativeEnd": 1904.5999999940395,
+    "decodeStart": 1908.3999999761581,
+    "size": 130692778,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 105,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 1948.7999999821186,
+    "submitted": 2045.5,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 2086.699999988079,
+    "responseEnd": 848.3999999761581,
+    "domInteractive": 1801.199999988079
+   },
+   "result": {}
+  },
+  {
+   "name": "stream",
+   "run": 0,
+   "boot": {
+    "deflateCalls": 2,
+    "decoded": 1,
+    "dom": 1950.300000011921,
+    "dataStart": 1950.800000011921,
+    "dataEnd": 1968.800000011921,
+    "characters": 174257040,
+    "atobStart": 1997,
+    "atobEnd": 2156.5,
+    "decodeStart": 2611,
+    "size": 130692778,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 105,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 2636.600000023842,
+    "submitted": 2739.4000000059605,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 2779.300000011921,
+    "responseEnd": 842.8000000119209,
+    "domInteractive": 1950.1000000238419
+   },
+   "result": {}
+  },
+  {
+   "name": "rust",
+   "run": 1,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 818.4000000059605,
+    "dataStart": 818.8000000119209,
+    "dataEnd": 827.2000000178814,
+    "characters": 73491888,
+    "atobStart": 839.7000000178814,
+    "atobEnd": 904.8000000119209,
+    "decodeStart": 1098.2000000178814,
+    "size": 55118916,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 0,
+     "widthPt": 960,
+     "heightPt": 720,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 1122.2000000178814,
+    "submitted": 1127,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 1162.300000011921,
+    "responseEnd": 408.40000000596046,
+    "domInteractive": 818.2000000178814
+   },
+   "result": {}
+  },
+  {
+   "name": "haskell",
+   "run": 1,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 1983.800000011921,
+    "dataStart": 1984.800000011921,
+    "dataEnd": 1997.699999988079,
+    "characters": 174257040,
+    "atobStart": 2021.800000011921,
+    "atobEnd": 2194.699999988079,
+    "decodeStart": 2634.5,
+    "size": 130692778,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 105,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 2682.699999988079,
+    "submitted": 2772.800000011921,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 2813.800000011921,
+    "responseEnd": 933.8000000119209,
+    "domInteractive": 1983.5
+   },
+   "result": {}
+  },
+  {
+   "name": "before",
+   "run": 1,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 2631,
+    "dataStart": 2631.5,
+    "dataEnd": 2649.899999976158,
+    "characters": 238830024,
+    "atobStart": 2682.5999999940395,
+    "atobEnd": 2967.7999999821186,
+    "decodeStart": 3674.5999999940395,
+    "size": 179122516,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 1,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 3712.699999988079,
+    "submitted": 3807.7999999821186,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 3860.7999999821186,
+    "responseEnd": 1306.8999999761581,
+    "domInteractive": 2630.7999999821186
+   },
+   "result": {}
+  },
+  {
+   "name": "native",
+   "run": 1,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 1947.800000011921,
+    "dataStart": 1948.5,
+    "dataEnd": 1963.300000011921,
+    "characters": 174257040,
+    "nativeStart": 1963.4000000059605,
+    "nativeEnd": 2084,
+    "decodeStart": 2089.800000011921,
+    "size": 130692778,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 105,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 2131.800000011921,
+    "submitted": 2223.699999988079,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 2258.0999999940395,
+    "responseEnd": 934.4000000059605,
+    "domInteractive": 1947.0999999940395
+   },
+   "result": {}
+  },
+  {
+   "name": "stream",
+   "run": 1,
+   "boot": {
+    "deflateCalls": 2,
+    "decoded": 1,
+    "dom": 1880.300000011921,
+    "dataStart": 1880.699999988079,
+    "dataEnd": 1894,
+    "characters": 174257040,
+    "atobStart": 1915.5999999940395,
+    "atobEnd": 2114.699999988079,
+    "decodeStart": 2567.0999999940395,
+    "size": 130692778,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 105,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 2582,
+    "submitted": 2673.199999988079,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 2712.800000011921,
+    "responseEnd": 874.3000000119209,
+    "domInteractive": 1880.0999999940395
+   },
+   "result": {}
+  },
+  {
+   "name": "original",
+   "run": 1,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 769.4000000059605,
+    "dataStart": 769.8000000119209,
+    "dataEnd": 775,
+    "characters": 73491888,
+    "atobStart": 786.1000000238419,
+    "atobEnd": 852.1000000238419,
+    "decodeStart": 1035.800000011921,
+    "size": 55118916,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 0,
+     "widthPt": 960,
+     "heightPt": 720,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 1058.800000011921,
+    "submitted": 1065.1000000238419,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 1095,
+    "responseEnd": 369.40000000596046,
+    "domInteractive": 769.2000000178814
+   },
+   "result": {}
+  },
+  {
+   "name": "haskell",
+   "run": 2,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 1806.699999988079,
+    "dataStart": 1807,
+    "dataEnd": 1820,
+    "characters": 174257040,
+    "atobStart": 1842.2999999821186,
+    "atobEnd": 2002.699999988079,
+    "decodeStart": 2430.5,
+    "size": 130692778,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 105,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 2475.5999999940395,
+    "submitted": 2570.4000000059605,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 2618.7999999821186,
+    "responseEnd": 846.5,
+    "domInteractive": 1806.4000000059605
+   },
+   "result": {}
+  },
+  {
+   "name": "before",
+   "run": 2,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 2541,
+    "dataStart": 2541.300000011921,
+    "dataEnd": 2557.9000000059605,
+    "characters": 238830024,
+    "atobStart": 2591,
+    "atobEnd": 2871.7000000178814,
+    "decodeStart": 3537.800000011921,
+    "size": 179122516,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 1,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 3581.300000011921,
+    "submitted": 3666.7000000178814,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 3710.7000000178814,
+    "responseEnd": 1265.5,
+    "domInteractive": 2540.7000000178814
+   },
+   "result": {}
+  },
+  {
+   "name": "native",
+   "run": 2,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 1773.1000000238419,
+    "dataStart": 1773.5,
+    "dataEnd": 1787,
+    "characters": 174257040,
+    "nativeStart": 1787.1000000238419,
+    "nativeEnd": 1867.7000000178814,
+    "decodeStart": 1871.1000000238419,
+    "size": 130692778,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 105,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 1915,
+    "submitted": 2002.6000000238419,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 2043.5,
+    "responseEnd": 830.4000000059605,
+    "domInteractive": 1772.9000000059605
+   },
+   "result": {}
+  },
+  {
+   "name": "stream",
+   "run": 2,
+   "boot": {
+    "deflateCalls": 2,
+    "decoded": 1,
+    "dom": 1747.5999999940395,
+    "dataStart": 1747.9000000059605,
+    "dataEnd": 1761.2999999821186,
+    "characters": 174257040,
+    "atobStart": 1783.5,
+    "atobEnd": 1942.7999999821186,
+    "decodeStart": 2368.7999999821186,
+    "size": 130692778,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 105,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 2385.7999999821186,
+    "submitted": 2477.199999988079,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 2521.0999999940395,
+    "responseEnd": 823.0999999940395,
+    "domInteractive": 1747.4000000059605
+   },
+   "result": {}
+  },
+  {
+   "name": "original",
+   "run": 2,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 772.7999999821186,
+    "dataStart": 773.1999999880791,
+    "dataEnd": 778.0999999940395,
+    "characters": 73491888,
+    "atobStart": 787.2999999821186,
+    "atobEnd": 843.6999999880791,
+    "decodeStart": 1025.7999999821186,
+    "size": 55118916,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 0,
+     "widthPt": 960,
+     "heightPt": 720,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 1047,
+    "submitted": 1051.199999988079,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 1080,
+    "responseEnd": 378.09999999403954,
+    "domInteractive": 772.5
+   },
+   "result": {}
+  },
+  {
+   "name": "rust",
+   "run": 2,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 769.0999999940395,
+    "dataStart": 769.5,
+    "dataEnd": 774.5,
+    "characters": 73491888,
+    "atobStart": 784,
+    "atobEnd": 843.3999999761581,
+    "decodeStart": 1022.2999999821186,
+    "size": 55118916,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 0,
+     "widthPt": 960,
+     "heightPt": 720,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 1041.2999999821186,
+    "submitted": 1045.3999999761581,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 1074.2999999821186,
+    "responseEnd": 384.39999997615814,
+    "domInteractive": 768.8999999761581
+   },
+   "result": {}
+  },
+  {
+   "name": "before",
+   "run": 3,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 2579.100000023842,
+    "dataStart": 2579.4000000059605,
+    "dataEnd": 2597,
+    "characters": 238830024,
+    "atobStart": 2631.100000023842,
+    "atobEnd": 2888.2000000178814,
+    "decodeStart": 3524,
+    "size": 179122516,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 1,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 3578.5,
+    "submitted": 3694.5,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 3767.9000000059605,
+    "responseEnd": 1283.6000000238419,
+    "domInteractive": 2578.7000000178814
+   },
+   "result": {}
+  },
+  {
+   "name": "native",
+   "run": 3,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 1913.300000011921,
+    "dataStart": 1913.699999988079,
+    "dataEnd": 1926.800000011921,
+    "characters": 174257040,
+    "nativeStart": 1926.9000000059605,
+    "nativeEnd": 2006.300000011921,
+    "decodeStart": 2011,
+    "size": 130692778,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 105,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 2058.4000000059605,
+    "submitted": 2165.199999988079,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 2205.5999999940395,
+    "responseEnd": 957.0999999940395,
+    "domInteractive": 1913.0999999940395
+   },
+   "result": {}
+  },
+  {
+   "name": "stream",
+   "run": 3,
+   "boot": {
+    "deflateCalls": 2,
+    "decoded": 1,
+    "dom": 1760,
+    "dataStart": 1760.4000000059605,
+    "dataEnd": 1776.7000000178814,
+    "characters": 174257040,
+    "atobStart": 1800.5,
+    "atobEnd": 1941.9000000059605,
+    "decodeStart": 2363.300000011921,
+    "size": 130692778,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 105,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 2381.600000023842,
+    "submitted": 2491.2000000178814,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 2526.800000011921,
+    "responseEnd": 811.6000000238419,
+    "domInteractive": 1759.800000011921
+   },
+   "result": {}
+  },
+  {
+   "name": "original",
+   "run": 3,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 790.8999999761581,
+    "dataStart": 791.2999999821186,
+    "dataEnd": 796.2999999821186,
+    "characters": 73491888,
+    "atobStart": 805.1999999880791,
+    "atobEnd": 866,
+    "decodeStart": 1049.3999999761581,
+    "size": 55118916,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 0,
+     "widthPt": 960,
+     "heightPt": 720,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 1072.0999999940395,
+    "submitted": 1076.5,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 1106.3999999761581,
+    "responseEnd": 364.5,
+    "domInteractive": 790.5999999940395
+   },
+   "result": {}
+  },
+  {
+   "name": "rust",
+   "run": 3,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 769.7999999821186,
+    "dataStart": 770.1999999880791,
+    "dataEnd": 777.7999999821186,
+    "characters": 73491888,
+    "atobStart": 786.8999999761581,
+    "atobEnd": 841.5,
+    "decodeStart": 1025,
+    "size": 55118916,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 0,
+     "widthPt": 960,
+     "heightPt": 720,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 1049.8999999761581,
+    "submitted": 1055.699999988079,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 1088.0999999940395,
+    "responseEnd": 362.7999999821186,
+    "domInteractive": 769.5999999940395
+   },
+   "result": {}
+  },
+  {
+   "name": "haskell",
+   "run": 3,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 1788.5999999940395,
+    "dataStart": 1788.9000000059605,
+    "dataEnd": 1801.9000000059605,
+    "characters": 174257040,
+    "atobStart": 1824.7999999821186,
+    "atobEnd": 1982.4000000059605,
+    "decodeStart": 2431.4000000059605,
+    "size": 130692778,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 105,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 2488,
+    "submitted": 2594.4000000059605,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 2644.5999999940395,
+    "responseEnd": 837.6999999880791,
+    "domInteractive": 1788.4000000059605
+   },
+   "result": {}
+  },
+  {
+   "name": "native",
+   "run": 4,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 1879.5,
+    "dataStart": 1880,
+    "dataEnd": 1893.300000011921,
+    "characters": 174257040,
+    "nativeStart": 1893.5,
+    "nativeEnd": 1987.300000011921,
+    "decodeStart": 1992.300000011921,
+    "size": 130692778,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 105,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 2049.9000000059605,
+    "submitted": 2142.2000000178814,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 2180.300000011921,
+    "responseEnd": 833.7000000178814,
+    "domInteractive": 1879.300000011921
+   },
+   "result": {}
+  },
+  {
+   "name": "stream",
+   "run": 4,
+   "boot": {
+    "deflateCalls": 2,
+    "decoded": 1,
+    "dom": 1772.7999999821186,
+    "dataStart": 1773.0999999940395,
+    "dataEnd": 1786.5,
+    "characters": 174257040,
+    "atobStart": 1811.8999999761581,
+    "atobEnd": 1971.7999999821186,
+    "decodeStart": 2399.899999976158,
+    "size": 130692778,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 105,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 2412.699999988079,
+    "submitted": 2518.199999988079,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 2556.899999976158,
+    "responseEnd": 820.0999999940395,
+    "domInteractive": 1772.5999999940395
+   },
+   "result": {}
+  },
+  {
+   "name": "original",
+   "run": 4,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 767.9000000059605,
+    "dataStart": 768.3000000119209,
+    "dataEnd": 773.2000000178814,
+    "characters": 73491888,
+    "atobStart": 783.4000000059605,
+    "atobEnd": 843.2000000178814,
+    "decodeStart": 1026.2000000178814,
+    "size": 55118916,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 0,
+     "widthPt": 960,
+     "heightPt": 720,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 1045.9000000059605,
+    "submitted": 1050.2000000178814,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 1081.5,
+    "responseEnd": 373,
+    "domInteractive": 767.7000000178814
+   },
+   "result": {}
+  },
+  {
+   "name": "rust",
+   "run": 4,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 757.1999999880791,
+    "dataStart": 757.5999999940395,
+    "dataEnd": 763.2999999821186,
+    "characters": 73491888,
+    "atobStart": 772.6999999880791,
+    "atobEnd": 832.5999999940395,
+    "decodeStart": 1017.5,
+    "size": 55118916,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 0,
+     "widthPt": 960,
+     "heightPt": 720,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 1036.699999988079,
+    "submitted": 1041.699999988079,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 1069.699999988079,
+    "responseEnd": 353.09999999403954,
+    "domInteractive": 757
+   },
+   "result": {}
+  },
+  {
+   "name": "haskell",
+   "run": 4,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 1809.7999999821186,
+    "dataStart": 1810.199999988079,
+    "dataEnd": 1830.0999999940395,
+    "characters": 174257040,
+    "atobStart": 1853.4000000059605,
+    "atobEnd": 2019.199999988079,
+    "decodeStart": 2449.7999999821186,
+    "size": 130692778,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 105,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 2490.199999988079,
+    "submitted": 2589.4000000059605,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 2637.699999988079,
+    "responseEnd": 815.0999999940395,
+    "domInteractive": 1809.5
+   },
+   "result": {}
+  },
+  {
+   "name": "before",
+   "run": 4,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 2687.2000000178814,
+    "dataStart": 2687.5999999940395,
+    "dataEnd": 2705,
+    "characters": 238830024,
+    "atobStart": 2739.800000011921,
+    "atobEnd": 2972.800000011921,
+    "decodeStart": 3598.0999999940395,
+    "size": 179122516,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 1,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 3638.800000011921,
+    "submitted": 3731.300000011921,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 3776.9000000059605,
+    "responseEnd": 1404.2000000178814,
+    "domInteractive": 2687
+   },
+   "result": {}
+  },
+  {
+   "name": "stream",
+   "run": 5,
+   "boot": {
+    "deflateCalls": 2,
+    "decoded": 1,
+    "dom": 1751.2999999821186,
+    "dataStart": 1751.699999988079,
+    "dataEnd": 1764.199999988079,
+    "characters": 174257040,
+    "atobStart": 1788.199999988079,
+    "atobEnd": 1952.5999999940395,
+    "decodeStart": 2379.0999999940395,
+    "size": 130692778,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 105,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 2394.199999988079,
+    "submitted": 2490.5999999940395,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 2527.699999988079,
+    "responseEnd": 819.5999999940395,
+    "domInteractive": 1751.0999999940395
+   },
+   "result": {}
+  },
+  {
+   "name": "original",
+   "run": 5,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 909.0999999940395,
+    "dataStart": 909.5,
+    "dataEnd": 914.5999999940395,
+    "characters": 73491888,
+    "atobStart": 923.5,
+    "atobEnd": 981.8999999761581,
+    "decodeStart": 1160.7999999821186,
+    "size": 55118916,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 0,
+     "widthPt": 960,
+     "heightPt": 720,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 1183.3999999761581,
+    "submitted": 1188.699999988079,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 1218.5,
+    "responseEnd": 490.19999998807907,
+    "domInteractive": 908.8999999761581
+   },
+   "result": {}
+  },
+  {
+   "name": "rust",
+   "run": 5,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 789.5,
+    "dataStart": 789.8000000119209,
+    "dataEnd": 795.8000000119209,
+    "characters": 73491888,
+    "atobStart": 807.3000000119209,
+    "atobEnd": 872.2000000178814,
+    "decodeStart": 1059.800000011921,
+    "size": 55118916,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 0,
+     "widthPt": 960,
+     "heightPt": 720,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 1083.5,
+    "submitted": 1089.5,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 1123.800000011921,
+    "responseEnd": 391.40000000596046,
+    "domInteractive": 789.2000000178814
+   },
+   "result": {}
+  },
+  {
+   "name": "haskell",
+   "run": 5,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 1874.5,
+    "dataStart": 1874.8999999761581,
+    "dataEnd": 1888.7999999821186,
+    "characters": 174257040,
+    "atobStart": 1917.2999999821186,
+    "atobEnd": 2106.7999999821186,
+    "decodeStart": 2584.5999999940395,
+    "size": 130692778,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 105,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 2626.7999999821186,
+    "submitted": 2714.399999976158,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 2767.899999976158,
+    "responseEnd": 923.5999999940395,
+    "domInteractive": 1874.2999999821186
+   },
+   "result": {}
+  },
+  {
+   "name": "before",
+   "run": 5,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 2469.4000000059605,
+    "dataStart": 2469.699999988079,
+    "dataEnd": 2490.5,
+    "characters": 238830024,
+    "atobStart": 2521,
+    "atobEnd": 2810.0999999940395,
+    "decodeStart": 3440.4000000059605,
+    "size": 179122516,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 1,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 3481.7999999821186,
+    "submitted": 3578.7999999821186,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 3622,
+    "responseEnd": 1201.5,
+    "domInteractive": 2469.199999988079
+   },
+   "result": {}
+  },
+  {
+   "name": "native",
+   "run": 5,
+   "boot": {
+    "deflateCalls": 0,
+    "decoded": 1,
+    "dom": 1847.5999999940395,
+    "dataStart": 1848,
+    "dataEnd": 1861.199999988079,
+    "characters": 174257040,
+    "nativeStart": 1861.2999999821186,
+    "nativeEnd": 1943.2999999821186,
+    "decodeStart": 1946.7999999821186,
+    "size": 130692778,
+    "header": {
+     "version": 1,
+     "flags": 1,
+     "reqCaps": 105,
+     "widthPt": 988,
+     "heightPt": 748,
+     "fpsNum": 60,
+     "fpsDen": 1,
+     "coordMode": 1,
+     "playbackMode": 1,
+     "exportPolicy": 0,
+     "coordScale": 64,
+     "bgRgba": [
+      249,
+      246,
+      238,
+      255
+     ]
+    },
+    "decodeEnd": 1991.4000000059605,
+    "submitted": 2094.0999999940395,
+    "label": "1 / 1200 (60.0 fps, 100%)",
+    "canvas": [
+     1000,
+     756
+    ],
+    "nextRaf": 2134.5,
+    "responseEnd": 913.5,
+    "domInteractive": 1847.4000000059605
+   },
+   "result": {}
+  }
+ ]
+}

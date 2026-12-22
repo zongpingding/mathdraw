@@ -152,7 +152,7 @@ fn obj_concavity_and_close_intersections() {
     let gap = 1e-5;
     let pts = [P::new(-1., -1., 0.), P::new(1., -1., 0.), P::Y];
     let both: Vec<_> = pts.into_iter().chain(pts.map(|p| p + P::Z * gap)).collect();
-    let walls = build_polyhedron(&both, &[vec![0, 1, 2], vec![3, 4, 5]]).unwrap();
+    let walls = build_polyhedron(&both, &[vec![0, 1, 2], vec![3, 4, 5]], Default::default()).unwrap();
     assert_eq!(intersect_curve_surface(&[-P::Z, P::Z], &walls).len(), 2);
 }
 #[test]
@@ -161,8 +161,14 @@ fn near_far_visibility_and_perspective_gradient() {
     for z in [1., 10.] {
         assert!(c.clip_segment_near_far(-z * P::Z, P::X - z * P::Z).is_some());
     }
-    let face =
-        |z| build_polyhedron(&[P::new(-4., -4., z), P::new(4., -4., z), P::new(0., 4., z)], &[vec![0, 1, 2]]).unwrap();
+    let face = |z| {
+        build_polyhedron(
+            &[P::new(-4., -4., z), P::new(4., -4., z), P::new(0., 4., z)],
+            &[vec![0, 1, 2]],
+            Default::default(),
+        )
+        .unwrap()
+    };
     let line = [P::new(-1., 0., -2.), P::new(1., 0., -8.)];
     let visible = clip_curve_hlr(&line, &[&face(-0.5)], &c, VP);
     assert!(visible.polylines[0].visible);

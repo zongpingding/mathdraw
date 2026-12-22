@@ -10,7 +10,7 @@ Start with a complete sphere program, then work through 2D overlays and 3D surfa
 
 MathDraw runs as a **background geometry daemon + Haskell client**: the daemon executes geometry, hidden-line removal, and PDF/SVG/GLB export, while your Haskell program describes the scene over a Unix socket.
 
-This guide uses **Core RPC v7**. Upgrade the Haskell library and daemon together and restart any running daemon. Importing `MathDraw.Plain` brings both the pen helpers and Core records into scope.
+This guide uses **Core RPC v8**. Upgrade the Haskell library and daemon together and restart any running daemon. Importing `MathDraw.Plain` brings both the pen helpers and Core records into scope.
 
 ### Step 1: Verify your installation
 

@@ -122,7 +122,9 @@ fn dispatch_geometry(req: RpcRequest, cache: &mut DaemonCache, pins: &mut HashSe
         RegisterLoft { sections, u_segs, v_subdivs, closed_u, smooth_v } => {
             geometry::register_loft(&sections, u_segs, v_subdivs, closed_u, smooth_v, cache, pins)
         }
-        RegisterPolyhedron { vertices, faces } => geometry::register_polyhedron(&vertices, &faces, cache, pins),
+        RegisterPolyhedron { vertices, faces, opts } => {
+            geometry::register_polyhedron(&vertices, &faces, opts, cache, pins)
+        }
         RegisterRevolve { profile_rz, angle_range, u_segs, opts } => {
             geometry::register_revolve(&profile_rz, angle_range, u_segs, opts, cache, pins)
         }

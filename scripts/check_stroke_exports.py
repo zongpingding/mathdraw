@@ -16,7 +16,7 @@ from stroke_audit.pdf import read, triangles
 
 sys.path.insert(0, str(Path(__file__).parent / "text_audit"))
 from lifecycle import VIEW, asset, reject, shape
-from session import daemon, stamp
+from session import CORE_RPC_VERSION, daemon, stamp
 
 ROOT = Path("target/stroke-audit")
 OUT = Path("review/stroke")
@@ -86,7 +86,7 @@ def check_matrix():
 
 
 def validate(rpc):
-    reject(rpc, "RequireProtocol", "PROTOCOL_MISMATCH", version=6)
+    reject(rpc, "RequireProtocol", "PROTOCOL_MISMATCH", version=CORE_RPC_VERSION-1)
     cmd = line([(0.0, 0.0), (5.0, 5.0)], pen())
     wrong = [
         {"width_pt": -1.0},
@@ -340,7 +340,7 @@ def combine(baseline):
     names = []
     if baseline:
         with daemon(ROOT / "before/mathdraw-daemon", 5, ROOT / "old-version.log") as rpc:
-            reject(rpc, "RequireProtocol", "PROTOCOL_MISMATCH", version=6)
+            reject(rpc, "RequireProtocol", "PROTOCOL_MISMATCH", version=CORE_RPC_VERSION-1)
         for stage in ("before", "alpha", "after"):
             name = "09-" + stage
             for ext in (".pdf", ".svg"):
@@ -388,7 +388,7 @@ if __name__ == "__main__":
     opt = args.parse_args()
     ROOT.mkdir(parents=True, exist_ok=True)
     OUT.mkdir(parents=True, exist_ok=True)
-    with daemon(Path("target/release/mathdraw-daemon"), 7, ROOT / "check.log") as client:
+    with daemon(Path("target/release/mathdraw-daemon"), CORE_RPC_VERSION, ROOT / "check.log") as client:
         for check in [validate, coordinates, alpha, assets, frames, colored_coverage]:
             check(client)
     combine(opt.baseline)

@@ -24,7 +24,7 @@ makeBox x0 y0 z0 x1 y1 z1 =
         , [2, 3, 7, 6] -- back (+Y)
         , [3, 0, 4, 7] -- left (-X)
         ]
-  in meshPolyhedron verts faces
+  in meshPolyhedron defaultPolyhedron verts faces
 
 -- Parametric planar quad from origin p0 with edge vectors du and dv.
 planeQuad :: Pt3 -> Vec3 -> Vec3 -> Int -> Int -> Draw Mesh3D

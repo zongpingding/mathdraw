@@ -35,12 +35,17 @@ def installed_rpc(path, symbolic):
         stream.settimeout(15)
         stream.connect(str(path))
         with stream.makefile("rb") as incoming:
-            assert request("RequireProtocol", version=6)["error"]["code"] == "PROTOCOL_MISMATCH"
-            assert request("RequireProtocol", version=7)["status"] == "Ok"
+            assert request("RequireProtocol", version=7)["error"]["code"] == "PROTOCOL_MISMATCH"
+            assert request("RequireProtocol", version=8)["status"] == "Ok"
             assert request("BeginScope")["status"] == "Ok"
             sphere = dict(center=[0., 0., 0.], radius=1., u_segs=24, v_segs=12)
             mesh = request("RegisterPrimitive", spec={"Sphere": sphere})
             assert mesh["status"] == "Handle", mesh
+            for angle in (None, 100.):
+                poly = request("RegisterPolyhedron", opts=dict(crease_angle_deg=angle),
+                               vertices=[[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                               faces=[[0, 1, 2], [1, 0, 3]])
+                assert poly["status"] == "Handle", poly
             assert request("EndScope", transfer=[])["status"] == "Ok"
             args = dict(eq1="x*y", eq2="z", grid_res=8, bbox_min=[-1.] * 3,
                         bbox_max=[1.] * 3, timeout_ms=5000, require_symbolic=True)

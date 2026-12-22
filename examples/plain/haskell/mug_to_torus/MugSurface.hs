@@ -1,5 +1,5 @@
 -- Shared Catmull-Clark cage for all frames. Only the vertex coordinates change.
-module MugSurface (geometry) where
+module MugSurface (geometry, indexedGeometry) where
 
 import Data.Array (Array, (!), accumArray, array, bounds, elems, indices, listArray)
 import Data.List (foldl')
@@ -124,22 +124,25 @@ refine (Cage fs grid fields) = Cage quads linesUV (map smooth fields)
           where ns = around ! i
                 deltas = [add (add (ps ! j) (centres ! k)) (scale (-2) (ps ! i)) | (j,k) <- ns]
 
-model :: (Faces,Grid,[(Pt3,Pt3,Pt3)])
-model = (fs,grid,zip3 (elems mug) (elems filled) target)
+-- Keep the cage, connectivity and target poses shared across an animation.
+indexedGeometry :: Int -> Double -> Double -> (Field, Faces, Grid)
+indexedGeometry levels = pose
   where
     base = cup False
     paths = [(even k,[a,b]) | f <- faces, (k,(a,b)) <- zip [0::Int ..] (sides f), a < b]
     cage = Cage faces paths ([base,cup True] ++ coordinates base)
-    Cage fs grid poses = refine (refine cage)
+    Cage fs grid poses = iterate refine cage !! levels
     (mug,filled,uv,vw) = case poses of
       [p,q,r,s] -> (p,q,r,s)
       _ -> error "missing subdivision fields"
     target = [(r*cos u,0.435*sin v,r*sin u) | ((x,y,c),(s,_,_)) <- zip (elems uv) (elems vw),
                let u = atan2 y x, let v = atan2 s c, let r = 0.98+0.435*cos v]
+    points = zip3 (elems mug) (elems filled) target
+    blend t p q = add (scale (1-t) p) (scale t q)
+    pose a b = (field [blend b (blend a p q) r | (p,q,r) <- points], fs, grid)
 
 geometry :: Double -> Double -> ([Pt3],Faces,[(Bool,[Pt3])])
-geometry a b = (elems ps, fs, [(dir,map (ps !) line) | (dir,line) <- grid])
+geometry = sample (indexedGeometry 2)
   where
-    (fs,grid,poses) = model
-    blend t p q = add (scale (1-t) p) (scale t q)
-    ps = field [blend b (blend a p q) r | (p,q,r) <- poses]
+    sample make a b = (elems ps, fs, [(dir,map (ps !) line) | (dir,line) <- grid])
+      where (ps,fs,grid) = make a b

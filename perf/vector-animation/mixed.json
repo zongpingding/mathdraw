@@ -1,0 +1,9 @@
+{
+  "node": "v22.24.0",
+  "zlib": "1.4",
+  "frames": 600,
+  "original": 89041389,
+  "mixed": 63541226,
+  "smaller": 600,
+  "corners": 38044224
+}

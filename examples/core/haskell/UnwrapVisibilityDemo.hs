@@ -72,7 +72,7 @@ row host ink shift = do
         , matTransparency   = PerFacet
         , matShading        = Faceted
         }
-  bar <- meshPolyhedron [p 0.0 (-0.98), p 0.0 0.98, p 0.22 0.98, p 0.22 (-0.98)] [[0, 1, 2, 3]]
+  bar <- meshPolyhedron (PolyhedronSpec Nothing) [p 0.0 (-0.98), p 0.0 0.98, p 0.22 0.98, p 0.22 (-0.98)] [[0, 1, 2, 3]]
   heading <- title "Camera"
   let cam = CameraSpec (-6.0, 0.0, 0.6) (0.0, 0.0, 0.08) 35.0 (Just 1.32) Nothing Nothing
       viewSpec = ViewSpec cam defaultLightingSpec defaultRenderSpec Nothing

@@ -284,6 +284,10 @@ data SweepSpec = SweepSpec
   , sweepClosureEps :: Double
   } deriving (Show, Eq)
 
+data PolyhedronSpec = PolyhedronSpec
+  { polyCreaseAngleDeg :: Maybe Double
+  } deriving (Show, Eq)
+
 data RevolveSpec = RevolveSpec
   { revolveClampFull :: Bool
   , revolveClosedV   :: Bool

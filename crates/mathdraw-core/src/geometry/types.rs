@@ -301,6 +301,13 @@ impl Default for AssetFlattenSpec {
     }
 }
 
+/// Normal construction for indexed polygon meshes. None preserves the normal of each polygon.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolyhedronSpec {
+    pub crease_angle_deg: Option<f64>,
+}
+
 /// Boundary closure options for surfaces of revolution (`revolve`).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(default)]

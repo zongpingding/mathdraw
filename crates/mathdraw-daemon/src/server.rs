@@ -339,18 +339,24 @@ mod tests {
     }
 
     #[test]
-    fn require_protocol_v7_accepts_and_v6_rejects() {
+    fn require_protocol_accepts_current_and_rejects_previous() {
         let mut cache = DaemonCache::new(DaemonCacheConfig::default());
         let mut pins = PinStack::new();
         let mut cas = CasWorkerClient::new("unused".into());
         let mut anim = crate::dispatch::export::AnimSessionState::default();
 
         assert!(matches!(
-            dispatch_scoped(RpcRequest::RequireProtocol { version: 6 }, &mut cache, &mut pins, &mut cas, &mut anim),
+            dispatch_scoped(RpcRequest::RequireProtocol { version: crate::protocol::CORE_RPC_VERSION - 1 }, &mut cache, &mut pins, &mut cas, &mut anim),
             RpcResponse::Err { error } if error.code == "PROTOCOL_MISMATCH"
         ));
         assert!(matches!(
-            dispatch_scoped(RpcRequest::RequireProtocol { version: 7 }, &mut cache, &mut pins, &mut cas, &mut anim),
+            dispatch_scoped(
+                RpcRequest::RequireProtocol { version: crate::protocol::CORE_RPC_VERSION },
+                &mut cache,
+                &mut pins,
+                &mut cas,
+                &mut anim
+            ),
             RpcResponse::Ok
         ));
     }

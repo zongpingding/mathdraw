@@ -5,7 +5,7 @@ import subprocess
 
 from lifecycle import DEST, FIXTURES, asset, font, shape
 from pdf_objects import Document
-from session import daemon, panel, stamp
+from session import CORE_RPC_VERSION, daemon, panel, stamp
 
 CASES = [
     ("latin","Latin.ttf","office ffi ﬃ",0,[]),
@@ -78,5 +78,5 @@ def check(rpc):
 
 
 if __name__ == "__main__":
-    with daemon(Path("target/debug/mathdraw-daemon"),7,DEST/"extract.log") as session:
+    with daemon(Path("target/debug/mathdraw-daemon"),CORE_RPC_VERSION,DEST/"extract.log") as session:
         check(session)

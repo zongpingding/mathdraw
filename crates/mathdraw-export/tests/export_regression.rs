@@ -60,6 +60,7 @@ fn crossing(alpha: f32) -> Scene3D {
         build_polyhedron(
             &[P::new(-1., -1., -k), P::new(1., -1., k), P::new(1., 1., k), P::new(-1., 1., -k)],
             &[vec![0, 1, 2, 3]],
+            Default::default(),
         )
         .unwrap()
     };
@@ -168,9 +169,12 @@ fn partial_near_and_far_faces_are_retriangulated() {
     let mut s = test_sphere_scene();
     s.camera = CameraSpec::perspective_with_clip(P::ZERO, -P::Z, 90., 1., 10.);
     for z in [-0.5, -11.] {
-        s.meshes[0].mesh =
-            build_polyhedron(&[P::new(-1., -1., -2.), P::new(1., -1., -2.), P::new(0., 1., z)], &[vec![0, 1, 2]])
-                .unwrap();
+        s.meshes[0].mesh = build_polyhedron(
+            &[P::new(-1., -1., -2.), P::new(1., -1., -2.), P::new(0., 1., z)],
+            &[vec![0, 1, 2]],
+            Default::default(),
+        )
+        .unwrap();
         let panel = s.render_2d(VP).unwrap();
         let m = &panel.meshes[0];
         assert_eq!(m.front_tris.len() + m.back_tris.len(), 2);
@@ -284,6 +288,7 @@ fn hidden_dash_phase_survives_glass_layer_changes_and_color_samples() {
         build_polyhedron(
             &[P::new(-w, -1., z), P::new(w, -1., z), P::new(w, 1., z), P::new(-w, 1., z)],
             &[vec![0, 1, 2, 3]],
+            Default::default(),
         )
         .unwrap()
     };

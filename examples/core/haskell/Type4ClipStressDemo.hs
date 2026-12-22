@@ -126,7 +126,7 @@ cubeGeo s =
         , [0, 1, 5, 4], [2, 3, 7, 6]
         , [1, 2, 6, 5], [3, 0, 4, 7]
         ]
-  in meshPolyhedron pts faces
+  in meshPolyhedron (PolyhedronSpec Nothing) pts faces
 
 buildDemo :: Draw ()
 buildDemo = do

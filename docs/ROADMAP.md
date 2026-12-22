@@ -28,7 +28,7 @@ Core 支持 `prepareScene`、持久网格节点 ID、`measurePreparedFrame` 和 
 动画功能面向离线导出。PDF 动画可由 LaTeX `animate` 封装，SVG 动画可将离散帧组织成单个文件，视频可由 FFmpeg 编码。当前路线聚焦于复用场景和逐帧导出，实时渲染、局部 BVH 复用、动态曲线和几何替换尚未列入计划。[十二面体 SVG](../assets/animations/dodecahedron-unfolding.svg) · [轨道观测台视频](OBSERVATORY.md)
 
 - **当前支持**　Core 的 `shipoutMdva` 和 Lab 的 `shipoutRigMdva` 可流式导出 MDVA v1.1。配套的 `mathdraw wrap-html` 生成离线 HTML 播放器。写入器与播放器已支持 Gouraud、参考帧差分和网格线端点索引。[格式与播放语义](ARCHITECTURE.md#pdf-和-svg-合成)
-- **无损体积优化**　待验证折线批次共享坐标、同色相邻三角形合并及已有色带边界提取。后续研究独立颜色索引和跨帧拓扑复用。[实施方案](MDVA_HASKELL_OPTIMIZATION_PLAN.md)
+- **无损体积优化**　已接入三角形位置与颜色分开编码、同色相邻面及已有色带的边界提取、批内与跨批折线坐标共享。后续单独评估资源字典、分字段复用和带精确残差的跨帧预测。[实验与限制](../perf/vector-animation/P0.md) · [实施方案](MDVA_HASKELL_OPTIMIZATION_PLAN.md)
 - **有界帧级并行**　Rust 马克杯示例已有并行生成与按序写入。daemon 当前逐帧渲染并推送。先复测历史双球对照，再评估准备场景的有界并行，记录端到端耗时与峰值内存，并核对预算、帧序、出错时的回收与原子发布。历史样本的压缩开销较低，暂缓增加可配置压缩档位。[历史计时与并行对照](../perf/mdva-size/README.md#历史分阶段计时与并行对照)
 - **独立扩展实验**　ThorVG 的 WebGPU/WebGL 播放后端、多页 PDF 分镜、2D dotLottie 分别评估。dotLottie 需验证降为独立帧前能否保留对象身份与路径对应。每项单独提供可复现的收益和实现成本，再决定是否接入。
 

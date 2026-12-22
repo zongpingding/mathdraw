@@ -1,0 +1,19 @@
+{
+  "rustPayload": 55089964,
+  "haskellPayload": 55123793,
+  "items": 55041,
+  "points": 24944914,
+  "frames": 1200,
+  "marginPt": 14,
+  "haskellHtmlBytes": 73599804,
+  "haskellSha256": "40b739c9d40acfa5f3a358b6dd0956cd51b9f301d4cf4cbffd69116b5748632e",
+  "haskellFileBytes": 55152745,
+  "haskellPagePt": [
+    988,
+    748
+  ],
+  "rustPagePt": [
+    960,
+    720
+  ]
+}

@@ -19,6 +19,7 @@ fn camera_near_far_and_hlr_projection_accuracy() {
     let wall = build_polyhedron(
         &[P::new(3.5, -1.0, 5.0), P::new(4.5, -1.0, 5.0), P::new(4.5, 1.0, 5.0), P::new(3.5, 1.0, 5.0)],
         &[vec![0, 1, 2, 3]],
+        Default::default(),
     )
     .unwrap();
     let edge = [P::new(4.0, -0.5, 0.0), P::new(4.0, 0.5, 0.0)];
@@ -30,6 +31,7 @@ fn camera_near_far_and_hlr_projection_accuracy() {
     let p_wall = build_polyhedron(
         &[P::new(-4.0, -4.0, -5.0), P::new(4.0, -4.0, -5.0), P::new(0.0, 4.0, -5.0)],
         &[vec![0, 1, 2]],
+        Default::default(),
     )
     .unwrap();
     let line = [P::new(-1.0, 0.0, -2.0), P::new(1.0, 0.0, -8.0)];
@@ -60,7 +62,7 @@ fn mesh_uv_concave_lightcut_sweep_and_panics() {
     // 2. Concave U-shaped polygon must have area 7.0
     let pts = [(0.0, 0.0), (3.0, 0.0), (3.0, 3.0), (2.0, 3.0), (2.0, 1.0), (1.0, 1.0), (1.0, 3.0), (0.0, 3.0)];
     let vs: Vec<_> = pts.iter().map(|&(x, y)| P::new(x, y, 0.0)).collect();
-    let u = build_polyhedron(&vs, &[(0..8).collect()]).unwrap();
+    let u = build_polyhedron(&vs, &[(0..8).collect()], Default::default()).unwrap();
     let area: f64 = u.indices.iter().map(|&[a, b, c]| (vs[b] - vs[a]).cross(vs[c] - vs[a]).length() / 2.0).sum();
     assert!((area - 7.0).abs() < 1e-6, "expected area 7, got {}", area);
 
@@ -153,6 +155,7 @@ fn ssi_bbox_clamp_and_interior_wrapped_occlusion() {
     let blocker = build_polyhedron(
         &[P::new(-0.25, -0.25, 1.0), P::new(0.25, -0.25, 1.0), P::new(0.25, 0.25, 1.0), P::new(-0.25, 0.25, 1.0)],
         &[vec![0, 1, 2, 3]],
+        Default::default(),
     )
     .unwrap();
     let mat = MaterialSpec {

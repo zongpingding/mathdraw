@@ -1,12 +1,13 @@
 use mathdraw_core::text::{FontSpec, PositionedGlyph, PositionedRunSpec, TextMetrics, TextSpec};
 use mathdraw_core::{
     AssetFlattenSpec, BoolOp, ColorRgba, FillRule, GeometrySolver, MaterialSpec, MeshImportSpec, Path2DItem, PathCmd,
-    PrimitiveSpec, Profile2D, ProfileRegion, RegionOp, RevolveSpec, StrokeStyle, SweepSpec, TuningSpec, UVRect,
+    PolyhedronSpec, PrimitiveSpec, Profile2D, ProfileRegion, RegionOp, RevolveSpec, StrokeStyle, SweepSpec, TuningSpec,
+    UVRect,
 };
 use mathdraw_core::{GeomHandle, GeomInput};
 use serde::{Deserialize, Serialize};
 
-pub const CORE_RPC_VERSION: u32 = 7;
+pub const CORE_RPC_VERSION: u32 = 8;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub enum RpcSolver {
@@ -503,7 +504,7 @@ fn default_anim_background() -> ColorRgba {
     ColorRgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
 }
 
-/// Immediate Unix Domain Socket RPC request (MessagePack, Protocol v7).
+/// Immediate Unix Domain Socket RPC request (MessagePack, Protocol v8).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op")]
 pub enum RpcRequest {
@@ -636,6 +637,7 @@ pub enum RpcRequest {
     RegisterPolyhedron {
         vertices: Vec<[f64; 3]>,
         faces: Vec<Vec<usize>>,
+        opts: PolyhedronSpec,
     },
     RegisterRevolve {
         profile_rz: Vec<[f64; 2]>,

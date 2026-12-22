@@ -11,7 +11,7 @@ use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const CORE_RPC_VERSION: u32 = 7;
+const CORE_RPC_VERSION: u32 = 8;
 const CAS_PROTOCOL_VERSION: u8 = mathdraw_cas_worker::VERSION;
 const HELP: &str = "Usage: mathdraw --help | --version
        mathdraw daemon [--socket PATH] [--max-cache-mb N] [--cas-timeout-ms N] [--cas-adapter /PATH]
