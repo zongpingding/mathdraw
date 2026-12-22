@@ -355,6 +355,11 @@ fn flatten_path_to_rings(cmds: &[PathCmd], flatten: AssetFlattenSpec, scale: f64
     rings
 }
 
+/// Computes the regularized 2D boolean union of raw polygon rings (eliminating T-junctions and internal edges).
+pub fn union_rings_2d(rings: &[Vec<[f64; 2]>]) -> Region2Data {
+    regularize_rings(rings, FillRule::NonZero)
+}
+
 pub(crate) fn regularize_rings(rings: &[Vec<[f64; 2]>], fill_rule: FillRule) -> Region2Data {
     let Some((lo, hi)) = bounds_of_rings(rings.iter().map(Vec::as_slice)) else {
         return Region2Data::empty();

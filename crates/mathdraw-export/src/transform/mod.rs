@@ -6,6 +6,7 @@
 
 pub mod iso_bands;
 pub mod rdo_fit;
+mod stitch;
 mod vis2d;
 
 use glam::DVec2 as V;
@@ -207,7 +208,7 @@ impl DisplaySink for TransformSink<'_> {
         _dash_offset_pt: f32,
         path: &[DisplayPathCmd],
     ) -> Result<(), Self::Error> {
-        let cmds = rdo_fit::convert_display_path(path, self.page_h, self.spec.stroke_rdo);
+        let cmds = rdo_fit::convert_display_path(path, self.page_h, None);
         if !cmds.is_empty() {
             self.current().nodes.push(OverlayNode::Path(Path2DItem {
                 cmds,
@@ -371,7 +372,8 @@ pub fn transform_scene(scene: &RenderedScene2D, spec: &BoxTransformSpec) -> Resu
         };
         let mut sink = TransformSink::new(scene.viewport_pt.1, spec);
         lower_page_to_sink(&page, &mut sink)?;
-        let layer = sink.finish();
+        let mut layer = sink.finish();
+        stitch::coalesce_layer_strokes(&mut layer, spec.stroke_rdo);
         if !layer.nodes.is_empty() {
             out.overlays_2d.push(layer);
         }

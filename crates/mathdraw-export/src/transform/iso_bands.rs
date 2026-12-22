@@ -185,21 +185,6 @@ fn build_scalar_tris(tris: &[([V; 3], [ColorRgba; 3])], channel: ScalarChannel) 
     Some(out)
 }
 
-fn add_directed_edge(edges: &mut HashMap<(Key, Key), (i32, V, V)>, a: V, b: V) {
-    let (ka, kb) = (qkey(a), qkey(b));
-    if ka == kb {
-        return;
-    }
-    if let Some(rev) = edges.get_mut(&(kb, ka)) {
-        rev.0 -= 1;
-        if rev.0 == 0 {
-            edges.remove(&(kb, ka));
-        }
-        return;
-    }
-    edges.entry((ka, kb)).and_modify(|e| e.0 += 1).or_insert((1, a, b));
-}
-
 fn lerp_iso(p0: V, p1: V, s0: f64, s1: f64, level: f64) -> V {
     let (a, b, sa, sb) = if (p0.x, p0.y) <= (p1.x, p1.y) { (p0, p1, s0, s1) } else { (p1, p0, s1, s0) };
     let d = sb - sa;
@@ -207,59 +192,45 @@ fn lerp_iso(p0: V, p1: V, s0: f64, s1: f64, level: f64) -> V {
     a + (b - a) * t
 }
 
-fn clip_tri_above(tri: &ScalarTri, level: f64, edges: &mut HashMap<(Key, Key), (i32, V, V)>) {
+fn push_tri_above_poly(tri: &ScalarTri, level: f64, polys: &mut Vec<Vec<[f64; 2]>>) {
     if tri.s_max < level {
         return;
     }
     if tri.s_min >= level {
-        add_directed_edge(edges, tri.p[0], tri.p[1]);
-        add_directed_edge(edges, tri.p[1], tri.p[2]);
-        add_directed_edge(edges, tri.p[2], tri.p[0]);
+        polys.push(vec![[tri.p[0].x, tri.p[0].y], [tri.p[1].x, tri.p[1].y], [tri.p[2].x, tri.p[2].y]]);
         return;
     }
-    let mut poly = [V::ZERO; 4];
-    let mut len = 0usize;
+    let mut ring = Vec::with_capacity(4);
     for i in 0..3 {
         let j = (i + 1) % 3;
         let (in_i, in_j) = (tri.s[i] >= level, tri.s[j] >= level);
         if in_i {
-            poly[len] = tri.p[i];
-            len += 1;
+            ring.push([tri.p[i].x, tri.p[i].y]);
         }
         if in_i != in_j {
-            poly[len] = lerp_iso(tri.p[i], tri.p[j], tri.s[i], tri.s[j], level);
-            len += 1;
+            let p = lerp_iso(tri.p[i], tri.p[j], tri.s[i], tri.s[j], level);
+            ring.push([p.x, p.y]);
         }
     }
-    for i in 0..len {
-        add_directed_edge(edges, poly[i], poly[(i + 1) % len]);
+    if ring.len() >= 3 {
+        polys.push(ring);
     }
 }
 
-fn chain_closed_loops(edges: HashMap<(Key, Key), (i32, V, V)>) -> Vec<Vec<V>> {
-    let mut adj: HashMap<Key, Vec<(Key, V, V)>> = HashMap::new();
-    for ((ka, kb), (cnt, a, b)) in edges {
-        let entry = adj.entry(ka).or_default();
-        for _ in 0..cnt.max(0) {
-            entry.push((kb, a, b));
-        }
+fn union_level_loops(stri: &[ScalarTri], level: f64) -> Vec<Vec<V>> {
+    let mut polys = Vec::with_capacity(stri.len());
+    for t in stri {
+        push_tri_above_poly(t, level, &mut polys);
     }
-    let mut keys: Vec<Key> = adj.keys().copied().collect();
-    keys.sort_unstable();
-    let mut loops = Vec::new();
-    for start in keys {
-        while let Some((mut next, a, b)) = adj.get_mut(&start).and_then(Vec::pop) {
-            let mut ring = vec![a, b];
-            let mut cur = next;
-            while cur != start {
-                let Some((nk, _, nb)) = adj.get_mut(&cur).and_then(Vec::pop) else { break };
-                ring.push(nb);
-                next = nk;
-                cur = next;
-            }
-            if ring.len() >= 3 {
-                loops.push(ring);
-            }
+    if polys.is_empty() {
+        return Vec::new();
+    }
+    let reg = mathdraw_core::region2::union_rings_2d(&polys);
+    let mut loops = Vec::with_capacity(reg.components.len() * 2);
+    for comp in reg.components {
+        loops.push(comp.outer.into_iter().map(|p| V::new(p[0], p[1])).collect());
+        for hole in comp.holes {
+            loops.push(hole.into_iter().map(|p| V::new(p[0], p[1])).collect());
         }
     }
     loops
@@ -307,11 +278,7 @@ pub fn vectorize_iso_bands(tris: &[([V; 3], [ColorRgba; 3])], spec: &IsoBandSpec
 
     for k in 0..bands {
         let level = levels[k];
-        let mut edges = HashMap::new();
-        for t in &stri {
-            clip_tri_above(t, level, &mut edges);
-        }
-        let loops = chain_closed_loops(edges);
+        let loops = union_level_loops(&stri, level);
         let mut cmds = Vec::new();
         for ring in &loops {
             if ring_area_2d(ring) < spec.min_area_pt2 {
@@ -393,12 +360,8 @@ pub fn vectorize_contour_lines(tris: &[([V; 3], [ColorRgba; 3])], spec: &Contour
     }
     let mut nodes = Vec::new();
     if let Some(fill) = spec.base_fill {
-        let mut edges = HashMap::new();
-        for t in &stri {
-            clip_tri_above(t, 0.0, &mut edges);
-        }
         let mut cmds = Vec::new();
-        for ring in chain_closed_loops(edges) {
+        for ring in union_level_loops(&stri, 0.0) {
             append_poly_cmds(&mut cmds, &ring, true, spec.rdo);
         }
         if !cmds.is_empty() {
