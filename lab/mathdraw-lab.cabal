@@ -39,7 +39,7 @@ test-suite lab-test
   hs-source-dirs:   test src
   main-is:          LabSpec.hs
   default-language: Haskell2010
-  ghc-options:      -Wall -Werror
+  ghc-options:      -Wall -Werror -threaded -rtsopts -with-rtsopts=-N
   other-modules:
     MathDraw.Lab
     MathDraw.Lab.Base

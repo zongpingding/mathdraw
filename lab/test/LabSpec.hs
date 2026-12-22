@@ -10,10 +10,10 @@ import MathDraw.Lab
 import MathDraw.Lab.Internal.Diagnostic
 import MathDraw.Lab.Internal.Mat4
 import MathDraw.Lab.Internal.Plot2D
-import MathDraw.Lab.Runner (daemonSocketFromEnv, defaultMdvaSpec, exportAnimMdva, exportFigure)
+import MathDraw.Lab.Runner (daemonSocketFromEnv, defaultMdvaSpec, exportAnimMdva, exportAnimMdvaPar, exportFigure)
 import System.Directory (doesFileExist, removeFile)
 import System.Exit (exitFailure)
-import System.IO (hPutStrLn, stderr)
+import System.IO (IOMode (ReadMode), hGetContents, hPutStrLn, stderr, withBinaryFile)
 
 assertEq :: (Eq a, Show a) => String -> a -> a -> IO ()
 assertEq name expected actual =
@@ -236,6 +236,52 @@ runLiveDaemonTests sock = do
       assertEq "transformBox+stackBoxes MDVA frames" 4 (C.animFrameCount rep)
       assertTrue "transformBox+stackBoxes MDVA bytes > 0" (C.animTotalFileBytes rep > 0)
     Left err -> hPutStrLn stderr ("  [FAIL] transformBox+stackBoxes failed: " ++ show err) >> exitFailure
+
+  -- Layer 3: meshUpdateVertices topology reuse + VERTEX_COUNT_MISMATCH check
+  let tetVerts0 = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)]
+      tetVerts1 = [(0.0, 0.0, 0.0), (1.2, 0.1, 0.0), (0.0, 1.1, 0.0), (0.0, 0.0, 1.3)]
+      tetFaces  = [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]]
+      tetCols   = [(0.9, 0.2, 0.2), (0.2, 0.9, 0.2), (0.2, 0.2, 0.9), (0.9, 0.9, 0.2)]
+  resUpd <- C.runMathDraw sock $
+    C.withScope C.ReleaseAll $ do
+      base <- C.meshPolyhedron tetVerts0 tetFaces
+      moved <- C.meshUpdateVertices tetVerts1 (Just tetCols) base
+      C.meshBounds moved
+  case resUpd of
+    Right ((_, _, _), (mx, my, mz)) -> do
+      assertTrue "meshUpdateVertices updates bounding box" (abs (mx - 1.2) < 1.0e-9 && abs (my - 1.1) < 1.0e-9 && abs (mz - 1.3) < 1.0e-9)
+    Left err -> hPutStrLn stderr ("  [FAIL] meshUpdateVertices failed: " ++ show err) >> exitFailure
+
+  resUpdErr <- C.runMathDraw sock $
+    C.withScope C.ReleaseAll $ do
+      base <- C.meshPolyhedron tetVerts0 tetFaces
+      C.meshUpdateVertices (take 3 tetVerts1) Nothing base
+  case resUpdErr of
+    Left (C.DrawError code _) -> assertEq "meshUpdateVertices rejects wrong vertex count" "VERTEX_COUNT_MISMATCH" code
+    Right _ -> hPutStrLn stderr "  [FAIL] meshUpdateVertices unexpectedly accepted wrong vertex count" >> exitFailure
+
+  -- Layer 2: exportAnimMdvaPar produces byte-for-byte identical MDVA to sequential exportAnimMdva
+  let seqPath = "/tmp/lab_par_seq_test.mdva"
+      parPath = "/tmp/lab_par_par_test.mdva"
+      parSpec = defaultMdvaSpec 30
+      parFrame k =
+        let a = fromIntegral k * 0.25
+        in scene3d [ solid (matteMaterial steelBlue) (silhouetteOutline 0.5) (sphere (0.7 + 0.05 * sin a)) ]
+             |> render3d (defaultView (4.0 * cos a, -4.0 * sin a, 2.0) (0.0, 0.0, 0.0)) (C.Viewport 120.0 90.0)
+  resSeq <- exportAnimMdva sock seqPath parSpec 6 parFrame
+  resPar <- exportAnimMdvaPar sock parPath parSpec 6 parFrame
+  case (resSeq, resPar) of
+    (Right rSeq, Right rPar) -> do
+      assertEq "parallel MDVA frame count" (C.animFrameCount rSeq) (C.animFrameCount rPar)
+      assertEq "parallel MDVA byte size" (C.animTotalFileBytes rSeq) (C.animTotalFileBytes rPar)
+      sameBytes <- withBinaryFile seqPath ReadMode $ \h1 ->
+        withBinaryFile parPath ReadMode $ \h2 -> do
+          b1 <- hGetContents h1
+          b2 <- hGetContents h2
+          pure $! (b1 == b2)
+      assertTrue "parallel MDVA is byte-for-byte identical to sequential" sameBytes
+    (Left e, _) -> hPutStrLn stderr ("  [FAIL] sequential MDVA baseline failed: " ++ show e) >> exitFailure
+    (_, Left e) -> hPutStrLn stderr ("  [FAIL] parallel MDVA failed: " ++ show e) >> exitFailure
 
 runGroup4PureTests :: IO ()
 runGroup4PureTests = do

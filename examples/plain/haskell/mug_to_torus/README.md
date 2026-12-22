@@ -3,7 +3,7 @@
 默认输出 60 fps × 10 秒的完整往返动画，共 600 帧。画布为 960 × 720 pt（含边距 988 × 748 pt）。与 [Rust 路径版](../../../rust/examples/mug_to_torus/README.md)共用形变思路，着色与消隐交给 MathDraw 三维渲染器。
 
 - [MugSurface.hs](MugSurface.hs) 用共享顶点连接杯把和杯壁，求解调和坐标，做两轮 Catmull–Clark 细分。杯底升起、杯腔收拢、曲面展开为圆环，UV 线随同一网格移动。
-- [MugToTorus.hs](MugToTorus.hs) 用 `meshPolyhedron`、`meshNode`、`poly3d` 与 `renderScene` 生成三维精确消隐帧；在默认/分层 RDO 模式下，通过 `transformBox transformCompact` 将三维 `TriBatch` 转为 16 级等照度色带并对 UV 网格线做 RDO 曲线拟合，再用 `stackBoxes` 与地面投影层合成，并配合 `animSpecCompact`（`GOP=60` + 预测路径编码）导出 MDVA / 自包含 HTML。`raw` 模式保留原始 Gouraud `DisplayTri` 作为无损基线对照。
+- [MugToTorus.hs](MugToTorus.hs) 先用 `meshPolyhedron` 构建基础拓扑网格，逐帧通过 `meshUpdateVertices` 复用拓扑并更新顶点坐标与颜色，结合 `runAnimHtmlParWith` 多核并行驱动 `meshNode`、`poly3d` 与 `renderScene` 生成三维精确消隐帧；在默认/分层 RDO 模式下，通过 `transformBox transformCompact` 将三维 `TriBatch` 转为 16 级等照度色带并对 UV 网格线做 RDO 曲线拟合，再用 `stackBoxes` 与地面投影层合成，并配合 `animSpecCompact`（`GOP=60` + 预测路径编码）导出 MDVA / 自包含 HTML。`raw` 模式保留原始 Gouraud `DisplayTri` 作为无损基线对照。
 
 ## 构建
 
@@ -15,7 +15,7 @@ mkdir -p target/mug-haskell-example
 (
   cd lab &&
   cabal build lib:mathdraw-lab &&
-  cabal exec -- ghc -O2 -Wall -Werror -XHaskell2010 \
+  cabal exec -- ghc -O2 -threaded -rtsopts -with-rtsopts=-N -Wall -Werror -XHaskell2010 \
     -package mathdraw -package mathdraw-lab -package array -package containers \
     -i../examples/plain/haskell/mug_to_torus -outputdir ../target/mug-haskell-example \
     ../examples/plain/haskell/mug_to_torus/MugToTorus.hs -o ../target/mug-haskell-example/mug

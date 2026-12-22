@@ -82,6 +82,7 @@ pub(crate) fn request(req: &mut RpcRequest, map: &mut Map<'_>) -> Result<(), Eng
         | IntersectCurveSurface { target, .. }
         | BuildInstancedMesh { target, .. }
         | SetVertexColors { target, .. }
+        | UpdateMeshVertices { target, .. }
         | BoundingBox { target } => mesh(target, map),
         Split { target, cutter, .. } => {
             mesh(target, map)?;

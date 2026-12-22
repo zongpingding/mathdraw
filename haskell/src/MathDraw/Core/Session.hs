@@ -1,5 +1,8 @@
 module MathDraw.Core.Session
-  ( rpcDraw
+  ( Session
+  , rpcDraw
+  , withSession
+  , runInSession
   , runMathDraw
   , withScope
   , boxResources
@@ -17,7 +20,7 @@ import MathDraw.Core.Layout (Box2D (..))
 import System.IO.Error (tryIOError)
 import MathDraw.Core.Types
 import MathDraw.Core.Wire (parseResponse)
-import MathDraw.Wire.Client (callRpc, closeDaemon, connectDaemon)
+import MathDraw.Wire.Client (EngineConn, callRpc, closeDaemon, connectDaemon)
 import MathDraw.Wire.MsgPack (MpVal (..))
 
 rpcDraw :: MpVal -> ([(String, MpVal)] -> Either String a) -> Draw a
@@ -28,17 +31,29 @@ rpcDraw req parseOk = Draw $ \conn -> do
     Right (Left wireErr) -> Left (DrawError "WIRE_ERR" wireErr)
     Right (Right mpVal) -> parseResponse DrawError mpVal parseOk
 
-runMathDraw :: FilePath -> Draw a -> IO (Either DrawError a)
-runMathDraw sockPath action =
+newtype Session = Session EngineConn
+
+withSession :: FilePath -> (Session -> IO (Either DrawError a)) -> IO (Either DrawError a)
+withSession sockPath body =
   bracket
     (connectDaemon sockPath)
     (\conn -> tryIOError (callRpc conn (MpMap [("op", MpStr "EndSession")]))
               `finally` closeDaemon conn)
-    (unDraw (requireProtocol >> action))
+    (\conn -> do
+      proto <- unDraw requireProtocol conn
+      case proto of
+        Left err -> pure (Left err)
+        Right () -> body (Session conn))
+
+runInSession :: Session -> Draw a -> IO (Either DrawError a)
+runInSession (Session conn) action = unDraw action conn
+
+runMathDraw :: FilePath -> Draw a -> IO (Either DrawError a)
+runMathDraw sockPath action = withSession sockPath (\sess -> runInSession sess action)
 
 requireProtocol :: Draw ()
 requireProtocol = Draw $ \conn -> do
-  let request = MpMap [("op", MpStr "RequireProtocol"), ("version", MpUInt 8)]
+  let request = MpMap [("op", MpStr "RequireProtocol"), ("version", MpUInt 9)]
   result <- unDraw (rpcDraw request (const (Right ()))) conn
   pure $ case result of
     Left (DrawError "DECODE_ERROR" _) ->

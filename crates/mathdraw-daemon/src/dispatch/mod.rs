@@ -14,17 +14,39 @@ mod text;
 use mathdraw_cas_worker::CasWorkerClient;
 use mathdraw_core::{GeomHandle, ParamSurfaceGrid};
 use std::collections::HashSet;
+use std::sync::atomic::AtomicUsize;
+use std::sync::{Arc, Mutex};
 
 use crate::cache::DaemonCache;
 use crate::protocol::{RpcRequest, RpcResponse};
 
-/// Dispatches a single RPC request against the shared DaemonCache and active scope pins.
+/// Shared thread-safe runtime state across all concurrent client connections.
+pub(crate) struct DaemonShared {
+    pub(crate) cache: Arc<Mutex<DaemonCache>>,
+    pub(crate) cas_client: Arc<Mutex<CasWorkerClient>>,
+    pub(crate) anims: Arc<export::AnimRegistry>,
+    pub(crate) active_transform_jobs: Arc<AtomicUsize>,
+}
+
+impl DaemonShared {
+    pub(crate) fn new(cache: DaemonCache, cas_client: CasWorkerClient) -> Self {
+        Self {
+            cache: Arc::new(Mutex::new(cache)),
+            cas_client: Arc::new(Mutex::new(cas_client)),
+            anims: Arc::new(export::AnimRegistry::default()),
+            active_transform_jobs: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+}
+
+/// Dispatches a single RPC request against the shared daemon runtime and active scope pins.
+/// Heavy geometry, 3D rendering, 2D vectorization, and export paths release the cache lock
+/// while executing compute so multiple client connections scale across CPU cores.
 pub(super) fn dispatch_request(
     req: RpcRequest,
-    cache: &mut DaemonCache,
+    shared: &DaemonShared,
     pins: &mut HashSet<GeomHandle>,
-    cas_client: &mut CasWorkerClient,
-    anim: &mut export::AnimSessionState,
+    anim: &mut export::AnimOwnership,
 ) -> RpcResponse {
     use RpcRequest::*;
     match req {
@@ -37,15 +59,55 @@ pub(super) fn dispatch_request(
         },
         BeginScope | EndScope { .. } => RpcResponse::Ok,
 
+        // Lock-free concurrent heavy compute paths
+        RegisterPolyhedron { vertices, faces } => {
+            geometry::register_polyhedron_concurrent(&vertices, &faces, &shared.cache, pins)
+        }
+        UpdateMeshVertices { target, positions, vertex_colors } => geometry::update_mesh_vertices_concurrent(
+            &target,
+            &positions,
+            vertex_colors.as_deref(),
+            &shared.cache,
+            pins,
+        ),
+        SetVertexColors { target, colors } => {
+            geometry::set_vertex_colors_concurrent(&target, &colors, &shared.cache, pins)
+        }
+        RenderWith { view, viewport_pt, scene } => {
+            render::render_2d_concurrent(viewport_pt, &scene, &view, &shared.cache, pins)
+        }
+        TransformBox { diagram, spec } => {
+            render::transform_box_concurrent(&diagram, &spec, &shared.active_transform_jobs, &shared.cache, pins)
+        }
+        StackBoxes { diagrams } => render::stack_boxes_concurrent(&diagrams, &shared.cache, pins),
+        req @ (ExportPdf { .. }
+        | ExportSvg { .. }
+        | BeginAnim { .. }
+        | PushAnimFrame { .. }
+        | FinishAnim { .. }
+        | AbortAnim { .. }) => dispatch_export_concurrent(req, shared, anim),
+        EndSession => {
+            anim.abort_owned(&shared.anims);
+            shared.cache.lock().unwrap().unpin_session(pins);
+            RpcResponse::Ok
+        }
+
+        // Remaining requests execute under the cache lock
+        other => dispatch_locked(other, shared, pins),
+    }
+}
+
+fn dispatch_locked(req: RpcRequest, shared: &DaemonShared, pins: &mut HashSet<GeomHandle>) -> RpcResponse {
+    use RpcRequest::*;
+    let mut cache = shared.cache.lock().unwrap();
+    match req {
         req @ (RegisterPrimitive { .. }
         | RegisterParamSurface { .. }
         | TransformMesh { .. }
         | RegisterLoft { .. }
-        | RegisterPolyhedron { .. }
         | RegisterRevolve { .. }
         | BuildInstancedMesh { .. }
-        | SetVertexColors { .. }
-        | BoundingBox { .. }) => dispatch_geometry(req, cache, pins),
+        | BoundingBox { .. }) => dispatch_geometry(req, &mut cache, pins),
 
         req @ (RegionFromPath { .. }
         | RegionFromAsset { .. }
@@ -54,7 +116,7 @@ pub(super) fn dispatch_request(
         | RegionComponents { .. }
         | RegionSign { .. }
         | RegionSignedDistance { .. }
-        | RegisterRegion { .. }) => dispatch_region2(req, cache, pins),
+        | RegisterRegion { .. }) => dispatch_region2(req, &mut cache, pins),
 
         req @ (Split { .. }
         | BoolOp { .. }
@@ -63,7 +125,10 @@ pub(super) fn dispatch_request(
         | WrapWith { .. }
         | IntersectCurveSurface { .. }
         | Sweep { .. }
-        | IntersectSurfaces(_)) => dispatch_operations(req, cache, pins, cas_client),
+        | IntersectSurfaces(_)) => {
+            let mut cas = shared.cas_client.lock().unwrap();
+            dispatch_operations(req, &mut cache, pins, &mut cas)
+        }
 
         req @ (ShapeText { .. }
         | BuildPositionedGlyphRun { .. }
@@ -71,7 +136,7 @@ pub(super) fn dispatch_request(
         | GetGlyphRunItems { .. }
         | GetRunOutlines { .. }
         | BuildGlyphRunAsset { .. }) => {
-            text::dispatch(req, cache, pins).unwrap_or_else(|error| RpcResponse::Err { error })
+            text::dispatch(req, &mut cache, pins).unwrap_or_else(|error| RpcResponse::Err { error })
         }
 
         req @ (FormulaAsset { .. }
@@ -81,31 +146,17 @@ pub(super) fn dispatch_request(
         | BuildPath2D { .. }
         | ParseSvgPath { .. }
         | BuildPixelAsset(_)
-        | ImportMesh3D { .. }) => dispatch_assets(req, cache, pins),
+        | ImportMesh3D { .. }) => dispatch_assets(req, &mut cache, pins),
 
         req @ (ProjectPoint { .. }
         | MeasureScene { .. }
         | PrepareScene { .. }
         | RenderPreparedFrame { .. }
         | MeasurePreparedFrame { .. }
-        | Render2DOverlay { .. }
-        | TransformBox { .. }
-        | StackBoxes { .. }
-        | RenderWith { .. }) => dispatch_render(req, cache, pins),
+        | Render2DOverlay { .. }) => dispatch_render(req, &mut cache, pins),
 
-        req @ (ExportPdf { .. }
-        | ExportSvg { .. }
-        | ExportGlb { .. }
-        | BeginAnim { .. }
-        | PushAnimFrame { .. }
-        | FinishAnim { .. }
-        | AbortAnim { .. }) => dispatch_export(req, cache, pins, anim),
-
-        EndSession => {
-            anim.abort_active();
-            cache.unpin_session(pins);
-            RpcResponse::Ok
-        }
+        ExportGlb { path, scene } => export::glb(&path, &scene, &mut cache, pins),
+        _ => unreachable!(),
     }
 }
 
@@ -124,12 +175,10 @@ fn dispatch_geometry(req: RpcRequest, cache: &mut DaemonCache, pins: &mut HashSe
         RegisterLoft { sections, u_segs, v_subdivs, closed_u, smooth_v } => {
             geometry::register_loft(&sections, u_segs, v_subdivs, closed_u, smooth_v, cache, pins)
         }
-        RegisterPolyhedron { vertices, faces } => geometry::register_polyhedron(&vertices, &faces, cache, pins),
         RegisterRevolve { profile_rz, angle_range, u_segs, opts } => {
             geometry::register_revolve(&profile_rz, angle_range, u_segs, opts, cache, pins)
         }
         BuildInstancedMesh { target, instances } => geometry::build_instanced_mesh(&target, &instances, cache, pins),
-        SetVertexColors { target, colors } => geometry::set_vertex_colors(&target, &colors, cache, pins),
         BoundingBox { target } => geometry::bounding_box(&target, cache, pins),
         _ => unreachable!(),
     }
@@ -208,24 +257,27 @@ fn dispatch_render(req: RpcRequest, cache: &mut DaemonCache, pins: &mut HashSet<
             prepared::measure(h, &updates, camera, viewport_pt, cache)
         }
         Render2DOverlay { viewport_pt, layer } => render::render_2d_overlay(viewport_pt, &layer, cache, pins),
-        TransformBox { diagram, spec } => render::transform_box(&diagram, &spec, cache, pins),
-        StackBoxes { diagrams } => render::stack_boxes(&diagrams, cache, pins),
-        RenderWith { view, viewport_pt, scene } => render::render_2d(viewport_pt, &scene, &view, cache, pins),
         _ => unreachable!(),
     }
 }
 
-fn dispatch_export(
-    req: RpcRequest,
-    cache: &mut DaemonCache,
-    pins: &mut HashSet<GeomHandle>,
-    anim: &mut export::AnimSessionState,
-) -> RpcResponse {
+fn dispatch_export_concurrent(req: RpcRequest, shared: &DaemonShared, anim: &mut export::AnimOwnership) -> RpcResponse {
     use RpcRequest::*;
     match req {
-        ExportPdf { path, diagram, pdf_spec } => export::pdf(&path, &diagram, &pdf_spec, cache),
-        ExportSvg { path, diagram } => export::svg(&path, &diagram, cache),
-        ExportGlb { path, scene } => export::glb(&path, &scene, cache, pins),
+        ExportPdf { path, diagram, pdf_spec } => {
+            let resolved = export::collect_layout_panel_arcs(&diagram, &mut shared.cache.lock().unwrap());
+            match resolved {
+                Ok(r) => export::pdf_owned(&path, &r, &pdf_spec),
+                Err(error) => RpcResponse::Err { error },
+            }
+        }
+        ExportSvg { path, diagram } => {
+            let resolved = export::collect_layout_panel_arcs(&diagram, &mut shared.cache.lock().unwrap());
+            match resolved {
+                Ok(r) => export::svg_owned(&path, &r),
+                Err(error) => RpcResponse::Err { error },
+            }
+        }
         BeginAnim {
             path,
             frame_count,
@@ -250,13 +302,18 @@ fn dispatch_export(
             background,
             gop_size,
             predictive_paths,
+            &shared.anims,
             anim,
         ),
         PushAnimFrame { anim_id, frame_idx, diagram } => {
-            export::push_anim_frame(anim_id, frame_idx, &diagram, cache, anim)
+            let resolved = export::collect_layout_panel_arcs(&diagram, &mut shared.cache.lock().unwrap());
+            match resolved.and_then(|frame| shared.anims.push_frame(anim_id, frame_idx, frame)) {
+                Ok(()) => RpcResponse::Ok,
+                Err(error) => RpcResponse::Err { error },
+            }
         }
-        FinishAnim { anim_id } => export::finish_anim(anim_id, anim),
-        AbortAnim { anim_id } => export::abort_anim(anim_id, anim),
+        FinishAnim { anim_id } => export::finish_anim(anim_id, &shared.anims, anim),
+        AbortAnim { anim_id } => export::abort_anim(anim_id, &shared.anims, anim),
         _ => unreachable!(),
     }
 }

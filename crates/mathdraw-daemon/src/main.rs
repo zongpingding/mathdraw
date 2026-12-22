@@ -64,9 +64,9 @@ fn main() {
         std::process::exit(2)
     });
     let config = DaemonCacheConfig { max_bytes: cli.max_cache_mb * 1024 * 1024 };
-    let mut cache = DaemonCache::new(config);
+    let cache = DaemonCache::new(config);
     let timeout = Duration::from_millis(cli.cas_timeout_ms);
-    if let Err(e) = serve_unix_socket(&cli.socket_path, &mut cache, timeout, cli.adapter) {
+    if let Err(e) = serve_unix_socket(&cli.socket_path, cache, timeout, cli.adapter) {
         eprintln!("mathdraw-daemon fatal error: {e}");
         std::process::exit(1);
     }

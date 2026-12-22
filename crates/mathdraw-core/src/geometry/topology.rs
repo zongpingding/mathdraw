@@ -16,12 +16,15 @@ pub enum TopologyMap {
 }
 
 impl TopologyMap {
-    /// Compact generator IDs after pole collapse or omission of unused input vertices.
+    /// Compact generator IDs in ascending original order so fully-used polyhedra preserve `0..n` indices.
     pub(crate) fn compact(mut ids: Vec<u32>) -> Self {
-        let mut dense = std::collections::HashMap::new();
+        let mut unique = ids.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        let dense: std::collections::HashMap<u32, u32> =
+            unique.into_iter().enumerate().map(|(dense_id, orig)| (orig, dense_id as u32)).collect();
         for id in &mut ids {
-            let next = dense.len() as u32;
-            *id = *dense.entry(*id).or_insert(next);
+            *id = dense[id];
         }
         Self::Indexed(ids)
     }

@@ -191,26 +191,6 @@ pub(super) fn register_loft(
     )
 }
 
-pub(super) fn register_polyhedron(
-    vertices: &[[f64; 3]],
-    faces: &[Vec<usize>],
-    cache: &mut DaemonCache,
-    pins: &mut HashSet<GeomHandle>,
-) -> RpcResponse {
-    let params_hash = hash_serde(&(vertices, faces));
-    cache_mesh_with_key(
-        "RegisterPolyhedron",
-        Vec::new(),
-        params_hash,
-        |_| {
-            let verts: Vec<DVec3> = vertices.iter().map(|&p| DVec3::from_array(p)).collect();
-            build_polyhedron(&verts, faces)
-        },
-        cache,
-        pins,
-    )
-}
-
 pub(super) fn register_revolve(
     profile_rz: &[[f64; 2]],
     angle_range: (f64, f64),
@@ -267,6 +247,7 @@ pub(super) fn build_instanced_mesh(
     RpcResponse::Handle { handle }
 }
 
+#[cfg(test)]
 pub(super) fn set_vertex_colors(
     target: &GeomInput,
     colors: &[[f32; 3]],
@@ -311,6 +292,104 @@ pub(super) fn bounding_box(target: &GeomInput, cache: &mut DaemonCache, pins: &m
     };
     let (min, max) = mesh.bounding_box();
     RpcResponse::BBox { min, max }
+}
+
+pub(super) fn register_polyhedron_concurrent(
+    vertices: &[[f64; 3]],
+    faces: &[Vec<usize>],
+    cache: &std::sync::Mutex<DaemonCache>,
+    pins: &mut HashSet<GeomHandle>,
+) -> RpcResponse {
+    let params_hash = hash_serde(&(vertices, faces));
+    let key = OpCacheKey { op_name: "RegisterPolyhedron", input_hashes: Vec::new(), params_hash };
+    if let Some(handles) = cache.lock().unwrap().lookup_op(&key, pins) {
+        if let Some(&h) = handles.first() {
+            return RpcResponse::Handle { handle: h };
+        }
+    }
+    let verts: Vec<DVec3> = vertices.iter().map(|&p| DVec3::from_array(p)).collect();
+    let mesh = match build_polyhedron(&verts, faces) {
+        Ok(m) => m,
+        Err(msg) => return RpcResponse::Err { error: EngineError::new("SOLIDS_ERROR", msg) },
+    };
+    let content_hash = hash_serde(&("RegisterPolyhedron", &key.input_hashes, params_hash));
+    let mut guard = cache.lock().unwrap();
+    let h = guard.insert_mesh(mesh, content_hash, pins);
+    guard.insert_op_result(key, vec![h]);
+    RpcResponse::Handle { handle: h }
+}
+
+pub(super) fn update_mesh_vertices_concurrent(
+    target: &GeomInput,
+    positions: &[[f64; 3]],
+    vertex_colors: Option<&[[f32; 3]]>,
+    cache: &std::sync::Mutex<DaemonCache>,
+    pins: &mut HashSet<GeomHandle>,
+) -> RpcResponse {
+    let params_hash = hash_serde(&(positions, vertex_colors));
+    let (base, hash_in, key) = {
+        let mut guard = cache.lock().unwrap();
+        let (h_in, hash_in) = match resolve_geom_input(target, &mut guard, pins) {
+            Ok(v) => v,
+            Err(e) => return RpcResponse::Err { error: e },
+        };
+        let key = OpCacheKey { op_name: "UpdateMeshVertices", input_hashes: vec![hash_in], params_hash };
+        if let Some(handles) = guard.lookup_op(&key, pins) {
+            return RpcResponse::Handle { handle: handles[0] };
+        }
+        let Some(base) = guard.mesh_arc(h_in) else {
+            return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "invalid mesh handle") };
+        };
+        (base, hash_in, key)
+    };
+    let pts: Vec<DVec3> = positions.iter().map(|&p| DVec3::from_array(p)).collect();
+    let updated = match base.with_updated_vertices(&pts, vertex_colors) {
+        Ok(m) => m,
+        Err((code, msg)) => return RpcResponse::Err { error: EngineError::new(code, msg) },
+    };
+    let content_hash = hash_serde(&("UpdateMeshVertices", hash_in, params_hash));
+    let mut guard = cache.lock().unwrap();
+    let handle = guard.insert_mesh(updated, content_hash, pins);
+    guard.insert_op_result(key, vec![handle]);
+    RpcResponse::Handle { handle }
+}
+
+pub(super) fn set_vertex_colors_concurrent(
+    target: &GeomInput,
+    colors: &[[f32; 3]],
+    cache: &std::sync::Mutex<DaemonCache>,
+    pins: &mut HashSet<GeomHandle>,
+) -> RpcResponse {
+    let params_hash = hash_serde(&colors);
+    let (base, hash_in, key) = {
+        let mut guard = cache.lock().unwrap();
+        let (h_in, hash_in) = match resolve_geom_input(target, &mut guard, pins) {
+            Ok(v) => v,
+            Err(e) => return RpcResponse::Err { error: e },
+        };
+        let Some(base) = guard.mesh_arc(h_in) else {
+            return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "invalid mesh handle") };
+        };
+        if base.vertices.len() != colors.len() {
+            return RpcResponse::Err {
+                error: EngineError::new(
+                    "VERTEX_COLOR_LENGTH_MISMATCH",
+                    format!("expected {} vertex colors, got {}", base.vertices.len(), colors.len()),
+                ),
+            };
+        }
+        let key = OpCacheKey { op_name: "SetVertexColors", input_hashes: vec![hash_in], params_hash };
+        if let Some(handles) = guard.lookup_op(&key, pins) {
+            return RpcResponse::Handle { handle: handles[0] };
+        }
+        (base, hash_in, key)
+    };
+    let colored = base.with_vertex_colors(colors.to_vec());
+    let content_hash = hash_serde(&("SetVertexColors", hash_in, params_hash));
+    let mut guard = cache.lock().unwrap();
+    let handle = guard.insert_mesh(colored, content_hash, pins);
+    guard.insert_op_result(key, vec![handle]);
+    RpcResponse::Handle { handle }
 }
 
 #[cfg(test)]

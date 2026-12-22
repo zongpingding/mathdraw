@@ -61,11 +61,11 @@ pub enum CachedPayload {
     WrappedAsset(std::sync::Arc<mathdraw_core::Decal>),
     Asset2D(Asset2D),
     PdfDoc(PdfDocData),
-    RenderedPanel(Box<RenderedScene2D>),
+    RenderedPanel(Arc<RenderedScene2D>),
     CurveBranches(CachedCurveBranches),
     Region2(Region2Data),
     Prepared(std::sync::Arc<PreparedScene>),
-    FramePanel(Box<RenderedScene2D>),
+    FramePanel(Arc<RenderedScene2D>),
 }
 
 pub struct DaemonCache {
@@ -451,9 +451,17 @@ impl DaemonCache {
         }
     }
 
+    #[cfg(test)]
     pub fn get_panel(&self, handle: GeomHandle) -> Option<&RenderedScene2D> {
         match self.entries.get(&handle) {
-            Some(CachedPayload::RenderedPanel(p) | CachedPayload::FramePanel(p)) => Some(p),
+            Some(CachedPayload::RenderedPanel(p) | CachedPayload::FramePanel(p)) => Some(p.as_ref()),
+            _ => None,
+        }
+    }
+
+    pub fn panel_arc(&self, handle: GeomHandle) -> Option<Arc<RenderedScene2D>> {
+        match self.entries.get(&handle) {
+            Some(CachedPayload::RenderedPanel(p) | CachedPayload::FramePanel(p)) => Some(Arc::clone(p)),
             _ => None,
         }
     }
@@ -562,7 +570,7 @@ impl DaemonCache {
     ) -> Result<GeomHandle, EngineError> {
         let bytes = estimate_panel_bytes(&panel);
         let shared = shared_panel(&panel);
-        let payload = CachedPayload::RenderedPanel(Box::new(panel));
+        let payload = CachedPayload::RenderedPanel(Arc::new(panel));
         if shared.is_empty() {
             return Ok(self.insert_payload(payload, bytes, content_hash, session_pins));
         }
@@ -639,7 +647,7 @@ impl DaemonCache {
     ) -> Result<GeomHandle, EngineError> {
         let bytes = estimate_panel_bytes(&panel);
         let shared = shared_panel(&panel);
-        self.insert_budgeted(CachedPayload::FramePanel(Box::new(panel)), bytes, shared, 0, pins)
+        self.insert_budgeted(CachedPayload::FramePanel(Arc::new(panel)), bytes, shared, 0, pins)
     }
 
     fn insert_payload(

@@ -2,16 +2,16 @@ use crate::cache::DaemonCache;
 use crate::layout::{layout_diagram, measure_diagram};
 use crate::protocol::TexLabel;
 use crate::protocol::{Diagram2DRef, EngineError, RpcResponse, Scene3DRef};
-use mathdraw_core::ColorRgba;
-use mathdraw_core::GeomHandle;
+use mathdraw_core::{ColorRgba, GeomHandle, RenderedScene2D};
 use mathdraw_export::display_list::ResolvedPage;
 use mathdraw_export::{
     write_scene_glb, write_vector_pdf, write_vector_svg, MdvaError, MdvaFileWriter, MdvaSpec, ViewportPanel,
 };
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 use std::fs;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use super::scene::{build_scene_from_ref, scene_inputs};
 
@@ -28,16 +28,26 @@ fn write_output_bytes(path: &str, bytes: &[u8]) -> RpcResponse {
     }
 }
 
-type ResolvedDiagram<'a> = (f32, f32, Vec<ViewportPanel<'a>>);
+pub(crate) struct OwnedPanel {
+    pub(crate) offset_x_pt: f32,
+    pub(crate) offset_y_pt: f32,
+    pub(crate) scene: Arc<RenderedScene2D>,
+}
 
-fn collect_layout_panels<'a>(
+pub(crate) struct ResolvedOwnedDiagram {
+    pub(crate) width_pt: f32,
+    pub(crate) height_pt: f32,
+    pub(crate) panels: Vec<OwnedPanel>,
+}
+
+pub(crate) fn collect_layout_panel_arcs(
     diagram: &Diagram2DRef,
-    cache: &'a mut DaemonCache,
-) -> Result<ResolvedDiagram<'a>, EngineError> {
+    cache: &mut DaemonCache,
+) -> Result<ResolvedOwnedDiagram, EngineError> {
     let margin = 14.0_f64;
     let (content_w, content_h) = measure_diagram(diagram);
-    let page_w = (content_w + 2.0 * margin) as f32;
-    let page_h = (content_h + 2.0 * margin) as f32;
+    let width_pt = (content_w + 2.0 * margin) as f32;
+    let height_pt = (content_h + 2.0 * margin) as f32;
 
     let mut placed = Vec::new();
     layout_diagram(diagram, margin, margin, &mut placed);
@@ -47,12 +57,19 @@ fn collect_layout_panels<'a>(
     }
     let mut panels = Vec::with_capacity(placed.len());
     for p in &placed {
-        let Some(scene) = cache.get_panel(GeomHandle(p.id)) else {
+        let Some(scene) = cache.panel_arc(GeomHandle(p.id)) else {
             return Err(EngineError::new("INVALID_PANEL", format!("missing panel handle {}", p.id)));
         };
-        panels.push(ViewportPanel { offset_x_pt: p.x_pt, offset_y_pt: p.y_pt, scene });
+        panels.push(OwnedPanel { offset_x_pt: p.x_pt, offset_y_pt: p.y_pt, scene });
     }
-    Ok((page_w, page_h, panels))
+    Ok(ResolvedOwnedDiagram { width_pt, height_pt, panels })
+}
+
+fn borrow_viewport_panels(owned: &[OwnedPanel]) -> Vec<ViewportPanel<'_>> {
+    owned
+        .iter()
+        .map(|p| ViewportPanel { offset_x_pt: p.offset_x_pt, offset_y_pt: p.offset_y_pt, scene: p.scene.as_ref() })
+        .collect()
 }
 
 // Baseline coordinates are panel-local PDF points (TeX bp). The document
@@ -71,7 +88,7 @@ fn tex_source(
     if labels.iter().any(|l| l.panel >= panels.len() || !l.baseline.iter().all(|v| v.is_finite())) {
         return Err(EngineError::new("INVALID_LABEL", "expected a valid panel index and finite coordinates"));
     }
-    let mut tex=format!("\\begingroup%\n\\setlength{{\\unitlength}}{{1bp}}%\n\\begin{{picture}}({w},{h})%\n\\put(0,0){{\\includegraphics{{{name}}}}}%\n");
+    let mut tex = format!("\\begingroup%\n\\setlength{{\\unitlength}}{{1bp}}%\n\\begin{{picture}}({w},{h})%\n\\put(0,0){{\\includegraphics{{{name}}}}}%\n");
     for (index, p) in panels.iter().enumerate() {
         let (width, height) = p.scene.viewport_pt;
         let _ = writeln!(
@@ -111,7 +128,6 @@ fn publish(path: &str, bytes: &[u8], tex: Option<&str>) -> std::io::Result<()> {
     };
     let sidecar = format!("{path}_tex");
     let labels = stage(Path::new(&sidecar), source.as_bytes())?;
-    // Keep a same-directory link to the previous sidecar until the PDF rename succeeds.
     let backup = if Path::new(&sidecar).try_exists()? {
         let dir = tempfile::tempdir_in(labels.path().parent().unwrap_or(Path::new(".")))?;
         fs::hard_link(&sidecar, dir.path().join("previous"))?;
@@ -130,17 +146,16 @@ fn publish(path: &str, bytes: &[u8], tex: Option<&str>) -> std::io::Result<()> {
     Ok(())
 }
 
-pub(super) fn pdf(
-    path: &str,
-    diagram: &Diagram2DRef,
-    spec: &crate::protocol::PdfSpec,
-    cache: &mut DaemonCache,
-) -> RpcResponse {
-    let mut attempt = || -> Result<RpcResponse, EngineError> {
-        let (w, h, panels) = collect_layout_panels(diagram, cache)?;
-        let tex = spec.tex_labels.as_ref().map(|labels| tex_source(path, w, h, &panels, labels)).transpose()?;
-        let (bytes, mut report) =
-            write_vector_pdf(w, h, &panels, spec.text_mode).map_err(|e| EngineError::new(e.0, e.1))?;
+pub(super) fn pdf_owned(path: &str, resolved: &ResolvedOwnedDiagram, spec: &crate::protocol::PdfSpec) -> RpcResponse {
+    let attempt = || -> Result<RpcResponse, EngineError> {
+        let panels = borrow_viewport_panels(&resolved.panels);
+        let tex = spec
+            .tex_labels
+            .as_ref()
+            .map(|labels| tex_source(path, resolved.width_pt, resolved.height_pt, &panels, labels))
+            .transpose()?;
+        let (bytes, mut report) = write_vector_pdf(resolved.width_pt, resolved.height_pt, &panels, spec.text_mode)
+            .map_err(|e| EngineError::new(e.0, e.1))?;
         publish(path, &bytes, tex.as_deref()).map_err(|e| EngineError::new("IO_ERROR", e.to_string()))?;
         report.tex_written = tex.is_some();
         Ok(RpcResponse::PdfReport { report })
@@ -148,12 +163,9 @@ pub(super) fn pdf(
     attempt().unwrap_or_else(|error| RpcResponse::Err { error })
 }
 
-pub(super) fn svg(path: &str, diagram: &Diagram2DRef, cache: &mut DaemonCache) -> RpcResponse {
-    let (page_w, page_h, panels) = match collect_layout_panels(diagram, cache) {
-        Ok(v) => v,
-        Err(error) => return RpcResponse::Err { error },
-    };
-    let svg_text = write_vector_svg(page_w, page_h, &panels);
+pub(super) fn svg_owned(path: &str, resolved: &ResolvedOwnedDiagram) -> RpcResponse {
+    let panels = borrow_viewport_panels(&resolved.panels);
+    let svg_text = write_vector_svg(resolved.width_pt, resolved.height_pt, &panels);
     write_output_bytes(path, svg_text.as_bytes())
 }
 
@@ -173,30 +185,45 @@ pub(super) fn glb(
     write_output_bytes(path, &bytes)
 }
 
-struct ActiveAnim {
-    id: u64,
+struct SharedAnim {
+    expected_frames: u32,
+    next_expected_idx: u32,
+    pending: BTreeMap<u32, ResolvedOwnedDiagram>,
     background: ColorRgba,
-    writer: MdvaFileWriter,
+    writer: Option<MdvaFileWriter>,
 }
 
-/// Connection-private streaming MDVA animation writer state (at most one active per connection).
-#[derive(Default)]
-pub(crate) struct AnimSessionState {
-    next_id: u64,
-    active: Option<ActiveAnim>,
-}
-
-impl AnimSessionState {
-    pub(crate) fn abort_active(&mut self) {
-        if let Some(anim) = self.active.take() {
-            anim.writer.abort();
+impl Drop for SharedAnim {
+    fn drop(&mut self) {
+        if let Some(writer) = self.writer.take() {
+            writer.abort();
         }
     }
 }
 
-impl Drop for AnimSessionState {
-    fn drop(&mut self) {
-        self.abort_active();
+#[derive(Default)]
+struct AnimRegistryInner {
+    next_id: u64,
+    anims: HashMap<u64, Arc<Mutex<SharedAnim>>>,
+}
+
+/// Cross-connection MDVA animation registry supporting out-of-order concurrent frame submission.
+#[derive(Default)]
+pub(crate) struct AnimRegistry {
+    inner: Mutex<AnimRegistryInner>,
+}
+
+/// Tracks the animation session owned by a single client connection for disconnect cleanup.
+#[derive(Default)]
+pub(crate) struct AnimOwnership {
+    owned: Option<u64>,
+}
+
+impl AnimOwnership {
+    pub(crate) fn abort_owned(&mut self, registry: &AnimRegistry) {
+        if let Some(anim_id) = self.owned.take() {
+            registry.abort_if_present(anim_id);
+        }
     }
 }
 
@@ -217,6 +244,104 @@ fn mdva_err(e: MdvaError) -> EngineError {
     EngineError::new(code, e.to_string())
 }
 
+impl AnimRegistry {
+    pub(crate) fn begin(&self, path: &str, spec: MdvaSpec) -> Result<u64, EngineError> {
+        let expected_frames = spec.expected_frames;
+        let background = spec.page_background;
+        let writer = MdvaFileWriter::create(path, spec).map_err(mdva_err)?;
+        let shared = Arc::new(Mutex::new(SharedAnim {
+            expected_frames,
+            next_expected_idx: 0,
+            pending: BTreeMap::new(),
+            background,
+            writer: Some(writer),
+        }));
+        let mut guard = self.inner.lock().unwrap();
+        guard.next_id += 1;
+        let anim_id = guard.next_id;
+        guard.anims.insert(anim_id, shared);
+        Ok(anim_id)
+    }
+
+    pub(crate) fn push_frame(
+        &self,
+        anim_id: u64,
+        frame_idx: u32,
+        frame: ResolvedOwnedDiagram,
+    ) -> Result<(), EngineError> {
+        let entry = {
+            let guard = self.inner.lock().unwrap();
+            guard.anims.get(&anim_id).cloned()
+        }
+        .ok_or_else(|| EngineError::new("INVALID_ANIM_ID", format!("unknown or inactive anim_id {anim_id}")))?;
+
+        let mut anim = entry.lock().unwrap();
+        if anim.writer.is_none() {
+            return Err(EngineError::new("INVALID_ANIM_ID", format!("animation {anim_id} is no longer active")));
+        }
+        if frame_idx >= anim.expected_frames
+            || frame_idx < anim.next_expected_idx
+            || anim.pending.contains_key(&frame_idx)
+        {
+            return Err(EngineError::new(
+                "FRAME_INDEX_MISMATCH",
+                format!("unexpected or duplicate frame_idx {frame_idx} (next={})", anim.next_expected_idx),
+            ));
+        }
+        anim.pending.insert(frame_idx, frame);
+        flush_contiguous_frames(&mut anim)
+    }
+
+    pub(crate) fn finish(&self, anim_id: u64) -> Result<mathdraw_export::AnimReport, EngineError> {
+        let entry = {
+            let mut guard = self.inner.lock().unwrap();
+            guard.anims.remove(&anim_id)
+        }
+        .ok_or_else(|| EngineError::new("INVALID_ANIM_ID", format!("unknown or inactive anim_id {anim_id}")))?;
+        let mut anim = entry.lock().unwrap();
+        let writer = anim
+            .writer
+            .take()
+            .ok_or_else(|| EngineError::new("INVALID_ANIM_ID", format!("animation {anim_id} already finalized")))?;
+        writer.finish().map_err(mdva_err)
+    }
+
+    pub(crate) fn abort(&self, anim_id: u64) -> Result<(), EngineError> {
+        let entry = {
+            let mut guard = self.inner.lock().unwrap();
+            guard.anims.remove(&anim_id)
+        }
+        .ok_or_else(|| EngineError::new("INVALID_ANIM_ID", format!("unknown or inactive anim_id {anim_id}")))?;
+        let mut anim = entry.lock().unwrap();
+        anim.pending.clear();
+        if let Some(writer) = anim.writer.take() {
+            writer.abort();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn abort_if_present(&self, anim_id: u64) {
+        let _ = self.abort(anim_id);
+    }
+}
+
+fn flush_contiguous_frames(anim: &mut SharedAnim) -> Result<(), EngineError> {
+    while let Some(frame) = anim.pending.remove(&anim.next_expected_idx) {
+        let idx = anim.next_expected_idx;
+        let panels = borrow_viewport_panels(&frame.panels);
+        let page = ResolvedPage {
+            width_pt: frame.width_pt,
+            height_pt: frame.height_pt,
+            background: anim.background,
+            panels: &panels,
+        };
+        let writer = anim.writer.as_mut().expect("active writer");
+        writer.push_frame(idx, &page).map_err(mdva_err)?;
+        anim.next_expected_idx += 1;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn begin_anim(
     path: &str,
@@ -230,9 +355,10 @@ pub(super) fn begin_anim(
     background: ColorRgba,
     gop_size: u32,
     predictive_paths: bool,
-    anim: &mut AnimSessionState,
+    registry: &AnimRegistry,
+    ownership: &mut AnimOwnership,
 ) -> RpcResponse {
-    if anim.active.is_some() {
+    if ownership.owned.is_some() {
         return RpcResponse::Err {
             error: EngineError::new("ANIM_IN_PROGRESS", "an animation session is already active on this connection"),
         };
@@ -250,61 +376,31 @@ pub(super) fn begin_anim(
         predictive_paths,
         page_background: background,
     };
-    match MdvaFileWriter::create(path, spec) {
-        Ok(writer) => {
-            anim.next_id += 1;
-            let anim_id = anim.next_id;
-            anim.active = Some(ActiveAnim { id: anim_id, background, writer });
+    match registry.begin(path, spec) {
+        Ok(anim_id) => {
+            ownership.owned = Some(anim_id);
             RpcResponse::AnimSession { anim_id }
         }
-        Err(e) => RpcResponse::Err { error: mdva_err(e) },
+        Err(error) => RpcResponse::Err { error },
     }
 }
 
-pub(super) fn push_anim_frame(
-    anim_id: u64,
-    frame_idx: u32,
-    diagram: &Diagram2DRef,
-    cache: &mut DaemonCache,
-    anim: &mut AnimSessionState,
-) -> RpcResponse {
-    let Some(active) = anim.active.as_mut().filter(|a| a.id == anim_id) else {
-        return RpcResponse::Err {
-            error: EngineError::new("INVALID_ANIM_ID", format!("unknown or inactive anim_id {anim_id}")),
-        };
-    };
-    let (page_w, page_h, panels) = match collect_layout_panels(diagram, cache) {
-        Ok(v) => v,
-        Err(error) => return RpcResponse::Err { error },
-    };
-    let page = ResolvedPage { width_pt: page_w, height_pt: page_h, background: active.background, panels: &panels };
-    match active.writer.push_frame(frame_idx, &page) {
-        Ok(()) => RpcResponse::Ok,
-        Err(e) => RpcResponse::Err { error: mdva_err(e) },
+pub(super) fn finish_anim(anim_id: u64, registry: &AnimRegistry, ownership: &mut AnimOwnership) -> RpcResponse {
+    if ownership.owned == Some(anim_id) {
+        ownership.owned = None;
     }
-}
-
-pub(super) fn finish_anim(anim_id: u64, anim: &mut AnimSessionState) -> RpcResponse {
-    if !anim.active.as_ref().is_some_and(|a| a.id == anim_id) {
-        return RpcResponse::Err {
-            error: EngineError::new("INVALID_ANIM_ID", format!("unknown or inactive anim_id {anim_id}")),
-        };
-    }
-    let active = anim.active.take().unwrap();
-    match active.writer.finish() {
+    match registry.finish(anim_id) {
         Ok(report) => RpcResponse::AnimReport { report: report.into() },
-        Err(e) => RpcResponse::Err { error: mdva_err(e) },
+        Err(error) => RpcResponse::Err { error },
     }
 }
 
-pub(super) fn abort_anim(anim_id: u64, anim: &mut AnimSessionState) -> RpcResponse {
-    if !anim.active.as_ref().is_some_and(|a| a.id == anim_id) {
-        return RpcResponse::Err {
-            error: EngineError::new("INVALID_ANIM_ID", format!("unknown or inactive anim_id {anim_id}")),
-        };
+pub(super) fn abort_anim(anim_id: u64, registry: &AnimRegistry, ownership: &mut AnimOwnership) -> RpcResponse {
+    if ownership.owned == Some(anim_id) {
+        ownership.owned = None;
     }
-    if let Some(active) = anim.active.take() {
-        active.writer.abort();
+    match registry.abort(anim_id) {
+        Ok(()) => RpcResponse::Ok,
+        Err(error) => RpcResponse::Err { error },
     }
-    RpcResponse::Ok
 }

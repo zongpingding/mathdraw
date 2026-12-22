@@ -26,6 +26,11 @@ use crate::ViewportPanel;
 pub use iso_bands::{ContourSpec, IsoBandSpec, ScalarChannel};
 pub use rdo_fit::RdoProfile;
 
+/// Default thread budget for standalone `transform_scene` calls.
+pub fn default_transform_threads() -> usize {
+    std::thread::available_parallelism().map(usize::from).unwrap_or(1)
+}
+
 /// How `DisplayTri` batches are processed during `transform_scene`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
@@ -77,14 +82,15 @@ fn stroke_from_display(st: &DisplayStroke) -> StrokeStyle {
 struct TransformSink<'a> {
     page_h: f64,
     spec: &'a BoxTransformSpec,
+    max_threads: usize,
     stack: Vec<Overlay2DLayer>,
     /// Tracks whether the outer panel viewport clip pushed by `lower_page_to_sink` is active.
     depth: usize,
 }
 
 impl<'a> TransformSink<'a> {
-    fn new(page_h: f64, spec: &'a BoxTransformSpec) -> Self {
-        Self { page_h, spec, stack: vec![Overlay2DLayer::default()], depth: 0 }
+    fn new(page_h: f64, spec: &'a BoxTransformSpec, max_threads: usize) -> Self {
+        Self { page_h, spec, max_threads: max_threads.max(1), stack: vec![Overlay2DLayer::default()], depth: 0 }
     }
 
     fn current(&mut self) -> &mut Overlay2DLayer {
@@ -171,8 +177,10 @@ impl DisplaySink for TransformSink<'_> {
             .collect();
         let converted = match &self.spec.tri_mode {
             TriVectorizeMode::KeepRaw => None,
-            TriVectorizeMode::IsoBands(iso) => iso_bands::vectorize_iso_bands(&panel_tris, iso),
-            TriVectorizeMode::ContourLines(cl) => iso_bands::vectorize_contour_lines(&panel_tris, cl),
+            TriVectorizeMode::IsoBands(iso) => iso_bands::vectorize_iso_bands_par(&panel_tris, iso, self.max_threads),
+            TriVectorizeMode::ContourLines(cl) => {
+                iso_bands::vectorize_contour_lines_par(&panel_tris, cl, self.max_threads)
+            }
         };
         if let Some(nodes) = converted {
             self.current().nodes.extend(nodes);
@@ -284,7 +292,7 @@ impl DisplaySink for TransformSink<'_> {
     }
 }
 
-fn transform_overlay_layer(layer: &Overlay2DLayer, spec: &BoxTransformSpec) -> Overlay2DLayer {
+fn transform_overlay_layer(layer: &Overlay2DLayer, spec: &BoxTransformSpec, max_threads: usize) -> Overlay2DLayer {
     if layer.clip_cmds.as_deref().is_some_and(|c| c.is_empty()) || layer.opacity <= 0.0 {
         return Overlay2DLayer { clip_cmds: Some(Vec::new()), ..Overlay2DLayer::default() };
     }
@@ -303,8 +311,12 @@ fn transform_overlay_layer(layer: &Overlay2DLayer, spec: &BoxTransformSpec) -> O
                 let panel_tris: Vec<([V; 3], [ColorRgba; 3])> = tris.iter().map(|t| (t.p, t.vertex_colors)).collect();
                 let converted = match &spec.tri_mode {
                     TriVectorizeMode::KeepRaw => None,
-                    TriVectorizeMode::IsoBands(iso) => iso_bands::vectorize_iso_bands(&panel_tris, iso),
-                    TriVectorizeMode::ContourLines(cl) => iso_bands::vectorize_contour_lines(&panel_tris, cl),
+                    TriVectorizeMode::IsoBands(iso) => {
+                        iso_bands::vectorize_iso_bands_par(&panel_tris, iso, max_threads)
+                    }
+                    TriVectorizeMode::ContourLines(cl) => {
+                        iso_bands::vectorize_contour_lines_par(&panel_tris, cl, max_threads)
+                    }
                 };
                 if let Some(out) = converted {
                     nodes.extend(out);
@@ -313,7 +325,7 @@ fn transform_overlay_layer(layer: &Overlay2DLayer, spec: &BoxTransformSpec) -> O
                 }
             }
             OverlayNode::Group(child) => {
-                let transformed = transform_overlay_layer(child, spec);
+                let transformed = transform_overlay_layer(child, spec, max_threads);
                 if !transformed.nodes.is_empty() {
                     nodes.push(OverlayNode::Group(transformed));
                 }
@@ -345,9 +357,14 @@ fn transform_path_item(item: &Path2DItem, spec: &BoxTransformSpec) -> Path2DItem
     }
 }
 
-/// Transforms any `RenderedScene2D` into a pure unified `Overlay2DLayer`-backed `RenderedScene2D`.
-/// Preserves isolated transparency groups, clip rules, `StampContent::Text`, and `wrapped_raster` order.
-pub fn transform_scene(scene: &RenderedScene2D, spec: &BoxTransformSpec) -> Result<RenderedScene2D, String> {
+/// Transforms any `RenderedScene2D` into a pure unified `Overlay2DLayer`-backed `RenderedScene2D`,
+/// bounding intra-frame parallelism to `max_threads` worker threads.
+pub fn transform_scene_with_threads(
+    scene: &RenderedScene2D,
+    spec: &BoxTransformSpec,
+    max_threads: usize,
+) -> Result<RenderedScene2D, String> {
+    let max_threads = max_threads.max(1);
     let mut out = RenderedScene2D::empty(scene.viewport_pt);
     out.background = scene.background;
     out.tuning = scene.tuning;
@@ -370,7 +387,7 @@ pub fn transform_scene(scene: &RenderedScene2D, spec: &BoxTransformSpec) -> Resu
             background: ColorRgba::new(0.0, 0.0, 0.0, 0.0),
             panels: &panels,
         };
-        let mut sink = TransformSink::new(scene.viewport_pt.1, spec);
+        let mut sink = TransformSink::new(scene.viewport_pt.1, spec, max_threads);
         lower_page_to_sink(&page, &mut sink)?;
         let mut layer = sink.finish();
         stitch::coalesce_layer_strokes(&mut layer, spec.stroke_rdo);
@@ -380,12 +397,18 @@ pub fn transform_scene(scene: &RenderedScene2D, spec: &BoxTransformSpec) -> Resu
     }
 
     for layer in &scene.overlays_2d {
-        let transformed = transform_overlay_layer(layer, spec);
+        let transformed = transform_overlay_layer(layer, spec, max_threads);
         if !transformed.nodes.is_empty() {
             out.overlays_2d.push(transformed);
         }
     }
     Ok(out)
+}
+
+/// Transforms any `RenderedScene2D` into a pure unified `Overlay2DLayer`-backed `RenderedScene2D`.
+/// Preserves isolated transparency groups, clip rules, `StampContent::Text`, and `wrapped_raster` order.
+pub fn transform_scene(scene: &RenderedScene2D, spec: &BoxTransformSpec) -> Result<RenderedScene2D, String> {
+    transform_scene_with_threads(scene, spec, default_transform_threads())
 }
 
 /// Stacks multiple same-viewport `RenderedScene2D` panels in z-order into one unified `RenderedScene2D`.
@@ -437,7 +460,7 @@ pub fn stack_scenes(scenes: &[&RenderedScene2D]) -> Result<RenderedScene2D, Stri
                 })]));
             }
         }
-        let lowered = transform_scene(s, &keep)?;
+        let lowered = transform_scene_with_threads(s, &keep, 1)?;
         out.overlays_2d.extend(lowered.overlays_2d);
     }
     Ok(out)
@@ -523,6 +546,57 @@ mod tests {
         assert!(String::from_utf8_lossy(&pdf).contains("/S /Transparency"));
         let svg = crate::write_vector_svg(200.0, 200.0, &panels);
         assert!(svg.contains("opacity=\"0.6000\""));
+    }
+
+    #[test]
+    fn iso_bands_and_contours_match_single_and_multi_thread() {
+        let raw = sphere_scene(0.6);
+        let iso_spec = BoxTransformSpec {
+            tri_mode: TriVectorizeMode::IsoBands(IsoBandSpec {
+                bands: 12,
+                gamma: 0.9,
+                channel: ScalarChannel::Luminance,
+                min_area_pt2: 0.5,
+                rdo: RdoProfile { max_err_pt: 0.6, qp_pt: 0.5, lambda: 0.03 },
+            }),
+            stroke_rdo: None,
+            poly_rdo: None,
+            raster_policy: RasterPolicy::Keep,
+        };
+        let seq = transform_scene_with_threads(&raw, &iso_spec, 1).expect("seq iso");
+        let par = transform_scene_with_threads(&raw, &iso_spec, 4).expect("par iso");
+        let svg_seq =
+            crate::write_vector_svg(200.0, 200.0, &[ViewportPanel { offset_x_pt: 0.0, offset_y_pt: 0.0, scene: &seq }]);
+        let svg_par =
+            crate::write_vector_svg(200.0, 200.0, &[ViewportPanel { offset_x_pt: 0.0, offset_y_pt: 0.0, scene: &par }]);
+        assert_eq!(svg_seq, svg_par, "parallel iso-bands must be bit-for-bit identical to single-threaded");
+
+        let cl_spec = BoxTransformSpec {
+            tri_mode: TriVectorizeMode::ContourLines(ContourSpec {
+                levels: 10,
+                gamma: 1.0,
+                channel: ScalarChannel::Luminance,
+                stroke: StrokeStyle::solid(ColorRgba::rgb(0.1, 0.1, 0.2), 0.8),
+                base_fill: Some(ColorRgba::rgb(0.95, 0.95, 0.95)),
+                rdo: Some(RdoProfile { max_err_pt: 0.4, qp_pt: 0.5, lambda: 0.015 }),
+            }),
+            stroke_rdo: None,
+            poly_rdo: None,
+            raster_policy: RasterPolicy::Keep,
+        };
+        let cl_seq = transform_scene_with_threads(&raw, &cl_spec, 1).expect("seq cl");
+        let cl_par = transform_scene_with_threads(&raw, &cl_spec, 4).expect("par cl");
+        let cl_svg_seq = crate::write_vector_svg(
+            200.0,
+            200.0,
+            &[ViewportPanel { offset_x_pt: 0.0, offset_y_pt: 0.0, scene: &cl_seq }],
+        );
+        let cl_svg_par = crate::write_vector_svg(
+            200.0,
+            200.0,
+            &[ViewportPanel { offset_x_pt: 0.0, offset_y_pt: 0.0, scene: &cl_par }],
+        );
+        assert_eq!(cl_svg_seq, cl_svg_par, "parallel contours must be bit-for-bit identical to single-threaded");
     }
 
     #[test]

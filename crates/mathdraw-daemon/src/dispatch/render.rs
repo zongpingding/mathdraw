@@ -6,6 +6,7 @@ use std::collections::HashSet;
 
 use super::scene::{build_scene_from_ref, resolve_camera, resolve_overlay_layer, scene_inputs};
 
+#[cfg(test)]
 pub(super) fn render_2d(
     viewport_pt: [f64; 2],
     scene_ref: &Scene3DRef,
@@ -250,35 +251,99 @@ pub(super) fn render_2d_overlay(
     }
 }
 
-fn transform_diagram_rec(
+struct ActiveJobGuard<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl Drop for ActiveJobGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+pub(super) fn render_2d_concurrent(
+    viewport_pt: [f64; 2],
+    scene_ref: &Scene3DRef,
+    view_ref: &ViewSpecRef,
+    cache: &std::sync::Mutex<DaemonCache>,
+    pins: &mut HashSet<GeomHandle>,
+) -> RpcResponse {
+    let options = view_ref.render;
+    if options.fog.is_some_and(|f| !f.valid()) {
+        return RpcResponse::Err {
+            error: crate::protocol::EngineError::new(
+                "INVALID_FOG",
+                "expected finite ordered depths or nonnegative density",
+            ),
+        };
+    }
+    let (scene, params_hash, key) = {
+        let mut guard = cache.lock().unwrap();
+        let inputs = match scene_inputs(scene_ref, &mut guard, pins) {
+            Ok(v) => v,
+            Err(error) => return RpcResponse::Err { error },
+        };
+        let params_hash = hash_serde(&(viewport_pt, scene_ref, view_ref, &inputs.hashes));
+        let key = OpCacheKey { op_name: "render_2d", input_hashes: inputs.hashes, params_hash };
+        if let Some(cached) = guard.lookup_op(&key, pins) {
+            return RpcResponse::Diagram {
+                diagram: Diagram2DRef::Panel { id: cached[0].0, width_pt: viewport_pt[0], height_pt: viewport_pt[1] },
+            };
+        }
+        let scene = match build_scene_from_ref(scene_ref, Some(view_ref), &mut guard, inputs.meshes) {
+            Ok(s) => s,
+            Err(error) => return RpcResponse::Err { error },
+        };
+        (scene, params_hash, key)
+    };
+    let rendered = match scene.render_with((viewport_pt[0], viewport_pt[1]), options) {
+        Ok(scene) => scene,
+        Err(e) => {
+            return RpcResponse::Err { error: crate::protocol::EngineError::new("INVALID_TRANSFORM", e.to_string()) }
+        }
+    };
+    let mut guard = cache.lock().unwrap();
+    let handle = match guard.insert_panel(rendered, params_hash, pins) {
+        Ok(h) => h,
+        Err(error) => return RpcResponse::Err { error },
+    };
+    guard.insert_op_result(key, vec![handle]);
+    RpcResponse::Diagram {
+        diagram: Diagram2DRef::Panel { id: handle.0, width_pt: viewport_pt[0], height_pt: viewport_pt[1] },
+    }
+}
+
+fn transform_diagram_concurrent_rec(
     diagram: &Diagram2DRef,
     spec: &mathdraw_export::BoxTransformSpec,
-    cache: &mut DaemonCache,
+    max_threads: usize,
+    cache: &std::sync::Mutex<DaemonCache>,
     pins: &mut HashSet<GeomHandle>,
 ) -> Result<Diagram2DRef, crate::protocol::EngineError> {
     match diagram {
         Diagram2DRef::Panel { id, width_pt, height_pt } => {
-            cache.touch(GeomHandle(*id));
-            let Some(scene) = cache.get_panel(GeomHandle(*id)) else {
-                return Err(crate::protocol::EngineError::new("INVALID_PANEL", format!("missing panel handle {id}")));
+            let scene = {
+                let mut guard = cache.lock().unwrap();
+                guard.touch(GeomHandle(*id));
+                guard.panel_arc(GeomHandle(*id)).ok_or_else(|| {
+                    crate::protocol::EngineError::new("INVALID_PANEL", format!("missing panel handle {id}"))
+                })?
             };
-            let out = mathdraw_export::transform_scene(scene, spec)
+            let out = mathdraw_export::transform_scene_with_threads(&scene, spec, max_threads)
                 .map_err(|e| crate::protocol::EngineError::new("TRANSFORM_ERROR", e))?;
             let h = hash_serde(&("transform_box", id, spec));
-            let new_id = cache.insert_panel(out, h, pins)?;
+            let new_id = cache.lock().unwrap().insert_panel(out, h, pins)?;
             Ok(Diagram2DRef::Panel { id: new_id.0, width_pt: *width_pt, height_pt: *height_pt })
         }
         Diagram2DRef::HCat { items } => {
             let mut out = Vec::with_capacity(items.len());
             for c in items {
-                out.push(transform_diagram_rec(c, spec, cache, pins)?);
+                out.push(transform_diagram_concurrent_rec(c, spec, max_threads, cache, pins)?);
             }
             Ok(Diagram2DRef::HCat { items: out })
         }
         Diagram2DRef::VCat { items } => {
             let mut out = Vec::with_capacity(items.len());
             for c in items {
-                out.push(transform_diagram_rec(c, spec, cache, pins)?);
+                out.push(transform_diagram_concurrent_rec(c, spec, max_threads, cache, pins)?);
             }
             Ok(Diagram2DRef::VCat { items: out })
         }
@@ -286,21 +351,26 @@ fn transform_diagram_rec(
     }
 }
 
-pub(super) fn transform_box(
+pub(super) fn transform_box_concurrent(
     diagram: &Diagram2DRef,
     spec: &mathdraw_export::BoxTransformSpec,
-    cache: &mut DaemonCache,
+    active_jobs: &std::sync::atomic::AtomicUsize,
+    cache: &std::sync::Mutex<DaemonCache>,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
-    match transform_diagram_rec(diagram, spec, cache, pins) {
+    let jobs = active_jobs.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+    let _guard = ActiveJobGuard(active_jobs);
+    let cores = mathdraw_export::transform::default_transform_threads();
+    let max_threads = (cores / jobs.max(1)).max(1);
+    match transform_diagram_concurrent_rec(diagram, spec, max_threads, cache, pins) {
         Ok(diagram) => RpcResponse::Diagram { diagram },
         Err(error) => RpcResponse::Err { error },
     }
 }
 
-pub(super) fn stack_boxes(
+pub(super) fn stack_boxes_concurrent(
     diagrams: &[Diagram2DRef],
-    cache: &mut DaemonCache,
+    cache: &std::sync::Mutex<DaemonCache>,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
     let mut ids = Vec::with_capacity(diagrams.len());
@@ -317,25 +387,28 @@ pub(super) fn stack_boxes(
             }
         }
     }
-    for &id in &ids {
-        cache.touch(GeomHandle(id));
-    }
-    let mut refs = Vec::with_capacity(ids.len());
-    for &id in &ids {
-        let Some(scene) = cache.get_panel(GeomHandle(id)) else {
-            return RpcResponse::Err {
-                error: crate::protocol::EngineError::new("INVALID_PANEL", format!("missing panel handle {id}")),
+    let arcs = {
+        let mut guard = cache.lock().unwrap();
+        let mut arcs = Vec::with_capacity(ids.len());
+        for &id in &ids {
+            guard.touch(GeomHandle(id));
+            let Some(scene) = guard.panel_arc(GeomHandle(id)) else {
+                return RpcResponse::Err {
+                    error: crate::protocol::EngineError::new("INVALID_PANEL", format!("missing panel handle {id}")),
+                };
             };
-        };
-        refs.push(scene);
-    }
+            arcs.push(scene);
+        }
+        arcs
+    };
+    let refs: Vec<&RenderedScene2D> = arcs.iter().map(|a| a.as_ref()).collect();
     let stacked = match mathdraw_export::stack_scenes(&refs) {
         Ok(s) => s,
         Err(msg) => return RpcResponse::Err { error: crate::protocol::EngineError::new("STACK_ERROR", msg) },
     };
     let (width_pt, height_pt) = stacked.viewport_pt;
     let h = hash_serde(&("stack_boxes", &ids));
-    match cache.insert_panel(stacked, h, pins) {
+    match cache.lock().unwrap().insert_panel(stacked, h, pins) {
         Ok(panel_id) => RpcResponse::Diagram { diagram: Diagram2DRef::Panel { id: panel_id.0, width_pt, height_pt } },
         Err(error) => RpcResponse::Err { error },
     }

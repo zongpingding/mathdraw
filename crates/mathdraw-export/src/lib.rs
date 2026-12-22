@@ -17,8 +17,8 @@ pub use mdva::{
 pub use pdf::{write_vector_pdf, PdfError, PdfReport, PdfTextMode};
 pub use svg::write_vector_svg;
 pub use transform::{
-    stack_scenes, transform_scene, BoxTransformSpec, ContourSpec, IsoBandSpec, RasterPolicy, RdoProfile, ScalarChannel,
-    TriVectorizeMode,
+    stack_scenes, transform_scene, transform_scene_with_threads, BoxTransformSpec, ContourSpec, IsoBandSpec,
+    RasterPolicy, RdoProfile, ScalarChannel, TriVectorizeMode,
 };
 
 use mathdraw_core::scene::RenderedScene2D;

@@ -19,6 +19,7 @@ module MathDraw.Core.Ops
   , meshTransform
   , meshInstanced
   , meshSetVertexColors
+  , meshUpdateVertices
   , meshSplit
   , meshBool
   , meshProject
@@ -358,6 +359,19 @@ meshSetVertexColors cols target =
         [ ("op", MpStr "SetVertexColors")
         , ("target", encMeshHandle target)
         , ("colors", MpArr [MpArr [MpFloat r, MpFloat g, MpFloat b] | (r, g, b) <- cols])
+        ]
+  in rpcDraw req parseMeshHandle
+
+meshUpdateVertices :: [Pt3] -> Maybe [(Double, Double, Double)] -> Mesh3D -> Draw Mesh3D
+meshUpdateVertices pts mCols target =
+  let colsVal = case mCols of
+        Nothing   -> MpNil
+        Just cols -> MpArr [MpArr [MpFloat r, MpFloat g, MpFloat b] | (r, g, b) <- cols]
+      req = MpMap
+        [ ("op", MpStr "UpdateMeshVertices")
+        , ("target", encMeshHandle target)
+        , ("positions", MpArr [encVec3 p | p <- pts])
+        , ("vertex_colors", colsVal)
         ]
   in rpcDraw req parseMeshHandle
 

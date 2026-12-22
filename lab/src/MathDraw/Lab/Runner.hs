@@ -9,13 +9,32 @@ module MathDraw.Lab.Runner
   , runFigure
   , wrapMdvaHtml
   , exportAnimMdva
+  , exportAnimMdvaPar
+  , exportAnimMdvaParWith
   , exportAnimHtml
+  , exportAnimHtmlPar
+  , exportAnimHtmlParWith
   , runAnimHtml
+  , runAnimHtmlPar
+  , runAnimHtmlParWith
   ) where
 
-import Control.Monad (void)
-import Control.Exception (IOException, try)
+import Control.Concurrent
+  ( MVar
+  , forkIO
+  , getNumCapabilities
+  , modifyMVar
+  , modifyMVar_
+  , newEmptyMVar
+  , newMVar
+  , putMVar
+  , readMVar
+  , takeMVar
+  )
+import Control.Exception (IOException, SomeException, finally, onException, try)
+import Control.Monad (replicateM, void)
 import Data.List (isPrefixOf, isSuffixOf)
+import Data.Word (Word64)
 import qualified MathDraw.Core as C
 import MathDraw.Lab.Base (Figure)
 import System.Environment (lookupEnv)
@@ -84,7 +103,7 @@ wrapMdvaHtml mdvaPath htmlPath mTitle = do
       in pure (Left (C.DrawError "WRAP_HTML_FAILED"
             ("mathdraw wrap-html exited with " ++ show code ++ ": " ++ detail)))
 
--- Streams N frames to an MDVA v1.1 container over a daemon session.
+-- Streams N frames sequentially to an MDVA v1.1 container over a daemon session.
 exportAnimMdva
   :: FilePath
   -> FilePath
@@ -94,6 +113,121 @@ exportAnimMdva
   -> IO (Either C.DrawError C.AnimReport)
 exportAnimMdva sockPath mdvaPath spec frameCount frameAt =
   C.runMathDraw sockPath (C.shipoutMdva mdvaPath spec frameCount frameAt)
+
+recordFirstError :: MVar (Maybe C.DrawError) -> C.DrawError -> IO ()
+recordFirstError errVar err =
+  modifyMVar_ errVar $ \cur -> pure $ case cur of
+    Nothing -> Just err
+    Just _  -> cur
+
+runSequentialWith
+  :: C.Session
+  -> Word64
+  -> Int
+  -> C.Draw a
+  -> (a -> Int -> Figure)
+  -> IO (Either C.DrawError C.AnimReport)
+runSequentialWith coord animId frameCount initDraw frameAt = do
+  let abortBestEffort = void (C.runInSession coord (C.abortAnim animId))
+  initRes <- C.runInSession coord initDraw `onException` abortBestEffort
+  case initRes of
+    Left err -> abortBestEffort >> pure (Left err)
+    Right st -> do
+      pushed <- go st 0 `onException` abortBestEffort
+      case pushed of
+        Left err -> abortBestEffort >> pure (Left err)
+        Right () -> C.runInSession coord (C.finishAnim animId) `onException` abortBestEffort
+  where
+    go st k
+      | k >= frameCount = pure (Right ())
+      | otherwise = do
+          r <- C.runInSession coord (C.withScope C.ReleaseAll (frameAt st k >>= C.pushAnimFrame animId k))
+          case r of
+            Left err -> pure (Left err)
+            Right () -> go st (k + 1)
+
+runWorker
+  :: FilePath
+  -> Word64
+  -> Int
+  -> MVar Int
+  -> MVar (Maybe C.DrawError)
+  -> C.Draw a
+  -> (a -> Int -> Figure)
+  -> IO ()
+runWorker sockPath animId frameCount nextIdx errVar initDraw frameAt = do
+  res <- try $ C.withSession sockPath $ \ws -> do
+    initRes <- C.runInSession ws initDraw
+    case initRes of
+      Left err -> recordFirstError errVar err >> pure (Left err)
+      Right st -> loop ws st >> pure (Right ())
+  case res of
+    Left exc ->
+      recordFirstError errVar (C.DrawError "WORKER_EXCEPTION" (show (exc :: SomeException)))
+    Right (Left err) ->
+      recordFirstError errVar err
+    Right (Right ()) ->
+      pure ()
+  where
+    loop ws st = do
+      mErr <- readMVar errVar
+      case mErr of
+        Just _  -> pure ()
+        Nothing -> do
+          mIdx <- modifyMVar nextIdx $ \i ->
+            if i < frameCount
+              then pure (i + 1, Just i)
+              else pure (i, Nothing)
+          case mIdx of
+            Nothing -> pure ()
+            Just k  -> do
+              r <- C.runInSession ws (C.withScope C.ReleaseAll (frameAt st k >>= C.pushAnimFrame animId k))
+              case r of
+                Left err -> recordFirstError errVar err
+                Right () -> loop ws st
+
+-- Streams N frames in parallel across persistent daemon worker sessions with per-worker initDraw.
+-- Preserves deterministic MDVA output via the daemon's frame-index reorder buffer.
+exportAnimMdvaParWith
+  :: FilePath
+  -> FilePath
+  -> C.MdvaSpec
+  -> Int
+  -> C.Draw a
+  -> (a -> Int -> Figure)
+  -> IO (Either C.DrawError C.AnimReport)
+exportAnimMdvaParWith sockPath mdvaPath spec frameCount initDraw frameAt = do
+  caps <- getNumCapabilities
+  let workers = max 1 (min frameCount caps)
+  C.withSession sockPath $ \coord -> do
+    beg <- C.runInSession coord (C.beginAnim mdvaPath spec frameCount)
+    case beg of
+      Left err -> pure (Left err)
+      Right animId
+        | workers <= 1 ->
+            runSequentialWith coord animId frameCount initDraw frameAt
+        | otherwise -> do
+            let abortBestEffort = void (C.runInSession coord (C.abortAnim animId))
+            nextIdx <- newMVar 0
+            errVar  <- newMVar Nothing
+            doneVars <- replicateM workers newEmptyMVar
+            mapM_ (\done -> void (forkIO (runWorker sockPath animId frameCount nextIdx errVar initDraw frameAt `finally` putMVar done ()))) doneVars
+            mapM_ takeMVar doneVars `onException` abortBestEffort
+            mErr <- readMVar errVar
+            case mErr of
+              Just err -> abortBestEffort >> pure (Left err)
+              Nothing  -> C.runInSession coord (C.finishAnim animId) `onException` abortBestEffort
+
+-- Streams N frames in parallel across persistent daemon worker sessions.
+exportAnimMdvaPar
+  :: FilePath
+  -> FilePath
+  -> C.MdvaSpec
+  -> Int
+  -> (Int -> Figure)
+  -> IO (Either C.DrawError C.AnimReport)
+exportAnimMdvaPar sockPath mdvaPath spec frameCount frameAt =
+  exportAnimMdvaParWith sockPath mdvaPath spec frameCount (pure ()) (\() k -> frameAt k)
 
 companionMdvaPath :: FilePath -> FilePath
 companionMdvaPath htmlPath
@@ -121,6 +255,37 @@ exportAnimHtml sockPath htmlPath mTitle spec frameCount frameAt = do
         Left err -> pure (Left err)
         Right () -> pure (Right report)
 
+exportAnimHtmlParWith
+  :: FilePath
+  -> FilePath
+  -> Maybe String
+  -> C.MdvaSpec
+  -> Int
+  -> C.Draw a
+  -> (a -> Int -> Figure)
+  -> IO (Either C.DrawError C.AnimReport)
+exportAnimHtmlParWith sockPath htmlPath mTitle spec frameCount initDraw frameAt = do
+  let mdvaPath = companionMdvaPath htmlPath
+  mdvaRes <- exportAnimMdvaParWith sockPath mdvaPath spec frameCount initDraw frameAt
+  case mdvaRes of
+    Left err -> pure (Left err)
+    Right report -> do
+      wrapRes <- wrapMdvaHtml mdvaPath htmlPath mTitle
+      case wrapRes of
+        Left err -> pure (Left err)
+        Right () -> pure (Right report)
+
+exportAnimHtmlPar
+  :: FilePath
+  -> FilePath
+  -> Maybe String
+  -> C.MdvaSpec
+  -> Int
+  -> (Int -> Figure)
+  -> IO (Either C.DrawError C.AnimReport)
+exportAnimHtmlPar sockPath htmlPath mTitle spec frameCount frameAt =
+  exportAnimHtmlParWith sockPath htmlPath mTitle spec frameCount (pure ()) (\() k -> frameAt k)
+
 reportDrawError :: FilePath -> Either IOException (Either C.DrawError a) -> IO a
 reportDrawError sock ioRes = case ioRes of
   Left ioErr -> do
@@ -145,4 +310,23 @@ runAnimHtml :: FilePath -> Maybe String -> C.MdvaSpec -> Int -> (Int -> Figure) 
 runAnimHtml htmlPath mTitle spec frameCount frameAt = do
   sock <- daemonSocketFromEnv
   ioRes <- try (exportAnimHtml sock htmlPath mTitle spec frameCount frameAt)
+  reportDrawError sock ioRes
+
+runAnimHtmlPar :: FilePath -> Maybe String -> C.MdvaSpec -> Int -> (Int -> Figure) -> IO C.AnimReport
+runAnimHtmlPar htmlPath mTitle spec frameCount frameAt = do
+  sock <- daemonSocketFromEnv
+  ioRes <- try (exportAnimHtmlPar sock htmlPath mTitle spec frameCount frameAt)
+  reportDrawError sock ioRes
+
+runAnimHtmlParWith
+  :: FilePath
+  -> Maybe String
+  -> C.MdvaSpec
+  -> Int
+  -> C.Draw a
+  -> (a -> Int -> Figure)
+  -> IO C.AnimReport
+runAnimHtmlParWith htmlPath mTitle spec frameCount initDraw frameAt = do
+  sock <- daemonSocketFromEnv
+  ioRes <- try (exportAnimHtmlParWith sock htmlPath mTitle spec frameCount initDraw frameAt)
   reportDrawError sock ioRes

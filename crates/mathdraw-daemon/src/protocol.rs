@@ -6,7 +6,7 @@ use mathdraw_core::{
 use mathdraw_core::{GeomHandle, GeomInput};
 use serde::{Deserialize, Serialize};
 
-pub const CORE_RPC_VERSION: u32 = 8;
+pub const CORE_RPC_VERSION: u32 = 9;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub enum RpcSolver {
@@ -710,6 +710,12 @@ pub enum RpcRequest {
     SetVertexColors {
         target: GeomInput,
         colors: Vec<[f32; 3]>,
+    },
+    UpdateMeshVertices {
+        target: GeomInput,
+        positions: Vec<[f64; 3]>,
+        #[serde(default)]
+        vertex_colors: Option<Vec<[f32; 3]>>,
     },
     ImportMesh3D {
         path: String,

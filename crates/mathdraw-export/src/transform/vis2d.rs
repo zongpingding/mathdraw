@@ -7,6 +7,7 @@ use mathdraw_core::tolerance::transform as tol;
 use mathdraw_core::ColorRgba;
 
 const GRID_RES: usize = 64;
+const MIN_TRIS_PER_WORKER: usize = 64;
 
 #[derive(Clone, Copy)]
 struct Vert {
@@ -218,32 +219,18 @@ fn push_fan_tris(frag: &[Vert], out: &mut Vec<([V; 3], [ColorRgba; 3])>) {
     }
 }
 
-/// Clips back-to-front oriented triangles against all subsequent triangles (`j > i`) in 2D.
-/// Returns a non-overlapping partition of strictly visible sub-triangles.
-pub(super) fn clip_visible_tris(tris: &[([V; 3], [ColorRgba; 3])]) -> Vec<([V; 3], [ColorRgba; 3])> {
-    let mut oriented: Vec<([V; 3], [ColorRgba; 3])> = Vec::with_capacity(tris.len());
-    for &(pts, cols) in tris {
-        let area2 = (pts[1] - pts[0]).perp_dot(pts[2] - pts[0]);
-        if area2.abs() < tol::SCALAR_SPAN_MIN {
-            continue;
-        }
-        if area2 > 0.0 {
-            oriented.push((pts, cols));
-        } else {
-            oriented.push(([pts[0], pts[2], pts[1]], [cols[0], cols[2], cols[1]]));
-        }
-    }
-    if oriented.len() <= 1 {
-        return oriented;
-    }
-    let bboxes: Vec<BBox> = oriented.iter().map(|(p, _)| BBox::from_tri(p)).collect();
-    let grid = SpatialGrid::build(&bboxes);
+fn clip_tri_range(
+    oriented: &[([V; 3], [ColorRgba; 3])],
+    bboxes: &[BBox],
+    grid: &SpatialGrid,
+    start: usize,
+    end: usize,
+) -> Vec<([V; 3], [ColorRgba; 3])> {
     let mut seen = vec![0u32; oriented.len()];
-    let mut out = Vec::with_capacity(oriented.len());
-
-    for i in 0..oriented.len() {
+    let mut out = Vec::with_capacity(end.saturating_sub(start));
+    for i in start..end {
         let stamp = (i + 1) as u32;
-        let cands = grid.collect_front_candidates(i, &bboxes[i], &bboxes, &mut seen, stamp);
+        let cands = grid.collect_front_candidates(i, &bboxes[i], bboxes, &mut seen, stamp);
         let (pts, cols) = oriented[i];
         let mut frags =
             vec![vec![Vert { p: pts[0], c: cols[0] }, Vert { p: pts[1], c: cols[1] }, Vert { p: pts[2], c: cols[2] }]];
@@ -256,6 +243,55 @@ pub(super) fn clip_visible_tris(tris: &[([V; 3], [ColorRgba; 3])]) -> Vec<([V; 3
         for frag in &frags {
             push_fan_tris(frag, &mut out);
         }
+    }
+    out
+}
+
+/// Clips back-to-front oriented triangles against all subsequent triangles (`j > i`) in 2D.
+/// Uses up to `max_threads` worker threads while preserving exact deterministic output order.
+pub(super) fn clip_visible_tris_par(
+    tris: &[([V; 3], [ColorRgba; 3])],
+    max_threads: usize,
+) -> Vec<([V; 3], [ColorRgba; 3])> {
+    let mut oriented: Vec<([V; 3], [ColorRgba; 3])> = Vec::with_capacity(tris.len());
+    for &(pts, cols) in tris {
+        let area2 = (pts[1] - pts[0]).perp_dot(pts[2] - pts[0]);
+        if area2.abs() < tol::SCALAR_SPAN_MIN {
+            continue;
+        }
+        if area2 > 0.0 {
+            oriented.push((pts, cols));
+        } else {
+            oriented.push(([pts[0], pts[2], pts[1]], [cols[0], cols[2], cols[1]]));
+        }
+    }
+    let total = oriented.len();
+    if total <= 1 {
+        return oriented;
+    }
+    let bboxes: Vec<BBox> = oriented.iter().map(|(p, _)| BBox::from_tri(p)).collect();
+    let grid = SpatialGrid::build(&bboxes);
+    let workers = max_threads.clamp(1, (total / MIN_TRIS_PER_WORKER).max(1));
+    if workers <= 1 {
+        return clip_tri_range(&oriented, &bboxes, &grid, 0, total);
+    }
+    let chunk = total.div_ceil(workers);
+    let parts = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for w in 0..workers {
+            let start = (w * chunk).min(total);
+            let end = ((w + 1) * chunk).min(total);
+            if start < end {
+                let (ori, bbs, grd) = (&oriented, &bboxes, &grid);
+                handles.push(scope.spawn(move || clip_tri_range(ori, bbs, grd, start, end)));
+            }
+        }
+        handles.into_iter().map(|h| h.join().expect("vis2d worker panicked")).collect::<Vec<_>>()
+    });
+    let cap: usize = parts.iter().map(Vec::len).sum();
+    let mut out = Vec::with_capacity(cap);
+    for mut part in parts {
+        out.append(&mut part);
     }
     out
 }

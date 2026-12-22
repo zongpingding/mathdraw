@@ -12,11 +12,16 @@ module MathDraw.Core.Scene
   , shipoutPdf
   , shipoutSvg
   , shipoutGlb
+  , beginAnim
+  , pushAnimFrame
+  , finishAnim
+  , abortAnim
   , shipoutMdva
   ) where
 
 import Control.Exception (mask, onException)
 import Control.Monad ((>=>), void)
+import Data.Word (Word64)
 import System.Directory (makeAbsolute)
 import MathDraw.Core.Encode
 import MathDraw.Core.Layout (Box2D (..), Viewport (..))
@@ -290,17 +295,14 @@ parseAnimReport fields = do
     <*> strs "raster_sources"
     <*> strs "warnings"
 
--- Streams N frames into a single MDVA v1.1 container via BeginAnim / PushAnimFrame / FinishAnim.
--- Each frame is evaluated and pushed inside its own child scope so panel leases are released
--- immediately after the daemon acknowledges the frame.
-shipoutMdva :: FilePath -> MdvaSpec -> Int -> (Int -> Draw Box2D) -> Draw AnimReport
-shipoutMdva path spec frameCount renderFrame
-  | frameCount < 1 = drawError (DrawError "INVALID_SPEC" "shipoutMdva requires frameCount >= 1")
+beginAnim :: FilePath -> MdvaSpec -> Int -> Draw Word64
+beginAnim path spec frameCount
+  | frameCount < 1 = drawError (DrawError "INVALID_SPEC" "beginAnim requires frameCount >= 1")
   | mdvaFpsNum spec < 1 || mdvaFpsDen spec < 1 =
-      drawError (DrawError "INVALID_SPEC" "shipoutMdva requires positive fps_num and fps_den")
+      drawError (DrawError "INVALID_SPEC" "beginAnim requires positive fps_num and fps_den")
   | otherwise = Draw $ \conn -> do
       absPath <- makeAbsolute path
-      let beginReq = MpMap
+      let req = MpMap
             [ ("op", MpStr "BeginAnim")
             , ("path", MpStr absPath)
             , ("frame_count", MpUInt (fromIntegral frameCount))
@@ -314,39 +316,52 @@ shipoutMdva path spec frameCount renderFrame
             , ("gop_size", MpUInt (fromIntegral (max 0 (mdvaGopSize spec))))
             , ("predictive_paths", MpBool (mdvaPredictivePaths spec))
             ]
-          parseSession kvs = lookupKey "anim_id" kvs >>= expectUInt
-          abortBestEffort animId = void $ unDraw
-            (rpcDraw (MpMap [("op", MpStr "AbortAnim"), ("anim_id", MpUInt animId)]) (const (Right ())))
-            conn
-          pushOne animId idx = withScope ReleaseAll $ do
-            box <- renderFrame idx
-            let pushReq = MpMap
-                  [ ("op", MpStr "PushAnimFrame")
-                  , ("anim_id", MpUInt animId)
-                  , ("frame_idx", MpUInt (fromIntegral idx))
-                  , ("diagram", encBox2D box)
-                  ]
-            rpcDraw pushReq (const (Right ()))
-          pushAll animId = go 0
-            where
-              go idx
-                | idx >= frameCount = pure (Right ())
-                | otherwise = do
-                    r <- unDraw (pushOne animId idx) conn
-                    case r of
-                      Left err -> pure (Left err)
-                      Right () -> go (idx + 1)
-      mask $ \restore -> do
-        beg <- unDraw (rpcDraw beginReq parseSession) conn
-        case beg of
-          Left err -> pure (Left err)
-          Right animId -> do
-            pushed <- restore (pushAll animId) `onException` abortBestEffort animId
-            case pushed of
-              Left err -> do
-                abortBestEffort animId
-                pure (Left err)
-              Right () -> do
-                let finishReq = MpMap [("op", MpStr "FinishAnim"), ("anim_id", MpUInt animId)]
-                restore (unDraw (rpcDraw finishReq parseAnimReport) conn)
-                  `onException` abortBestEffort animId
+      unDraw (rpcDraw req (\kvs -> lookupKey "anim_id" kvs >>= expectUInt)) conn
+
+pushAnimFrame :: Word64 -> Int -> Box2D -> Draw ()
+pushAnimFrame animId idx box =
+  let req = MpMap
+        [ ("op", MpStr "PushAnimFrame")
+        , ("anim_id", MpUInt animId)
+        , ("frame_idx", MpUInt (fromIntegral idx))
+        , ("diagram", encBox2D box)
+        ]
+  in rpcDraw req (const (Right ()))
+
+finishAnim :: Word64 -> Draw AnimReport
+finishAnim animId =
+  rpcDraw (MpMap [("op", MpStr "FinishAnim"), ("anim_id", MpUInt animId)]) parseAnimReport
+
+abortAnim :: Word64 -> Draw ()
+abortAnim animId =
+  rpcDraw (MpMap [("op", MpStr "AbortAnim"), ("anim_id", MpUInt animId)]) (const (Right ()))
+
+-- Streams N frames into a single MDVA v1.1 container via BeginAnim / PushAnimFrame / FinishAnim.
+-- Each frame is evaluated and pushed inside its own child scope so panel leases are released
+-- immediately after the daemon acknowledges the frame.
+shipoutMdva :: FilePath -> MdvaSpec -> Int -> (Int -> Draw Box2D) -> Draw AnimReport
+shipoutMdva path spec frameCount renderFrame = Draw $ \conn -> do
+  let abortBestEffort animId = void $ unDraw (abortAnim animId) conn
+      pushOne animId idx = withScope ReleaseAll (renderFrame idx >>= pushAnimFrame animId idx)
+      pushAll animId = go 0
+        where
+          go idx
+            | idx >= frameCount = pure (Right ())
+            | otherwise = do
+                r <- unDraw (pushOne animId idx) conn
+                case r of
+                  Left err -> pure (Left err)
+                  Right () -> go (idx + 1)
+  mask $ \restore -> do
+    beg <- unDraw (beginAnim path spec frameCount) conn
+    case beg of
+      Left err -> pure (Left err)
+      Right animId -> do
+        pushed <- restore (pushAll animId) `onException` abortBestEffort animId
+        case pushed of
+          Left err -> do
+            abortBestEffort animId
+            pure (Left err)
+          Right () ->
+            restore (unDraw (finishAnim animId) conn)
+              `onException` abortBestEffort animId

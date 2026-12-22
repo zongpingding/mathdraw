@@ -1,4 +1,4 @@
--- TeX-style irreducible microkernel facade for MathDraw (Core / Protocol v8).
+-- TeX-style irreducible microkernel facade for MathDraw (Core / Protocol v9).
 -- Zero presets, zero defaults, zero syntax sugar, zero Std dependencies.
 module MathDraw.Core
   ( -- * Fundamental value types
@@ -22,6 +22,9 @@ module MathDraw.Core
   , Box2D
 
     -- * Runtime session and lexical scope
+  , Session
+  , withSession
+  , runInSession
   , runMathDraw
   , withScope
   , ScopeExit (..)
@@ -83,6 +86,7 @@ module MathDraw.Core
   , meshTransform
   , meshInstanced
   , meshSetVertexColors
+  , meshUpdateVertices
   , meshSplit
   , meshBool
   , meshProject
@@ -216,6 +220,10 @@ module MathDraw.Core
   , shipoutPdf
   , shipoutSvg
   , shipoutGlb
+  , beginAnim
+  , pushAnimFrame
+  , finishAnim
+  , abortAnim
   , shipoutMdva
   ) where
 

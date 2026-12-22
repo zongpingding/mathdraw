@@ -707,6 +707,43 @@ impl TriMesh3D {
         (mn.to_array(), mx.to_array())
     }
 
+    /// Updates topological vertex positions (and optional per-topological-vertex or per-corner RGB colors)
+    /// while reusing existing triangulation, topology mapping, and edge tables without rebuilding topology.
+    pub fn with_updated_vertices(
+        &self,
+        topo_positions: &[DVec3],
+        colors: Option<&[[f32; 3]]>,
+    ) -> Result<Self, (&'static str, String)> {
+        let topo_count = self.topology.topo_count(self.vertices.len());
+        if topo_positions.len() != topo_count {
+            return Err((
+                "VERTEX_COUNT_MISMATCH",
+                format!("expected {topo_count} topological vertices, got {}", topo_positions.len()),
+            ));
+        }
+        if topo_positions.iter().any(|p| !p.is_finite()) {
+            return Err(("NON_FINITE_GEOMETRY", "non-finite vertex position in mesh update".to_string()));
+        }
+        let vertex_colors = resolve_updated_colors(self, topo_count, colors)?;
+        let mut vertices = self.vertices.clone();
+        for (idx, v) in vertices.iter_mut().enumerate() {
+            let tid = self.topology.topo_of(idx).unwrap_or(0) as usize;
+            v.pos = topo_positions[tid];
+            v.normal = DVec3::ZERO;
+        }
+        recompute_mesh_normals(&mut vertices, &self.indices, &self.vertices);
+        Ok(Self {
+            grid_edges: self.grid_edges.clone(),
+            vertices,
+            indices: self.indices.clone(),
+            vertex_colors,
+            surfaces: Vec::new(),
+            face_sources: None,
+            topology: self.topology.clone(),
+            edges: self.edges.clone(),
+        })
+    }
+
     /// Assigns per-vertex RGB colors by mapping scalar values through a perceptual colormap.
     pub fn with_scalar_colormap(&self, scalars: &[f64], palette: crate::solids::Colormap) -> Self {
         self.with_scalar_colormap_range(scalars, None, palette)
@@ -832,6 +869,48 @@ pub fn intersect_curve_surface(curve: &[DVec3], mesh: &TriMesh3D) -> Vec<DVec3> 
     hits
 }
 
+fn resolve_updated_colors(
+    mesh: &TriMesh3D,
+    topo_count: usize,
+    colors: Option<&[[f32; 3]]>,
+) -> Result<Option<Vec<[f32; 3]>>, (&'static str, String)> {
+    let Some(cols) = colors else {
+        return Ok(mesh.vertex_colors.clone());
+    };
+    if cols.iter().any(|c| !c[0].is_finite() || !c[1].is_finite() || !c[2].is_finite()) {
+        return Err(("NON_FINITE_GEOMETRY", "non-finite vertex color in mesh update".to_string()));
+    }
+    if cols.len() == mesh.vertices.len() {
+        return Ok(Some(cols.to_vec()));
+    }
+    if cols.len() == topo_count {
+        let expanded = (0..mesh.vertices.len()).map(|i| cols[mesh.topology.topo_of(i).unwrap_or(0) as usize]).collect();
+        return Ok(Some(expanded));
+    }
+    Err((
+        "VERTEX_COLOR_LENGTH_MISMATCH",
+        format!("expected {topo_count} (topo) or {} (corner) vertex colors, got {}", mesh.vertices.len(), cols.len()),
+    ))
+}
+
+fn recompute_mesh_normals(vertices: &mut [MeshVertex], indices: &[[usize; 3]], fallback: &[MeshVertex]) {
+    for &[i0, i1, i2] in indices {
+        let n = (vertices[i1].pos - vertices[i0].pos).cross(vertices[i2].pos - vertices[i0].pos);
+        if n.is_finite() {
+            vertices[i0].normal += n;
+            vertices[i1].normal += n;
+            vertices[i2].normal += n;
+        }
+    }
+    for (v, orig) in vertices.iter_mut().zip(fallback.iter()) {
+        if v.normal.length_squared() >= angular::DIRECTION_LEN_SQ_MIN {
+            v.normal = v.normal.normalize();
+        } else {
+            v.normal = orig.normal;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -860,5 +939,47 @@ mod tests {
         };
         let mesh = TriMesh3D::from_param_grid(grid);
         assert!(mesh.primary_chart().unwrap().is_planar());
+    }
+
+    #[test]
+    fn with_updated_vertices_preserves_polyhedron_order_and_recomputes_normals() {
+        let verts = vec![
+            DVec3::new(0.0, 0.0, 0.0),
+            DVec3::new(1.0, 0.0, 0.0),
+            DVec3::new(1.0, 1.0, 0.0),
+            DVec3::new(0.0, 1.0, 0.0),
+            DVec3::new(0.0, 0.0, 1.0),
+            DVec3::new(1.0, 0.0, 1.0),
+            DVec3::new(1.0, 1.0, 1.0),
+            DVec3::new(0.0, 1.0, 1.0),
+        ];
+        let faces = vec![
+            vec![0, 3, 2, 1],
+            vec![4, 5, 6, 7],
+            vec![0, 1, 5, 4],
+            vec![2, 3, 7, 6],
+            vec![0, 4, 7, 3],
+            vec![1, 2, 6, 5],
+        ];
+        let base = crate::build_polyhedron(&verts, &faces).expect("cube");
+        let shifted: Vec<DVec3> = verts.iter().map(|&p| DVec3::new(p.x * 2.0, p.y * 3.0, p.z + 1.0)).collect();
+        let topo_cols: Vec<[f32; 3]> = (0..8).map(|i| [i as f32 / 8.0, 0.5, 1.0]).collect();
+        let updated = base.with_updated_vertices(&shifted, Some(&topo_cols)).expect("update topo");
+        let rebuilt = crate::build_polyhedron(&shifted, &faces).expect("rebuilt");
+        assert_eq!(updated.vertices.len(), rebuilt.vertices.len());
+        assert_eq!(updated.indices, rebuilt.indices);
+        for (a, b) in updated.vertices.iter().zip(rebuilt.vertices.iter()) {
+            assert!((a.pos - b.pos).length() < 1e-12);
+            assert!((a.normal - b.normal).length() < 1e-12);
+        }
+        assert_eq!(updated.vertex_colors.as_ref().unwrap().len(), 24);
+        let corner_cols = vec![[0.2, 0.4, 0.6]; 24];
+        let updated_corner = base.with_updated_vertices(&shifted, Some(&corner_cols)).expect("update corner");
+        assert_eq!(updated_corner.vertex_colors.as_ref().unwrap().len(), 24);
+        assert_eq!(base.with_updated_vertices(&shifted[..7], None).unwrap_err().0, "VERTEX_COUNT_MISMATCH");
+        assert_eq!(
+            base.with_updated_vertices(&shifted, Some(&topo_cols[..3])).unwrap_err().0,
+            "VERTEX_COLOR_LENGTH_MISMATCH"
+        );
     }
 }
