@@ -3,11 +3,10 @@ use std::io::Cursor;
 use std::path::PathBuf;
 use std::process::Command;
 
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine as _;
 use glam::DVec3 as P;
 use mathdraw_core::*;
 use mathdraw_export::display_list::{DisplayPathCmd, ResolvedPage};
+use mathdraw_export::html_anim::decode_base122;
 use mathdraw_export::mdva::crc32_ieee;
 use mathdraw_export::mdva::types::{
     CHUNK_FLAG_REQUIRED, MDVA_FOOTER_BYTES, MDVA_HEADER_BYTES, OP_POP_GROUP, OP_PUSH_CLIP, OP_PUSH_GROUP,
@@ -227,6 +226,7 @@ fn encode_multipanel_anim(coord_mode: CoordMode, frames: u32) -> (Vec<u8>, mathd
         export_policy: ExportPolicy::VectorOnly,
         compress_frames: true,
         page_background: ColorRgba::rgb(0.95, 0.96, 0.98),
+        ..Default::default()
     };
     let mut writer = MdvaWriter::new(Cursor::new(Vec::new()), spec).expect("writer::new");
     for f in 0..frames {
@@ -697,8 +697,8 @@ fn phase_b_malformed_inputs_and_budgets_rejected() {
 
     // 3. Unsupported req_caps
     let mut bad = good.clone();
-    bad[8..12].copy_from_slice(&8u32.to_le_bytes());
-    assert!(matches!(MdvaReader::open(&bad, MdvaLimits::default()), Err(MdvaError::UnsupportedCapability(8))));
+    bad[8..12].copy_from_slice(&1024u32.to_le_bytes());
+    assert!(matches!(MdvaReader::open(&bad, MdvaLimits::default()), Err(MdvaError::UnsupportedCapability(1024))));
 
     // 4. CRC mismatch
     let mut bad = good.clone();
@@ -731,11 +731,11 @@ fn phase_b_cross_language_js_decoder_and_html_wrapper() {
     write_self_contained_html_from_reader(Cursor::new(&buf_i32), &mut html_bytes, "MDVA Test <Demo>").unwrap();
     let html = String::from_utf8(html_bytes).unwrap();
     assert!(html.contains("MDVA Test &lt;Demo&gt;"));
-    let start_marker = r#"<script id="mdva-data" type="application/x-mdva-base64">"#;
+    let start_marker = r#"<script id="mdva-data" type="application/x-mdva-base122">"#;
     let s = html.find(start_marker).expect("mdva-data start") + start_marker.len();
     let e = html[s..].find("</script>").expect("mdva-data end") + s;
-    let decoded_b64 = STANDARD.decode(&html[s..e]).expect("valid base64");
-    assert_eq!(decoded_b64, buf_i32, "HTML embedded Base64 must match MDVA bytes identically");
+    let decoded_b122 = decode_base122(&html[s..e]).expect("valid base122");
+    assert_eq!(decoded_b122, buf_i32, "HTML embedded Base122 must match MDVA bytes identically");
 
     // 2. Cross-language verification using Node.js directly loading src/html_anim/player.js
     let dir = std::env::temp_dir().join(format!("mathdraw_mdva_js_{}", std::process::id()));
@@ -745,7 +745,7 @@ fn phase_b_cross_language_js_decoder_and_html_wrapper() {
     let p_bad = dir.join("corrupted_crc.mdva");
     fs::write(&p_f32, &buf_f32).unwrap();
     fs::write(&p_i32, &buf_i32).unwrap();
-    let mut bad_crc = buf_i32.clone();
+    let (mut bad_crc, _) = encode_multipanel_anim(CoordMode::I32PlanarDelta, 1);
     bad_crc[MDVA_HEADER_BYTES + 4] ^= 0x55;
     fs::write(&p_bad, &bad_crc).unwrap();
 
@@ -833,7 +833,7 @@ fn gouraud_corner_colours_roundtrip_and_shared_edges_cover_once() {
     for mode in [CoordMode::I32PlanarDelta, CoordMode::F32Planar] {
         let mut buf = shaded_square(mode);
         let reader = MdvaReader::open(&buf, MdvaLimits::default()).unwrap();
-        assert_eq!(reader.metadata().header.req_caps, CAP_GOURAUD);
+        assert_eq!(reader.metadata().header.req_caps & CAP_GOURAUD, CAP_GOURAUD);
         let frame = reader.decode_frame(0).unwrap();
         let (verts, indices, colors) = frame
             .ops
@@ -865,7 +865,7 @@ fn animated_grid(mode: CoordMode, compress_frames: bool) -> Vec<u8> {
     let [a, b, c] = mesh.front_tris[0].p;
     mesh.front_mesh_edges =
         [(a, b), (b, c), (c, a)].map(|(a, b)| ProjectedEdge2D { source_face: 0, a, b, depth: 0. }).to_vec();
-    let spec = MdvaSpec { coord_mode: mode, compress_frames, expected_frames: 17, ..Default::default() };
+    let spec = MdvaSpec { coord_mode: mode, compress_frames, expected_frames: 17, gop_size: 1, ..Default::default() };
     let mut writer = MdvaWriter::new(Cursor::new(vec![]), spec).unwrap();
     for i in 0..17 {
         let mesh = &mut scene.meshes[0];

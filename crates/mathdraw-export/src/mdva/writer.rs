@@ -98,6 +98,28 @@ fn deflate(payload: &[u8]) -> Result<Vec<u8>, MdvaError> {
     Ok(encoder.finish()?)
 }
 
+fn deflate_best(payload: &[u8]) -> Result<Vec<u8>, MdvaError> {
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(payload)?;
+    Ok(encoder.finish()?)
+}
+
+fn write_leb128_u32(out: &mut Vec<u8>, mut v: u32) {
+    while v >= 0x80 {
+        out.push(((v & 0x7f) as u8) | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+fn pack_cmds_2bit(out: &mut Vec<u8>, cmds: &[u8]) {
+    let start = out.len();
+    out.resize(start + cmds.len().div_ceil(4), 0);
+    for (idx, &cmd) in cmds.iter().enumerate() {
+        out[start + (idx >> 2)] |= (cmd & 3) << ((idx & 3) * 2);
+    }
+}
+
 /// Streaming MDVA v1.1 encoder writing sequentially into any seekable writer `W`.
 pub struct MdvaWriter<W: Write + Seek> {
     out: W,
@@ -118,6 +140,7 @@ pub struct MdvaWriter<W: Write + Seek> {
     heaviest_idx: u32,
     heaviest_comp: u32,
     anchor: Vec<u8>,
+    gop_buf: Vec<(u32, u32, Vec<u8>)>,
     required_caps: u32,
     finished: bool,
 }
@@ -161,6 +184,7 @@ impl<W: Write + Seek> MdvaWriter<W> {
             heaviest_idx: 0,
             heaviest_comp: 0,
             anchor: Vec::new(),
+            gop_buf: Vec::new(),
             required_caps: 0,
             finished: false,
         })
@@ -222,6 +246,16 @@ impl<W: Write + Seek> MdvaWriter<W> {
             .map_err(|_| MdvaError::BudgetExceeded("frame raw payload exceeds u32".into()))?;
         let crc = crc32_ieee(&raw_payload);
 
+        if self.spec.compress_frames && self.spec.gop_size > 1 && self.spec.expected_frames > 1 {
+            self.total_raw_bytes += u64::from(raw_len);
+            self.gop_buf.push((frame_idx, crc, raw_payload));
+            if self.gop_buf.len() >= self.spec.gop_size as usize {
+                self.flush_gop()?;
+            }
+            self.next_frame_idx += 1;
+            return Ok(());
+        }
+
         let (block_id, compressed) = self.encode_frame(frame_idx, raw_payload)?;
         let comp_len = u32::try_from(compressed.len())
             .map_err(|_| MdvaError::BudgetExceeded("compressed frame payload exceeds u32".into()))?;
@@ -268,6 +302,44 @@ impl<W: Write + Seek> MdvaWriter<W> {
         Ok((index, independent))
     }
 
+    fn flush_gop(&mut self) -> Result<(), MdvaError> {
+        if self.gop_buf.is_empty() {
+            return Ok(());
+        }
+        let first_idx = self.gop_buf[0].0;
+        let count = self.gop_buf.len() as u32;
+        let est: usize = self.gop_buf.iter().map(|(_, _, b)| 8 + b.len()).sum();
+        let mut gop_raw = Vec::with_capacity(est);
+        for (_, crc, raw) in &self.gop_buf {
+            gop_raw.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+            gop_raw.extend_from_slice(&crc.to_le_bytes());
+            gop_raw.extend_from_slice(raw);
+        }
+        let gop_raw_len = u32::try_from(gop_raw.len())
+            .map_err(|_| MdvaError::BudgetExceeded("GOP raw payload exceeds u32".into()))?;
+        let compressed = deflate_best(&gop_raw)?;
+        let comp_len = u32::try_from(compressed.len())
+            .map_err(|_| MdvaError::BudgetExceeded("compressed GOP payload exceeds u32".into()))?;
+        let block_offset = self.out.stream_position()?;
+
+        self.out.write_all(&first_idx.to_le_bytes())?;
+        self.out.write_all(&count.to_le_bytes())?;
+        self.out.write_all(&compressed)?;
+
+        for _ in 0..count {
+            self.index.push(FrameIndexEntry { block_offset, comp_len, raw_len: gop_raw_len });
+        }
+        self.required_caps |= CAP_GOP_DEFLATE;
+        self.total_comp_bytes += u64::from(comp_len);
+        let avg_comp = comp_len.div_ceil(count);
+        if avg_comp > self.heaviest_comp || first_idx == 0 {
+            self.heaviest_comp = avg_comp;
+            self.heaviest_idx = first_idx;
+        }
+        self.gop_buf.clear();
+        Ok(())
+    }
+
     /// Finalize the MDVA stream: write Global Tables, Frame Index Table, Footer, and patch Header.
     pub fn finish(mut self) -> Result<(W, AnimReport), MdvaError> {
         if self.next_frame_idx != self.spec.expected_frames {
@@ -278,6 +350,8 @@ impl<W: Write + Seek> MdvaWriter<W> {
         }
         let (width_pt, height_pt) =
             self.locked_size.ok_or_else(|| MdvaError::InvalidFormat("cannot finish MDVA with 0 frames".into()))?;
+
+        self.flush_gop()?;
 
         // 1. Write Global Tables (STYL + RAST tagged chunks)
         let tables_offset = self.out.stream_position()?;
@@ -561,103 +635,188 @@ impl<W: Write + Seek> FrameEncoder<'_, W> {
         Ok(())
     }
 
-    fn encode_compact_path(&mut self, path: &[DisplayPathCmd]) -> Result<(), MdvaError> {
+    fn encode_compact_path_predictive(&mut self, path: &[DisplayPathCmd]) -> Result<(), MdvaError> {
+        self.writer.required_caps |= CAP_PATH_PREDICTIVE;
+        let scale = self.writer.spec.coord_scale;
         let mut cmds = Vec::with_capacity(path.len());
-        match self.writer.spec.coord_mode {
-            CoordMode::F32Planar => {
-                let mut xs = Vec::with_capacity(path.len());
-                let mut ys = Vec::with_capacity(path.len());
-                for &c in path {
-                    match c {
-                        DisplayPathCmd::MoveTo(x, y) => {
-                            cmds.push(PATH_CMD_MOVE_TO);
-                            xs.push(check_finite_f32(x, self.frame_idx)?);
-                            ys.push(check_finite_f32(y, self.frame_idx)?);
-                        }
-                        DisplayPathCmd::LineTo(x, y) => {
-                            cmds.push(PATH_CMD_LINE_TO);
-                            xs.push(check_finite_f32(x, self.frame_idx)?);
-                            ys.push(check_finite_f32(y, self.frame_idx)?);
-                        }
-                        DisplayPathCmd::CubicTo(x1, y1, x2, y2, x, y) => {
-                            cmds.push(PATH_CMD_CUBIC_TO);
-                            xs.push(check_finite_f32(x1, self.frame_idx)?);
-                            ys.push(check_finite_f32(y1, self.frame_idx)?);
-                            xs.push(check_finite_f32(x2, self.frame_idx)?);
-                            ys.push(check_finite_f32(y2, self.frame_idx)?);
-                            xs.push(check_finite_f32(x, self.frame_idx)?);
-                            ys.push(check_finite_f32(y, self.frame_idx)?);
-                        }
-                        DisplayPathCmd::Close => cmds.push(PATH_CMD_CLOSE),
-                    }
+        let mut rx = Vec::with_capacity(path.len());
+        let mut ry = Vec::with_capacity(path.len());
+        let (mut cx, mut cy, mut sx, mut sy) = (0i32, 0i32, 0i32, 0i32);
+        let (mut last_mx, mut last_my) = (0i32, 0i32);
+        let (mut pdx, mut pdy) = (0i32, 0i32);
+        for &c in path {
+            match c {
+                DisplayPathCmd::MoveTo(x, y) => {
+                    let qx = quantize_coord_i32(x, scale, self.frame_idx)?;
+                    let qy = quantize_coord_i32(y, scale, self.frame_idx)?;
+                    cmds.push(PATH_CMD_MOVE_TO);
+                    rx.push(zigzag_encode_i32(qx.wrapping_sub(last_mx)));
+                    ry.push(zigzag_encode_i32(qy.wrapping_sub(last_my)));
+                    last_mx = qx;
+                    last_my = qy;
+                    cx = qx;
+                    cy = qy;
+                    sx = qx;
+                    sy = qy;
+                    pdx = 0;
+                    pdy = 0;
                 }
-                self.raw_ops.extend_from_slice(&(cmds.len() as u32).to_le_bytes());
-                self.raw_ops.extend_from_slice(&cmds);
-                self.raw_ops.extend_from_slice(&(xs.len() as u32).to_le_bytes());
-                write_f32_planes(&mut self.raw_ops, &xs);
-                write_f32_planes(&mut self.raw_ops, &ys);
-            }
-            CoordMode::I32PlanarDelta => {
-                let scale = self.writer.spec.coord_scale;
-                let mut dxs = Vec::with_capacity(path.len());
-                let mut dys = Vec::with_capacity(path.len());
-                let (mut cx, mut cy) = (0i32, 0i32);
-                let (mut sx, mut sy) = (0i32, 0i32);
-                for &c in path {
-                    match c {
-                        DisplayPathCmd::MoveTo(x, y) => {
-                            let qx = quantize_coord_i32(x, scale, self.frame_idx)?;
-                            let qy = quantize_coord_i32(y, scale, self.frame_idx)?;
-                            cmds.push(PATH_CMD_MOVE_TO);
-                            // MoveTo uses absolute quantized coords
-                            dxs.push(zigzag_encode_i32(qx));
-                            dys.push(zigzag_encode_i32(qy));
-                            cx = qx;
-                            cy = qy;
-                            sx = qx;
-                            sy = qy;
-                        }
-                        DisplayPathCmd::LineTo(x, y) => {
-                            let qx = quantize_coord_i32(x, scale, self.frame_idx)?;
-                            let qy = quantize_coord_i32(y, scale, self.frame_idx)?;
-                            cmds.push(PATH_CMD_LINE_TO);
-                            dxs.push(zigzag_encode_i32(qx - cx));
-                            dys.push(zigzag_encode_i32(qy - cy));
-                            cx = qx;
-                            cy = qy;
-                        }
-                        DisplayPathCmd::CubicTo(x1, y1, x2, y2, x, y) => {
-                            let q1x = quantize_coord_i32(x1, scale, self.frame_idx)?;
-                            let q1y = quantize_coord_i32(y1, scale, self.frame_idx)?;
-                            let q2x = quantize_coord_i32(x2, scale, self.frame_idx)?;
-                            let q2y = quantize_coord_i32(y2, scale, self.frame_idx)?;
-                            let q3x = quantize_coord_i32(x, scale, self.frame_idx)?;
-                            let q3y = quantize_coord_i32(y, scale, self.frame_idx)?;
-                            cmds.push(PATH_CMD_CUBIC_TO);
-                            // All 3 control/end points relative to segment start cursor
-                            dxs.push(zigzag_encode_i32(q1x - cx));
-                            dys.push(zigzag_encode_i32(q1y - cy));
-                            dxs.push(zigzag_encode_i32(q2x - cx));
-                            dys.push(zigzag_encode_i32(q2y - cy));
-                            dxs.push(zigzag_encode_i32(q3x - cx));
-                            dys.push(zigzag_encode_i32(q3y - cy));
-                            cx = q3x;
-                            cy = q3y;
-                        }
-                        DisplayPathCmd::Close => {
-                            cmds.push(PATH_CMD_CLOSE);
-                            cx = sx;
-                            cy = sy;
-                        }
-                    }
+                DisplayPathCmd::LineTo(x, y) => {
+                    let qx = quantize_coord_i32(x, scale, self.frame_idx)?;
+                    let qy = quantize_coord_i32(y, scale, self.frame_idx)?;
+                    cmds.push(PATH_CMD_LINE_TO);
+                    let dx = qx.wrapping_sub(cx);
+                    let dy = qy.wrapping_sub(cy);
+                    rx.push(zigzag_encode_i32(dx.wrapping_sub(pdx)));
+                    ry.push(zigzag_encode_i32(dy.wrapping_sub(pdy)));
+                    pdx = dx;
+                    pdy = dy;
+                    cx = qx;
+                    cy = qy;
                 }
-                self.raw_ops.extend_from_slice(&(cmds.len() as u32).to_le_bytes());
-                self.raw_ops.extend_from_slice(&cmds);
-                self.raw_ops.extend_from_slice(&(dxs.len() as u32).to_le_bytes());
-                write_u32_planes(&mut self.raw_ops, &dxs);
-                write_u32_planes(&mut self.raw_ops, &dys);
+                DisplayPathCmd::CubicTo(x1, y1, x2, y2, x, y) => {
+                    let q1x = quantize_coord_i32(x1, scale, self.frame_idx)?;
+                    let q1y = quantize_coord_i32(y1, scale, self.frame_idx)?;
+                    let q2x = quantize_coord_i32(x2, scale, self.frame_idx)?;
+                    let q2y = quantize_coord_i32(y2, scale, self.frame_idx)?;
+                    let q3x = quantize_coord_i32(x, scale, self.frame_idx)?;
+                    let q3y = quantize_coord_i32(y, scale, self.frame_idx)?;
+                    cmds.push(PATH_CMD_CUBIC_TO);
+                    let (c1x, c1y) = (q1x.wrapping_sub(cx), q1y.wrapping_sub(cy));
+                    let (c2x, c2y) = (q2x.wrapping_sub(q1x), q2y.wrapping_sub(q1y));
+                    let (c3x, c3y) = (q3x.wrapping_sub(q2x), q3y.wrapping_sub(q2y));
+                    rx.push(zigzag_encode_i32(c1x.wrapping_sub(pdx)));
+                    rx.push(zigzag_encode_i32(c2x.wrapping_sub(c1x)));
+                    rx.push(zigzag_encode_i32(c3x.wrapping_sub(c2x)));
+                    ry.push(zigzag_encode_i32(c1y.wrapping_sub(pdy)));
+                    ry.push(zigzag_encode_i32(c2y.wrapping_sub(c1y)));
+                    ry.push(zigzag_encode_i32(c3y.wrapping_sub(c2y)));
+                    pdx = c3x;
+                    pdy = c3y;
+                    cx = q3x;
+                    cy = q3y;
+                }
+                DisplayPathCmd::Close => {
+                    cmds.push(PATH_CMD_CLOSE);
+                    cx = sx;
+                    cy = sy;
+                    pdx = 0;
+                    pdy = 0;
+                }
             }
         }
+        self.raw_ops.extend_from_slice(&(cmds.len() as u32).to_le_bytes());
+        pack_cmds_2bit(&mut self.raw_ops, &cmds);
+        self.raw_ops.extend_from_slice(&(rx.len() as u32).to_le_bytes());
+        for v in rx {
+            write_leb128_u32(&mut self.raw_ops, v);
+        }
+        for v in ry {
+            write_leb128_u32(&mut self.raw_ops, v);
+        }
+        Ok(())
+    }
+
+    fn encode_compact_path_f32(&mut self, path: &[DisplayPathCmd]) -> Result<(), MdvaError> {
+        let mut cmds = Vec::with_capacity(path.len());
+        let mut xs = Vec::with_capacity(path.len());
+        let mut ys = Vec::with_capacity(path.len());
+        for &c in path {
+            match c {
+                DisplayPathCmd::MoveTo(x, y) => {
+                    cmds.push(PATH_CMD_MOVE_TO);
+                    xs.push(check_finite_f32(x, self.frame_idx)?);
+                    ys.push(check_finite_f32(y, self.frame_idx)?);
+                }
+                DisplayPathCmd::LineTo(x, y) => {
+                    cmds.push(PATH_CMD_LINE_TO);
+                    xs.push(check_finite_f32(x, self.frame_idx)?);
+                    ys.push(check_finite_f32(y, self.frame_idx)?);
+                }
+                DisplayPathCmd::CubicTo(x1, y1, x2, y2, x, y) => {
+                    cmds.push(PATH_CMD_CUBIC_TO);
+                    xs.push(check_finite_f32(x1, self.frame_idx)?);
+                    ys.push(check_finite_f32(y1, self.frame_idx)?);
+                    xs.push(check_finite_f32(x2, self.frame_idx)?);
+                    ys.push(check_finite_f32(y2, self.frame_idx)?);
+                    xs.push(check_finite_f32(x, self.frame_idx)?);
+                    ys.push(check_finite_f32(y, self.frame_idx)?);
+                }
+                DisplayPathCmd::Close => cmds.push(PATH_CMD_CLOSE),
+            }
+        }
+        self.raw_ops.extend_from_slice(&(cmds.len() as u32).to_le_bytes());
+        self.raw_ops.extend_from_slice(&cmds);
+        self.raw_ops.extend_from_slice(&(xs.len() as u32).to_le_bytes());
+        write_f32_planes(&mut self.raw_ops, &xs);
+        write_f32_planes(&mut self.raw_ops, &ys);
+        Ok(())
+    }
+
+    fn encode_compact_path(&mut self, path: &[DisplayPathCmd]) -> Result<(), MdvaError> {
+        if self.writer.spec.predictive_paths && self.writer.spec.coord_mode == CoordMode::I32PlanarDelta {
+            return self.encode_compact_path_predictive(path);
+        }
+        if self.writer.spec.coord_mode == CoordMode::F32Planar {
+            return self.encode_compact_path_f32(path);
+        }
+        let scale = self.writer.spec.coord_scale;
+        let mut cmds = Vec::with_capacity(path.len());
+        let mut dxs = Vec::with_capacity(path.len());
+        let mut dys = Vec::with_capacity(path.len());
+        let (mut cx, mut cy) = (0i32, 0i32);
+        let (mut sx, mut sy) = (0i32, 0i32);
+        for &c in path {
+            match c {
+                DisplayPathCmd::MoveTo(x, y) => {
+                    let qx = quantize_coord_i32(x, scale, self.frame_idx)?;
+                    let qy = quantize_coord_i32(y, scale, self.frame_idx)?;
+                    cmds.push(PATH_CMD_MOVE_TO);
+                    dxs.push(zigzag_encode_i32(qx));
+                    dys.push(zigzag_encode_i32(qy));
+                    cx = qx;
+                    cy = qy;
+                    sx = qx;
+                    sy = qy;
+                }
+                DisplayPathCmd::LineTo(x, y) => {
+                    let qx = quantize_coord_i32(x, scale, self.frame_idx)?;
+                    let qy = quantize_coord_i32(y, scale, self.frame_idx)?;
+                    cmds.push(PATH_CMD_LINE_TO);
+                    dxs.push(zigzag_encode_i32(qx - cx));
+                    dys.push(zigzag_encode_i32(qy - cy));
+                    cx = qx;
+                    cy = qy;
+                }
+                DisplayPathCmd::CubicTo(x1, y1, x2, y2, x, y) => {
+                    let q1x = quantize_coord_i32(x1, scale, self.frame_idx)?;
+                    let q1y = quantize_coord_i32(y1, scale, self.frame_idx)?;
+                    let q2x = quantize_coord_i32(x2, scale, self.frame_idx)?;
+                    let q2y = quantize_coord_i32(y2, scale, self.frame_idx)?;
+                    let q3x = quantize_coord_i32(x, scale, self.frame_idx)?;
+                    let q3y = quantize_coord_i32(y, scale, self.frame_idx)?;
+                    cmds.push(PATH_CMD_CUBIC_TO);
+                    dxs.push(zigzag_encode_i32(q1x - cx));
+                    dys.push(zigzag_encode_i32(q1y - cy));
+                    dxs.push(zigzag_encode_i32(q2x - cx));
+                    dys.push(zigzag_encode_i32(q2y - cy));
+                    dxs.push(zigzag_encode_i32(q3x - cx));
+                    dys.push(zigzag_encode_i32(q3y - cy));
+                    cx = q3x;
+                    cy = q3y;
+                }
+                DisplayPathCmd::Close => {
+                    cmds.push(PATH_CMD_CLOSE);
+                    cx = sx;
+                    cy = sy;
+                }
+            }
+        }
+        self.raw_ops.extend_from_slice(&(cmds.len() as u32).to_le_bytes());
+        self.raw_ops.extend_from_slice(&cmds);
+        self.raw_ops.extend_from_slice(&(dxs.len() as u32).to_le_bytes());
+        write_u32_planes(&mut self.raw_ops, &dxs);
+        write_u32_planes(&mut self.raw_ops, &dys);
         Ok(())
     }
 

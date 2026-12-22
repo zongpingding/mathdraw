@@ -22,7 +22,9 @@
   const CAP_GOURAUD = 1;
   const CAP_FRAME_DELTA = 2;
   const CAP_INDEXED_LINES = 4;
-  const SUPPORTED_CAPS = CAP_GOURAUD | CAP_FRAME_DELTA | CAP_INDEXED_LINES;
+  const CAP_PATH_PREDICTIVE = 8;
+  const CAP_GOP_DEFLATE = 16;
+  const SUPPORTED_CAPS = CAP_GOURAUD | CAP_FRAME_DELTA | CAP_INDEXED_LINES | CAP_PATH_PREDICTIVE | CAP_GOP_DEFLATE;
   const FRAME_DELTA_BIT = 0x80000000;
   const ANCHOR_INTERVAL = 15;
   const OP_TRI_BATCH_GOURAUD = 0x11;
@@ -181,6 +183,17 @@
       }
       this.pos += count * 4;
       return out;
+    }
+    readLeb128U32() {
+      let out = 0;
+      let shift = 0;
+      while (true) {
+        const b = this.readU8();
+        out = (out | ((b & 0x7f) << shift)) >>> 0;
+        if ((b & 0x80) === 0) return out;
+        shift += 7;
+        if (shift >= 35) throw new Error("LEB128 u32 overflow");
+      }
     }
     readU16Planes(count) {
       this.ensure(count * 2);
@@ -539,6 +552,9 @@
       if ((reqCaps & CAP_FRAME_DELTA) && (frameCount > FRAME_DELTA_BIT || !(flags & FLAG_COMPRESSED_DEFLATE_RAW))) {
         throw new Error("Invalid frame delta stream");
       }
+      if ((reqCaps & CAP_GOP_DEFLATE) && (!(flags & FLAG_COMPRESSED_DEFLATE_RAW) || (reqCaps & CAP_FRAME_DELTA))) {
+        throw new Error("Invalid GOP deflate stream");
+      }
       this.footer = { tablesOffset, indexOffset, frameCount };
 
       // 3. Tagged Global Chunks
@@ -658,11 +674,52 @@
       return this._parseFrameOps(frameIdx, payload);
     }
 
+    async _gopFramePayload(frameIdx, entry) {
+      if (!this._gopCache || this._gopCache.blockOffset !== entry.blockOffset) {
+        const blkStart = entry.blockOffset;
+        const bh = new ByteCursor(this.bytes, blkStart, blkStart + MDVA_FRAME_BLOCK_HEADER_BYTES);
+        const firstFrame = bh.readU32();
+        const gopCount = bh.readU32();
+        if (gopCount === 0 || frameIdx < firstFrame || frameIdx >= firstFrame + gopCount) {
+          throw new Error(`GOP header [${firstFrame}..+${gopCount}] does not contain frame ${frameIdx}`);
+        }
+        const compStart = blkStart + MDVA_FRAME_BLOCK_HEADER_BYTES;
+        const compSlice = this.bytes.subarray(compStart, compStart + entry.compLen);
+        const gopPromise = (async () => {
+          const gopRaw = await inflateRawBounded(compSlice, entry.rawLen, this.limits.maxFrameRawBytes);
+          const gc = new ByteCursor(gopRaw);
+          const frames = new Array(gopCount);
+          for (let i = 0; i < gopCount; i++) {
+            const fLen = gc.readU32();
+            const fCrc = gc.readU32();
+            const fBytes = gc.readBytes(fLen);
+            const crcActual = crc32Ieee(fBytes);
+            if (crcActual !== fCrc) {
+              throw new Error(`CRC-32 mismatch at frame ${firstFrame + i}`);
+            }
+            frames[i] = fBytes;
+          }
+          if (gc.remaining() !== 0) throw new Error("Trailing bytes in GOP block");
+          return { firstFrame, frames };
+        })();
+        this._gopCache = { blockOffset: entry.blockOffset, promise: gopPromise };
+      }
+      const gop = await this._gopCache.promise;
+      const slot = frameIdx - gop.firstFrame;
+      if (slot < 0 || slot >= gop.frames.length) {
+        throw new Error(`Frame ${frameIdx} outside cached GOP`);
+      }
+      return gop.frames[slot];
+    }
+
     async _framePayload(frameIdx) {
       if (!Number.isInteger(frameIdx) || frameIdx < 0 || frameIdx >= this.footer.frameCount) {
         throw new Error(`frameIdx ${frameIdx} out of range`);
       }
       const entry = this.index[frameIdx];
+      if ((this.header.reqCaps & CAP_GOP_DEFLATE) !== 0) {
+        return this._gopFramePayload(frameIdx, entry);
+      }
       const bh = new ByteCursor(
         this.bytes,
         entry.blockOffset,
@@ -732,7 +789,71 @@
       return { xs, ys };
     }
 
+    _decodePathPredictive(c) {
+      const cmdCnt = c.readU32();
+      const packed = c.readBytes((cmdCnt + 3) >>> 2);
+      const cmds = new Uint8Array(cmdCnt);
+      let expectedPts = 0;
+      for (let i = 0; i < cmdCnt; i++) {
+        const cmd = (packed[i >>> 2] >>> ((i & 3) * 2)) & 3;
+        cmds[i] = cmd;
+        if (cmd === 0 || cmd === 1) expectedPts += 1;
+        else if (cmd === 2) expectedPts += 3;
+      }
+      const ptCnt = c.readU32();
+      if (expectedPts !== ptCnt) {
+        throw new Error(`CompactPath ptCnt ${ptCnt} !== expected ${expectedPts}`);
+      }
+      const rx = new Int32Array(ptCnt);
+      const ry = new Int32Array(ptCnt);
+      for (let i = 0; i < ptCnt; i++) rx[i] = zigzagDecodeU32(c.readLeb128U32());
+      for (let i = 0; i < ptCnt; i++) ry[i] = zigzagDecodeU32(c.readLeb128U32());
+      const inv = 1.0 / this.header.coordScale;
+      const xs = new Float64Array(ptCnt);
+      const ys = new Float64Array(ptCnt);
+      let cx = 0, cy = 0, sx = 0, sy = 0, lastMx = 0, lastMy = 0, pdx = 0, pdy = 0, p = 0;
+      for (let i = 0; i < cmdCnt; i++) {
+        const cmd = cmds[i];
+        if (cmd === 0) {
+          lastMx = (lastMx + rx[p]) | 0;
+          lastMy = (lastMy + ry[p]) | 0;
+          cx = sx = lastMx;
+          cy = sy = lastMy;
+          pdx = pdy = 0;
+          xs[p] = cx * inv;
+          ys[p] = cy * inv;
+          p += 1;
+        } else if (cmd === 1) {
+          pdx = (pdx + rx[p]) | 0;
+          pdy = (pdy + ry[p]) | 0;
+          cx = (cx + pdx) | 0;
+          cy = (cy + pdy) | 0;
+          xs[p] = cx * inv;
+          ys[p] = cy * inv;
+          p += 1;
+        } else if (cmd === 2) {
+          const c1x = (pdx + rx[p]) | 0, c1y = (pdy + ry[p]) | 0;
+          const c2x = (c1x + rx[p + 1]) | 0, c2y = (c1y + ry[p + 1]) | 0;
+          const c3x = (c2x + rx[p + 2]) | 0, c3y = (c2y + ry[p + 2]) | 0;
+          const q1x = (cx + c1x) | 0, q1y = (cy + c1y) | 0;
+          const q2x = (q1x + c2x) | 0, q2y = (q1y + c2y) | 0;
+          const q3x = (q2x + c3x) | 0, q3y = (q2y + c3y) | 0;
+          cx = q3x; cy = q3y; pdx = c3x; pdy = c3y;
+          xs[p] = q1x * inv; ys[p] = q1y * inv;
+          xs[p + 1] = q2x * inv; ys[p + 1] = q2y * inv;
+          xs[p + 2] = q3x * inv; ys[p + 2] = q3y * inv;
+          p += 3;
+        } else {
+          cx = sx; cy = sy; pdx = pdy = 0;
+        }
+      }
+      return { cmds, xs, ys };
+    }
+
     _decodeCompactPath(c) {
+      if ((this.header.reqCaps & CAP_PATH_PREDICTIVE) !== 0 && this.header.coordMode === 1) {
+        return this._decodePathPredictive(c);
+      }
       const cmdCnt = c.readU32();
       const cmds = c.readBytes(cmdCnt);
       const ptCnt = c.readU32();
@@ -1221,6 +1342,45 @@
     }
   }
 
+  const BASE122_ILLEGAL = [0x00, 0x0a, 0x0d, 0x3c, 0x3e, 0x5c];
+
+  function decodeBase122(str) {
+    let chunks = 0;
+    for (let i = 0; i < str.length; i++) {
+      const cp = str.charCodeAt(i);
+      chunks += (cp < 128 || ((cp - 128) >>> 7) === 6) ? 1 : 2;
+    }
+    const out = new Uint8Array(Math.floor((chunks * 7) / 8));
+    let pos = 0;
+    let bitBuf = 0;
+    let bitCnt = 0;
+    function push7(v) {
+      bitBuf = (bitBuf << 7) | (v & 0x7f);
+      bitCnt += 7;
+      if (bitCnt >= 8) {
+        bitCnt -= 8;
+        out[pos++] = (bitBuf >>> bitCnt) & 0xff;
+      }
+    }
+    for (let i = 0; i < str.length; i++) {
+      const cp = str.charCodeAt(i);
+      if (cp < 128) {
+        push7(cp);
+      } else {
+        const d = cp - 128;
+        const k = d >>> 7;
+        const next = d & 0x7f;
+        if (k === 6) {
+          push7(BASE122_ILLEGAL[next]);
+        } else {
+          push7(BASE122_ILLEGAL[k]);
+          push7(next);
+        }
+      }
+    }
+    return pos === out.length ? out : out.subarray(0, pos);
+  }
+
   function decodeBase64(b64) {
     const clean = b64.replace(/\s+/g, "");
     const bin = atob(clean);
@@ -1242,7 +1402,8 @@
 
     let doc;
     try {
-      const bytes = decodeBase64(dataEl.textContent || "");
+      const rawText = dataEl.textContent || "";
+      const bytes = dataEl.type === "application/x-mdva-base122" ? decodeBase122(rawText) : decodeBase64(rawText);
       doc = new MdvaDocument(bytes);
     } catch (err) {
       statusEl.textContent = `MDVA decode error: ${err.message}`;
@@ -1300,15 +1461,38 @@
       return { scale, tx, ty, dpr };
     }
 
+    const renderTimes = [];
+    let liveFps = 0;
     let renderSeq = 0;
-    async function drawCurrent() {
+
+    function updateFrameLabel() {
+      const zoomStr = `${(userZoom * 100).toFixed(0)}%`;
+      if (playing && frameCount > 1) {
+        const targetFps = fps * speed;
+        frameLabel.textContent = `${currentFrame + 1} / ${frameCount} (${liveFps.toFixed(1)} / ${targetFps.toFixed(1)} fps, ${zoomStr})`;
+      } else {
+        frameLabel.textContent = `${currentFrame + 1} / ${frameCount} (paused · ${fps.toFixed(1)} fps, ${zoomStr})`;
+      }
+    }
+
+    async function drawCurrent(isPlaybackTick = false) {
       const seq = ++renderSeq;
       const frame = await getFrame(currentFrame);
       if (seq !== renderSeq) return;
       const vt = computeViewTransform();
       renderFrameToCanvas2D(doc, frame, canvas, vt);
+      if (isPlaybackTick && playing) {
+        const now = performance.now();
+        renderTimes.push(now);
+        const cutoff = now - 1000;
+        while (renderTimes.length > 0 && renderTimes[0] < cutoff) renderTimes.shift();
+        if (renderTimes.length >= 2) {
+          const span = Math.max(now - renderTimes[0], 1);
+          liveFps = ((renderTimes.length - 1) * 1000) / span;
+        }
+      }
       scrubber.value = String(currentFrame);
-      frameLabel.textContent = `${currentFrame + 1} / ${frameCount} (${fps.toFixed(1)} fps, ${(userZoom * 100).toFixed(0)}%)`;
+      updateFrameLabel();
     }
 
     function advanceFrame() {
@@ -1350,7 +1534,7 @@
           advanceFrame();
           stepped = true;
         }
-        if (stepped) drawCurrent();
+        if (stepped) drawCurrent(true);
       }
       requestAnimationFrame(tick);
     }
@@ -1361,10 +1545,15 @@
         currentFrame = 0;
       }
       playing = !playing;
+      renderTimes.length = 0;
+      liveFps = 0;
       btnPlay.textContent = playing ? "Pause" : "Play";
+      updateFrameLabel();
     });
     scrubber.addEventListener("input", () => {
       playing = false;
+      renderTimes.length = 0;
+      liveFps = 0;
       btnPlay.textContent = "Play";
       currentFrame = Number(scrubber.value) | 0;
       drawCurrent();
@@ -1411,7 +1600,7 @@
   }
 
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { sampleBatch, resolveSamples, MdvaDocument, crc32Ieee, inflateRawPureJs, DEFAULT_LIMITS };
+    module.exports = { sampleBatch, resolveSamples, MdvaDocument, crc32Ieee, inflateRawPureJs, decodeBase122, DEFAULT_LIMITS };
   } else {
     globalScope.MdvaPlayer = { MdvaDocument, renderFrameToCanvas2D, bootBrowserPlayer };
     if (typeof document !== "undefined") {

@@ -54,6 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         export_policy: ExportPolicy::VectorOnly,
         compress_frames: true,
         page_background: BG,
+        ..Default::default()
     };
     let mut w = MdvaFileWriter::create(&file, spec)?;
     // Bound memory to four frames and commit them in presentation order.

@@ -245,6 +245,7 @@ pub(super) fn begin_anim(
         export_policy: export_policy.into(),
         compress_frames: true,
         page_background: background,
+        ..Default::default()
     };
     match MdvaFileWriter::create(path, spec) {
         Ok(writer) => {

@@ -22,6 +22,7 @@ fn mathdraw_cli_wrap_html_publishes_self_contained_html() {
         export_policy: ExportPolicy::VectorOnly,
         compress_frames: true,
         page_background: ColorRgba::rgb(1.0, 1.0, 1.0),
+        ..Default::default()
     };
     let mut writer = MdvaFileWriter::create(&mdva_path, spec).expect("create mdva writer");
     for i in 0..2u32 {

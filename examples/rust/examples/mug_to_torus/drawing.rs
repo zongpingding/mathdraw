@@ -11,8 +11,11 @@ const RES: usize = 64;
 const TILE: f64 = 16.;
 const DEPTH_PT: f64 = 0.00001;
 const ELLIPSE_KAPPA: f64 = 0.5522847498307936;
-const WASH_LAYERS: usize = 18;
+const WASH_LAYERS: usize = 16;
 const SHADOW_LAYERS: usize = 8;
+const RDO_WASH: fit::RdoProfile = fit::RdoProfile { max_err_pt: 0.72, qp_pt: 1.0, lambda: 0.045 };
+const RDO_GRID: fit::RdoProfile = fit::RdoProfile { max_err_pt: 0.36, qp_pt: 0.5, lambda: 0.015 };
+const RDO_RIM: fit::RdoProfile = fit::RdoProfile { max_err_pt: 0.28, qp_pt: 0.5, lambda: 0.008 };
 
 fn tiles(p: &[P]) -> impl Iterator<Item = usize> {
     let lo = p.iter().copied().reduce(P::min).unwrap() / TILE;
@@ -88,7 +91,7 @@ fn trace_chain(
     (chain, false)
 }
 // Stitch visible micro-segments into maximal polylines so MoveTo overhead drops sharply.
-fn chain_segments(segs: &[(P, P)], error_pt: f64, snap: f64) -> Vec<PathCmd> {
+fn chain_segments(segs: &[(P, P)], prof: fit::RdoProfile, snap: f64) -> Vec<PathCmd> {
     let mut adj: HashMap<PtKey, Vec<(usize, bool)>> = HashMap::with_capacity(segs.len());
     for (idx, &(a, b)) in segs.iter().enumerate() {
         adj.entry(pt_key(a, snap)).or_default().push((idx, true));
@@ -104,13 +107,13 @@ fn chain_segments(segs: &[(P, P)], error_pt: f64, snap: f64) -> Vec<PathCmd> {
         let deg_b = adj[&pt_key(b, snap)].len();
         if deg_a != 2 || deg_b != 2 {
             let (chain, closed) = trace_chain(idx, deg_a != 2, segs, &adj, &mut used, snap);
-            fit::append_fitted(&mut path, &chain, closed, error_pt);
+            fit::append_fitted(&mut path, &chain, closed, prof);
         }
     }
     for idx in 0..segs.len() {
         if !used[idx] {
             let (chain, closed) = trace_chain(idx, true, segs, &adj, &mut used, snap);
-            fit::append_fitted(&mut path, &chain, closed, error_pt);
+            fit::append_fitted(&mut path, &chain, closed, prof);
         }
     }
     path
@@ -239,8 +242,8 @@ impl View {
                     break;
                 }
             }
-            if fit::ring_area(&ring) >= 0.5 {
-                fit::append_fitted(&mut path, &ring, true, 0.50);
+            if fit::ring_area(&ring) >= 1.5 {
+                fit::append_fitted(&mut path, &ring, true, RDO_WASH);
             }
         }
         style(path, c, 0.)
@@ -265,9 +268,9 @@ impl View {
         for &(a, b) in &self.rim {
             self.line(a, b, &mut segs[2]);
         }
-        let u = chain_segments(&segs[0], 0.30, 1024.);
-        let v = chain_segments(&segs[1], 0.30, 1024.);
-        let r = chain_segments(&segs[2], 0.24, 4.);
+        let u = chain_segments(&segs[0], RDO_GRID, 1024.);
+        let v = chain_segments(&segs[1], RDO_GRID, 1024.);
+        let r = chain_segments(&segs[2], RDO_RIM, 4.);
         items.push(style(u, C::rgb(0.10, 0.41, 0.46), 1.20));
         items.push(style(v, C::rgb(0.055, 0.26, 0.36), 1.25));
         items.push(style(r, C::rgb(0.035, 0.14, 0.22), 2.1));

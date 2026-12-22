@@ -29,7 +29,11 @@ pub const OP_POP_GROUP: u8 = 0x04;
 pub const CAP_GOURAUD: u32 = 1 << 0;
 pub const CAP_FRAME_DELTA: u32 = 1 << 1;
 pub const CAP_INDEXED_LINES: u32 = 1 << 2;
-pub const SUPPORTED_CAPS: u32 = CAP_GOURAUD | CAP_FRAME_DELTA | CAP_INDEXED_LINES;
+pub const CAP_PATH_PREDICTIVE: u32 = 1 << 3;
+pub const CAP_GOP_DEFLATE: u32 = 1 << 4;
+pub const SUPPORTED_CAPS: u32 =
+    CAP_GOURAUD | CAP_FRAME_DELTA | CAP_INDEXED_LINES | CAP_PATH_PREDICTIVE | CAP_GOP_DEFLATE;
+pub const DEFAULT_GOP_SIZE: u32 = 60;
 /// With CAP_FRAME_DELTA, bit 31 in the block frame number selects a byte delta.
 /// The first frame of each group is always independent.
 pub const FRAME_DELTA_BIT: u32 = 1 << 31;
@@ -126,6 +130,10 @@ pub struct MdvaSpec {
     pub export_policy: ExportPolicy,
     pub compress_frames: bool,
     pub page_background: ColorRgba,
+    /// Number of frames grouped per DEFLATE L9 block (`<= 1` uses legacy per-frame blocks).
+    pub gop_size: u32,
+    /// Use 2-bit packed commands + 2nd-order predictive ZigZag LEB128 for quantized paths.
+    pub predictive_paths: bool,
 }
 
 impl Default for MdvaSpec {
@@ -140,6 +148,8 @@ impl Default for MdvaSpec {
             export_policy: ExportPolicy::VectorOnly,
             compress_frames: true,
             page_background: ColorRgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
+            gop_size: DEFAULT_GOP_SIZE,
+            predictive_paths: true,
         }
     }
 }

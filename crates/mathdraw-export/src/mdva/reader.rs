@@ -1,5 +1,6 @@
 //! Independent strict MDVA v1.1 reader/decoder with O(1) random access and full security budgets.
 
+use std::cell::RefCell;
 use std::io::Read;
 
 use flate2::read::DeflateDecoder;
@@ -96,6 +97,22 @@ impl<'a> ByteCursor<'a> {
         Ok(out)
     }
 
+    fn read_leb128_u32(&mut self) -> Result<u32, MdvaError> {
+        let mut out = 0u32;
+        let mut shift = 0u32;
+        loop {
+            let b = self.read_u8()?;
+            out |= u32::from(b & 0x7f) << shift;
+            if b & 0x80 == 0 {
+                return Ok(out);
+            }
+            shift += 7;
+            if shift >= 35 {
+                return Err(MdvaError::InvalidFormat("LEB128 u32 overflow".into()));
+            }
+        }
+    }
+
     fn read_u16_planes(&mut self, count: usize) -> Result<Vec<u16>, MdvaError> {
         let byte_len =
             count.checked_mul(2).ok_or_else(|| MdvaError::BudgetExceeded("u16 plane byte count overflow".into()))?;
@@ -118,10 +135,17 @@ fn fill_rule_from_u8(v: u8) -> Result<DisplayFillRule, MdvaError> {
 }
 
 /// Independent strict MDVA v1.1 reader holding a borrowed byte buffer and parsed directory.
+struct CachedGop {
+    block_offset: u64,
+    first_frame: u32,
+    frames: Vec<Vec<u8>>,
+}
+
 pub struct MdvaReader<'a> {
     data: &'a [u8],
     limits: MdvaLimits,
     meta: DecodedMdva,
+    gop_cache: RefCell<Option<CachedGop>>,
 }
 
 impl<'a> MdvaReader<'a> {
@@ -142,8 +166,13 @@ impl<'a> MdvaReader<'a> {
         let (styles, rasters) = Self::parse_global_tables(tables_slice, &limits)?;
         let index_slice = &data[footer.index_offset as usize..footer_start];
         let index = Self::parse_frame_index(index_slice, &footer, &limits)?;
+        if header.req_caps & CAP_GOP_DEFLATE != 0
+            && (header.flags & FLAG_COMPRESSED_DEFLATE_RAW == 0 || header.req_caps & CAP_FRAME_DELTA != 0)
+        {
+            return Err(MdvaError::InvalidFormat("invalid GOP deflate stream".into()));
+        }
         let meta = DecodedMdva { header, footer, styles, rasters, index };
-        Ok(Self { data, limits, meta })
+        Ok(Self { data, limits, meta, gop_cache: RefCell::new(None) })
     }
 
     fn parse_header(slice: &[u8]) -> Result<MdvaHeader, MdvaError> {
@@ -354,6 +383,55 @@ impl<'a> MdvaReader<'a> {
         Ok(DecodedFrame { frame_idx, ops })
     }
 
+    fn decompress_gop_frame(&self, frame_idx: u32, entry: &FrameIndexEntry) -> Result<Vec<u8>, MdvaError> {
+        if let Some(ref cached) = *self.gop_cache.borrow() {
+            if cached.block_offset == entry.block_offset {
+                let slot = frame_idx.checked_sub(cached.first_frame).and_then(|s| cached.frames.get(s as usize));
+                if let Some(raw) = slot {
+                    return Ok(raw.clone());
+                }
+            }
+        }
+        let blk_start = entry.block_offset as usize;
+        let payload_start = blk_start + MDVA_FRAME_BLOCK_HEADER_BYTES;
+        let payload_end = payload_start + entry.comp_len as usize;
+        let mut bh = ByteCursor::new(&self.data[blk_start..payload_start]);
+        let first_frame = bh.read_u32()?;
+        let gop_count = bh.read_u32()?;
+        if gop_count == 0 || frame_idx < first_frame || frame_idx >= first_frame.saturating_add(gop_count) {
+            return Err(MdvaError::FrameIndexMismatch { expected: frame_idx, actual: first_frame });
+        }
+        let expected_raw = entry.raw_len as usize;
+        let cap = expected_raw.min(self.limits.max_frame_raw_bytes);
+        let mut decoder = DeflateDecoder::new(&self.data[payload_start..payload_end]).take(cap as u64 + 1);
+        let mut gop_raw = Vec::with_capacity(cap.min(1024 * 1024));
+        decoder.read_to_end(&mut gop_raw)?;
+        if gop_raw.len() != expected_raw {
+            return Err(MdvaError::InvalidFormat(format!(
+                "GOP decompressed size {} != index raw_len {expected_raw}",
+                gop_raw.len()
+            )));
+        }
+        let mut gc = ByteCursor::new(&gop_raw);
+        let mut frames = Vec::with_capacity(gop_count as usize);
+        for i in 0..gop_count {
+            let f_len = gc.read_u32()? as usize;
+            let f_crc = gc.read_u32()?;
+            let f_bytes = gc.read_bytes(f_len)?;
+            let crc_actual = crc32_ieee(f_bytes);
+            if crc_actual != f_crc {
+                return Err(MdvaError::CrcMismatch { frame_idx: first_frame + i, expected: f_crc, actual: crc_actual });
+            }
+            frames.push(f_bytes.to_vec());
+        }
+        if gc.remaining() != 0 {
+            return Err(MdvaError::InvalidFormat("trailing bytes in GOP block".into()));
+        }
+        let out = frames[(frame_idx - first_frame) as usize].clone();
+        *self.gop_cache.borrow_mut() = Some(CachedGop { block_offset: entry.block_offset, first_frame, frames });
+        Ok(out)
+    }
+
     fn decompress_frame_payload(&self, frame_idx: u32) -> Result<Vec<u8>, MdvaError> {
         let entry = self.meta.index.get(frame_idx as usize).ok_or_else(|| {
             MdvaError::InvalidFormat(format!(
@@ -361,6 +439,9 @@ impl<'a> MdvaReader<'a> {
                 self.meta.footer.frame_count
             ))
         })?;
+        if self.meta.header.req_caps & CAP_GOP_DEFLATE != 0 {
+            return self.decompress_gop_frame(frame_idx, entry);
+        }
         let blk_start = entry.block_offset as usize;
         let payload_start = blk_start + MDVA_FRAME_BLOCK_HEADER_BYTES;
         let payload_end = payload_start + entry.comp_len as usize;
@@ -692,7 +773,110 @@ impl<'a> MdvaReader<'a> {
         }
     }
 
+    fn decode_path_predictive(&self, c: &mut ByteCursor<'_>) -> Result<Vec<DisplayPathCmd>, MdvaError> {
+        let cmd_cnt = c.read_u32()? as usize;
+        let packed = c.read_bytes(cmd_cnt.div_ceil(4))?;
+        let mut cmds = Vec::with_capacity(cmd_cnt);
+        let mut expected_pts = 0usize;
+        for i in 0..cmd_cnt {
+            let cmd = (packed[i >> 2] >> ((i & 3) * 2)) & 3;
+            cmds.push(cmd);
+            let add = match cmd {
+                PATH_CMD_MOVE_TO | PATH_CMD_LINE_TO => 1,
+                PATH_CMD_CUBIC_TO => 3,
+                PATH_CMD_CLOSE => 0,
+                _ => unreachable!(),
+            };
+            expected_pts = expected_pts
+                .checked_add(add)
+                .ok_or_else(|| MdvaError::BudgetExceeded("path point count overflow".into()))?;
+        }
+        let pt_cnt = c.read_u32()? as usize;
+        if expected_pts != pt_cnt {
+            return Err(MdvaError::InvalidFormat(format!(
+                "CompactPath pt_cnt ({pt_cnt}) does not match commands ({expected_pts})"
+            )));
+        }
+        let mut rx = Vec::with_capacity(pt_cnt);
+        let mut ry = Vec::with_capacity(pt_cnt);
+        for _ in 0..pt_cnt {
+            rx.push(zigzag_decode_u32(c.read_leb128_u32()?));
+        }
+        for _ in 0..pt_cnt {
+            ry.push(zigzag_decode_u32(c.read_leb128_u32()?));
+        }
+        let inv = 1.0 / f64::from(self.meta.header.coord_scale);
+        let mut out = Vec::with_capacity(cmd_cnt);
+        let (mut cx, mut cy, mut sx, mut sy) = (0i32, 0i32, 0i32, 0i32);
+        let (mut last_mx, mut last_my) = (0i32, 0i32);
+        let (mut pdx, mut pdy) = (0i32, 0i32);
+        let mut p = 0usize;
+        for cmd in cmds {
+            match cmd {
+                PATH_CMD_MOVE_TO => {
+                    let qx = last_mx.wrapping_add(rx[p]);
+                    let qy = last_my.wrapping_add(ry[p]);
+                    last_mx = qx;
+                    last_my = qy;
+                    cx = qx;
+                    cy = qy;
+                    sx = qx;
+                    sy = qy;
+                    pdx = 0;
+                    pdy = 0;
+                    out.push(DisplayPathCmd::MoveTo(f64::from(qx) * inv, f64::from(qy) * inv));
+                    p += 1;
+                }
+                PATH_CMD_LINE_TO => {
+                    let dx = pdx.wrapping_add(rx[p]);
+                    let dy = pdy.wrapping_add(ry[p]);
+                    pdx = dx;
+                    pdy = dy;
+                    cx = cx.wrapping_add(dx);
+                    cy = cy.wrapping_add(dy);
+                    out.push(DisplayPathCmd::LineTo(f64::from(cx) * inv, f64::from(cy) * inv));
+                    p += 1;
+                }
+                PATH_CMD_CUBIC_TO => {
+                    let (c1x, c1y) = (pdx.wrapping_add(rx[p]), pdy.wrapping_add(ry[p]));
+                    let (c2x, c2y) = (c1x.wrapping_add(rx[p + 1]), c1y.wrapping_add(ry[p + 1]));
+                    let (c3x, c3y) = (c2x.wrapping_add(rx[p + 2]), c2y.wrapping_add(ry[p + 2]));
+                    let (q1x, q1y) = (cx.wrapping_add(c1x), cy.wrapping_add(c1y));
+                    let (q2x, q2y) = (q1x.wrapping_add(c2x), q1y.wrapping_add(c2y));
+                    let (q3x, q3y) = (q2x.wrapping_add(c3x), q2y.wrapping_add(c3y));
+                    cx = q3x;
+                    cy = q3y;
+                    pdx = c3x;
+                    pdy = c3y;
+                    out.push(DisplayPathCmd::CubicTo(
+                        f64::from(q1x) * inv,
+                        f64::from(q1y) * inv,
+                        f64::from(q2x) * inv,
+                        f64::from(q2y) * inv,
+                        f64::from(q3x) * inv,
+                        f64::from(q3y) * inv,
+                    ));
+                    p += 3;
+                }
+                PATH_CMD_CLOSE => {
+                    cx = sx;
+                    cy = sy;
+                    pdx = 0;
+                    pdy = 0;
+                    out.push(DisplayPathCmd::Close);
+                }
+                _ => unreachable!(),
+            }
+        }
+        Ok(out)
+    }
+
     fn decode_compact_path(&self, c: &mut ByteCursor<'_>) -> Result<Vec<DisplayPathCmd>, MdvaError> {
+        if self.meta.header.req_caps & CAP_PATH_PREDICTIVE != 0
+            && self.meta.header.coord_mode == CoordMode::I32PlanarDelta
+        {
+            return self.decode_path_predictive(c);
+        }
         let cmd_cnt = c.read_u32()? as usize;
         let cmds = c.read_bytes(cmd_cnt)?;
         let pt_cnt = c.read_u32()? as usize;

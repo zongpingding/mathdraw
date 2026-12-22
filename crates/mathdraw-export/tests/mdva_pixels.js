@@ -37,6 +37,6 @@ function render(ops, m = {a:1,d:1,e:0,f:0}) {
   }
   // True overlap still accumulates alpha, unlike a shared boundary.
   assert.equal(render([flat([0,1,2],128),flat([0,1,2],128)])[3],192);
-  bytes.writeUInt32LE(0,8);
+  bytes.writeUInt32LE(bytes.readUInt32LE(8) & ~1, 8);
   await assert.rejects(new MdvaDocument(bytes).decodeFrame(0),/CAP_GOURAUD/);
 })().catch(err => { console.error(err); process.exitCode=1; });

@@ -1,16 +1,114 @@
-//! Self-contained HTML player wrapper for MDVA v1.1 animations.
+//! Self-contained HTML player wrapper for MDVA animations.
 //!
-//! Uses chunked 3-byte-aligned streaming Base64 encoding so wrapping a large `.mdva` file
-//! never needs to materialize the entire Base64 string in memory.
+//! Uses streaming Base122 (7-bit UTF-8 safe encoding, +14.29% overhead vs Base64's +33.33%)
+//! so wrapping a large `.mdva` file never materializes the full payload string in memory.
 
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine as _;
-
 const PLAYER_JS: &str = include_str!("player.js");
+const BASE122_ILLEGAL: [u8; 6] = [0x00, 0x0A, 0x0D, 0x3C, 0x3E, 0x5C];
+
+fn illegal_index(v: u8) -> Option<u8> {
+    BASE122_ILLEGAL.iter().position(|&b| b == v).map(|i| i as u8)
+}
+
+struct Base122Writer<W: Write> {
+    out: W,
+    bit_buf: u32,
+    bit_cnt: u32,
+    pending_illegal: Option<u8>,
+    buf: Vec<u8>,
+}
+
+impl<W: Write> Base122Writer<W> {
+    fn new(out: W) -> Self {
+        Self { out, bit_buf: 0, bit_cnt: 0, pending_illegal: None, buf: Vec::with_capacity(65_536) }
+    }
+
+    fn push_7bit(&mut self, v: u8) -> io::Result<()> {
+        if let Some(k) = self.pending_illegal.take() {
+            let cp = 128u16 + (u16::from(k) << 7) + u16::from(v);
+            self.buf.push(0xC0 | ((cp >> 6) as u8));
+            self.buf.push(0x80 | ((cp & 0x3F) as u8));
+        } else if let Some(k) = illegal_index(v) {
+            self.pending_illegal = Some(k);
+        } else {
+            self.buf.push(v);
+        }
+        if self.buf.len() >= 60_000 {
+            self.out.write_all(&self.buf)?;
+            self.buf.clear();
+        }
+        Ok(())
+    }
+
+    fn write_bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
+        for &b in bytes {
+            self.bit_buf = (self.bit_buf << 8) | u32::from(b);
+            self.bit_cnt += 8;
+            while self.bit_cnt >= 7 {
+                self.bit_cnt -= 7;
+                let v = ((self.bit_buf >> self.bit_cnt) & 0x7F) as u8;
+                self.push_7bit(v)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> io::Result<W> {
+        if self.bit_cnt > 0 {
+            let v = ((self.bit_buf << (7 - self.bit_cnt)) & 0x7F) as u8;
+            self.push_7bit(v)?;
+        }
+        if let Some(k) = self.pending_illegal.take() {
+            let cp = 128u16 + (6u16 << 7) + u16::from(k);
+            self.buf.push(0xC0 | ((cp >> 6) as u8));
+            self.buf.push(0x80 | ((cp & 0x3F) as u8));
+        }
+        if !self.buf.is_empty() {
+            self.out.write_all(&self.buf)?;
+            self.buf.clear();
+        }
+        Ok(self.out)
+    }
+}
+
+/// Decode a Base122 UTF-8 string produced by `write_self_contained_html_from_reader`.
+pub fn decode_base122(s: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity((s.len() * 7) / 8);
+    let mut bit_buf = 0u32;
+    let mut bit_cnt = 0u32;
+    let mut push7 = |v: u8| {
+        bit_buf = (bit_buf << 7) | u32::from(v & 0x7F);
+        bit_cnt += 7;
+        if bit_cnt >= 8 {
+            bit_cnt -= 8;
+            out.push(((bit_buf >> bit_cnt) & 0xFF) as u8);
+        }
+    };
+    for ch in s.chars() {
+        let cp = ch as u32;
+        if cp < 128 {
+            push7(cp as u8);
+            continue;
+        }
+        let d = cp.checked_sub(128).ok_or_else(|| "invalid Base122 codepoint".to_string())?;
+        let k = (d >> 7) as usize;
+        let next = (d & 0x7F) as usize;
+        if k == 6 {
+            let &b = BASE122_ILLEGAL.get(next).ok_or_else(|| "invalid Base122 EOF escape".to_string())?;
+            push7(b);
+        } else if let Some(&b) = BASE122_ILLEGAL.get(k) {
+            push7(b);
+            push7(next as u8);
+        } else {
+            return Err(format!("invalid Base122 escape index {k}"));
+        }
+    }
+    Ok(out)
+}
 
 /// Escape a title string for safe HTML text content.
 fn escape_html(s: &str) -> String {
@@ -54,7 +152,7 @@ pub fn write_self_contained_html_from_reader<R: Read, W: Write>(
   #mdva-bar button, #mdva-bar select {{ background: #2a3242; color: #eef2f8; border: 1px solid #3c465b; border-radius: 5px; padding: 4px 10px; cursor: pointer; font-size: 13px; }}
   #mdva-bar button:hover {{ background: #364055; }}
   #mdva-scrubber {{ flex: 1; min-width: 120px; accent-color: #5b9dff; }}
-  #mdva-frame-label {{ font-variant-numeric: tabular-nums; color: #b7c2d4; min-width: 170px; text-align: right; }}
+  #mdva-frame-label {{ font-variant-numeric: tabular-nums; color: #b7c2d4; min-width: 230px; text-align: right; }}
   #mdva-status {{ color: #8c99b0; font-size: 12px; }}
 </style>
 </head>
@@ -73,40 +171,19 @@ pub fn write_self_contained_html_from_reader<R: Read, W: Write>(
   <button id="mdva-reset" type="button">Reset View</button>
   <span id="mdva-status">Loading…</span>
 </div>
-<script id="mdva-data" type="application/x-mdva-base64">"#
+<script id="mdva-data" type="application/x-mdva-base122">"#
     )?;
 
-    // Chunked 3-byte-aligned Base64 streaming (49,152 bytes = 3 * 16384 -> 65,536 Base64 chars, zero mid-stream padding)
-    let mut raw_buf = vec![0u8; 3 * 16_384];
-    let mut b64_buf = String::with_capacity(4 * 16_384);
-    let mut carry = [0u8; 2];
-    let mut carry_len = 0usize;
-
+    let mut enc = Base122Writer::new(html_out);
+    let mut raw_buf = vec![0u8; 49_152];
     loop {
-        if carry_len > 0 {
-            raw_buf[..carry_len].copy_from_slice(&carry[..carry_len]);
-        }
-        let n = mdva_reader.read(&mut raw_buf[carry_len..])?;
-        let total = carry_len + n;
+        let n = mdva_reader.read(&mut raw_buf)?;
         if n == 0 {
-            if total > 0 {
-                b64_buf.clear();
-                STANDARD.encode_string(&raw_buf[..total], &mut b64_buf);
-                html_out.write_all(b64_buf.as_bytes())?;
-            }
             break;
         }
-        let aligned = (total / 3) * 3;
-        carry_len = total - aligned;
-        if carry_len > 0 {
-            carry[..carry_len].copy_from_slice(&raw_buf[aligned..total]);
-        }
-        if aligned > 0 {
-            b64_buf.clear();
-            STANDARD.encode_string(&raw_buf[..aligned], &mut b64_buf);
-            html_out.write_all(b64_buf.as_bytes())?;
-        }
+        enc.write_bytes(&raw_buf[..n])?;
     }
+    let mut html_out = enc.finish()?;
 
     write!(html_out, "</script>\n<script>\n{PLAYER_JS}\n</script>\n</body>\n</html>\n")?;
     html_out.flush()
@@ -117,4 +194,26 @@ pub fn write_self_contained_html(mdva_path: &Path, html_path: &Path, title: &str
     let reader = BufReader::new(File::open(mdva_path)?);
     let writer = BufWriter::new(File::create(html_path)?);
     write_self_contained_html_from_reader(reader, writer, title)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base122_roundtrip_all_lengths_and_bytes() {
+        let full: Vec<u8> = (0..=255u8).cycle().take(1024).collect();
+        for len in 0..=70 {
+            let src = &full[..len];
+            let mut enc = Base122Writer::new(Vec::new());
+            enc.write_bytes(src).unwrap();
+            let encoded = enc.finish().unwrap();
+            let text = String::from_utf8(encoded).expect("valid utf-8");
+            for bad in ['\0', '\n', '\r', '<', '>', '\\'] {
+                assert!(!text.contains(bad), "illegal char {bad:?} in base122 output");
+            }
+            let decoded = decode_base122(&text).expect("decode base122");
+            assert_eq!(decoded, src, "mismatch at len {len}");
+        }
+    }
 }
