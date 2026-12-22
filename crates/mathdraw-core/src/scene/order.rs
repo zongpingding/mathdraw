@@ -348,12 +348,128 @@ fn add_tri_order_edge(faces: &[Face], i: usize, j: usize, poly: &mut Vec<DVec3>,
     }
 }
 
+fn sub_tri_from_weights(src: &ProjectedTri2D, f: &Face, ws: [DVec3; 3]) -> Option<ProjectedTri2D> {
+    let p = ws.map(|w| f.at(w));
+    let twice_area = (p[1] - p[0]).perp_dot(p[2] - p[0]);
+    if twice_area.abs() <= ScreenTolerancePt::TRI_DOUBLE_AREA_MIN_PT2 {
+        return None;
+    }
+    let depth_key = DVec3::from_array(ws.map(|w| w.dot(f.z)));
+    let depth = if depth_key.x < 0.0 && depth_key.y < 0.0 && depth_key.z < 0.0 {
+        -(depth_key.x + depth_key.y + depth_key.z) / 3.0
+    } else if depth_key.x > 0.0 && depth_key.y > 0.0 && depth_key.z > 0.0 {
+        (depth_key.x.recip() + depth_key.y.recip() + depth_key.z.recip()) / 3.0
+    } else {
+        src.depth
+    };
+    let [c0, c1, c2] = src.vertex_colors;
+    let vertex_colors = ws.map(|w| {
+        let wv = w.as_vec3();
+        let ch = |a: f32, b: f32, c: f32| wv.dot(glam::Vec3::new(a, b, c)).clamp(0.0, 1.0);
+        ColorRgba::new(ch(c0.r, c1.r, c2.r), ch(c0.g, c1.g, c2.g), ch(c0.b, c1.b, c2.b), c0.a)
+    });
+    let color = ColorRgba::new(
+        (vertex_colors[0].r + vertex_colors[1].r + vertex_colors[2].r) / 3.0,
+        (vertex_colors[0].g + vertex_colors[1].g + vertex_colors[2].g) / 3.0,
+        (vertex_colors[0].b + vertex_colors[1].b + vertex_colors[2].b) / 3.0,
+        c0.a,
+    );
+    Some(ProjectedTri2D { p, depth, depth_key, color, vertex_colors, ..src.clone() })
+}
+
+/// Splits triangles that genuinely penetrate each other in 3D space along their
+/// exact projected intersection line `w.dot(delta) == 0` so painter ordering
+/// produces smooth self-intersection boundaries instead of mesh staircasing.
+fn split_penetrating_tris(tris: &mut Vec<ProjectedTri2D>) {
+    const MAX_INPUT_TRIS: usize = 20_000;
+    const MAX_POLYS_PER_TRI: usize = 24;
+    const MAX_OUT_TRIS: usize = 60_000;
+
+    let n = tris.len();
+    if n <= 1 || n > MAX_INPUT_TRIS {
+        return;
+    }
+    let faces: Vec<Face> = tris.iter().map(|t| Face::new(t.p, t.depth_key)).collect();
+    let index = Index::new(faces);
+    let mut splits: Vec<Vec<DVec3>> = vec![Vec::new(); n];
+    let mut any_split = false;
+    let (mut ids, mut poly) = (Vec::new(), Vec::new());
+    for i in 0..n {
+        let fi = &index.faces[i];
+        let eps = WorldTolerance::depth_order_eps(fi.z.abs().max_element());
+        index.candidates(fi, &mut ids);
+        for &j in &ids {
+            if j == i {
+                continue;
+            }
+            let Some(delta) = fi.overlap(&index.faces[j], &mut poly) else { continue };
+            let behind = poly.iter().any(|w| w.dot(delta) > eps);
+            let ahead = poly.iter().any(|w| w.dot(delta) < -eps);
+            if behind && ahead {
+                splits[i].push(delta);
+                any_split = true;
+            }
+        }
+    }
+    if !any_split {
+        return;
+    }
+
+    let mut out = Vec::with_capacity(n + n / 4);
+    for (i, tri) in tris.drain(..).enumerate() {
+        if splits[i].is_empty() || out.len() >= MAX_OUT_TRIS {
+            out.push(tri);
+            continue;
+        }
+        let fi = &index.faces[i];
+        let eps = WorldTolerance::depth_order_eps(fi.z.abs().max_element());
+        let mut polys: Vec<Vec<DVec3>> = vec![vec![DVec3::X, DVec3::Y, DVec3::Z]];
+        for &delta in &splits[i] {
+            if polys.len() >= MAX_POLYS_PER_TRI {
+                break;
+            }
+            let mut next = Vec::with_capacity(polys.len() * 2);
+            for p in polys {
+                let has_pos = p.iter().any(|w| w.dot(delta) > eps);
+                let has_neg = p.iter().any(|w| w.dot(delta) < -eps);
+                if has_pos && has_neg && next.len() < MAX_POLYS_PER_TRI {
+                    let mut pos = p.clone();
+                    crate::geometry::clip::clip_weights(&mut pos, delta);
+                    if pos.len() >= 3 {
+                        next.push(pos);
+                    }
+                    let mut neg = p;
+                    crate::geometry::clip::clip_weights(&mut neg, -delta);
+                    if neg.len() >= 3 {
+                        next.push(neg);
+                    }
+                } else {
+                    next.push(p);
+                }
+            }
+            polys = next;
+        }
+        for p in polys {
+            if p.len() < 3 {
+                continue;
+            }
+            for k in 1..p.len() - 1 {
+                if let Some(sub) = sub_tri_from_weights(&tri, fi, [p[0], p[k], p[k + 1]]) {
+                    out.push(sub);
+                }
+            }
+        }
+    }
+    *tris = out;
+}
+
 fn sort_tris_overlap(tris: &mut Vec<ProjectedTri2D>) {
+    split_penetrating_tris(tris);
     let n = tris.len();
     if n <= 1 {
         return;
     }
-    if n > 20_000 {
+    if n > 32_000 {
         tris.sort_by(|a, b| b.depth.total_cmp(&a.depth));
         return;
     }
@@ -387,9 +503,17 @@ fn sort_tris_overlap(tris: &mut Vec<ProjectedTri2D>) {
 }
 
 pub(super) fn finish(m: &mut ProjectedMesh2D) {
+    let mix_per_facet = m.material.transparency == crate::TransparencyMode::PerFacet
+        && m.material.base_color.a < 1.0
+        && !m.back_tris.is_empty()
+        && !m.front_tris.is_empty();
+    if mix_per_facet {
+        m.front_tris.append(&mut m.back_tris);
+        m.front_mesh_edges.append(&mut m.back_mesh_edges);
+    }
     sort_tris_overlap(&mut m.back_tris);
     sort_tris_overlap(&mut m.front_tris);
-    if m.material.shading == ShadingMode::Gouraud {
+    if m.material.shading == ShadingMode::Gouraud && !mix_per_facet {
         m.back_clip_contours = build_smooth_clip_and_skirt(&mut m.back_tris);
         m.front_clip_contours = build_smooth_clip_and_skirt(&mut m.front_tris);
     }
@@ -1016,4 +1140,90 @@ pub(super) fn rank(rings: Region, masks: &[Region]) -> BTreeMap<std::cmp::Revers
         result.entry(std::cmp::Reverse(i)).or_default().extend(r);
     }
     result
+}
+
+#[cfg(test)]
+mod self_intersection_tests {
+    use super::*;
+
+    fn mk_tri(p: [DVec2; 3], depths: [f64; 3], front_facing: bool, color: ColorRgba) -> ProjectedTri2D {
+        let dk = depth_key(depths, false);
+        let depth = (depths[0] + depths[1] + depths[2]) / 3.0;
+        ProjectedTri2D {
+            source_face: 0,
+            p,
+            depth,
+            depth_key: dk,
+            color,
+            vertex_colors: [color; 3],
+            front_facing,
+        }
+    }
+
+    #[test]
+    fn split_penetrating_tris_eliminates_3d_intersections() {
+        let blue = ColorRgba::new(0.1, 0.5, 0.9, 0.55);
+        let coral = ColorRgba::new(0.9, 0.4, 0.1, 0.55);
+        // Two overlapping triangles that cross in depth along x = 50:
+        // Tri A slopes from z = 2 (left) to z = 8 (right); Tri B is flat at z = 5.
+        let tri_a = mk_tri([DVec2::new(0.0, 0.0), DVec2::new(100.0, 0.0), DVec2::new(50.0, 100.0)], [2.0, 8.0, 5.0], true, blue);
+        let tri_b = mk_tri([DVec2::new(0.0, 100.0), DVec2::new(100.0, 100.0), DVec2::new(50.0, 0.0)], [5.0, 5.0, 5.0], false, coral);
+        let mut tris = vec![tri_a, tri_b];
+        sort_tris_overlap(&mut tris);
+        assert!(tris.len() >= 4, "expected penetrating pair to split into >= 4 sub-triangles, got {}", tris.len());
+
+        // Verify zero penetrating pairs remain after splitting.
+        let faces: Vec<Face> = tris.iter().map(|t| Face::new(t.p, t.depth_key)).collect();
+        let mut poly = Vec::new();
+        for i in 0..faces.len() {
+            let eps = WorldTolerance::depth_order_eps(faces[i].z.abs().max_element());
+            for j in (i + 1)..faces.len() {
+                if let Some(delta) = faces[i].overlap(&faces[j], &mut poly) {
+                    let behind = poly.iter().any(|w| w.dot(delta) > eps);
+                    let ahead = poly.iter().any(|w| w.dot(delta) < -eps);
+                    assert!(!(behind && ahead), "residual penetrating pair ({i}, {j}) after split");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn finish_mixes_front_and_back_for_translucent_per_facet() {
+        let blue = ColorRgba::new(0.1, 0.5, 0.9, 0.55);
+        let coral = ColorRgba::new(0.9, 0.4, 0.1, 0.55);
+        let far_front = mk_tri([DVec2::new(0.0, 0.0), DVec2::new(60.0, 0.0), DVec2::new(30.0, 60.0)], [10.0, 10.0, 10.0], true, blue);
+        let near_back = mk_tri([DVec2::new(0.0, 0.0), DVec2::new(60.0, 0.0), DVec2::new(30.0, 60.0)], [4.0, 4.0, 4.0], false, coral);
+        let mut mesh = ProjectedMesh2D {
+            material: MaterialSpec {
+                base_color: blue,
+                back_color: Some(coral),
+                specular: 0.2,
+                shininess: 16.0,
+                crease_angle_deg: 32.0,
+                mesh_edge: None,
+                transparency: crate::TransparencyMode::PerFacet,
+                shading: ShadingMode::Gouraud,
+                cel_bands: None,
+            },
+            silhouette_stroke: None,
+            hidden_silhouette_stroke: None,
+            back_tris: vec![near_back],
+            front_tris: vec![far_front],
+            back_mesh_edges: Vec::new(),
+            front_mesh_edges: Vec::new(),
+            smooth_silhouettes: crate::silhouette::SilhouettePaths::default(),
+            hidden_smooth_silhouettes: crate::silhouette::SilhouettePaths::default(),
+            back_clip_contours: Vec::new(),
+            front_clip_contours: Vec::new(),
+            avg_depth: 7.0,
+            surface_ids: Vec::new(),
+            source_mesh: 0,
+        };
+        finish(&mut mesh);
+        assert!(mesh.back_tris.is_empty(), "PerFacet translucent mesh should unify back_tris into front_tris");
+        assert_eq!(mesh.front_tris.len(), 2);
+        // Farther front_facing triangle (z=10) must be painted before nearer back_facing triangle (z=4).
+        assert!(mesh.front_tris[0].front_facing);
+        assert!(!mesh.front_tris[1].front_facing);
+    }
 }

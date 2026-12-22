@@ -6,6 +6,7 @@ pub(crate) mod intersection;
 pub mod lightcut;
 pub mod project;
 pub mod region2;
+pub mod sdf3;
 mod source_edges;
 pub mod split;
 pub mod ssi;

@@ -38,6 +38,14 @@ impl WorldTolerance {
     pub(crate) const IMPLICIT_WALL_EPS_RATIO: f64 = 1e-3;
     pub(crate) const IMPLICIT_WALL_EPS_MIN: f64 = 1e-6;
     pub(crate) const IMPLICIT_WALL_ZERO_EPS: f64 = 1e-5;
+    pub(crate) const FIELD3_DEGEN_CROSS_SQ_MIN: f64 = 1e-28;
+    pub(crate) const FIELD3_GRAD_LEN_SQ_MIN: f64 = 1e-24;
+    pub(crate) const FIELD3_NORMAL_LEN_SQ_MIN: f64 = 1e-12;
+    pub(crate) const SDF3_SURFACE_REL_EPS: f64 = 1e-11;
+    pub(crate) const SDF3_SURFACE_MIN_EPS: f64 = 1e-12;
+    pub(crate) const SDF3_DIPOLE_DIST_MIN: f64 = 1e-12;
+    pub(crate) const SDF3_CORNER_EDGE_MIN: f64 = 1e-20;
+    pub(crate) const SDF3_AREA_SUM_MIN: f64 = 1e-24;
     pub(crate) const EXTRUDE_HEIGHT_MIN: f64 = 1e-6;
     pub(crate) const SSI_AXIS_STEP_MIN: f64 = 1e-12;
     pub(crate) const ARC_LENGTH_MIN: f64 = 1e-12;

@@ -5,9 +5,18 @@ module MathDraw.Lab.Surfaces
   , tangentPlanePatch
   , implicitCutter
   , fitOrthoCamera
+  , sampleField3D
+  , blendField3D
+  , smin
   ) where
 
+import Data.Bits (shiftL, (.|.))
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Builder as BSB
+import qualified Data.ByteString.Lazy as BL
 import Data.List (foldl')
+import Data.Word (Word64)
+import GHC.Float (castWord64ToDouble)
 import GHC.Stack (HasCallStack)
 import qualified MathDraw.Core as C
 import MathDraw.Core.Dual (Dual, evalSurfaceWithNormal)
@@ -125,3 +134,45 @@ fitOrthoCamera marginPt vp@(C.Viewport vw vh) cam0 scenes = go (0 :: Int) cam0
               if abs (scale - 1.0) < 0.02
                 then pure nextCam
                 else go (iter + 1) nextCam
+
+-- Polynomial smooth minimum (Inigo Quilez) for C1-smooth CSG blending of signed distance fields.
+smin :: Double -> Double -> Double -> Double
+smin k a b
+  | k <= 0.0  = min a b
+  | otherwise =
+      let h = max 0.0 (k - abs (a - b)) / k
+      in min a b - h * h * k * 0.25
+
+-- Sample a pure 3D scalar field onto a little-endian f64 buffer matching Field3Spec layout.
+sampleField3D :: C.Field3Spec -> (C.Pt3 -> Double) -> BS.ByteString
+sampleField3D (C.Field3Spec nx ny nz (x0, y0, z0) (x1, y1, z1)) f =
+  BL.toStrict . BSB.toLazyByteString $ mconcat
+    [ BSB.doubleLE (f (x0 + (x1 - x0) * fromIntegral ix / fromIntegral (nx - 1)
+                      , y0 + (y1 - y0) * fromIntegral iy / fromIntegral (ny - 1)
+                      , z0 + (z1 - z0) * fromIntegral iz / fromIntegral (nz - 1)))
+    | iz <- [0 .. nz - 1]
+    , iy <- [0 .. ny - 1]
+    , ix <- [0 .. nx - 1]
+    ]
+
+readDoubleLEAt :: BS.ByteString -> Int -> Double
+readDoubleLEAt bs i =
+  let b k = fromIntegral (BS.index bs (i + k)) :: Word64
+      w = b 0
+        .|. (b 1 `shiftL` 8)
+        .|. (b 2 `shiftL` 16)
+        .|. (b 3 `shiftL` 24)
+        .|. (b 4 `shiftL` 32)
+        .|. (b 5 `shiftL` 40)
+        .|. (b 6 `shiftL` 48)
+        .|. (b 7 `shiftL` 56)
+  in castWord64ToDouble w
+
+-- Elementwise blend of two little-endian f64 3D scalar field buffers.
+blendField3D :: (Double -> Double -> Double) -> BS.ByteString -> BS.ByteString -> BS.ByteString
+blendField3D combine a b =
+  let n = min (BS.length a) (BS.length b) `div` 8
+  in BL.toStrict . BSB.toLazyByteString $ mconcat
+       [ BSB.doubleLE (combine (readDoubleLEAt a (i * 8)) (readDoubleLEAt b (i * 8)))
+       | i <- [0 .. n - 1]
+       ]

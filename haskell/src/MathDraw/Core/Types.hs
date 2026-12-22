@@ -181,6 +181,24 @@ data Field2Spec = Field2Spec
   , fieldMax  :: Pt2
   } deriving (Show, Eq)
 
+data Field3Spec = Field3Spec
+  { field3Nx  :: Int
+  , field3Ny  :: Int
+  , field3Nz  :: Int
+  , field3Min :: Pt3
+  , field3Max :: Pt3
+  } deriving (Show, Eq)
+
+data FieldBoundaryMode
+  = FieldOpen
+  | FieldCapBox
+  deriving (Show, Eq)
+
+data SdfSignMode
+  = SdfWindingNumber
+  | SdfPseudonormal
+  deriving (Show, Eq)
+
 data BoolSpec = BoolSpec
   { boolSolver         :: GeometrySolver
   , boolCreaseAngleDeg :: Double

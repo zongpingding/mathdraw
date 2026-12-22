@@ -283,6 +283,34 @@ runLiveDaemonTests sock = do
     (Left e, _) -> hPutStrLn stderr ("  [FAIL] sequential MDVA baseline failed: " ++ show e) >> exitFailure
     (_, Left e) -> hPutStrLn stderr ("  [FAIL] parallel MDVA failed: " ++ show e) >> exitFailure
 
+  -- Field3D & SDF3D: implicit extraction, signed field roundtrip, CapBox -> boolean, surface 0.0, budget guard
+  let fSpec = C.Field3Spec 14 14 14 (-1.0, -1.0, -1.0) (1.0, 1.0, 1.0)
+      capSpec = C.Field3Spec 14 14 14 (-0.6, -0.6, -0.6) (0.6, 0.6, 0.6)
+      hugeSpec = C.Field3Spec 512 512 512 (-1.0, -1.0, -1.0) (1.0, 1.0, 1.0)
+  resField3 <- C.runMathDraw sock $
+    C.withScope C.ReleaseAll $ do
+      sph <- C.meshFromImplicit fSpec 0.0 C.FieldOpen 2 (C.ImplicitEq "x^2 + y^2 + z^2 - 0.7^2")
+      dists <- C.meshSignedDistance3D C.SdfWindingNumber sph [(0.0, 0.0, 0.0), (2.0, 0.0, 0.0)]
+      gridBs <- C.meshSignedField3D C.SdfWindingNumber sph capSpec
+      capped <- C.meshFromField3D capSpec 0.0 C.FieldCapBox gridBs
+      cutter <- C.meshSphere (C.SphereSpec (0.4, 0.0, 0.0) 0.4 16 10)
+      diffM <- C.meshBool (C.BoolSpec C.SolverAuto 60.0) C.BoolDifference capped cutter
+      bnds <- C.meshBounds diffM
+      pure (dists, bnds)
+  case resField3 of
+    Right (ds, _) -> do
+      assertEq "meshSignedDistance3D count" 2 (length ds)
+      assertTrue "meshSignedDistance3D interior negative" (head ds < -0.5)
+      assertTrue "meshSignedDistance3D exterior positive" (ds !! 1 > 1.0)
+      putStrLn "  [PASS] Field3D CapBox -> Manifold boolean & SDF3D roundtrip succeeded"
+    Left err -> hPutStrLn stderr ("  [FAIL] Field3D/SDF3D integration failed: " ++ show err) >> exitFailure
+
+  resBudget <- C.runMathDraw sock $
+    C.meshFromImplicit hugeSpec 0.0 C.FieldOpen 0 (C.ImplicitEq "x^2 + y^2 + z^2 - 1")
+  case resBudget of
+    Left (C.DrawError code _) -> assertEq "Field3D rejects >128MiB budget client-side" "FIELD_BUDGET_EXCEEDED" code
+    Right _ -> hPutStrLn stderr "  [FAIL] Field3D unexpectedly accepted 512^3 budget" >> exitFailure
+
 runGroup4PureTests :: IO ()
 runGroup4PureTests = do
   putStrLn "=== Group 4 Mathematical Assertions (Works 10-15) ==="

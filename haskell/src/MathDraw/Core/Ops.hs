@@ -20,6 +20,10 @@ module MathDraw.Core.Ops
   , meshInstanced
   , meshSetVertexColors
   , meshUpdateVertices
+  , meshFromField3D
+  , meshFromImplicit
+  , meshSignedDistance3D
+  , meshSignedField3D
   , meshSplit
   , meshBool
   , meshProject
@@ -39,6 +43,8 @@ module MathDraw.Core.Ops
 
 import Data.Bits (shiftL, (.|.))
 import qualified Data.ByteString as BS
+import qualified Data.ByteString.Builder as BSB
+import qualified Data.ByteString.Lazy as BL
 import Data.Word (Word64)
 import GHC.Float (castWord64ToDouble)
 import System.Directory (makeAbsolute)
@@ -374,6 +380,119 @@ meshUpdateVertices pts mCols target =
         , ("vertex_colors", colsVal)
         ]
   in rpcDraw req parseMeshHandle
+
+maxField3Samples :: Integer
+maxField3Samples = 16777216
+
+validateField3 :: Field3Spec -> Double -> Either DrawError Integer
+validateField3 (Field3Spec nx ny nz (x0, y0, z0) (x1, y1, z1)) level
+  | nx < 2 || ny < 2 || nz < 2
+      || x1 <= x0 || y1 <= y0 || z1 <= z0
+      || any (\x -> isNaN x || isInfinite x) [x0, y0, z0, x1, y1, z1, level] =
+      Left (DrawError "INVALID_FIELD" "Invalid Field3Spec dimensions, bounds, or level")
+  | count > maxField3Samples =
+      Left (DrawError "FIELD_BUDGET_EXCEEDED"
+            ("Field3Spec sample count " ++ show count ++ " exceeds limit 16777216 (128 MiB)"))
+  | otherwise = Right count
+  where
+    count = toInteger nx * toInteger ny * toInteger nz
+
+encField3Spec :: Field3Spec -> MpVal
+encField3Spec (Field3Spec nx ny nz mn mx) = MpMap
+  [ ("nx", MpUInt (fromIntegral nx))
+  , ("ny", MpUInt (fromIntegral ny))
+  , ("nz", MpUInt (fromIntegral nz))
+  , ("min", encVec3 mn)
+  , ("max", encVec3 mx)
+  ]
+
+encFieldBoundary :: FieldBoundaryMode -> MpVal
+encFieldBoundary FieldOpen   = MpStr "Open"
+encFieldBoundary FieldCapBox = MpStr "CapBox"
+
+encSdfSignMode :: SdfSignMode -> MpVal
+encSdfSignMode SdfWindingNumber = MpStr "WindingNumber"
+encSdfSignMode SdfPseudonormal  = MpStr "Pseudonormal"
+
+meshFromField3D :: Field3Spec -> Double -> FieldBoundaryMode -> BS.ByteString -> Draw Mesh3D
+meshFromField3D spec level bmode valuesLe =
+  case validateField3 spec level of
+    Left err -> drawError err
+    Right count
+      | count * 8 /= toInteger (BS.length valuesLe) ->
+          drawError (DrawError "INVALID_FIELD" "Field3D byte buffer length does not match nx*ny*nz*8")
+      | otherwise ->
+          let req = MpMap
+                [ ("op", MpStr "MeshFromField3D")
+                , ("spec", encField3Spec spec)
+                , ("level", MpFloat level)
+                , ("boundary", encFieldBoundary bmode)
+                , ("values_le", MpBin valuesLe)
+                ]
+          in rpcDraw req parseMeshHandle
+
+meshFromImplicit :: Field3Spec -> Double -> FieldBoundaryMode -> Int -> ImplicitEq -> Draw Mesh3D
+meshFromImplicit spec level bmode projSteps (ImplicitEq eqStr) =
+  case validateField3 spec level of
+    Left err -> drawError err
+    Right _ ->
+      let clamped = max 0 (min 4 projSteps)
+          req = MpMap
+            [ ("op", MpStr "MeshFromImplicit")
+            , ("eq", MpStr eqStr)
+            , ("spec", encField3Spec spec)
+            , ("level", MpFloat level)
+            , ("boundary", encFieldBoundary bmode)
+            , ("project_steps", MpUInt (fromIntegral clamped))
+            ]
+      in rpcDraw req parseMeshHandle
+
+encodePoints3LE :: [Pt3] -> BS.ByteString
+encodePoints3LE pts =
+  BL.toStrict (BSB.toLazyByteString (mconcat [BSB.doubleLE x <> BSB.doubleLE y <> BSB.doubleLE z | (x, y, z) <- pts]))
+
+chunkList :: Int -> [a] -> [[a]]
+chunkList _ [] = []
+chunkList n xs =
+  let (h, t) = splitAt n xs
+  in h : chunkList n t
+
+meshSignedDistance3D :: SdfSignMode -> Mesh3D -> [Pt3] -> Draw [Double]
+meshSignedDistance3D mode target pts =
+  fmap concat (mapM queryBatch (chunkList 250000 pts))
+  where
+    queryBatch batch =
+      let req = MpMap
+            [ ("op", MpStr "MeshSignedDistance3D")
+            , ("target", encMeshHandle target)
+            , ("sign_mode", encSdfSignMode mode)
+            , ("query", MpMap [("kind", MpStr "Points"), ("points_le", MpBin (encodePoints3LE batch))])
+            ]
+          parse kvs = do
+            raw <- lookupKey "distances_le" kvs
+            case raw of
+              MpBin bs -> decodeDoublesLE bs
+              MpArr xs -> mapM expectDouble xs
+              _        -> Left "expected distances_le binary or array"
+      in rpcDraw req parse
+
+meshSignedField3D :: SdfSignMode -> Mesh3D -> Field3Spec -> Draw BS.ByteString
+meshSignedField3D mode target spec =
+  case validateField3 spec 0.0 of
+    Left err -> drawError err
+    Right _ ->
+      let req = MpMap
+            [ ("op", MpStr "MeshSignedDistance3D")
+            , ("target", encMeshHandle target)
+            , ("sign_mode", encSdfSignMode mode)
+            , ("query", MpMap [("kind", MpStr "Grid"), ("spec", encField3Spec spec)])
+            ]
+          parse kvs = do
+            raw <- lookupKey "distances_le" kvs
+            case raw of
+              MpBin bs -> Right bs
+              _        -> Left "expected distances_le binary"
+      in rpcDraw req parse
 
 encCutter :: Cutter -> MpVal
 encCutter (PlaneCutter (a, b, c, d) opts) = MpMap

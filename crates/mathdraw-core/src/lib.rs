@@ -9,8 +9,8 @@ pub mod visibility;
 // Re-export module aliases so internal and downstream paths remain 100% compatible.
 pub use geometry::{mesh, mesh_io, surface, tolerance, types};
 pub use mapping::{asset, formula, raster_proj, text, wrap};
-pub use operations::{boolean, lightcut, project, region2, split, ssi};
-pub use primitives::{expr, markers, path2d, solids, sweep};
+pub use operations::{boolean, lightcut, project, region2, sdf3, split, ssi};
+pub use primitives::{expr, field3, markers, path2d, solids, sweep};
 pub use visibility::{camera, clip_contour, context, hlr, newell, silhouette};
 
 pub use asset::{
@@ -22,6 +22,10 @@ pub use camera::{CameraSpec, Projection};
 pub use context::VisibilityContext;
 pub use expr::{
     BinaryOp, EvalError, Expr, Jet3, MathConstant, Number, NumericFunction, NumericWorkspace, ScalarFunction, UnaryOp,
+};
+pub use field3::{
+    mesh_from_field3, mesh_from_field3_par, mesh_from_implicit_par, validate_field3_spec, Field3Error, Field3Spec,
+    FieldBoundaryMode, MAX_FIELD3_BYTES, MAX_FIELD3_SAMPLES, MAX_FIELD3_TRIS,
 };
 pub use formula::{CompiledFormula, DvisvgmProvider, FormulaBackend, FormulaProvider, TypstProvider, VectorLayout2D};
 pub use geometry::edge::{
@@ -53,6 +57,10 @@ pub use region2::{
 pub use scene::{
     Curve3D, Ink, LightingSpec, Paint, ProjectedCurve2D, ProjectedPoly2D, ProjectedTri2D, RenderedScene2D, Scene3D,
     SceneMesh,
+};
+pub use sdf3::{
+    mesh_signed_distance3_grid_par, mesh_signed_distance3_points_par, MeshSdfAccel, SdfError, SdfSignMode,
+    MAX_SDF_QUERY_POINTS,
 };
 pub use silhouette::{
     extract_crease_edges_hlr, extract_crease_edges_hlr_with_tuning, extract_smooth_silhouettes,

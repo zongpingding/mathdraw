@@ -6,7 +6,7 @@ use mathdraw_core::{
 use mathdraw_core::{GeomHandle, GeomInput};
 use serde::{Deserialize, Serialize};
 
-pub const CORE_RPC_VERSION: u32 = 9;
+pub const CORE_RPC_VERSION: u32 = 10;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub enum RpcSolver {
@@ -525,6 +525,18 @@ fn default_anim_background() -> ColorRgba {
 
 /// Immediate Unix Domain Socket RPC request (MessagePack, Protocol v7).
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum SdfQuery3D {
+    Points {
+        #[serde(with = "binary")]
+        points_le: Vec<u8>,
+    },
+    Grid {
+        spec: mathdraw_core::Field3Spec,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op")]
 pub enum RpcRequest {
     RequireProtocol {
@@ -716,6 +728,26 @@ pub enum RpcRequest {
         positions: Vec<[f64; 3]>,
         #[serde(default)]
         vertex_colors: Option<Vec<[f32; 3]>>,
+    },
+    MeshFromField3D {
+        spec: mathdraw_core::Field3Spec,
+        level: f64,
+        boundary: mathdraw_core::FieldBoundaryMode,
+        #[serde(with = "binary")]
+        values_le: Vec<u8>,
+    },
+    MeshFromImplicit {
+        eq: String,
+        spec: mathdraw_core::Field3Spec,
+        level: f64,
+        boundary: mathdraw_core::FieldBoundaryMode,
+        #[serde(default)]
+        project_steps: u8,
+    },
+    MeshSignedDistance3D {
+        target: GeomInput,
+        sign_mode: mathdraw_core::SdfSignMode,
+        query: SdfQuery3D,
     },
     ImportMesh3D {
         path: String,

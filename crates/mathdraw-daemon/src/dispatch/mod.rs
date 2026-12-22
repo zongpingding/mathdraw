@@ -1,5 +1,6 @@
 mod assets;
 pub(crate) mod export;
+mod field3;
 mod geometry;
 pub(crate) mod handles;
 mod mapping;
@@ -73,6 +74,29 @@ pub(super) fn dispatch_request(
         SetVertexColors { target, colors } => {
             geometry::set_vertex_colors_concurrent(&target, &colors, &shared.cache, pins)
         }
+        MeshFromField3D { spec, level, boundary, values_le } => field3::mesh_from_field3_concurrent(
+            spec,
+            level,
+            boundary,
+            &values_le,
+            &shared.active_transform_jobs,
+            &shared.cache,
+            pins,
+        ),
+        MeshFromImplicit { eq, spec, level, boundary, project_steps } => field3::mesh_from_implicit_concurrent(
+            field3::ImplicitParams { eq: &eq, spec, level, boundary, project_steps },
+            &shared.active_transform_jobs,
+            &shared.cache,
+            pins,
+        ),
+        MeshSignedDistance3D { target, sign_mode, query } => field3::mesh_signed_distance3_concurrent(
+            &target,
+            sign_mode,
+            &query,
+            &shared.active_transform_jobs,
+            &shared.cache,
+            pins,
+        ),
         RenderWith { view, viewport_pt, scene } => {
             render::render_2d_concurrent(viewport_pt, &scene, &view, &shared.cache, pins)
         }

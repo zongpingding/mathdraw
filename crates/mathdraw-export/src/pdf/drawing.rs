@@ -331,7 +331,7 @@ pub(super) fn emit_sheet_tris(
     let PdfPanelFrame { ox, oy, vp } = frame;
     let mat = &mesh.material;
     let alpha = mat.base_color.a;
-    if mat.shading == ShadingMode::Gouraud {
+    if mat.shading == ShadingMode::Gouraud && !(mat.transparency == TransparencyMode::PerFacet && alpha < 1.0) {
         emit_gouraud_sheet(page_content, tris, clip_contours, alpha, frame, ctx);
         return;
     }

@@ -83,6 +83,7 @@ pub(crate) fn request(req: &mut RpcRequest, map: &mut Map<'_>) -> Result<(), Eng
         | BuildInstancedMesh { target, .. }
         | SetVertexColors { target, .. }
         | UpdateMeshVertices { target, .. }
+        | MeshSignedDistance3D { target, .. }
         | BoundingBox { target } => mesh(target, map),
         Split { target, cutter, .. } => {
             mesh(target, map)?;
@@ -157,7 +158,9 @@ pub(crate) fn request(req: &mut RpcRequest, map: &mut Map<'_>) -> Result<(), Eng
         | ProjectPoint { .. }
         | BeginAnim { .. }
         | FinishAnim { .. }
-        | AbortAnim { .. } => Ok(()),
+        | AbortAnim { .. }
+        | MeshFromField3D { .. }
+        | MeshFromImplicit { .. } => Ok(()),
     }
 }
 

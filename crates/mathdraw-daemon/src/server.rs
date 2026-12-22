@@ -379,17 +379,17 @@ mod tests {
     }
 
     #[test]
-    fn require_protocol_v9_accepts_and_v8_rejects() {
+    fn require_protocol_v10_accepts_and_v9_rejects() {
         let shared = test_shared(DaemonCacheConfig::default());
         let mut pins = PinStack::new();
         let mut anim = AnimOwnership::default();
 
         assert!(matches!(
-            dispatch_scoped(RpcRequest::RequireProtocol { version: 8 }, &shared, &mut pins, &mut anim),
+            dispatch_scoped(RpcRequest::RequireProtocol { version: 9 }, &shared, &mut pins, &mut anim),
             RpcResponse::Err { error } if error.code == "PROTOCOL_MISMATCH"
         ));
         assert!(matches!(
-            dispatch_scoped(RpcRequest::RequireProtocol { version: 9 }, &shared, &mut pins, &mut anim),
+            dispatch_scoped(RpcRequest::RequireProtocol { version: 10 }, &shared, &mut pins, &mut anim),
             RpcResponse::Ok
         ));
     }
@@ -603,5 +603,57 @@ mod tests {
         handle_client(&mut stream, &shared);
         assert_eq!(std::fs::read(&target).unwrap(), b"SENTINEL-GOOD-FILE");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn field3_implicit_and_sdf3_rpc_roundtrip() {
+        let shared = DaemonShared::new(
+            DaemonCache::new(crate::cache::DaemonCacheConfig::default()),
+            CasWorkerClient::new(std::path::PathBuf::from("/nonexistent")),
+        );
+        let mut pins = PinStack::new();
+        let mut anim = AnimOwnership::default();
+        let spec = mathdraw_core::Field3Spec { nx: 12, ny: 12, nz: 12, min: [-1.1; 3], max: [1.1; 3] };
+        let RpcResponse::Handle { handle: sphere_h } = dispatch_scoped(
+            RpcRequest::MeshFromImplicit {
+                eq: "x^2 + y^2 + z^2 - 0.7^2".into(),
+                spec,
+                level: 0.0,
+                boundary: mathdraw_core::FieldBoundaryMode::Open,
+                project_steps: 2,
+            },
+            &shared,
+            &mut pins,
+            &mut anim,
+        ) else {
+            panic!("expected MeshFromImplicit handle");
+        };
+        let RpcResponse::SignedDistances { distances_le } = dispatch_scoped(
+            RpcRequest::MeshSignedDistance3D {
+                target: mathdraw_core::GeomInput::Handle(sphere_h),
+                sign_mode: mathdraw_core::SdfSignMode::WindingNumber,
+                query: crate::protocol::SdfQuery3D::Grid { spec },
+            },
+            &shared,
+            &mut pins,
+            &mut anim,
+        ) else {
+            panic!("expected SignedDistances");
+        };
+        assert_eq!(distances_le.len(), 12 * 12 * 12 * 8);
+        let RpcResponse::Handle { handle: rebuilt_h } = dispatch_scoped(
+            RpcRequest::MeshFromField3D {
+                spec,
+                level: 0.0,
+                boundary: mathdraw_core::FieldBoundaryMode::CapBox,
+                values_le: distances_le,
+            },
+            &shared,
+            &mut pins,
+            &mut anim,
+        ) else {
+            panic!("expected MeshFromField3D handle");
+        };
+        assert_ne!(rebuilt_h, sphere_h);
     }
 }

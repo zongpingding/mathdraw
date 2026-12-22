@@ -1,4 +1,4 @@
--- TeX-style irreducible microkernel facade for MathDraw (Core / Protocol v9).
+-- TeX-style irreducible microkernel facade for MathDraw (Core / Protocol v10).
 -- Zero presets, zero defaults, zero syntax sugar, zero Std dependencies.
 module MathDraw.Core
   ( -- * Fundamental value types
@@ -86,7 +86,14 @@ module MathDraw.Core
   , meshTransform
   , meshInstanced
   , meshSetVertexColors
+  , Field3Spec (..)
+  , FieldBoundaryMode (..)
+  , SdfSignMode (..)
   , meshUpdateVertices
+  , meshFromField3D
+  , meshFromImplicit
+  , meshSignedDistance3D
+  , meshSignedField3D
   , meshSplit
   , meshBool
   , meshProject

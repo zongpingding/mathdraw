@@ -31,6 +31,7 @@ library
     MathDraw.Lab.Internal.Eval3D
   build-depends:
     base >= 4.14 && < 5,
+    bytestring >= 0.10,
     process >= 1.6 && < 1.7,
     mathdraw >= 0.3.0.0 && < 0.4
 
@@ -60,6 +61,7 @@ test-suite lab-test
     MathDraw.Lab.Internal.Eval3D
   build-depends:
     base >= 4.14 && < 5,
+    bytestring >= 0.10,
     process >= 1.6 && < 1.7,
     directory >= 1.3,
     mathdraw >= 0.3.0.0 && < 0.4
