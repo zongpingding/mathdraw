@@ -2,7 +2,7 @@
 
 // Use the shipped player decoder, without a browser or a raster comparison.
 const { readFileSync } = require("node:fs");
-const { MdvaDocument, decodeBase122 } = require("../crates/mathdraw-export/src/html_anim/player.js");
+const { MdvaDocument, decodeBase122 } = require("../../crates/mathdraw-export/src/html_anim/player.js");
 
 async function check(path) {
   const source = readFileSync(path);

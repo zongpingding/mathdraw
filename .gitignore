@@ -3,6 +3,9 @@
 debug
 target
 
+# ignore local review articraft dir
+review/
+
 # python cached dir
 __pycache__/
 

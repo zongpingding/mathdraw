@@ -16,12 +16,13 @@ fn draw_triangles_stream(
     content: &mut Content,
     tris: &[ProjectedTri2D],
     offset: (f32, f32),
+    underpaint: bool,
     bevel_pt: f32,
     ctx: &mut PdfRenderCtx,
     form: Option<&mut Vec<(String, Ref)>>,
 ) {
     let (ox, oy) = offset;
-    if bevel_pt > 0. && tris.len() > 1 {
+    if underpaint && tris.len() > 1 {
         let sh = ctx.register_shading(encode_flat_stream(tris, ox, oy), form.is_none());
         content.shading(Name(sh.0.as_bytes()));
         if let Some(refs) = form {
@@ -355,9 +356,10 @@ pub(super) fn emit_sheet_tris(
     let gs = ctx.gs_name_for(alpha);
     if mat.transparency == TransparencyMode::PerSheetGroup && !is_opaque {
         let mut x_content = Content::new();
+        let underpaint = ctx.anti_seam_bevel_pt > 0.0;
         let bevel = if mat.mesh_edge.is_none() { ctx.anti_seam_bevel_pt } else { 0.0 };
         let mut refs = Vec::new();
-        draw_triangles_stream(&mut x_content, tris, (0., 0.), bevel, ctx, Some(&mut refs));
+        draw_triangles_stream(&mut x_content, tris, (0., 0.), underpaint, bevel, ctx, Some(&mut refs));
         let bbox = Rect::new(0.0, 0.0, vp.0, vp.1);
         let x_name = ctx.register_xobject(bbox, x_content.finish(), refs);
 
@@ -369,10 +371,11 @@ pub(super) fn emit_sheet_tris(
         return;
     }
 
+    let underpaint = is_opaque && ctx.anti_seam_bevel_pt > 0.0;
     let bevel = if is_opaque && mat.mesh_edge.is_none() { ctx.anti_seam_bevel_pt } else { 0.0 };
     page_content.save_state();
     page_content.set_parameters(Name(gs.as_bytes()));
-    draw_triangles_stream(page_content, tris, (ox, oy), bevel, ctx, None);
+    draw_triangles_stream(page_content, tris, (ox, oy), underpaint, bevel, ctx, None);
     page_content.restore_state();
 }
 
@@ -423,8 +426,9 @@ pub(super) fn whole_object(mesh: &ProjectedMesh2D, vp: (f32, f32), ctx: &mut Pdf
             content.restore_state();
             refs.push(sh);
         } else {
-            let bevel = if mesh.material.mesh_edge.is_none() { ctx.anti_seam_bevel_pt } else { 0. };
-            draw_triangles_stream(&mut content, tris, (0., 0.), bevel, ctx, Some(&mut refs));
+            let underpaint = ctx.anti_seam_bevel_pt > 0.0;
+            let bevel = if mesh.material.mesh_edge.is_none() { ctx.anti_seam_bevel_pt } else { 0.0 };
+            draw_triangles_stream(&mut content, tris, (0., 0.), underpaint, bevel, ctx, Some(&mut refs));
         }
     }
     ctx.register_xobject(Rect::new(0., 0., vp.0, vp.1), content.finish(), refs)
