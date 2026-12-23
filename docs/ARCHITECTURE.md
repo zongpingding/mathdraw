@@ -226,6 +226,24 @@ PDF 直接导出与 `transformBox` 的 `TriKeepRaw` 路径共用 `scene::facet_l
 
 实测表明，AABB 的 8 角点近似在经过 `meshTransform` 烘焙的斜向实体与透视组合场景中会造成 18–30 pt 的构图偏心与留白浪费；而方案 B 以 1 个零策略测量原语和亚毫秒级开销（单帧 `< 1.3 ms`，70 帧动画 `7.4 ms`）即可得到像素级贴边与严格居中的成图，同时保持 `MathDraw.Core` 零策略、零默认预设的边界不变。因此最终采用**方案 B**。
 
+### 微核扩展原语的设计决策（`Overlay2DLayer`、`transformBox`、`GlyphRun`、`Field3D`）
+
+- **统一二维叠层节点树（`Overlay2DLayer` / `OverlayNode`）**：旧版将路径与贴印拆为平行列表，无法表达“路径—贴印—带局部裁剪/透明度的子组”任意交错的绘制顺序，也容易在普通场景、准备场景与纯二维面板间产生画序分叉。内核统一为单一递归节点树（`OverlayPath | OverlayStamp | OverlayGroup`），每层保有独立的 `overlayClip` 与 `overlayOpacity`，并刻意不为 `Overlay2DLayer` 实现 `Monoid`（避免静默丢弃或误合并裁剪域；多层通过 `mconcat (map overlayNode layers)` 显式顺序组合），使 PDF、SVG 与 MDVA 共享唯一画序契约。
+- **显示列表后处理（`transformBox`）与面板叠合（`stackBoxes`）**：矢量等值带（`TriIsoBands`）、亮度等值线（`TriContourLines`）和 RDO 曲线化简本质上作用于渲染后的二维显示列表，而非三维几何或材质属性。将其抽离为 `Box2D -> Draw Box2D` 后处理原语而非塞入 `MaterialSpec` / `renderScene`，既保持三维 HLR 管线纯粹，又允许同一份三维渲染结果零重复消隐地派生多种二维输出风格（如印刷级原始 PDF vs. 轻量色带动画）。默认严格保真（保留路径方向、虚线相位 `dash_offset_pt` 与独立透明覆盖），并拒绝 `0` 或非有限参数（`INVALID_ARG`）。`stackBoxes` 则将独立二维阴影/标注面板与三维面板按精确画序合成。
+- **语义文字与定位字形（`GlyphRun` / `shapeText` / `glyphRunFromPositioned`）**：若仅将文字展平为路径（outlines），会丢失字体身份与 Unicode 语义，导致 PDF 不可选中检索且多页体积膨胀；但微核又必须保持零 TeX 依赖。因此在 Core 引入带字体指纹、字形 ID 与可选 UTF-8 源码映射的 `GlyphRun` 句柄：`shapeText` 负责单段原生塑形，`glyphRunFromPositioned` 承接外部排版器（如 Lab 的 `realtime-tex`）产出的精确定位字形，并将语义一路穿透至 `shipoutPdf` 的字体子集嵌入（`PdfPreferEmbedded` / `PdfRequireEmbedded`），兼顾出版级可检索文字与外部公式后端解耦。
+- **三维体场与带符号距离（`Field3D` / `SDF3D`）**：`meshFromField3D` 与 `meshFromImplicit` 先按体素数与封盖面积估算三角形上界，仅在可能超过 400 万面预算时先行无分配计数（80³ 极端交替场实测峰值 RSS 由 `358.9 MiB` 降至 `11.0 MiB`，降幅 `96.9%`）；等值面残差采用先按公共尺度规约再相减，避免极端 `f64` 动态范围下减法溢出；`meshFromImplicit` 在开放边界模式采用盒约束牛顿投影（0–4 步）配合一环翻面回退，保证投影顶点不越出采样盒。三维 SDF 中，`SdfWindingNumber` 基于分层广义绕数（阈值 `0.5`），不强制水密并在开放网格上平滑退化；`SdfPseudonormal` 强制局部拓扑水密（否则 `OPEN_MESH_SDF`）；查询与构建模式不一致直接返回 `SDF_MODE_MISMATCH`。
+
+### 纯矢量二进制动画格式 `MDVA` 的设计理由与编码策略
+
+- **为何单独封装 `MDVA`（而非仅依赖 SMIL SVG 或 MP4）**：
+  - 相比 **MP4/WebM**：纯矢量渲染在任意缩放倍率与 HiDPI 屏上保持锐利，保留逐顶点 Gouraud 渐变与精确矢量描边，且导出链路零外部视频编码器依赖。
+  - 相比 **单文件 SMIL SVG**：SMIL SVG 适合 20–70 帧的轻量展示（如 README 首页三联 Showcase），但在 600–1200 帧、60 fps、每帧数千至数万图元的数学动画中，XML 文本与 DOM 节点数会急剧膨胀导致浏览器卡顿。
+  - **`MDVA` v1.1** 采用二进制流式写出、按帧独立/GOP 参考帧差分压缩、随机拖动（任意跳转最多解码目标帧与 1 帧参考帧）以及零外部依赖的自包含 HTML Canvas 2×2 子像素播放器，并通过 `beginAnim` / `pushAnimFrame` / `finishAnim` / `abortAnim` 支持多工作会话并发提交乱序帧（强制仅创建会话可结束或取消，断连或中途出错时原子清理临时文件并保留旧目标文件）。
+- **已落地的无损编码优化与实测对比**：
+  - 写入器、Rust 读取器与 HTML 播放器已同步接入**参考帧差分**与**网格线端点索引（`0x23`）**，通过显式能力位向后兼容，逐帧按实际压缩长度在基线与候选间择优，严格保持坐标、画序、透明分组与 CRC。
+  - 600 帧（60 fps、960×720 pt）实测体积降幅：双球自包含 HTML 由 `9.85 MB` 降至 `2.22 MB`；形变曲面 + UV（28×14）由 `9.33 MB` 降至 `4.52 MB`；48×24 由 `24.81 MB` 降至 `9.65 MB`。
+  - 通用压缩器对照表明，在复杂三维动态网格（如 600 帧原始 Gouraud 马克杯 `89.56 MB`）上仅将 DEFLATE 换为 Zstd 难以跨越量级差距；真正有效的途径是**无损结构压缩**（批内折线坐标字典、同色相邻不透明三角形区域合并、已有色带边界提取）或在上层显式通过 `transformBox`（`TriIsoBands` + RDO）控制几何密度。
+
 ### 已知边界
 
 - 密集循环和自交透明壳仍可能增加切分片段。不同透明模式会改变闭合体前后壁的合成效果。检查分层行为时应保留半透明和全不透明两类场景。
@@ -237,6 +255,9 @@ PDF 直接导出与 `transformBox` 的 `TriKeepRaw` 路径共用 `scene::facet_l
 
 | 现象与原因 | 修复和复现入口 |
 | --- | --- |
+| 近相切双球 SSI 交线绕两圈或纯数值后备误判小环。 | `ssi.rs` 预测-校正联合限制投影改变量与切向转角，按起始切向法平面判闭；48 组复测中 24 组正则交圆全部单支闭合无折返，假环清零。 |
+| 半透明 `PerFacet` 重叠区出现细碎黑弧或背面混色丢失。 | `scene::facet_layers` 改为从相机侧统计覆盖次数并按原画序从远到近合成，层内共享 Type 4 流并裁剪抗锯齿裙边；144 dpi 下直接 PDF 与 `TriKeepRaw` 像素差归零。 |
+| 跨会话动画误取消、乱序冲刷状态污染与 `transformBox` 描边失真。 | 限制 `finishAnim`/`abortAnim` 仅由创建会话执行，乱序冲刷失败原子回滚；`transformBox` 默认完整保真路径方向、虚线相位与透明层序，0/非法色带参数报 `INVALID_ARG`。 |
 | 光滑锥面出现黑顶或假折痕。零半径环退化或常规共享法向导致尖点法向失真。 | 使用单点三角扇和单侧极限法向，边分类区分周期缝与真实折边。锥尖、倒锥、微截顶、方锥及点接触见 [boundaries.rs](../crates/mathdraw-core/tests/boundaries.rs) 和 `revolution-edges-demo`。 |
 | 开边或圆柱底缘产生自遮挡虚线。单一偏置可能将硬折边推入物体。 | 光滑边、折边和开边分开偏置。见 `cylinder_bottom_rim_closes_with_smooth_silhouette`。 |
 | 箱壁撕裂或内部曲线画序翻转。单一深度值无法表达局部覆盖。 | 平面对比和循环局部切分，回归含透明平板和不透明立方体。运行 `boundary_demo` 和 `luadraw-sugar-box-demo`。 |
@@ -311,7 +332,7 @@ python3 -B scripts/render_demos.py --skip-rust-build --filter decal-visibility
 
 ### MDVA 动画示例
 
-`build_all_demos.py` 默认还生成下表的短样片。完整导出单独启用。两档分别写入 `review/animations/sample/` 和 `review/animations/full/` 下的样例目录。同一目录中有自包含 HTML、配套 MDVA 及示例实际导出的关键帧。HTML 可直接在浏览器打开。
+`scripts/render_animations.py` 默认生成下表的短样片（`--profile sample`），完整导出使用 `--profile full`。两档分别写入 `review/animations/sample/` 和 `review/animations/full/` 下的样例目录。同一目录中有自包含 HTML、配套 MDVA 及示例实际导出的关键帧。HTML 可直接在浏览器打开。
 
 | 目录与源码 | 短样片 | 完整版 |
 | --- | --- | --- |
@@ -376,7 +397,7 @@ python3 -B scripts/tests/test_review_assembly.py
 
 像素场使用 MessagePack bin，单图原始载荷最多 128 MiB。显示尺寸、像素排列、插值和内容共同决定面板缓存键。PDF 与 SVG 分别写图像及 PNG。双文件出版由同一布局结果生成页面和文字坐标，`TexLabel` 在所属面板内裁剪。图 4 的出版校样依赖 `pdflatex`、`graphicx` 和 `trimclip`。
 
-独立实验按输入隔离。运行 `cargo run --release --locked --example data_cost -- instances 1000` 测实例展开。把末两个参数改为 `obj 1000000`、`uv 1000000`、`ascii 1000000` 或 `stl 1000000` 测导入。运行 `cargo test --release --locked -p mathdraw-examples --tests -- --nocapture` 检查折线与隐式网格实验。`python3 scripts/probe_pdf_shader.py` 仅生成离线兼容性样本到 `target/stress/pdf-shader/`，阅读器返回成功也需检查诊断与数值。大网格测试与计时测试分开运行。
+独立实验按输入隔离。运行 `cargo run --release --locked --example data_cost -- instances 1000` 测实例展开。把末两个参数改为 `obj 1000000`、`uv 1000000`、`ascii 1000000` 或 `stl 1000000` 测导入。运行 `cargo test --release --locked -p mathdraw-examples --tests -- --nocapture` 检查折线与隐式网格实验。`python3 -B scripts/audits/probe_pdf_shader.py` 仅生成离线兼容性样本到 `target/stress/pdf-shader/`，阅读器返回成功也需检查诊断与数值。大网格测试与计时测试分开运行。
 
 ### 发布与安装验收
 

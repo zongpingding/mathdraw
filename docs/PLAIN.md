@@ -79,7 +79,7 @@ main = do
 
 ## 2. Exported Symbols
 
-### 2.1 Re-exports & Pipeline Operator (3 Modules + 1)
+### 2.1 Re-exports & Pipeline Operator
 
 ```haskell
 module MathDraw.Core
@@ -92,7 +92,7 @@ infixl 8 |>
 
 - `(|>)` is left-associative reverse function application (`x |> f = f x`) with precedence 8, binding tighter than `(<>)` (`infixr 6`) and looser than function application, so record pipelines can be written inline inside `Scene3D` expressions without extra parentheses.
 
-### 2.2 Physical Units & Colors (12)
+### 2.2 Physical Units & Colors
 
 ```haskell
 pt   :: Double -> Double
@@ -117,10 +117,10 @@ ink       :: Color
 
 MathDraw dimensions called `pt` use the PostScript point (bp). Use `bp` in TeX for physical 1:1 alignment. One inch is 72 bp or 72.27 TeX pt.
 
-### 2.3 3D Vectors, Planes & 4x4 Transforms (24)
+### 2.3 3D Vectors, Planes & 4x4 Transforms
 
 ```haskell
--- 3D vector algebra (9)
+-- 3D vector algebra
 vAdd    :: Vec3 -> Vec3 -> Vec3
 vSub    :: Vec3 -> Vec3 -> Vec3
 vScale  :: Double -> Vec3 -> Vec3
@@ -137,7 +137,7 @@ planeXZ              :: Double -> Plane3D
 planeYZ              :: Double -> Plane3D
 planeFromPointNormal :: Pt3 -> Vec3 -> Plane3D
 
--- Column-major 4x4 affine matrices (11)
+-- Column-major 4x4 affine matrices
 matIdentity   :: Mat4
 matTranslate  :: Vec3 -> Mat4
 matScale      :: Double -> Mat4
@@ -153,7 +153,7 @@ matApplyVec   :: Mat4 -> Vec3 -> Vec3
 
 - `vUnit` returns `(0.0, 0.0, 0.0)` when the input norm is `<= 1.0e-12` to avoid `NaN`.
 - `planeXY z0`, `planeXZ y0`, and `planeYZ x0` represent `z = z0`, `y = y0`, and `x = x0` with positive axis unit normals; `planeFromPointNormal p n` normalizes `n` via `vUnit`.
-- Matrix constructors return 16-element column-major matrices. Rotation angles are in radians. `matRotateAxis` uses Rodrigues’ formula and requires an axis longer than `1.0e-12`. To place a mesh in a scene, use `meshNodeAt` or set `nodeTransform`.
+- Matrix constructors return 16-element column-major matrices. Rotation angles are in radians. `matRotateAxis` uses Rodrigues’ formula; an axis longer than `1.0e-12` is a precondition (a zero/near-zero axis degenerates rather than returning identity—pass `matIdentity` yourself when the axis may vanish). To place a mesh in a scene, use `meshNodeAt` or set `nodeTransform`.
 - `matMul a b` computes standard matrix composition `a * b` (applying `b` first, then `a`). `matApplyPt` applies the full affine transform (including translation), while `matApplyVec` applies only the upper-left 3x3 linear part.
 
 ### 2.4 Canonical Defaults
@@ -220,7 +220,7 @@ defaultSsi        :: SsiSpec
 
 `defaultSsi` leaves `ssiTimeoutMs = Nothing` to use the daemon’s CAS timeout. `ssiRequireSymbolic = False` permits numerical fallback when symbolic solving fails.
 
-### 2.5 Strokes, Silhouettes & Scene Node Builders (16)
+### 2.5 Strokes, Silhouettes & Scene Node Builders
 
 `strokeSolid`, `strokeDashed`, and `strokeDotted` use round joins, round caps and a miter limit of 4. Dotted strokes use the width as the dash length. Update the Core record to change these settings.
 
@@ -255,6 +255,7 @@ marker3dNode     :: Marker3D -> Scene3D
 defaultOverlayLayer :: Overlay2DLayer
 overlayFromNodes :: [OverlayNode] -> Overlay2DLayer
 overlayFromPaths :: [Path2DItem] -> Overlay2DLayer
+pathItem         :: [PathCmd] -> Maybe Color -> Maybe StrokeStyle -> Path2DItem
 overlayFromStamps :: [StampedAsset2D] -> Overlay2DLayer
 overlayNode      :: Overlay2DLayer -> Scene3D
 ```
@@ -268,10 +269,10 @@ overlayNode      :: Overlay2DLayer -> Scene3D
 
 `Overlay2DLayer` has no `Monoid` instance. Combine layers as `mconcat (map overlayNode layers)`. The resulting scene preserves list order and each layer’s clip. PDF and SVG paint paths, stamps and nested groups in `overlayNodes` order. See the [symbol index](SYMBOLS.md).
 
-### 2.6 Record Modifiers (14)
+### 2.6 Record Modifiers
 
 ```haskell
--- MaterialSpec modifiers (6)
+-- MaterialSpec modifiers
 withBaseColor    :: Color -> MaterialSpec -> MaterialSpec
 withBackColor    :: Maybe Color -> MaterialSpec -> MaterialSpec
 withShading      :: ShadingMode -> MaterialSpec -> MaterialSpec
@@ -279,17 +280,17 @@ withTransparency :: TransparencyMode -> MaterialSpec -> MaterialSpec
 withMeshEdge     :: Maybe MeshEdge -> MaterialSpec -> MaterialSpec
 withSpecular     :: Double -> MaterialSpec -> MaterialSpec
 
--- ViewSpec modifiers (4)
+-- ViewSpec modifiers
 withCamera       :: CameraSpec -> ViewSpec -> ViewSpec
 withLighting     :: LightingSpec -> ViewSpec -> ViewSpec
 withRender       :: RenderSpec -> ViewSpec -> ViewSpec
 withTuning       :: Maybe TuningSpec -> ViewSpec -> ViewSpec
 
--- RenderSpec modifiers (2)
+-- RenderSpec modifiers
 withBgColor      :: Maybe Color -> RenderSpec -> RenderSpec
 withFog          :: Maybe FogSpec -> RenderSpec -> RenderSpec
 
--- CameraSpec modifiers (2)
+-- CameraSpec modifiers
 withOrtho        :: Double -> CameraSpec -> CameraSpec
 withClip         :: Double -> Double -> CameraSpec -> CameraSpec
 ```
@@ -297,7 +298,7 @@ withClip         :: Double -> Double -> CameraSpec -> CameraSpec
 - Each modifier updates one or two fields of its target record and is intended for `(|>)` chaining (e.g., `defaultMaterial |> withBaseColor c |> withShading Gouraud`).
 - `withOrtho hh` sets `camOrthoHalfHeight = Just hh`; `withClip near far` sets both `camNear = Just near` and `camFar = Just far`.
 
-### 2.7 Analytic & Numeric Sampling (4)
+### 2.7 Analytic & Numeric Sampling
 
 ```haskell
 sampleSurface    :: (Dual -> Dual -> (Dual, Dual, Dual)) -> (Double, Double) -> (Double, Double) -> (Int, Int) -> (Bool, Bool) -> Draw Mesh3D
@@ -310,7 +311,7 @@ sampleCurveNum   :: (Double -> Pt3) -> (Double, Double) -> Int -> Curve3D
 - `sampleSurfaceNum` omits `paramNormals` (`[]`), letting `mathdraw-daemon` estimate smooth vertex normals from the mesh geometry; use it for piecewise or non-differentiable surfaces.
 - `sampleCurve` evaluates `f` with `evalWithDeriv` to populate both `curvePoints` and analytical `curveTangents`; `sampleCurveNum` leaves `curveTangents = []`.
 
-### 2.8 Camera Auto-Framing (3)
+### 2.8 Camera Auto-Framing
 
 ```haskell
 fitView       :: Double -> Viewport -> ViewSpec -> Scene3D -> Draw ViewSpec
@@ -324,7 +325,7 @@ fitViewPreparedFrames :: Double -> Viewport -> ViewSpec -> PreparedScene -> [[No
 
 - `fitViewPreparedFrames marginPt viewport view prepared updates` measures each frame through the same prepared scene. Pass one list of node updates per frame. The fitted camera can be reused with `renderPreparedFrame`. See the [dodecahedron example](../examples/plain/stress/DodecaNetDemo.hs).
 
-### 2.9 2D Box Layout & Default Session Entry (5)
+### 2.9 2D Box Layout & Default Session Entry
 
 ```haskell
 hcatSep :: Double -> [Box2D] -> Box2D
@@ -358,6 +359,22 @@ extrudeAsset       :: ExtrudeSpec -> Double -> Asset2D -> Draw Mesh3D
 - `regionFromScalarFn` streams IEEE-754 little-endian `f64` samples via `Data.ByteString.Builder.doubleLE` into `Core.regionFromField`.
 - `paintRegion` and `clipByRegion` turn `regionComponents` into styled 2D overlay layers or raster/vector clipping masks (including holed and multi-island masks for `assetPixels` heatmaps).
 - `extrudeAsset spec h asset` composes `regionFromAsset h asset >>= meshRegion (Just spec)`.
+
+### 2.11 Display-List Transform & Animation Presets
+
+```haskell
+rdoWash           :: RdoProfile
+rdoGrid           :: RdoProfile
+rdoRim            :: RdoProfile
+transformCompact  :: BoxTransformSpec
+transformBalanced :: BoxTransformSpec
+transformContours :: Int -> StrokeStyle -> BoxTransformSpec
+animSpecCompact   :: Int -> MdvaSpec
+```
+
+- `rdoWash`, `rdoGrid`, and `rdoRim` are rate-distortion simplification presets tuned for wash fills, grid/polygon lines, and crisp silhouette rims.
+- `transformCompact` and `transformBalanced` configure `transformBox` with `TriIsoBands` (16 and 24 bands respectively) plus matching stroke/polygon RDO; `transformContours levels st` extracts `levels` luminance contour lines with stroke `st`.
+- `animSpecCompact fps` builds a looping vector-only `MdvaSpec` at `fps` frames per second using `CoordI32PlanarDelta` with `mdvaCoordScale = 16.0` (1/16 pt quantization step, matching the daemon default) and `mdvaGopSize = 60`.
 
 ## 3. Example Suites
 

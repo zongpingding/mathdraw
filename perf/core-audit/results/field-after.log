@@ -1,9 +1,0 @@
-n threads = 80 1
-MESH_BUDGET_EXCEEDED: isosurface triangle count exceeds limit
-peak_kib=10640 elapsed_s=0.50
-n threads = 80 4
-MESH_BUDGET_EXCEEDED: isosurface triangle count exceeds limit
-peak_kib=11008 elapsed_s=0.28
-n threads = 3 1
-SDF_MODE_MISMATCH: SDF query mode differs from build mode
-peak_kib=2996 elapsed_s=0.00

@@ -95,12 +95,12 @@ preparedResource :: PreparedScene -> ResourceRef
 
 - `runMathDraw` 连接 Unix 套接字并执行 Protocol v10 握手。会话退出时尝试发送 `EndSession` 并关闭连接。连接失败等 I/O 异常可以由调用方捕获。
 - `withScope` 创建词法资源作用域。`ReleaseAll` 释放本层引用。`TransferToParent` 从成功结果中选取资源引用，原子交接给直接父作用域。无效或过期引用返回 `INVALID_HANDLE`，对应数据即使仍在 LRU 中也一样。
-- `boxResources` 从排版树提取面板引用。例如 `withScope (TransferToParent boxResources) buildFigure` 将排版盒交给外层导出。`meshResource`、`regionResource`、`assetResource`、`pdfDocResource`、`wrappedResource` 和 `preparedResource` 是纯引用访问器。
+- `boxResources` 从排版树提取面板引用。例如 `withScope (TransferToParent boxResources) buildFigure` 将排版盒交给外层导出。`meshResource`、`regionResource`、`assetResource`、`pdfDocResource`、`glyphRunResource`（见 2.5 节）、`wrappedResource` 和 `preparedResource` 是纯引用访问器。
 - `drawError`：在本地以结构化 `DrawError` 短路终止 `Draw` 计算。
 
 每个 `Session` 使用一条连接，在 `withSession` 回调内依次执行 `runInSession`。并行工作线程各用独立会话。
 
-### 2.2 三维网格构造器（10）
+### 2.2 三维网格构造器
 
 ```haskell
 meshCylinder     :: CylinderSpec -> Draw Mesh3D
@@ -133,7 +133,7 @@ meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 | `meshRegion` | 否 | 否 | 当使用 `Just spec` 且 `extrudeCapped = True` 时 |
 | `meshImport` | 否 | 否 | 当输入 OBJ/STL 为封闭水密网格时 |
 
-### 2.3 网格变换、属性与空间算子（6）
+### 2.3 网格变换、属性与空间算子
 
 ```haskell
 meshTransform       :: Mat4 -> Mesh3D -> Draw Mesh3D
@@ -165,10 +165,10 @@ meshSignedField3D    :: SdfSignMode -> Mesh3D -> Field3Spec -> Draw ByteString
 定义见 [Core/Ops.hs](../haskell/src/MathDraw/Core/Ops.hs) 和 [Core/Types.hs](../haskell/src/MathDraw/Core/Types.hs)。
 
 - `meshUpdateVertices` 按拓扑顶点顺序提供位置，返回新网格并重算法向，清除原曲面定义。颜色可按拓扑或属性顶点给出。需要已知顶点顺序。
-- `Field3Spec` 的尺寸为含端点的采样点数，各轴至少 2，总计最多 16,777,216。小端 f64 按 X 最快、Z 最慢排列。`FieldOpen` 提取等值面，`FieldCapBox` 同时封闭盒面。总计最多 4,000,000 个三角形，超限返回 `MESH_BUDGET_EXCEEDED`。隐式投影步数限制在 0–4，仅用于开放模式。
-- 距离单位与网格一致，内部为负，表面容差内为正零。`SdfPseudonormal` 要求水密网格，`SdfWindingNumber` 用有向绕数阈值 0.5。例子见 [GenusMorphAnim.hs](../examples/plain/haskell/GenusMorphAnim.hs)。
+- `Field3Spec` 的尺寸为含端点的采样点数，各轴至少 2，总计最多 16,777,216。小端 f64 按 X 最快、Z 最慢排列。`FieldOpen` 提取等值面，`FieldCapBox` 同时封闭盒面。总计最多 4,000,000 个三角形，超限返回 `MESH_BUDGET_EXCEEDED`。隐式投影步数限制在 0–4，仅用于开放模式（采用盒约束牛顿投影与一环翻面回退，保证顶点不越出采样盒）。
+- 距离单位与网格一致，内部为负，表面容差内为正零。`SdfPseudonormal` 强制要求局部拓扑水密网格，开放网格返回 `OPEN_MESH_SDF`（不检查全局自交）；`SdfWindingNumber` 采用广义绕数阈值 0.5，不强制水密——闭合嵌入流形上精确，自交网格上有良好定义，开放网格上平滑退化（仅空网格返回 `EMPTY_MESH`）。例子见 [GenusMorphAnim.hs](../examples/plain/haskell/GenusMorphAnim.hs)。
 
-### 2.4 空间求交与查询（5）
+### 2.4 空间求交与查询
 
 ```haskell
 intersectSurfaces     :: SsiSpec -> ImplicitEq -> ImplicitEq -> Draw SsiResult
@@ -185,7 +185,7 @@ measureScene          :: CameraSpec -> Viewport -> Scene3D -> Draw (Maybe SceneM
   - `smInkMin` / `smInkMax` 为未裁剪的屏幕范围，单位为 PostScript 点。有三维采样点但均无法投影时，两者均为 `(0, 0)`。
   - `smDepthRange`：沿视线方向的相机空间深度范围 `(zMin, zMax)`（`camEye` 前方为正，`<= 0` 表示位于相机平面及后方）。
   - `smBehindCamera` 表示透视投影下存在深度不超过近零阈值的采样点。
-- 自动取景由 `MathDraw.Plain` 根据 `measureScene` 的结果计算，包含边距、居中和裁剪面设置。[自动取景接口](PLAIN.zh-CN.md#28-相机自动取景3)
+- 自动取景由 `MathDraw.Plain` 根据 `measureScene` 的结果计算，包含边距、居中和裁剪面设置。[自动取景接口](PLAIN.zh-CN.md#28-相机自动取景)
 
 ### 2.5 二维资源构造、导入与访问器
 
@@ -219,7 +219,7 @@ pdfDocPageCount        :: PdfDoc -> Int
 - `assetPixels` 接受行主序的 `RGB8` 或 `RGBA8` `ByteString`。宽高须为正，每像素分别占 3 或 4 字节，缓冲区长度须与宽高和格式匹配，最多 128 MiB。生成的素材可用于 `Overlay2DLayer` 或 `wrapOnto`。
 - `assetSizePt` 与 `pdfDocPageCount` 为纯 $O(1)$ 访问器，直接读取创建时缓存在 Haskell 句柄中的元数据（零 RPC）。
 
-### 2.6 曲面 UV 贴图与展开（2）
+### 2.6 曲面 UV 贴图与展开
 
 ```haskell
 wrapOnto :: Mesh3D -> UVRect -> WrapSpec -> WrapStyle -> WrapSource -> Draw Wrapped3D
@@ -254,18 +254,18 @@ renderOverlay :: Viewport -> Overlay2DLayer -> Draw Box2D
 shipoutPdf    :: FilePath -> PdfSpec -> Box2D -> Draw PdfReport
 shipoutSvg    :: FilePath -> Box2D -> Draw ()
 shipoutGlb    :: FilePath -> Scene3D -> Draw ()
-transformBox :: BoxTransformSpec -> Box2D -> Draw Box2D
-stackBoxes :: [Box2D] -> Draw Box2D
-beginAnim :: FilePath -> MdvaSpec -> Int -> Draw Word64
+transformBox  :: BoxTransformSpec -> Box2D -> Draw Box2D
+stackBoxes    :: [Box2D] -> Draw Box2D
+beginAnim     :: FilePath -> MdvaSpec -> Int -> Draw Word64
 pushAnimFrame :: Word64 -> Int -> Box2D -> Draw ()
-finishAnim :: Word64 -> Draw AnimReport
-abortAnim :: Word64 -> Draw ()
+finishAnim    :: Word64 -> Draw AnimReport
+abortAnim     :: Word64 -> Draw ()
 shipoutMdva   :: FilePath -> MdvaSpec -> Int -> (Int -> Draw Box2D) -> Draw AnimReport
 ```
 
 - `Label3D` 将 `Asset2D` 公告牌锚定在三维空间中：资源的**左下角 `(0, 0)`** 对齐至 `project(labelAnchor) + labelOffsetPt`，偏移采用 PostScript `pt` 坐标系（`+X` 向右、`+Y` 向上）。相比之下，`shipoutPdf` 中的 `TexLabel` 会输出配套的 `.pdf_tex` 叠层文件供外部 LaTeX 编译。
 - `shipoutGlb` 仅导出 `sceneMeshes`，并将 `nodeTransform` 应用到导出的网格顶点和法向（二维叠层、曲线与标注不导出至 `.glb`）。
-- `transformBox` 逐面板转换布局树。`TriKeepRaw` 保留三角形批次，线条仍可能重新拼接。`stackBoxes` 只接受非空的同尺寸单面板列表，按列表顺序叠放。色带和等值线会改变画面。
+- `transformBox` 逐面板转换布局树。`TriKeepRaw` 保留三角形批次，线条仍可能重新拼接；`TriIsoBands` 要求 `isoBands >= 1`、`isoGamma > 0`、`isoMinAreaPt2 >= 0`，`TriContourLines` 要求 `clLevels >= 1`、`clGamma > 0`（传入 0 或非有限值报 `INVALID_ARG`）。`stackBoxes` 只接受非空的同尺寸单面板列表，按列表顺序叠放。色带和等值线会改变画面。
 - 动画 ID 为 `Data.Word.Word64`。在创建会话中结束或取消，工作会话可按从 0 开始的帧号提交。乱序提交需限制在途帧数。`mdvaGopSize > 1` 对多帧使用分组压缩，`mdvaPredictivePaths` 控制路径预测编码。定义见 [Core/Scene.hs](../haskell/src/MathDraw/Core/Scene.hs)。
 - `shipoutMdva path spec frameCount frameAt` 流式写出纯矢量 MDVA v1.1 二进制动画（要求 `frameCount >= 1` 且 `mdvaFpsNum` / `mdvaFpsDen` 为正）。每帧回调 `frameAt k`（`0 <= k < frameCount`）运行在独立的 `withScope ReleaseAll` 作用域内，推送完成后即时回收该帧临时面板；目标文件经临时文件原子发布，若流式生成中途出错或断连则自动触发 `AbortAnim` 并保留原有文件。生成的 `.mdva` 可配合 `mathdraw wrap-html <IN.mdva> <OUT.html> [--title TITLE]` 封装为自包含 HTML Canvas 播放器。
 - 逐帧压缩时可自动选择参考帧差分，网格线也可复用顶点索引。两项优化都保留当前坐标精度和绘制顺序。使用匹配版本的 `mathdraw wrap-html` 封装新文件。当前播放器可读取旧文件，旧播放器遇到未支持的能力标志会拒绝打开。
@@ -321,11 +321,11 @@ regionSignedDistance :: Region2 -> [Pt2] -> Draw [Double]
 ## 3. 守护进程 Protocol v10（`RpcRequest`）
 
 - **会话与作用域**：`RequireProtocol`（`version: 10`）、`BeginScope`、`EndScope`（`transfer`）、`EndSession`
-- **三维网格构造**：`RegisterPrimitive`（`Cylinder` / `Sphere` / `Cone`）、`RegisterParamSurface`、`RegisterPolyhedron`、`RegisterRevolve`、`RegisterLoft`、`RegisterRegion`、`Sweep`、`ImportMesh3D`、`BuildInstancedMesh`, `MeshFromField3D`, `MeshFromImplicit`
+- **三维网格构造**：`RegisterPrimitive`（`Cylinder` / `Sphere` / `Cone`）、`RegisterParamSurface`、`RegisterPolyhedron`、`RegisterRevolve`、`RegisterLoft`、`RegisterRegion`、`Sweep`、`ImportMesh3D`、`BuildInstancedMesh`、`MeshFromField3D`、`MeshFromImplicit`
 - **二维正则化区域**：`RegionFromPath`、`RegionFromAsset`、`RegionFromField`、`RegionBool`、`RegionComponents`、`RegionSign`、`RegionSignedDistance`
-- **三维网格算子与查询**：`TransformMesh`、`UpdateMeshVertices`, `MeshSignedDistance3D`, `SetVertexColors`、`Split`、`BoolOp`、`ProjectMesh`、`IntersectSurfaces`、`IntersectCurveSurface`、`BoundingBox`、`ProjectPoint`、`MeasureScene`
+- **三维网格算子与查询**：`TransformMesh`、`UpdateMeshVertices`、`MeshSignedDistance3D`（`query.kind = Points` 对应 `meshSignedDistance3D`，`Grid` 对应 `meshSignedField3D`）、`SetVertexColors`、`Split`、`BoolOp`、`ProjectMesh`、`IntersectSurfaces`、`IntersectCurveSurface`、`BoundingBox`、`ProjectPoint`、`MeasureScene`
 - **二维资源**：`ImportAsset`、`ImportPdfDoc`、`ExtractPdfPage`、`FormulaAsset`、`ShapeText`、`BuildPositionedGlyphRun`、`GetGlyphRunItems`、`BuildGlyphRunAsset`、`GetGlyphOutline`、`GetRunOutlines`、`BuildPath2D`、`ParseSvgPath`、`BuildPixelAsset`
-- **UV 映射与渲染**：`WrapWith`、`UnwrapItems`、`Render2DOverlay`、`RenderWith`, `TransformBox`, `StackBoxes`
+- **UV 映射与渲染**：`WrapWith`、`UnwrapItems`、`Render2DOverlay`、`RenderWith`、`TransformBox`、`StackBoxes`
 - **准备场景**：`PrepareScene`、`MeasurePreparedFrame`、`RenderPreparedFrame`
 - **导出与动画**：`ExportPdf`、`ExportSvg`、`ExportGlb`、`BeginAnim`、`PushAnimFrame`、`FinishAnim`、`AbortAnim`
 

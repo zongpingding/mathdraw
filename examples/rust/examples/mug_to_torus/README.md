@@ -14,4 +14,4 @@ cargo run --locked --release -p mathdraw-examples --example mug_to_torus
 
 运行 `cargo test --locked --release -p mathdraw-examples --example mug_to_torus` 可检查边的配对、欧拉示性数及形变采样中的局部面片朝向。该检查不证明任意两片曲面全程无自交。
 
-默认循环共 1200 帧。该示例使用 18 层高光加密的感知色带（`0.50 pt` 混合拟合，过滤 `< 0.5 pt²` 退化微环）、8 层精确 4 段三次贝塞尔阴影椭圆，将可见网格线与轮廓线拼接为连续折线（轮廓按 `0.25 pt` 桥接微缝）后进行选择性三次贝塞尔拟合（网格 `0.30 pt`、轮廓 `0.24 pt`），并将 `I32PlanarDelta` 坐标量化精度设为 `2.0`（`0.5 pt`）。与 [Haskell 三维场景版](../../../plain/haskell/mug_to_torus/README.md)比较时，请区分画面表达和文件编码的影响。详见 [MDVA 优化方案](../../../../docs/MDVA_HASKELL_OPTIMIZATION_PLAN.md)。
+默认循环共 1200 帧。该示例使用 18 层高光加密的感知色带（`0.50 pt` 混合拟合，过滤 `< 0.5 pt²` 退化微环）、8 层精确 4 段三次贝塞尔阴影椭圆，将可见网格线与轮廓线拼接为连续折线（轮廓按 `0.25 pt` 桥接微缝）后进行选择性三次贝塞尔拟合（网格 `0.30 pt`、轮廓 `0.24 pt`），并将 `I32PlanarDelta` 坐标量化精度设为 `2.0`（`0.5 pt`）。与 [Haskell 三维场景版](../../../plain/haskell/mug_to_torus/README.md)比较时，请区分画面表达和文件编码的影响。详见 [架构手册](../../../../docs/ARCHITECTURE.md#纯矢量二进制动画格式-mdva-的设计理由与编码策略)。

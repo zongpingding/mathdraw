@@ -30,4 +30,4 @@ python3 -B lab/scripts/check_text_studies.py
 
 [行带算法](../demos/TextBands.hs)按顶点高度划分带内区间，对每条线性边取两端的保守交集，按从上到下、从左到右的顺序消耗词。仅支持本例中以单个空格分隔的单向文本，确定断点后重塑最终片段。区间左右各留 1 bp，每片段最多尝试 32 个词。空行继续，行数有限。填充用包围盒初筛、区域差集检查越界、正面积交集检查冲突，允许边界接触。曲线检查按 12 步离散，间距独立设置。容器由 regionFromAsset 默认精度生成。布尔和曲面结果只保留几何。
 
-[公式后端和回退对照](formula-backends.md) · [文字导出复验入口](../../scripts/check_text_exports.py)
+[公式后端和回退对照](formula-backends.md) · [文字导出复验入口](../../scripts/audits/check_text_exports.py)

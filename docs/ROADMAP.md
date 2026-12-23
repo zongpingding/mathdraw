@@ -28,8 +28,8 @@ Core 支持 `prepareScene`、持久网格节点 ID、`measurePreparedFrame` 和 
 动画功能面向离线导出。PDF 动画可由 LaTeX `animate` 封装，SVG 动画可将离散帧组织成单个文件，视频可由 FFmpeg 编码。固定拓扑的网格可用 `meshUpdateVertices` 更新顶点并生成新句柄。实时渲染、局部 BVH 复用和准备场景内的任意几何替换尚未列入计划。[十二面体 SVG](../assets/animations/dodecahedron-unfolding.svg) · [轨道观测台视频](OBSERVATORY.md)
 
 - **当前支持**　Core 的 `shipoutMdva` 和 Lab 的 `shipoutRigMdva` 可流式导出 MDVA v1.1。配套的 `mathdraw wrap-html` 生成离线 HTML 播放器。写入器与播放器已支持 Gouraud、参考帧差分和网格线端点索引。[格式与播放语义](ARCHITECTURE.md#pdf-和-svg-合成)
-- **无损体积优化**　待验证折线批次共享坐标、同色相邻三角形合并及已有色带边界提取。后续研究独立颜色索引和跨帧拓扑复用。[实施方案](MDVA_HASKELL_OPTIMIZATION_PLAN.md)
-- **并行导出与资源上限**　Rust 马克杯每批最多并行生成四帧，按序写入。三个 [Haskell 动画](ARCHITECTURE.md#mdva-动画示例) 通过 Lab Runner 的独立会话并行提交，daemon 暂存乱序帧，按连续帧号写出。工作线程数限制了同时渲染的帧数，等待早期帧的队列仍缺少字节上限。后续需验证慢首帧时的峰值内存、跨会话的取消权限、失败帧归属及临时文件回收。[历史计时与并行对照](../perf/mdva-size/README.md#历史分阶段计时与并行对照)
+- **无损体积优化**　待验证批内折线坐标字典、同色相邻不透明三角形区域合并及已有色带边界提取；后续研究独立颜色索引与跨帧拓扑复用。参见[架构手册 MDVA 编码策略](ARCHITECTURE.md#纯矢量二进制动画格式-mdva-的设计理由与编码策略)。
+- **并行导出与资源上限**　Rust 马克杯每批最多并行生成四帧，按序写入。三个 [Haskell 动画](ARCHITECTURE.md#mdva-动画示例) 通过 Lab Runner 的独立会话并行提交，daemon 暂存乱序帧，按连续帧号写出。工作线程数限制了同时渲染的帧数，等待早期帧的队列仍缺少字节上限。跨会话取消权限、乱序冲刷原子回滚与临时文件回收已完成；后续补充等待早期帧队列的字节上限与慢首帧峰值内存压测。
 - **独立扩展实验**　ThorVG 的 WebGPU/WebGL 播放后端、多页 PDF 分镜、2D dotLottie 分别评估。dotLottie 需验证降为独立帧前能否保留对象身份与路径对应。每项单独提供可复现的收益和实现成本，再决定是否接入。
 
 ### 3.2 任意曲面与多面体的展开（评估现有 `unwrap` 接口）

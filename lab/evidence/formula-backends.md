@@ -29,7 +29,7 @@ python3 -B lab/scripts/check_formula_backends.py --live
 | 项目 | 复跑入口与实测结果 |
 | --- | --- |
 | G01、G02 | Cargo 的 positioned_round_trip_does_not_shape_or_reapply_offsets 测试。原生 AV To 重建后轮廓与度量相等，第二字上移 3 bp，其余原点与原 run 不变，外部路径未调用塑形器。 |
-| G03 | scripts/check_text_exports.py 比较 Tm、SVG 起点、曲线及公告牌，旋转、镜像、剪切与非等比缩放最大误差 0.00004 bp。 |
+| G03 | scripts/audits/check_text_exports.py 比较 Tm、SVG 起点、曲线及公告牌，旋转、镜像、剪切与非等比缩放最大误差 0.00004 bp。 |
 | G04、G05 | text.rs、TextSpec.hs 和 contracts.py 对照空白、空列表、GID 0、无映射、附标、face、GID、区间、超限与非有限坐标。错误未污染后续请求。 |
 | G06 | aliases.pdf 中 ffi、ﬃ 和无映射同形字只有一份底层字体流。RTL 的逻辑原文与两种 Poppler 输出分别严格比对，另含非 BMP。 |
 | G07、G08 | TextProof.hs、positions.py 和 lifecycle.py 检查重复 Form、轴隔离、三种策略、批量导入、失效租约、文件替换和跨会话拒绝。 |

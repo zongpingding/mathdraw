@@ -38,7 +38,7 @@ module MathDraw.Core
   , preparedResource
   , drawError
 
-    -- * 3D mesh constructors (10)
+    -- * 3D mesh constructors
   , CylinderSpec (..)
   , SphereSpec (..)
   , ConeSpec (..)
@@ -61,7 +61,7 @@ module MathDraw.Core
   , meshSweep
   , meshImport
 
-    -- * 2D regularized regions (6)
+    -- * 2D regularized regions
   , FillRule (..)
   , RegionOp (..)
   , PointClass (..)
@@ -74,7 +74,7 @@ module MathDraw.Core
   , regionSign
   , regionSignedDistance
 
-    -- * 3D mesh transforms, attributes and spatial operators (6)
+    -- * 3D mesh transforms, attributes and spatial operators
   , GeometrySolver (..)
   , BoolOp (..)
   , BoolSpec (..)
@@ -98,7 +98,7 @@ module MathDraw.Core
   , meshBool
   , meshProject
 
-    -- * Spatial intersections and geometric queries (5)
+    -- * Spatial intersections and geometric queries
   , SceneMeasure (..)
   , Curve3D (..)
   , ImplicitEq (..)
@@ -150,7 +150,7 @@ module MathDraw.Core
   , assetSizePt
   , pdfDocPageCount
 
-    -- * Surface UV wrapping and unwrapping (2)
+    -- * Surface UV wrapping and unwrapping
   , UVRect (..)
   , WrapSpec (..)
   , WrapBack (..)
@@ -161,7 +161,7 @@ module MathDraw.Core
   , wrapOnto
   , unwrapUV
 
-    -- * Pure scene assembly, view specification and 2D box layout (4 pure box ops)
+    -- * Pure scene assembly, view specification and 2D box layout
   , LineJoin (..)
   , LineCap (..)
   , StrokeStyle (..)
@@ -201,7 +201,7 @@ module MathDraw.Core
   , renderPreparedFrame
   , measurePreparedFrame
 
-    -- * Rendering and shipout (6)
+    -- * Rendering and shipout
   , TexLabel (..)
   , PdfTextMode (..)
   , PdfSpec (..)

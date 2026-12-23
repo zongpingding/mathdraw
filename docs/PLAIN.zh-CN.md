@@ -79,7 +79,7 @@ main = do
 
 ## 2. 导出符号清单
 
-### 2.1 重导出模块与管道运算符（3 模块 + 1）
+### 2.1 重导出模块与管道运算符
 
 ```haskell
 module MathDraw.Core
@@ -92,7 +92,7 @@ infixl 8 |>
 
 - `(|>)` 为左结合反向函数应用（`x |> f = f x`），优先级为 8，高于 `(<>)`（`infixr 6`）而低于函数应用，可在 `Scene3D` 组合表达式中直接内联链式记录修改而无需额外括号。
 
-### 2.2 物理单位与颜色（12）
+### 2.2 物理单位与颜色
 
 ```haskell
 pt   :: Double -> Double
@@ -117,10 +117,10 @@ ink       :: Color
 
 MathDraw 接口的 `pt` 为 PostScript 点（bp）。在 TeX 中同尺寸对应 `bp`。1 in = 72 bp = 72.27 TeX pt。
 
-### 2.3 三维向量、平面与 4×4 变换（24）
+### 2.3 三维向量、平面与 4×4 变换
 
 ```haskell
--- 3D vector algebra (9)
+-- 3D vector algebra
 vAdd    :: Vec3 -> Vec3 -> Vec3
 vSub    :: Vec3 -> Vec3 -> Vec3
 vScale  :: Double -> Vec3 -> Vec3
@@ -137,7 +137,7 @@ planeXZ              :: Double -> Plane3D
 planeYZ              :: Double -> Plane3D
 planeFromPointNormal :: Pt3 -> Vec3 -> Plane3D
 
--- Column-major 4x4 affine matrices (11)
+-- Column-major 4x4 affine matrices
 matIdentity   :: Mat4
 matTranslate  :: Vec3 -> Mat4
 matScale      :: Double -> Mat4
@@ -153,7 +153,7 @@ matApplyVec   :: Mat4 -> Vec3 -> Vec3
 
 - 当输入向量模长 `<= 1.0e-12` 时，`vUnit` 返回 `(0.0, 0.0, 0.0)` 以避免产生 `NaN`。
 - `planeXY z0`、`planeXZ y0` 与 `planeYZ x0` 分别表示法向沿正坐标轴的平面 `z = z0`、`y = y0`、`x = x0`；`planeFromPointNormal p n` 会通过 `vUnit` 归一化 `n`。
-- 矩阵构造器返回 16 元列主序矩阵。旋转角以弧度计。`matRotateAxis` 采用罗德里格斯公式，轴向量长度须大于 `1.0e-12`。变换用于场景时，通过 `meshNodeAt` 或 `nodeTransform` 设置。
+- 矩阵构造器返回 16 元列主序矩阵。旋转角以弧度计。`matRotateAxis` 采用罗德里格斯公式，轴向量长度大于 `1.0e-12` 为调用前置条件（零向量或近似零向量不会报错也不会返回单位阵，而会退化为对角 `cos a`；轴可能退化时请自行改用 `matIdentity`）。变换用于场景时，通过 `meshNodeAt` 或 `nodeTransform` 设置。
 - `matMul a b` 计算标准矩阵乘积 `a * b`（先施加 `b`，再施加 `a`）。`matApplyPt` 施加完整仿射变换（含平移），`matApplyVec` 仅施加左上角 3×3 线性部分。
 
 ### 2.4 规范默认记录
@@ -220,7 +220,7 @@ defaultSsi        :: SsiSpec
 
 `defaultSsi` 的 `ssiTimeoutMs = Nothing` 表示采用守护进程的 CAS 超时配置，`ssiRequireSymbolic = False` 允许在符号求解失败时使用数值回退。
 
-### 2.5 画笔、轮廓与场景节点构造器（16）
+### 2.5 画笔、轮廓与场景节点构造器
 
 `strokeSolid`、`strokeDashed`、`strokeDotted` 默认圆角、圆帽和斜接上限 4。点线使用线宽作为短划长度。可以更新 Core 记录来选择其他样式。
 
@@ -255,6 +255,7 @@ marker3dNode     :: Marker3D -> Scene3D
 defaultOverlayLayer :: Overlay2DLayer
 overlayFromNodes :: [OverlayNode] -> Overlay2DLayer
 overlayFromPaths :: [Path2DItem] -> Overlay2DLayer
+pathItem         :: [PathCmd] -> Maybe Color -> Maybe StrokeStyle -> Path2DItem
 overlayFromStamps :: [StampedAsset2D] -> Overlay2DLayer
 overlayNode      :: Overlay2DLayer -> Scene3D
 ```
@@ -268,10 +269,10 @@ overlayNode      :: Overlay2DLayer -> Scene3D
 
 `Overlay2DLayer` 没有 `Monoid` 实例。用 `mconcat (map overlayNode layers)` 合成场景，场景保留列表顺序和每层独立的裁剪域。PDF 和 SVG 在层内按 `overlayNodes` 的顺序绘制路径、贴印和子组。[符号速查](SYMBOLS.md)
 
-### 2.6 记录修改器（14）
+### 2.6 记录修改器
 
 ```haskell
--- MaterialSpec modifiers (6)
+-- MaterialSpec modifiers
 withBaseColor    :: Color -> MaterialSpec -> MaterialSpec
 withBackColor    :: Maybe Color -> MaterialSpec -> MaterialSpec
 withShading      :: ShadingMode -> MaterialSpec -> MaterialSpec
@@ -279,17 +280,17 @@ withTransparency :: TransparencyMode -> MaterialSpec -> MaterialSpec
 withMeshEdge     :: Maybe MeshEdge -> MaterialSpec -> MaterialSpec
 withSpecular     :: Double -> MaterialSpec -> MaterialSpec
 
--- ViewSpec modifiers (4)
+-- ViewSpec modifiers
 withCamera       :: CameraSpec -> ViewSpec -> ViewSpec
 withLighting     :: LightingSpec -> ViewSpec -> ViewSpec
 withRender       :: RenderSpec -> ViewSpec -> ViewSpec
 withTuning       :: Maybe TuningSpec -> ViewSpec -> ViewSpec
 
--- RenderSpec modifiers (2)
+-- RenderSpec modifiers
 withBgColor      :: Maybe Color -> RenderSpec -> RenderSpec
 withFog          :: Maybe FogSpec -> RenderSpec -> RenderSpec
 
--- CameraSpec modifiers (2)
+-- CameraSpec modifiers
 withOrtho        :: Double -> CameraSpec -> CameraSpec
 withClip         :: Double -> Double -> CameraSpec -> CameraSpec
 ```
@@ -297,7 +298,7 @@ withClip         :: Double -> Double -> CameraSpec -> CameraSpec
 - 每个修改器更新目标记录的一到两个字段，专为 `(|>)` 管道链式调用设计（例如 `defaultMaterial |> withBaseColor c |> withShading Gouraud`）。
 - `withOrtho hh` 设置 `camOrthoHalfHeight = Just hh`；`withClip near far` 同时设置 `camNear = Just near` 与 `camFar = Just far`。
 
-### 2.7 解析与数值参数采样（4）
+### 2.7 解析与数值参数采样
 
 ```haskell
 sampleSurface    :: (Dual -> Dual -> (Dual, Dual, Dual)) -> (Double, Double) -> (Double, Double) -> (Int, Int) -> (Bool, Bool) -> Draw Mesh3D
@@ -310,7 +311,7 @@ sampleCurveNum   :: (Double -> Pt3) -> (Double, Double) -> Int -> Curve3D
 - `sampleSurfaceNum` 将 `paramNormals` 留空（`[]`），交由 `mathdraw-daemon` 根据几何自动估计平滑顶点法向；适用于分段或非可微曲面。
 - `sampleCurve` 通过 `evalWithDeriv` 同时填充 `curvePoints` 与解析 `curveTangents`；`sampleCurveNum` 保留 `curveTangents = []`。
 
-### 2.8 相机自动取景（3）
+### 2.8 相机自动取景
 
 ```haskell
 fitView       :: Double -> Viewport -> ViewSpec -> Scene3D -> Draw ViewSpec
@@ -324,7 +325,7 @@ fitViewPreparedFrames :: Double -> Viewport -> ViewSpec -> PreparedScene -> [[No
 
 - `fitViewPreparedFrames marginPt viewport view prepared updates` 通过同一个准备场景测量所有帧。每帧提供一组节点更新。求出的统一相机可交给 `renderPreparedFrame` 使用。[十二面体样例](../examples/plain/stress/DodecaNetDemo.hs)
 
-### 2.9 二维盒排版与默认运行入口（5）
+### 2.9 二维盒排版与默认运行入口
 
 ```haskell
 hcatSep :: Double -> [Box2D] -> Box2D
@@ -357,6 +358,22 @@ extrudeAsset       :: ExtrudeSpec -> Double -> Asset2D -> Draw Mesh3D
 - `regionFromRings` 以 3 行纯函数包装 `Core.regionFromPath`；`regionRect`、`regionDisk`、`regionHalfPlane` 构造常用二维基础区域。
 - `regionFromScalarFn` 通过 `Data.ByteString.Builder.doubleLE` 打包标量场并调用 `Core.regionFromField`。
 - `paintRegion` 与 `clipByRegion` 将 `regionComponents` 转为二维填色/描边层或带孔/多孤岛光栅热图裁剪遮罩；`extrudeAsset` 等价于 `regionFromAsset h asset >>= meshRegion (Just spec)`。
+
+### 2.11 显示列表变换与动画预设
+
+```haskell
+rdoWash           :: RdoProfile
+rdoGrid           :: RdoProfile
+rdoRim            :: RdoProfile
+transformCompact  :: BoxTransformSpec
+transformBalanced :: BoxTransformSpec
+transformContours :: Int -> StrokeStyle -> BoxTransformSpec
+animSpecCompact   :: Int -> MdvaSpec
+```
+
+- `rdoWash`、`rdoGrid`、`rdoRim` 为面向色带填充、网格/多边形边线与轮廓线的 RDO 化简预设。
+- `transformCompact` 与 `transformBalanced` 为 `transformBox` 提供 16 阶与 24 阶 `TriIsoBands` 矢量等值带及配套 RDO 预设；`transformContours levels st` 按给定描边 `st` 提取 `levels` 级亮度等值线。
+- `animSpecCompact fps` 构造帧率为 `fps` 的纯矢量循环 `MdvaSpec`，采用 `CoordI32PlanarDelta`、`mdvaCoordScale = 16.0`（量化步长 `1 / 16 pt`，与 daemon 默认值一致）及 `mdvaGopSize = 60`。
 
 ## 3. 示例集对照
 

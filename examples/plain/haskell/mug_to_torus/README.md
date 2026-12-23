@@ -41,4 +41,4 @@ target/mug-haskell-example/mug
 | `compact` | 30 fps × 10 s | 300 | 分层 RDO（`transformCompact` + `stackBoxes` + `GOP=60`） | `review/mug-haskell/compact` |
 | `sample` | 1 fps × 20 s | 20 | 分层 RDO + 第 0 帧 PDF/SVG 静态导出 | `review/mug-haskell/sample` |
 
-各档都按 `t = k / 帧数` 取样，末尾不重复首帧。默认档直接计算 `full` 的第 0、2、…、1198 帧，保留 60 fps，同一个循环用时减半。实测 `full`（1200 帧，开启 `PerSheetGroup` 半透明冷色调玻璃杯壁与 3D 光照高光）由历史原始 Gouraud 估算约 180 MB MDVA / 240 MB HTML 压缩至 **36.65 MB MDVA / 41.94 MB HTML**（不透明单层版约 17.68 MB / 19.38 MB），且不改变任何普通 `renderScene` → PDF/SVG 的精度。历史体积和后续验收见 [MDVA 优化方案](../../../../docs/MDVA_HASKELL_OPTIMIZATION_PLAN.md)。
+各档都按 `t = k / 帧数` 取样，末尾不重复首帧。默认档直接计算 `full` 的第 0、2、…、1198 帧，保留 60 fps，同一个循环用时减半。实测 `full`（1200 帧，开启 `PerSheetGroup` 半透明冷色调玻璃杯壁与 3D 光照高光）由历史原始 Gouraud 估算约 180 MB MDVA / 240 MB HTML 压缩至 **36.65 MB MDVA / 41.94 MB HTML**（不透明单层版约 17.68 MB / 19.38 MB），且不改变任何普通 `renderScene` → PDF/SVG 的精度。MDVA 编码策略与后续优化方向见 [架构手册](../../../../docs/ARCHITECTURE.md#纯矢量二进制动画格式-mdva-的设计理由与编码策略)。

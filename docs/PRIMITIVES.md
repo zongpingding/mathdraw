@@ -95,12 +95,12 @@ preparedResource :: PreparedScene -> ResourceRef
 
 - `runMathDraw` connects to the Unix socket and performs the Protocol v10 handshake. On session exit it attempts `EndSession` and closes the connection. Connection failures can raise an I/O exception.
 - `withScope` brackets a lexical resource scope. `ReleaseAll` releases its references. `TransferToParent` selects references from the successful result and atomically transfers them one level outward. Invalid or expired references fail with `INVALID_HANDLE` even if the payload still resides in the LRU.
-- `boxResources` extracts panel references from a layout tree. For example, `withScope (TransferToParent boxResources) buildFigure` lets the caller export the resulting box. `meshResource`, `regionResource`, `assetResource`, `pdfDocResource`, `wrappedResource` and `preparedResource` are pure reference accessors.
+- `boxResources` extracts panel references from a layout tree. For example, `withScope (TransferToParent boxResources) buildFigure` lets the caller export the resulting box. `meshResource`, `regionResource`, `assetResource`, `pdfDocResource`, `glyphRunResource` (Section 2.5), `wrappedResource`, and `preparedResource` are pure reference accessors.
 - `drawError`: Short-circuits `Draw` locally with a structured `DrawError`.
 
 Use one connection per worker. Call `runInSession` sequentially within the `withSession` callback.
 
-### 2.2 3D Mesh Constructors (10)
+### 2.2 3D Mesh Constructors
 
 ```haskell
 meshCylinder     :: CylinderSpec -> Draw Mesh3D
@@ -134,7 +134,7 @@ meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 | `meshRegion` | No | No | When `Just spec` with `extrudeCapped = True` |
 | `meshImport` | No | No | When input OBJ/STL is a closed watertight mesh |
 
-### 2.3 Mesh Transforms, Attributes & Spatial Operators (6)
+### 2.3 Mesh Transforms, Attributes & Spatial Operators
 
 ```haskell
 meshTransform       :: Mat4 -> Mesh3D -> Draw Mesh3D
@@ -166,10 +166,10 @@ meshSignedField3D    :: SdfSignMode -> Mesh3D -> Field3Spec -> Draw ByteString
 See [Core/Ops.hs](../haskell/src/MathDraw/Core/Ops.hs) and [Core/Types.hs](../haskell/src/MathDraw/Core/Types.hs).
 
 - `meshUpdateVertices` takes positions in topology order. It returns a new mesh with recomputed normals and clears surface definitions. Colors may use topology or attribute vertex order. The caller needs to know the vertex order.
-- `Field3Spec` counts samples including endpoints, at least two per axis and at most 16,777,216 total. Pack little-endian f64 values with X varying fastest and Z slowest. `FieldOpen` extracts the isosurface. `FieldCapBox` adds box caps. Above 4,000,000 triangles including caps, extraction fails with `MESH_BUDGET_EXCEEDED`. Implicit projection uses 0–4 steps only in open mode.
-- Distances use mesh units, negative inside and positive zero within surface tolerance. `SdfPseudonormal` requires a watertight mesh. `SdfWindingNumber` uses the oriented winding threshold 0.5. See [GenusMorphAnim.hs](../examples/plain/haskell/GenusMorphAnim.hs).
+- `Field3Spec` counts samples including endpoints, at least two per axis and at most 16,777,216 total. Pack little-endian f64 values with X varying fastest and Z slowest. `FieldOpen` extracts the isosurface. `FieldCapBox` adds box caps. Above 4,000,000 triangles including caps, extraction fails with `MESH_BUDGET_EXCEEDED`. Implicit projection uses 0–4 box-constrained Newton steps (with one-ring face-flip rollback) only in open mode.
+- Distances use mesh units, negative inside and positive zero within surface tolerance. `SdfPseudonormal` enforces a locally watertight mesh and rejects open meshes with `OPEN_MESH_SDF` (without checking global self-intersections). `SdfWindingNumber` uses the generalized winding-number threshold 0.5: it does not require watertightness, is exact on closed embedded manifolds, remains well-defined on self-intersecting meshes, and degrades smoothly on open meshes (only empty meshes fail with `EMPTY_MESH`). See [GenusMorphAnim.hs](../examples/plain/haskell/GenusMorphAnim.hs).
 
-### 2.4 Spatial Intersections & Queries (5)
+### 2.4 Spatial Intersections & Queries
 
 ```haskell
 intersectSurfaces     :: SsiSpec -> ImplicitEq -> ImplicitEq -> Draw SsiResult
@@ -186,7 +186,7 @@ measureScene          :: CameraSpec -> Viewport -> Scene3D -> Draw (Maybe SceneM
   - `smInkMin` / `smInkMax` give unclipped screen bounds in PostScript points. Both are `(0, 0)` when there are 3D samples but none can be projected.
   - `smDepthRange`: `(zMin, zMax)` camera-space depth extent along the view axis (`+` in front of `camEye`, `<= 0` behind `camEye`).
   - `smBehindCamera` is `True` when a perspective sample has depth at or below the near-zero threshold.
-- `MathDraw.Plain` uses the measurements to fit a camera, choose margins, and set clip planes. See the [auto-framing reference](PLAIN.md#28-camera-auto-framing-3).
+- `MathDraw.Plain` uses the measurements to fit a camera, choose margins, and set clip planes. See the [auto-framing reference](PLAIN.md#28-camera-auto-framing).
 
 ### 2.5 2D Asset Constructors, Import & Accessors
 
@@ -220,7 +220,7 @@ pdfDocPageCount        :: PdfDoc -> Int
 - `assetPixels` takes a row-major `RGB8` or `RGBA8` `ByteString`. The width and height must be positive. The buffer must match the dimensions at 3 or 4 bytes per pixel and be at most 128 MiB. Use the asset with `Overlay2DLayer` or `wrapOnto`.
 - `assetSizePt` and `pdfDocPageCount` are pure O(1) accessors reading metadata cached in the Haskell handle at creation time (zero RPCs).
 
-### 2.6 Surface UV Wrapping & Unwrapping (2)
+### 2.6 Surface UV Wrapping & Unwrapping
 
 ```haskell
 wrapOnto :: Mesh3D -> UVRect -> WrapSpec -> WrapStyle -> WrapSource -> Draw Wrapped3D
@@ -255,18 +255,18 @@ renderOverlay :: Viewport -> Overlay2DLayer -> Draw Box2D
 shipoutPdf    :: FilePath -> PdfSpec -> Box2D -> Draw PdfReport
 shipoutSvg    :: FilePath -> Box2D -> Draw ()
 shipoutGlb    :: FilePath -> Scene3D -> Draw ()
-transformBox :: BoxTransformSpec -> Box2D -> Draw Box2D
-stackBoxes :: [Box2D] -> Draw Box2D
-beginAnim :: FilePath -> MdvaSpec -> Int -> Draw Word64
+transformBox  :: BoxTransformSpec -> Box2D -> Draw Box2D
+stackBoxes    :: [Box2D] -> Draw Box2D
+beginAnim     :: FilePath -> MdvaSpec -> Int -> Draw Word64
 pushAnimFrame :: Word64 -> Int -> Box2D -> Draw ()
-finishAnim :: Word64 -> Draw AnimReport
-abortAnim :: Word64 -> Draw ()
+finishAnim    :: Word64 -> Draw AnimReport
+abortAnim     :: Word64 -> Draw ()
 shipoutMdva   :: FilePath -> MdvaSpec -> Int -> (Int -> Draw Box2D) -> Draw AnimReport
 ```
 
 - `Label3D` places an `Asset2D` billboard anchored in 3D space: the asset's **bottom-left corner `(0, 0)`** is placed at `project(labelAnchor) + labelOffsetPt` in PostScript `pt` coordinates (`+X` right, `+Y` up). By contrast, `TexLabel` in `shipoutPdf` emits a `.pdf_tex` sidecar overlay for external LaTeX compilation.
 - `shipoutGlb` exports `sceneMeshes` only, applying `nodeTransform` to the exported mesh positions and normals (2D overlays, curves, and labels are not exported to `.glb`).
-- `transformBox` transforms panels within a layout tree. `TriKeepRaw` keeps triangle batches but lines may be stitched. `stackBoxes` accepts a nonempty list of single panels of equal size, in paint order. Bands and contours change the image.
+- `transformBox` transforms panels within a layout tree. `TriKeepRaw` keeps triangle batches while stitching lines; `TriIsoBands` requires `isoBands >= 1`, `isoGamma > 0`, and `isoMinAreaPt2 >= 0`, and `TriContourLines` requires `clLevels >= 1` and `clGamma > 0` (zero or non-finite parameters fail with `INVALID_ARG`). `stackBoxes` accepts a nonempty list of single panels of equal size, in paint order. Bands and contours change the image.
 - Animation IDs are `Data.Word.Word64`. Finish or abort on the creating session. Workers can submit zero-based frames. Limit outstanding out-of-order frames. `mdvaGopSize > 1` selects group compression for multi-frame exports. `mdvaPredictivePaths` enables predictive path coding. See [Core/Scene.hs](../haskell/src/MathDraw/Core/Scene.hs).
 - `shipoutMdva path spec frameCount frameAt` streams a pure-vector MDVA v1.1 binary animation (`frameCount >= 1`, positive `mdvaFpsNum`/`mdvaFpsDen`). Each frame callback `frameAt k` (`0 <= k < frameCount`) runs inside an isolated `withScope ReleaseAll` so temporary frame panels are reclaimed immediately after `PushAnimFrame`. Publishing is atomic via a temporary file: any mid-stream error or disconnect triggers `AbortAnim` and preserves any pre-existing target file. Pair the `.mdva` output with `mathdraw wrap-html <IN.mdva> <OUT.html> [--title TITLE]` to package a self-contained HTML Canvas player.
 - With per-frame compression, `shipoutMdva` can select reference-frame deltas and indexed mesh edges while preserving the selected coordinate precision and draw order. Use the matching version of `mathdraw wrap-html` for new files. The current player reads older files. Older players reject files that require unsupported capabilities.
@@ -340,7 +340,7 @@ regionSignedDistance :: Region2 -> [Pt2] -> Draw [Double]
 - **Session & Scope**: `RequireProtocol` (`version: 10`), `BeginScope`, `EndScope` (`transfer`), `EndSession`
 - **3D Mesh Construction**: `RegisterPrimitive` (`Cylinder` / `Sphere` / `Cone`), `RegisterParamSurface`, `RegisterPolyhedron`, `RegisterRevolve`, `RegisterLoft`, `RegisterRegion`, `Sweep`, `ImportMesh3D`, `BuildInstancedMesh`, `MeshFromField3D`, `MeshFromImplicit`
 - **2D Regularized Regions**: `RegionFromPath`, `RegionFromAsset`, `RegionFromField`, `RegionBool`, `RegionComponents`, `RegionSign`, `RegionSignedDistance`
-- **3D Mesh Ops & Queries**: `TransformMesh`, `UpdateMeshVertices`, `MeshSignedDistance3D`, `SetVertexColors`, `Split`, `BoolOp`, `ProjectMesh`, `IntersectSurfaces`, `IntersectCurveSurface`, `BoundingBox`, `ProjectPoint`, `MeasureScene`
+- **3D Mesh Ops & Queries**: `TransformMesh`, `UpdateMeshVertices`, `MeshSignedDistance3D` (`query.kind = Points` for `meshSignedDistance3D`, `Grid` for `meshSignedField3D`), `SetVertexColors`, `Split`, `BoolOp`, `ProjectMesh`, `IntersectSurfaces`, `IntersectCurveSurface`, `BoundingBox`, `ProjectPoint`, `MeasureScene`
 - **2D Assets**: `ImportAsset`, `ImportPdfDoc`, `ExtractPdfPage`, `FormulaAsset`, `ShapeText`, `BuildPositionedGlyphRun`, `GetGlyphRunItems`, `BuildGlyphRunAsset`, `GetGlyphOutline`, `GetRunOutlines`, `BuildPath2D`, `ParseSvgPath`, `BuildPixelAsset`
 - **UV Mapping & Rendering**: `WrapWith`, `UnwrapItems`, `Render2DOverlay`, `RenderWith`, `TransformBox`, `StackBoxes`
 - **Prepared scenes**: `PrepareScene`, `MeasurePreparedFrame`, `RenderPreparedFrame`

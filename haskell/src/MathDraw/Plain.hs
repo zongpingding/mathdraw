@@ -805,12 +805,14 @@ transformContours levels st = BoxTransformSpec
   , btRasterPolicy = RasterKeep
   }
 
+-- Compact MDVA preset (quantization step = 1 / mdvaCoordScale pt = 1/16 pt,
+-- matching the daemon default).
 animSpecCompact :: Int -> MdvaSpec
 animSpecCompact fps = MdvaSpec
   { mdvaFpsNum = fps
   , mdvaFpsDen = 1
   , mdvaCoordMode = CoordI32PlanarDelta
-  , mdvaCoordScale = 128.0
+  , mdvaCoordScale = 16.0
   , mdvaPlaybackMode = PlaybackLoop
   , mdvaExportPolicy = PolicyVectorOnly
   , mdvaBackground = rgb 1.0 1.0 1.0
