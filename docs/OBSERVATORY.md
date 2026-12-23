@@ -7,7 +7,7 @@
 从源码仓库根目录运行。FFmpeg 需包含 `librsvg` 解码器与 `libx264` 编码器，脚本使用 FFprobe 核验编码结果。
 
 ```sh
-python3 -B scripts/run_stress.py --figure 13 --format mp4 --timeout 900
+python3 -B scripts/render_stress.py --figure 13 --format mp4 --timeout 900
 ```
 
 运行器会打印本次的输出目录。MP4 位于其下的 `13-build-video-0/0/13-build-video.mp4`，同级 `frames/` 保留逐帧 SVG。该用例只在显式选择时运行。

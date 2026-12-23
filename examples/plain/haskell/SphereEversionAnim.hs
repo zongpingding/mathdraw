@@ -18,6 +18,8 @@ import System.Directory (createDirectoryIfMissing, getTemporaryDirectory, remove
 import System.IO (openTempFile, hPutStr, hClose)
 import System.Environment (getArgs)
 import System.Exit (die)
+import Text.Printf (printf)
+import Text.Read (readMaybe)
 
 -- Bednorz & Bednorz (2019) n = 2 (2-fold / 4-lobe Morin-type halfway) constants.
 evQ, evW, evBeta, evAlphaFinal, evEtaFinal, evKappa :: Double
@@ -315,9 +317,11 @@ withPrintMesh s phase action = do
 -- Share the same vertical origin, pole positions and UV samples between
 -- the interactive frames and the independently tessellated print surface.
 surfaceGrid :: Double -> (Double, [Double], [Double], Pt3, Pt3, ParamGridSpec)
-surfaceGrid s =
-  let uSegs = 104 :: Int
-      vSegsInterior = 58 :: Int
+surfaceGrid = surfaceGridRes 104 58
+
+surfaceGridRes :: Int -> Int -> Double -> (Double, [Double], [Double], Pt3, Pt3, ParamGridSpec)
+surfaceGridRes uSegs vSegsInterior s =
+  let
       (us, vsInterior) = adaptiveParams s uSegs vSegsInterior
       (pNorthRaw, nNorth) = evalPole s True
       (pSouthRaw, nSouth) = evalPole s False
@@ -344,8 +348,11 @@ surfaceGrid s =
   in (zc, us, vsInterior, shiftZ pNorthRaw, shiftZ pSouthRaw, spec)
 
 buildEversionSurface :: Maybe FilePath -> Double -> Draw (Double, [Double], [Double], Pt3, Pt3, Scene3D)
-buildEversionSurface path s = do
-  let (zc, us, vsInterior, north, south, spec) = surfaceGrid s
+buildEversionSurface = buildEversionSurfaceRes 104 58
+
+buildEversionSurfaceRes :: Int -> Int -> Maybe FilePath -> Double -> Draw (Double, [Double], [Double], Pt3, Pt3, Scene3D)
+buildEversionSurfaceRes uSegs vSegsInterior path s = do
+  let (zc, us, vsInterior, north, south, spec) = surfaceGridRes uSegs vSegsInterior s
       mat = defaultMaterial
         { matBaseColor      = rgba 0.10 0.55 0.86 0.56
         , matBackColor      = Just (rgba 0.94 0.40 0.14 0.56)
@@ -363,13 +370,14 @@ buildEversionSurface path s = do
 -- Build clean, legible 3D UV latitude & longitude curves (plus highlighted equator)
 -- sampled on the analytic surface using its adaptive knots and pole positions.
 buildUvCurves :: Double -> Double -> [Double] -> [Double] -> Pt3 -> Pt3 -> Scene3D
-buildUvCurves s zc us vsInterior pNorth pSouth =
-  let nLon = 12 :: Int
-      nLat = 7 :: Int
-      visLine = strokeSolid (rgba 0.05 0.10 0.18 0.62) 0.72
-      hidLine = Just (strokeSolid (rgba 0.05 0.10 0.18 0.24) 0.45)
-      eqVis   = strokeSolid (rgba 0.04 0.08 0.14 0.92) 1.35
-      eqHid   = Just (strokeSolid (rgba 0.04 0.08 0.14 0.36) 0.80)
+buildUvCurves = buildUvCurvesScaled 12 7 1.0
+
+buildUvCurvesScaled :: Int -> Int -> Double -> Double -> Double -> [Double] -> [Double] -> Pt3 -> Pt3 -> Scene3D
+buildUvCurvesScaled nLon nLat lwScale s zc us vsInterior pNorth pSouth =
+  let visLine = strokeSolid (rgba 0.05 0.10 0.18 0.62) (0.72 * lwScale)
+      hidLine = Just (strokeSolid (rgba 0.05 0.10 0.18 0.24) (0.45 * lwScale))
+      eqVis   = strokeSolid (rgba 0.04 0.08 0.14 0.92) (1.35 * lwScale)
+      eqHid   = Just (strokeSolid (rgba 0.04 0.08 0.14 0.36) (0.80 * lwScale))
       shiftZ (x, y, z) = (x, y, z - zc)
       meridians =
         [ let ph = -pi + 2.0 * pi * fromIntegral k / fromIntegral nLon
@@ -422,13 +430,56 @@ frameAtStage path s orbitPhase = do
 frameAt :: Double -> Draw Box2D
 frameAt tau = frameAtStage Nothing (stageAt tau) tau
 
+frameAtShowcase :: Double -> Draw Box2D
+frameAtShowcase tau = do
+  let s = stageAt tau
+      vp = Viewport 240 240
+      eye = cameraEye tau
+      cam = defaultCamera
+        { camEye = eye
+        , camTarget = (0.0, 0.0, 0.0)
+        , camOrthoHalfHeight = Just 1.20
+        }
+      view = defaultView
+        { viewCamera = cam
+        , viewTuning = Just defaultTuning { tunPanelBorderWidthPt = 0.0 }
+        , viewLighting = LightingSpec (-0.35, -0.45, 0.95) 0.56 0.44
+        }
+  (zc, us, vsInterior, pNorth, pSouth, surf) <- buildEversionSurfaceRes 32 18 Nothing s
+  let uvCurves = buildUvCurvesScaled 8 5 0.72 s zc us vsInterior pNorth pSouth
+  rawBox <- renderScene view vp (surf <> uvCurves)
+  transformBox (transformCompact { btTriMode = TriKeepRaw }) rawBox
+
+runShowcase :: FilePath -> Int -> IO ()
+runShowcase dir count = do
+  createDirectoryIfMissing True dir
+  sock <- daemonSocketFromEnv
+  res <- runMathDraw sock $ withScope ReleaseAll $
+    mapM_ (\k -> withScope ReleaseAll $ do
+      let tau = fromIntegral k / fromIntegral (count - 1)
+      box <- frameAtShowcase tau
+      shipoutSvg (dir ++ "/" ++ printf "frame-%03d.svg" k) box)
+      [0 .. count - 1]
+  case res of
+    Left err -> die ("showcase export failed: " ++ show err)
+    Right () -> pure ()
+
 main :: IO ()
 main = do
   args <- getArgs
+  case args of
+    ["showcase", dir] -> runShowcase dir 21
+    ["showcase", dir, nStr] -> case readMaybe nStr of
+      Just n | n >= 2 -> runShowcase dir n
+      _               -> die "usage: sphere_eversion showcase <out-dir> [frame-count>=2]"
+    _ -> mainMdva args
+
+mainMdva :: [String] -> IO ()
+mainMdva args = do
   (fps, count, dir, name) <- case args of
     []         -> pure (24, 288, "review/sphere-eversion", "sphere_eversion")
     ["sample"] -> pure (2, 12, "review/sphere-eversion", "sphere_eversion_sample")
-    _          -> die "usage: sphere_eversion [sample]"
+    _          -> die "usage: sphere_eversion [sample | showcase <out-dir> [count]]"
   createDirectoryIfMissing True dir
   let spec = (animSpecCompact fps)
         { mdvaCoordScale = 8.0

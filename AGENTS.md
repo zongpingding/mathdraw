@@ -34,7 +34,7 @@
 | Rust | `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked` |
 | Haskell | `cabal test mathdraw-test`，跨会话验证用全量示例命令 |
 | 源码规范与原语文档 | `python3 scripts/check_hygiene.py` |
-| 渲染或示例 | `python3 scripts/build_all_demos.py --test` |
-| 安装器、CLI、打包或 CAS 生命周期 | `python3 scripts/package_release.py`，随后运行 `python3 scripts/test_release.py` |
+| 渲染或示例 | `python3 -B scripts/verify_all.py` 与 `python3 -B scripts/render_demos.py` |
+| 安装器、CLI、打包或 CAS 生命周期 | `python3 -B scripts/package_release.py`，随后运行 `python3 -B scripts/tests/test_release.py` |
 
 示例脚本检查产物是否刷新、非空和可解析。画序、透明度、抗锯齿与排版由维护者审阅 `review/`。保留相应示例和输出路径，便于对照历史结果。排查时先运行能复现问题的最小入口，再运行相关回归。依赖、热重载与发布操作见[开发与发布](docs/ARCHITECTURE.md#开发与发布)。

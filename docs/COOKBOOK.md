@@ -80,7 +80,7 @@ panel <- renderScene view vp scene
 
 - When the meshes and assets are shared, call `prepareScene` once. Fit the camera with `fitViewPreparedFrames`, then use `renderPreparedFrame` and `shipoutSvg` inside `withScope ReleaseAll` for each frame.
 
-The dodecahedron stress example bundles 70 vector frames into one SVG, plays them at 20 fps, and keeps its first frame visible in static renderers. Generate it with `python3 -B scripts/run_stress.py --figure 10 --format svg`. [Open the SVG](../assets/animations/dodecahedron-unfolding.svg) · [Example source](../examples/plain/stress/DodecaNetDemo.hs)
+The dodecahedron stress example bundles 70 vector frames into one SVG, plays them at 20 fps, and keeps its first frame visible in static renderers. Generate it with `python3 -B scripts/render_stress.py --figure 10 --format svg`. [Open the SVG](../assets/animations/dodecahedron-unfolding.svg) · [Example source](../examples/plain/stress/DodecaNetDemo.hs)
 
 ## 6. 2D Scalar Field Region, Glyph Punch-Out, Masked Heatmap & 3D Extrusion
 

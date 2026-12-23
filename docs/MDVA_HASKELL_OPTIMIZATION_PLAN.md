@@ -88,7 +88,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cabal test mathdraw-test
 python3 scripts/check_hygiene.py
-python3 scripts/build_all_demos.py --test
+python3 -B scripts/verify_all.py
 ```
 
 交付时更新架构手册、两种语言的原语手册及示例说明。在 `perf/` 下归档复现命令、版本、参数、原始统计与结论。分别列出线条、同色面、已有色带和组合收益。保留未命中或回退样本，避免用不同画质的文件替代对照。

@@ -4,14 +4,34 @@ MathDraw 是一套基于 Rust 几何与渲染引擎和 Haskell2010 前端（零 
 
 [快速入门](docs/QUICKSTART.zh-CN.md)（[English](docs/QUICKSTART.md)） · [符号速查](docs/SYMBOLS.md) · [生成带书签的示例合册](docs/ARCHITECTURE.md#原语压测与合册审阅) · [核心原语](docs/PRIMITIVES.md)（[中文](docs/PRIMITIVES.zh-CN.md)） · [Plain 格式库](docs/PLAIN.md)（[中文](docs/PLAIN.zh-CN.md)） · [接入外部 CAS](docs/CAS_ADAPTER.md) · [架构与开发](docs/ARCHITECTURE.md) · [后续规划](docs/ROADMAP.md)
 
-## 十二面体展开
+## 纯矢量动画展示
 
-[![十二面体展开为平面网图的矢量动画](assets/animations/dodecahedron-unfolding.svg)](assets/animations/dodecahedron-unfolding.svg)
+以下三组动画均由 MathDraw 直接输出为单文件纯矢量 SMIL SVG（零位图、零脚本，在浏览器与 GitHub README 中原生循环播放）：
 
-70 帧在单个 SVG 中以 20 fps 循环播放。可以直接打开图件查看动画，或用以下命令复现。[样例源码](examples/plain/stress/DodecaNetDemo.hs)
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <a href="assets/animations/sphere-eversion.svg"><img src="assets/animations/sphere-eversion.svg" width="268" alt="球面外翻纯矢量动画"/></a><br/>
+      <strong>球面外翻（Sphere Eversion）</strong><br/>
+      <sub>Bednorz–Bednorz 解析正则同伦 · 双面半透明自交剖分 · 3D HLR 经纬网 · <a href="examples/plain/haskell/SphereEversionAnim.hs">源码</a></sub>
+    </td>
+    <td align="center" width="33%">
+      <a href="assets/animations/genus-morph.svg"><img src="assets/animations/genus-morph.svg" width="268" alt="亏格拓扑变形纯矢量动画"/></a><br/>
+      <strong>亏格拓扑变形（Genus Morph）</strong><br/>
+      <sub>亏格 0 → 1 → 2 → 0 连续 SDF 融合 · <code>meshFromField3D</code> · <code>TriIsoBands</code> 矢量等值带 · <a href="examples/plain/haskell/GenusMorphAnim.hs">源码</a></sub>
+    </td>
+    <td align="center" width="33%">
+      <a href="assets/animations/dodecahedron-unfolding.svg"><img src="assets/animations/dodecahedron-unfolding.svg" width="268" alt="十二面体展开纯矢量动画"/></a><br/>
+      <strong>十二面体展开（Dodecahedron Unfolding）</strong><br/>
+      <sub>多面体铰链展开树 · <code>fitViewPreparedFrames</code> 统一相机 · 70 帧 20 fps · <a href="examples/plain/stress/DodecaNetDemo.hs">源码</a></sub>
+    </td>
+  </tr>
+</table>
+
+点击任意图件可直接单独打开查看，或运行以下命令一键重建并压缩上述首页展示动画：
 
 ```sh
-python3 -B scripts/run_stress.py --figure 10 --format svg
+python3 -B scripts/render_showcase.py
 ```
 
 ## 模块分层
@@ -19,7 +39,7 @@ python3 -B scripts/run_stress.py --figure 10 --format svg
 `mathdraw` Haskell 库遵循类 TeX 的分层设计，共暴露四个纯 Haskell2010 模块：
 
 - **`MathDraw.Core`**（搭配 `MathDraw.Core.Tuning`、`MathDraw.Core.Dual`）：不可约微核层，提供 `Draw` 原语与纯二维盒排版（Core RPC 10），零默认参数、零语法糖。详参 [PRIMITIVES.zh-CN.md](docs/PRIMITIVES.zh-CN.md)。
-- **几何描边**可分别指定折角、端帽和斜接上限。比较锐角、虚线和短线的效果见[极限描边示例](examples/plain/stress/StrokeExtremesDemo.hs)，从仓库根目录运行 `python3 -B scripts/run_stress.py --figure 14`。从旧版迁移请同时更新 Haskell 库和 daemon，参见[原语手册](docs/PRIMITIVES.zh-CN.md#描边与版本迁移)。
+- **几何描边**可分别指定折角、端帽和斜接上限。比较锐角、虚线和短线的效果见[极限描边示例](examples/plain/stress/StrokeExtremesDemo.hs)，从仓库根目录运行 `python3 -B scripts/render_stress.py --figure 14`。从旧版迁移请同时更新 Haskell 库和 daemon，参见[原语手册](docs/PRIMITIVES.zh-CN.md#描边与版本迁移)。
 - **`MathDraw.Plain`**：直接构建在 `MathDraw.Core` 之上的单文件日常格式库（类比 `plain.tex`），自动重导出 `Core` / `Tuning` / `Dual`，提供与 Rust 内核对齐的 `default*` 默认记录、管道符 `(|>)`、`with*` 记录修改器、三维向量/平面/矩阵代数、解析采样和二维盒排版组合子。详参 [PLAIN.zh-CN.md](docs/PLAIN.zh-CN.md)。
 
 ## 最小示例

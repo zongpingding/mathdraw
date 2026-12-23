@@ -80,7 +80,7 @@ panel <- renderScene view vp scene
 
 - 多帧共用网格和素材时，先调用一次 `prepareScene`。用 `fitViewPreparedFrames` 求统一相机，再对每一帧在 `withScope ReleaseAll` 内调用 `renderPreparedFrame` 和 `shipoutSvg`。
 
-十二面体样例把 70 帧矢量图封进同一个 SVG，以 20 fps 循环播放。静态查看时首帧可见。运行 `python3 -B scripts/run_stress.py --figure 10 --format svg` 可复现。[打开 SVG](../assets/animations/dodecahedron-unfolding.svg) · [样例源码](../examples/plain/stress/DodecaNetDemo.hs)
+十二面体样例把 70 帧矢量图封进同一个 SVG，以 20 fps 循环播放。静态查看时首帧可见。运行 `python3 -B scripts/render_stress.py --figure 10 --format svg` 可复现。[打开 SVG](../assets/animations/dodecahedron-unfolding.svg) · [样例源码](../examples/plain/stress/DodecaNetDemo.hs)
 
 ## 6. 标量场等值区、字形布尔镂空、热图遮罩与三维拉伸
 

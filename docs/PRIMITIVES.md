@@ -156,27 +156,11 @@ meshProject         :: Plane3D -> Maybe Vec3 -> Mesh3D -> Draw Mesh3D
 ### 3D fields and vertex updates
 
 ```haskell
-data Field3Spec = Field3Spec
-  { field3Nx  :: Int
-  , field3Ny  :: Int
-  , field3Nz  :: Int
-  , field3Min :: Pt3
-  , field3Max :: Pt3
-  }
-
-data FieldBoundaryMode
-  = FieldOpen
-  | FieldCapBox
-
-data SdfSignMode
-  = SdfWindingNumber
-  | SdfPseudonormal
-
-meshUpdateVertices :: [Pt3] -> Maybe [(Double, Double, Double)] -> Mesh3D -> Draw Mesh3D
-meshFromField3D :: Field3Spec -> Double -> FieldBoundaryMode -> ByteString -> Draw Mesh3D
-meshFromImplicit :: Field3Spec -> Double -> FieldBoundaryMode -> Int -> ImplicitEq -> Draw Mesh3D
+meshUpdateVertices   :: [Pt3] -> Maybe [(Double, Double, Double)] -> Mesh3D -> Draw Mesh3D
+meshFromField3D      :: Field3Spec -> Double -> FieldBoundaryMode -> ByteString -> Draw Mesh3D
+meshFromImplicit     :: Field3Spec -> Double -> FieldBoundaryMode -> Int -> ImplicitEq -> Draw Mesh3D
 meshSignedDistance3D :: SdfSignMode -> Mesh3D -> [Pt3] -> Draw [Double]
-meshSignedField3D :: SdfSignMode -> Mesh3D -> Field3Spec -> Draw ByteString
+meshSignedField3D    :: SdfSignMode -> Mesh3D -> Field3Spec -> Draw ByteString
 ```
 
 See [Core/Ops.hs](../haskell/src/MathDraw/Core/Ops.hs) and [Core/Types.hs](../haskell/src/MathDraw/Core/Types.hs).
@@ -396,6 +380,15 @@ data FillRule       = FillNonZero | FillEvenOdd
 data RegionOp       = RegionUnion | RegionIntersect | RegionDifference | RegionXor
 data PointClass     = PtOutside | PtBoundary | PtInside
 data Field2Spec     = Field2Spec { fieldCols :: Int, fieldRows :: Int, fieldMin :: Pt2, fieldMax :: Pt2 }
+data Field3Spec     = Field3Spec
+  { field3Nx  :: Int
+  , field3Ny  :: Int
+  , field3Nz  :: Int
+  , field3Min :: Pt3
+  , field3Max :: Pt3
+  }
+data FieldBoundaryMode = FieldOpen | FieldCapBox
+data SdfSignMode       = SdfWindingNumber | SdfPseudonormal
 data Profile2D      = ClosedProfile [Pt2] | OpenProfile [Pt2]
 data SweepSpec      = SweepSpec { sweepCap :: Bool, sweepClosed :: Maybe Bool, sweepClosureEps :: Double }
 data RevolveSpec    = RevolveSpec { revolveClampFull :: Bool, revolveClosedV :: Bool }

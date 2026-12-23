@@ -1,8 +1,0 @@
-{
-  "queue_frame_1": "Ok",
-  "submit_frame_0": "CANVAS_SIZE_MISMATCH",
-  "retry_frame_0": "FRAME_INDEX_MISMATCH",
-  "worker_abort": "Ok",
-  "owner_begin": "ANIM_IN_PROGRESS",
-  "owner_cleanup": "INVALID_ANIM_ID"
-}

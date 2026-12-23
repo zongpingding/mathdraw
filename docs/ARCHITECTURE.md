@@ -293,17 +293,18 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cabal test mathdraw-test
 python3 scripts/check_hygiene.py
-python3 scripts/build_all_demos.py --test
+python3 -B scripts/verify_all.py
+python3 -B scripts/render_demos.py
 ```
 
-改动字形、二维贴印或 PDF 时再运行 `python3 -B scripts/check_text_exports.py --out target/text-audit/after`。通用导入回归使用 `python3 -B scripts/text_audit/atlas.py`，需先构建 release daemon。Lab 的复验步骤和依赖见[文字排版与字形几何](../lab/evidence/text-studies.md#独立复验)。
+改动字形、二维贴印或 PDF 时再运行 `python3 -B scripts/audits/check_text_exports.py --out target/text-audit/after`。通用导入回归使用 `python3 -B scripts/text_audit/atlas.py`，需先构建 release daemon。Lab 的复验步骤和依赖见[文字排版与字形几何](../lab/evidence/text-studies.md#独立复验)。
 
 示例脚本还会运行 Rust 测试与 Haskell `DualSpec`（含实时 daemon 集成测试），由脚本启动临时 daemon。通过独立套接字避免干扰正在运行的服务，必要时用 `--socket` 指定空闲路径。默认使用 Cabal 构建全部匹配的 Haskell 目标，也支持 `--use-ghc`。后者要求 `ghc-pkg` 或 `GHC_PACKAGE_PATH` 能找到 `network` 等依赖。
 
 Rust 示例目标为 `mathdraw-export`、`phase1_demo`、`boundary_demo`。Haskell 目标由脚本从 [mathdraw-examples.cabal](../examples/plain/haskell/mathdraw-examples.cabal)与 [mathdraw-core-examples.cabal](../examples/core/haskell/mathdraw-core-examples.cabal)（自动并入纯 Core 示例，如 `SurfaceSplitDemo.hs`、`SectionIntersectionDemo.hs`）动态发现。脚本支持 `--filter`、`--skip-rust-build`、`--skip-rust-demos` 和 `--skip-haskell`。例如只重跑贴花示例：
 
 ```sh
-python3 scripts/build_all_demos.py --skip-rust-build --filter decal-visibility
+python3 -B scripts/render_demos.py --skip-rust-build --filter decal-visibility
 ```
 
 各示例的输出路径由示例源码声明。脚本检查是否刷新且非空，并在测试模式下解析 PDF、SVG 根节点和 GLB 头及数据块。缺少 `pdfinfo` 会提示跳过 PDF 解析。[review/](../review) 汇集用于检查画序、透明度和排版的输出。
@@ -320,11 +321,11 @@ python3 scripts/build_all_demos.py --skip-rust-build --filter decal-visibility
 | [sphere-eversion](../examples/plain/haskell/SphereEversionAnim.hs) | 12 帧 | 288 帧，24 fps |
 
 ```sh
-python3 -B scripts/build_all_demos.py --animations off
-python3 -B scripts/build_all_demos.py --animations-only
-python3 -B scripts/build_all_demos.py --animations-only --animations full
-python3 -B scripts/build_all_demos.py --animations-only --filter sphere-eversion
-python3 -B scripts/run_stress.py --figure 10 --format svg
+python3 -B scripts/render_demos.py
+python3 -B scripts/render_animations.py
+python3 -B scripts/render_animations.py --profile full
+python3 -B scripts/render_animations.py --filter sphere-eversion
+python3 -B scripts/render_stress.py --figure 10 --format svg
 ```
 
 三个 Haskell 动画通过 Lab 的 Runner 封装 HTML，构建器在独立的 `lab/cabal.project` 环境编译，根项目保持隔离。Rust 示例需要 Cargo 的 example 目标，若使用 `--skip-rust-build` 请先运行 `cargo build --release --locked -p mathdraw-examples --example mug_to_torus`。动画导出检查文件头、帧率、索引、帧数和 HTML 封装。`--test` 在 Node.js 可用时还会调用仓库播放器逐帧解码并逐字节比对内嵌数据。浏览器播放和缩放效果另行目视审阅。
@@ -344,30 +345,30 @@ python3 -B scripts/run_stress.py --figure 10 --format svg
 独立 Cabal 目标 `mathdraw-stress` 使用公开 API。压测样例位于 `examples/plain/stress`（纯微核对照版位于 `examples/core/stress`）。以下命令分别跑轻量集、全尺寸 PDF 和单图重复测量。
 
 ```sh
-python3 -B scripts/run_stress.py
-python3 -B scripts/run_stress.py --full
-python3 -B scripts/run_stress.py --figure 3 --format svg --cold 5 --warm 2
-python3 -B scripts/run_stress.py --figure 14
-python3 -B scripts/run_stress.py --figure 14 --format svg
-python3 -B scripts/check_stroke_exports.py
-python3 -B scripts/merge_review_pdfs.py --run
+python3 -B scripts/render_stress.py
+python3 -B scripts/render_stress.py --full
+python3 -B scripts/render_stress.py --figure 3 --format svg --cold 5 --warm 2
+python3 -B scripts/render_stress.py --figure 14
+python3 -B scripts/render_stress.py --figure 14 --format svg
+python3 -B scripts/audits/check_stroke_exports.py
+python3 -B scripts/assemble_review.py --run
 ```
 
 合册需要支持 JSON v2 的 qpdf。默认从已生成的样张合并到 `review/mathdraw_demos.pdf`，同时写出 `mathdraw_demos.index.tsv`，列出源文件、起始页和页数。每份 PDF 都有跳往首页的书签。顶层按 Plain 与 Core、Rust、压力测试、Lab、文字与公式、描边、动画关键帧分组。脚本按每页可见裁剪框等比缩放，默认宽 600 PDF 点（72 点为一英寸），高度随原比例变化。书签和等宽处理使用 qpdf，页面仍保留原来的矢量和文字。原始单页及播放器单独保留。
 
 ```sh
-python3 -B scripts/merge_review_pdfs.py --run --strict
-python3 -B scripts/merge_review_pdfs.py -o review/my-review.pdf --width 720
-python3 -B scripts/merge_review_pdfs.py --only lab --only text --original-width -o review/type.pdf
-python3 -B scripts/merge_review_pdfs.py --only stress --figure 14 --only stroke -o review/pens.pdf
-python3 -B scripts/test_review_pdfs.py
+python3 -B scripts/assemble_review.py --run --strict
+python3 -B scripts/assemble_review.py -o review/my-review.pdf --width 720
+python3 -B scripts/assemble_review.py --only lab --only text --original-width -o review/type.pdf
+python3 -B scripts/assemble_review.py --only stress --figure 14 --only stroke -o review/pens.pdf
+python3 -B scripts/tests/test_review_assembly.py
 ```
 
 `--run` 重新生成所选类别，只收录此次刷新的文件。`--strict` 要求所选类别有输出且压测未报错。无 `--run` 时只合并已有文件。`-o` 相对仓库根解析，`--filter` 按最终 PDF 路径筛选。可重复指定 `--only demo|rust|stress|lab|text|stroke|animation`。`--full` 切换压力测试档位，动画档位独立使用 `--animations sample|full|off`。合册只纳入动画自带的 PDF 关键帧。默认 smoke 不含交互式 PDF 动画。选中带表单控件的交互式 PDF 时，合册保留静态屏幕外观，原文件仍供单独播放。带不支持的批注的外部文件可用 `--original-width` 保留页面尺寸。
 
-文字组运行[原生文字检查](../scripts/check_text_exports.py)、[八份 Lab 作品及定位字形](../lab/scripts/TextStudies.hs)和[公式对照](../lab/scripts/FormulaProof.hs)，使用 Poppler、Python 的 msgpack、fontTools、Pillow、所需字体和 TeX 工具。实时对照需要[已核对的 rtex、STIX、LuaLaTeX 和 Typst](../lab/evidence/formula-backends.md)，也可指定 `--formula replay` 使用录制的布局或 `--formula off` 跳过公式对照。自动模式在 rtex 或 Typst 缺席时选择回放，实时运行失败会明确报错。描边组三份独立样张由 [check_stroke_exports.py](../scripts/check_stroke_exports.py) 生成。第 14 号压测的六张极限页和 Lab 几何标记分别保留在原分组，历史合册不重复纳入。
+文字组运行[原生文字检查](../scripts/audits/check_text_exports.py)、[八份 Lab 作品及定位字形](../lab/scripts/TextStudies.hs)和[公式对照](../lab/scripts/FormulaProof.hs)，使用 Poppler、Python 的 msgpack、fontTools、Pillow、所需字体和 TeX 工具。实时对照需要[已核对的 rtex、STIX、LuaLaTeX 和 Typst](../lab/evidence/formula-backends.md)，也可指定 `--formula replay` 使用录制的布局或 `--formula off` 跳过公式对照。自动模式在 rtex 或 Typst 缺席时选择回放，实时运行失败会明确报错。描边组三份独立样张由 [check_stroke_exports.py](../scripts/audits/check_stroke_exports.py) 生成。第 14 号压测的六张极限页和 Lab 几何标记分别保留在原分组，历史合册不重复纳入。
 
-运行器从 `mathdraw-stress --list-cases` 取得图号、变体、档位和产物清单。新增用例在 Haskell 侧登记。2400 帧装配动画通过 `python3 -B scripts/run_stress.py --figure 13 --format mp4 --timeout 900` 显式运行。样例逐帧导出 SVG，再用带 librsvg 和 libx264 的 FFmpeg 编成 120 fps 的 MP4。FFprobe 校验帧数、帧率和时长。
+运行器从 `mathdraw-stress --list-cases` 取得图号、变体、档位和产物清单。新增用例在 Haskell 侧登记。2400 帧装配动画通过 `python3 -B scripts/render_stress.py --figure 13 --format mp4 --timeout 900` 显式运行。样例逐帧导出 SVG，再用带 librsvg 和 libx264 的 FFmpeg 编成 120 fps 的 MP4。FFprobe 校验帧数、帧率和时长。
 
 每个冷态样本使用独立 daemon，热态重新连接同一服务。输出路径在启动时打印。环境、日志和 JSONL 记录位于 `target/stress/`，首次成功输出复制到 `review/stress/`。客户端采样与编码合并计时，往返包含服务端工作，禁止与内层计时相加。RSS 为 Linux 进程高水位，热态服务端沿用该进程累计高水位。图 4 同时输出默认与工程图模式。图 5 的 `05-relief` 从法语墙取一段文字做平面浮雕特写，PDF 组同时导出实体 GLB。图 7 使用 PSTricks 源文件的几何和配色。图 12（`ChainedBoolDemo`）以三联图依次展示同一球体经 `BoolUnion` → `BoolDifference` → `BoolIntersect` 三步链式布尔及多层表面贴花裁剪。
 
@@ -381,7 +382,7 @@ python3 -B scripts/test_review_pdfs.py
 
 ```sh
 python3 scripts/package_release.py
-python3 scripts/test_release.py
+python3 scripts/tests/test_release.py
 ```
 
 发布验收脚本需要 Python 的 `msgpack` 包，用于连接临时安装的 daemon，执行 Core RPC 10 握手、建球、作用域与 SSI 请求。首发打包目标为 Linux x86-64。输出位于 `target/dist/`，包含运行时归档、Haskell 库源码归档和 SHA-256 清单。运行时包只分发生产程序、文档、最小 Cabal 模板、CAS 适配器示范及许可和清单。Giac、GHC、Cabal 和所选排版工具由目标环境提供。
@@ -394,9 +395,9 @@ python3 scripts/test_release.py
 
 ### 内核实现约定
 
-**描边接口已重新冻结**（2026-12-20，Core RPC v6，CAS v2）。本次获批的范围为 `LineJoin`、`LineCap`、`StrokeStyle` 三个字段和 `AssetFlattenSpec` 删除旧斜接参数。直接描边保留数学路径，PDF 与 SVG 共用几何语义。填充与描边透明度分开。矢量资产在局部坐标按虚线、轮廓展开、变换、填充规则合并、归一化的次序处理。投影视轮廓保留链边界，独立网格边按独立子路径绘制。物理端点和描边对齐留给 Plain 专题。未新增 Draw 原语、节点字段或请求种类。第 14 组 6 页及 Lab 09、透明度、资产、三维帧 6 页均已通过目视审核。Core-Gap-01 已关闭，后续变更按 AGENTS.md 第 8 条重新裁定。[描边复验入口](../scripts/check_stroke_exports.py)
+**描边接口已重新冻结**（2026-12-20，Core RPC v6，CAS v2）。本次获批的范围为 `LineJoin`、`LineCap`、`StrokeStyle` 三个字段和 `AssetFlattenSpec` 删除旧斜接参数。直接描边保留数学路径，PDF 与 SVG 共用几何语义。填充与描边透明度分开。矢量资产在局部坐标按虚线、轮廓展开、变换、填充规则合并、归一化的次序处理。投影视轮廓保留链边界，独立网格边按独立子路径绘制。物理端点和描边对齐留给 Plain 专题。未新增 Draw 原语、节点字段或请求种类。第 14 组 6 页及 Lab 09、透明度、资产、三维帧 6 页均已通过目视审核。Core-Gap-01 已关闭，后续变更按 AGENTS.md 第 8 条重新裁定。[描边复验入口](../scripts/audits/check_stroke_exports.py)
 
-**原生文字与 PDF 接口已重新冻结**（2026-12-20）。从 `67aa0189df98aee076347ec52cbea028b3e184b4` 的 Core RPC v4 起，迁移至 v5。范围限于字体与单段塑形、字形度量和轮廓、语义文字资产及其资源引用，以及唯一的 `shipoutPdf` 策略与报告接口。普通文字的便捷构造和默认预设由 Plain 提供。原有 `assetSizePt`、`Label3D`、`StampedAsset2D`、`TexLabel`、SVG 和 GLB 调用形式保持不变。CAS 仍为 v2。本轮定向变更已结束，后续改动按 AGENTS.md 第 8 条重新裁定。[文字导出复验入口](../scripts/check_text_exports.py)
+**原生文字与 PDF 接口已重新冻结**（2026-12-20）。从 `67aa0189df98aee076347ec52cbea028b3e184b4` 的 Core RPC v4 起，迁移至 v5。范围限于字体与单段塑形、字形度量和轮廓、语义文字资产及其资源引用，以及唯一的 `shipoutPdf` 策略与报告接口。普通文字的便捷构造和默认预设由 Plain 提供。原有 `assetSizePt`、`Label3D`、`StampedAsset2D`、`TexLabel`、SVG 和 GLB 调用形式保持不变。CAS 仍为 v2。本轮定向变更已结束，后续改动按 AGENTS.md 第 8 条重新裁定。[文字导出复验入口](../scripts/audits/check_text_exports.py)
 
 定位字形增补同批批准 `glyphRunFromPositioned` 和必要的数据类型，复用相同的 run、快照及租约。realtime-tex 的协议和进程只属于 Lab。二维叠层按输入次序绘制，每层按 `overlayNodes` 依次绘制路径、贴印与子组。普通场景与准备场景共用此规则。[定位字形与公式验收](../lab/evidence/formula-backends.md)
 
