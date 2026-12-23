@@ -8,7 +8,7 @@ from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/"scripts/text_audit"))
-from session import daemon
+from session import CORE_RPC_VERSION, daemon
 from pdf_objects import Document
 
 out = ROOT/"target/text-audit/after/lab"
@@ -17,7 +17,7 @@ sp.run(["cabal","build","lib:mathdraw-lab","--offline"],cwd=ROOT/"lab",check=Tru
 sp.run(["cabal","exec","--offline","--","ghc","-package","mathdraw-lab","-package","mathdraw",
         "-idemos","-iscripts","-Wall","-Werror","-outputdir",out/"ghc","-o",out/"study","scripts/TextStudies.hs"],
        cwd=ROOT/"lab",check=True)
-with daemon(ROOT/"target/release/mathdraw-daemon",5,out/"studies.log") as rpc:
+with daemon(ROOT/"target/release/mathdraw-daemon",CORE_RPC_VERSION,out/"studies.log") as rpc:
     sock = rpc.conn.getpeername()
     rpc.conn.shutdown(2)
     rpc.disconnected = True
@@ -29,11 +29,10 @@ for name in ("TextOnPath","TextInRegion","GlyphPacking","Parshape","TypographyEf
     assert bool(doc.fonts)==(name!="GlyphExtrusionAndWarp")
     ElementTree.parse(out/(name+".svg"))
     sp.run(["pdftoppm","-png","-singlefile","-r","125",path,out/name],check=True)
-    if name.endswith("Demo"):
-        for ext in (".pdf",".svg"):
-            dest = ROOT/"review/text"
-            dest.mkdir(parents=True,exist_ok=True)
-            shutil.copyfile(out/(name+ext),dest/(name+ext))
+    for ext in (".pdf",".svg"):
+        dest = ROOT/"review/text"
+        dest.mkdir(parents=True,exist_ok=True)
+        shutil.copyfile(out/(name+ext),dest/(name+ext))
 proof = Document(out/"positioned.pdf")
 proof.inspect(verify_mathdraw=True)
 assert len(proof.fonts)==1 and "".join(proof.logical)=="AV To Office"*5

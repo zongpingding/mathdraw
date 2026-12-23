@@ -16,6 +16,8 @@ import time
 from pathlib import Path
 from typing import List, Tuple
 
+from animation_demos import build_haskell_animation, render_animation, selected
+
 
 def parse_cabal_executables(cabal_path: Path) -> List[Tuple[str, str]]:
     """Parse (executable_name, main_is_file) pairs from the example package."""
@@ -207,12 +209,15 @@ def run_haskell(args, root, release, env, summary):
     use_cabal = not args.use_ghc and shutil.which("cabal") is not None
     if args.use_cabal and not use_cabal:
         raise RuntimeError("cabal is not available")
-    demos = discover_haskell_demos(root, args.filter)
-    if not demos and not args.test:
+    demos = [] if args.animations_only else discover_haskell_demos(root, args.filter)
+    animations = selected(args, False) if args.animations != "off" else []
+    if not demos and not animations and not args.test:
         return
     if use_cabal and demos:
         cmd = ["cabal", "build"] + ["exe:" + name for name, _ in demos]
         summary.append(("cabal-build", "PASS", run_cmd(cmd, root, env, "cabal build")))
+    if animations and use_cabal:
+        run_cmd(["cabal", "build", "--offline", "lib:mathdraw-lab"], root / "lab", env, "lab build")
     with managed_daemon(root, release, env, args.socket) as session:
         if args.test:
             cmd = (["cabal", "test", "mathdraw-test"] if use_cabal else
@@ -223,9 +228,27 @@ def run_haskell(args, root, release, env, summary):
             binary = resolve_cabal_bin(name, root, env) if use_cabal else ghc_build(root, path, name, env)
             print(f"Running {name}...", flush=True)
             run_demo(binary, name, text, root, session, summary, args.test)
+        for job in animations:
+            binary = build_haskell_animation(root, job, env, run_cmd, not use_cabal)
+            profile = ["sample"] if args.animations == "sample" else job.full_args
+            cmd = [binary, *profile, "+RTS", "-N2", "-RTS"]
+            runtime = dict(session, MATHDRAW_BIN=str(release / "mathdraw"))
+            dt = render_animation(root, job, args.animations, cmd, runtime, run_cmd, check_file, args.test)
+            summary.append((job.name, "PASS", dt))
 
 
 def run_rust_demos(args, root, release, env, summary):
+    if args.animations != "off":
+        for job in selected(args, True):
+            target = Path(job.source).parent.name
+            if not args.skip_rust_build:
+                run_cmd(["cargo", "build", "--release", "--locked", "-p", "mathdraw-examples",
+                         "--example", target], root, env, job.name)
+            cmd = [release / "examples" / target, str(getattr(job, args.animations)[1])]
+            dt = render_animation(root, job, args.animations, cmd, env, run_cmd, check_file, args.test)
+            summary.append((job.name, "PASS", dt))
+    if args.animations_only:
+        return
     for target in ("mathdraw-export", "phase1_demo", "boundary_demo"):
         name = "rust-" + target.replace("_", "-")
         if args.filter and args.filter.lower() not in name.lower():
@@ -264,8 +287,18 @@ def main() -> int:
         action="store_true",
         help="Force direct ghc compilation using globally installed packages.",
     )
+    parser.add_argument("--animations", choices=("sample", "full", "off"), default="sample",
+                        help="Render short MDVA samples (default), full animations, or none.")
+    parser.add_argument("--animations-only", action="store_true", help="Skip static demos.")
     args = parser.parse_args()
+    if args.animations_only and args.animations == "off":
+        parser.error("--animations-only requires --animations sample or full")
 
+    if args.animations_only and not any((selected(args, True) and not args.skip_rust_demos,
+                                       selected(args, False) and not args.skip_haskell)):
+        parser.error("No animation matches the requested filter and language")
+    if args.test and args.animations != "off" and not shutil.which("node"):
+        print("[WARN] Node.js unavailable, skipping player decoding", file=sys.stderr)
     if args.test and not shutil.which("pdfinfo"):
         print("[WARN] Missing pdfinfo, skipping PDF readability checks", file=sys.stderr)
     repo_root = Path(__file__).resolve().parent.parent
@@ -280,13 +313,13 @@ def main() -> int:
     # 1. Optional Rust tests
     if args.test:
         print("[1/4] Running Rust workspace tests...", flush=True)
-        dt = run_cmd(["cargo", "test", "--workspace"], repo_root, env, "cargo test")
+        dt = run_cmd(["cargo", "test", "--workspace", "--locked"], repo_root, env, "cargo test")
         summary.append(("cargo-test", "PASS", dt))
 
     # 2. Build Rust workspace (release)
     if not args.skip_rust_build:
         print("[2/4] Building Rust workspace (--release)...", flush=True)
-        dt = run_cmd(["cargo", "build", "--release", "--workspace"], repo_root, env, "cargo build")
+        dt = run_cmd(["cargo", "build", "--release", "--workspace", "--locked"], repo_root, env, "cargo build")
         summary.append(("cargo-build-release", "PASS", dt))
 
     # 3. Run standalone Rust demos

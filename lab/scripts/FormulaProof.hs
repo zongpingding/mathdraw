@@ -120,7 +120,7 @@ live socket dir = withTeXSession (TeXConfig "lab/scripts/formula_bridge.py") $ \
     fc <- cached
     let Formula metrics parts = fc
         bar = C.Path2DItem [C.MoveTo (0,0),C.LineTo (22,0),C.LineTo (22,8),C.LineTo (0,8),C.ClosePath]
-                            (Just (C.Color 0.1 0.4 0.8 0.5)) Nothing
+                            (Just (C.Color 0.1 0.4 0.8 0.5)) C.FillNonZero Nothing
     _ <- paper (dir ++ "/interleaved") (formulaToBox (Formula metrics (take 1 parts ++ [FormulaPath bar] ++ drop 1 parts)))
     comparisonReport <- paper (dir ++ "/backends") (comparison fa fb fc)
     let metricsOf (Formula m _) = m

@@ -6,6 +6,7 @@ use parry3d_f64::shape::TriMesh as ParryTriMesh;
 pub struct VisibilityContext {
     pub(super) bvh: Option<(ParryTriMesh, f64)>,
     pub(super) grid: EdgeTileGrid,
+    grids: Vec<super::grid_hit::GridRange>,
     pub(crate) camera: CameraSpec,
     pub(crate) viewport_pt: (f64, f64),
     pub(crate) tuning: TuningSpec,
@@ -15,6 +16,7 @@ impl VisibilityContext {
     /// Build once and reuse for all curves and markers in the same view.
     pub fn build(meshes: &[&TriMesh3D], camera: CameraSpec, viewport_pt: (f64, f64), tuning: TuningSpec) -> Self {
         Self {
+            grids: super::grid_hit::ranges(meshes),
             bvh: build_occluder_bvh(meshes),
             grid: build_edge_tile_grid(meshes, &camera, viewport_pt),
             camera,
@@ -30,6 +32,7 @@ impl VisibilityContext {
         // Markers need ray tests but never query projected edge intersections.
         let depth_test = scene.markers_3d.iter().any(|m| m.depth_test);
         Self {
+            grids: if depth_test { super::grid_hit::ranges(meshes) } else { Vec::new() },
             bvh: depth_test.then(|| build_occluder_bvh(meshes)).flatten(),
             grid: EdgeTileGrid::new(1., 1., 1, 1),
             camera: scene.camera,
@@ -45,6 +48,6 @@ impl VisibilityContext {
     }
 
     pub fn point_visible(&self, p: glam::DVec3) -> bool {
-        crate::hlr::is_midpoint_visible(p, self.bvh.as_ref(), &self.camera, &self.tuning)
+        crate::hlr::is_midpoint_visible(p, self.bvh.as_ref(), &self.camera, &self.tuning, &self.grids)
     }
 }

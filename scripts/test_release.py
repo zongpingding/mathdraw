@@ -11,6 +11,8 @@ import tempfile
 import time
 from xml.etree import ElementTree
 
+from text_audit.session import CORE_RPC_VERSION
+
 
 def run(*cmd, code=0, env=None, cwd=None):
     result = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=cwd, timeout=180)
@@ -35,8 +37,8 @@ def installed_rpc(path, symbolic):
         stream.settimeout(15)
         stream.connect(str(path))
         with stream.makefile("rb") as incoming:
-            assert request("RequireProtocol", version=6)["error"]["code"] == "PROTOCOL_MISMATCH"
-            assert request("RequireProtocol", version=7)["status"] == "Ok"
+            assert request("RequireProtocol", version=CORE_RPC_VERSION - 1)["error"]["code"] == "PROTOCOL_MISMATCH"
+            assert request("RequireProtocol", version=CORE_RPC_VERSION)["status"] == "Ok"
             assert request("BeginScope")["status"] == "Ok"
             sphere = dict(center=[0., 0., 0.], radius=1., u_segs=24, v_segs=12)
             mesh = request("RegisterPrimitive", spec={"Sphere": sphere})
@@ -193,6 +195,8 @@ def check_package(root, folder):
     manifest = share / "manifest.json"
     original = manifest.read_bytes()
     parsed_manifest = json.loads(original)
+    assert parsed_manifest["core_rpc"] == CORE_RPC_VERSION
+    assert f"Core RPC {CORE_RPC_VERSION}," in run(cli, "--version")
     try:
         for field in ("cas", "core_rpc"):
             tampered = dict(parsed_manifest)

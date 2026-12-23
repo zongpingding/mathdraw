@@ -373,6 +373,7 @@ main = do
         ghc_cmd = [
             "cabal", "exec", "--", "ghc", "--make", opt_flag,
             "-package", "mathdraw-lab",
+            "-package", "bytestring",
             "-package", "mathdraw",
             "-main-is", "MathDrawDriver.main",
             "-i" + str(src_path.parent),

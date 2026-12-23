@@ -184,8 +184,15 @@ fn emit_tri_batch(
     if tris.is_empty() {
         return;
     }
-    let alpha = tris[0].vertex_colors[0].a;
-    super::drawing::emit_gouraud_sheet(content, tris, &[], alpha, PdfPanelFrame { ox, oy, vp }, ctx);
+    let frame = PdfPanelFrame { ox, oy, vp };
+    for batch in tris.chunk_by(|a, b| a.vertex_colors[0].a == b.vertex_colors[0].a) {
+        let alpha = batch[0].vertex_colors[0].a;
+        if alpha < 1.0 {
+            super::drawing::emit_facet_layers(content, batch, alpha, frame, ctx);
+        } else {
+            super::drawing::emit_gouraud_sheet(content, batch, &[], alpha, frame, ctx);
+        }
+    }
 }
 
 fn emit_shapes(

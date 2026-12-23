@@ -313,10 +313,21 @@ pub(super) fn emit_gouraud_sheet(
     page_content.restore_state();
 }
 
-/// Emits one mesh sheet (back or front) honoring docs/ARCHITECTURE.md (PDF and SVG compositing):
-/// - Gouraud: single PDF Shading Type 4 stream (Isolated XObject if semi-transparent).
-/// - Faceted PerSheetGroup (semi-transparent): Isolated Form XObject + 0.18pt bevel.
-/// - Faceted PerFacet / opaque: direct stream; 0.18pt bevel only when opaque without meshEdge.
+/// A Type 4 shading applies opacity once. Only share it between facets whose
+/// interiors do not overlap, and clip any bleed to the layer's true outline.
+pub(super) fn emit_facet_layers(
+    content: &mut Content,
+    tris: &[ProjectedTri2D],
+    alpha: f32,
+    frame: PdfPanelFrame,
+    ctx: &mut PdfRenderCtx,
+) {
+    for mut sheet in mathdraw_core::scene::facet_layers(tris) {
+        let clip = mathdraw_core::clip_contour::build_smooth_clip_and_skirt(&mut sheet);
+        emit_gouraud_sheet(content, &sheet, &clip, alpha, frame, ctx);
+    }
+}
+
 pub(super) fn emit_sheet_tris(
     page_content: &mut Content,
     mesh: &ProjectedMesh2D,
@@ -331,7 +342,11 @@ pub(super) fn emit_sheet_tris(
     let PdfPanelFrame { ox, oy, vp } = frame;
     let mat = &mesh.material;
     let alpha = mat.base_color.a;
-    if mat.shading == ShadingMode::Gouraud && !(mat.transparency == TransparencyMode::PerFacet && alpha < 1.0) {
+    if mat.transparency == TransparencyMode::PerFacet && alpha < 1.0 {
+        emit_facet_layers(page_content, tris, alpha, frame, ctx);
+        return;
+    }
+    if mat.shading == ShadingMode::Gouraud {
         emit_gouraud_sheet(page_content, tris, clip_contours, alpha, frame, ctx);
         return;
     }

@@ -1,6 +1,6 @@
 # MathDraw 架构与开发手册
 
-MathDraw 面向数学与工程出版。Haskell2010 EDSL 负责采样、组合与物理排版，Rust 守护进程负责即时求值、几何缓存和渲染，独立 CAS 进程为数值求解提供符号辅助。当前输出为矢量 PDF、SVG 和二进制 glTF（GLB）。PDF 和 SVG 将已导入的位图按图像保留。
+MathDraw 面向数学与工程出版。Haskell2010 EDSL 负责采样、组合与物理排版，Rust 守护进程负责即时求值、几何缓存和渲染，独立 CAS 进程为数值求解提供符号辅助。支持矢量 PDF、SVG、二进制 glTF（GLB）及 MDVA 矢量动画和离线 HTML 播放器。PDF 和 SVG 将已导入的位图按图像保留。
 
 微核原语签名见[中文原语手册](PRIMITIVES.zh-CN.md)或[英文原语手册](PRIMITIVES.md)。通用格式库见 [Plain 中文手册](PLAIN.zh-CN.md)或 [Plain 英文手册](PLAIN.md)。外部 CAS 实现的线协议见 [CAS_ADAPTER.md](CAS_ADAPTER.md)。开发约束与架构改动规则见 [AGENTS.md](../AGENTS.md)。
 
@@ -8,7 +8,7 @@ MathDraw 面向数学与工程出版。Haskell2010 EDSL 负责采样、组合与
 
 ```mermaid
 flowchart LR
-    H["Haskell EDSL · 严格采样与排版"] <-->|"Unix Socket · MessagePack (Protocol v7)"| D["mathdraw-daemon · 会话与缓存"]
+    H["Haskell EDSL · 严格采样与排版"] <-->|"Unix Socket · MessagePack (Protocol v10)"| D["mathdraw-daemon · 会话与缓存"]
     D <-->|"受管子进程"| G["mathdraw-cas-worker · Giac"]
     D <-->|"JSON Lines v2"| C["可选外部 CAS"]
     D --> F["按需调用的 LaTeX 或 Typst"]
@@ -30,7 +30,7 @@ flowchart LR
 
 数值闭包在 Haskell 中严格采样，所有重算子在 `Draw` 中立即发送请求并返回不可变句柄（`Mesh3D`、`Asset2D`、`Wrapped3D`、`Box2D`）、数值或结构化错误。派生缓存键由操作类型、输入内容哈希和参数哈希组成。
 
-`runMathDraw` 管理 Unix 套接字，连接开始时校验 Core RPC v7。`withScope` 成功退出后可以把明确选取的资源交给直接父作用域，未交接的局部引用失效。面板、网格和素材共用规则，daemon 区分对外资源引用与缓存数据身份。默认 512 MiB 的 LRU 由 `--max-cache-mb` 配置。缓存命中可生成新的有效引用，同一数据留在缓存也不会恢复已过期的引用。协议及 Haskell 签名见[原语参考](PRIMITIVES.zh-CN.md)。
+`runMathDraw` 管理 Unix 套接字，连接开始时校验 Core RPC v10。`withScope` 成功退出后可以把明确选取的资源交给直接父作用域，未交接的局部引用失效。面板、网格和素材共用规则，daemon 区分对外资源引用与缓存数据身份。默认 512 MiB 的 LRU 由 `--max-cache-mb` 配置。缓存命中可生成新的有效引用，同一数据留在缓存也不会恢复已过期的引用。协议及 Haskell 签名见[原语参考](PRIMITIVES.zh-CN.md)。
 
 每个 Core RPC 请求帧最多 256 MiB，读取端先检查长度再分配。协议、发行清单、CLI 和 Haskell 库配套更新。外部 CAS 独立使用 JSON Lines v2（详见 [CAS_ADAPTER.md](CAS_ADAPTER.md)）。
 
@@ -144,8 +144,8 @@ SurfaceGeometry (不可变数学定义: Plane / Sphere / Frustum / Implicit / Sa
 
 ### 曲线可见性与局部画序
 
-1. 相机先统一近平面和远平面裁剪。曲线、折痕、开边及光滑轮廓共享屏幕投影边与三维穿透事件。有限线段只遍历一次候选 BVH，过滤共面与相切命中，再按参数排序去重。轮廓只对自身使用支撑面偏置。段中点向相机微移后用 BVH 判定遮挡，可避免误裁前景线与贴面抖动。透视投影需将屏幕参数换回三维参数。曲线和屏幕标记可共用 `VisibilityContext` 的相机、视口与遮挡数据。
-2. 面片按局部深度和空间平面比较构建 Newell 依赖关系，用 Tarjan 找出循环遮挡簇并局部切分。全局质心排序无法解决空间不接触却投影交错的面。正交比较线性视深，透视比较倒深度。切分产生的临时边与原有几何边分别处理。
+1. 相机先统一近平面和远平面裁剪。曲线、折痕、开边及光滑轮廓共享屏幕投影边与三维穿透事件。有限线段只遍历一次候选 BVH，过滤共面与相切命中，再按参数排序去重。轮廓只对自身使用支撑面偏置。段中点向相机微移后用 BVH 判定遮挡，可避免误裁前景线与贴面抖动。透视投影需将屏幕参数换回三维参数。曲线和屏幕标记可共用 `VisibilityContext` 的相机、视口与遮挡数据。对于仍保留采样点和原三角形对的参数网格，若命中所在格的双线性插值面包含待测点，再检查视线是否在格内有第二个前向交点。只有能排除真实遮挡时才跳过该格的三角化自交，继续检查其他命中。
+2. 面片按局部深度和空间平面比较构建 Newell 依赖关系，用 Tarjan 找出循环遮挡簇并局部切分。全局质心排序无法解决空间不接触却投影交错的面。正交比较线性视深，透视比较倒深度。切分产生的临时边与原有几何边分别处理。循环遮挡簇优先验证整片画序。全不透明的簇若无法整片排序，按实际遮挡范围扣除隐藏部分，避免在可见曲面上形成独立裁剪的批次边界。
 3. 在空间关系上判断填充 alpha。零 alpha 的填充不遮挡，半透明透射，不透明完全遮挡。曲线默认 `HiddenLine`，外部轮廓默认 `OpaqueOnly`，同宿主仍做自身遮挡。默认虚线样式只控制隐藏段画法。曲线显式启用 `engineeringLines` 后，另将不透明遮挡区间用隐藏样式叠绘。屏幕标记可按锚点测深，悬浮标签置顶。曲线笔画评估其宽度、端帽及前景轮廓。实体锥形标记单独比较遮挡深度，避免消隐偏置使线段穿过小锥体。屏幕箭头按矢量轮廓计算端点退让距离，沿投影弧长定位后换回原曲线参数，保留深度和顶点色插值。
 4. 渲染层输出有序局部内容、裁剪域和分组。一个大图元可以在不同局部分别位于前景和背景。半透明前景后的内容按实际深度合成。PDF、SVG 和遮挡计算共用局部顺序，每个已排序网格或切分片的背面和正面相邻，先背后正。若把所有背面集中在全场景的底层，前景墙的背面会被远处正面盖住。
 
@@ -161,19 +161,23 @@ SurfaceGeometry (不可变数学定义: Plane / Sphere / Frustum / Implicit / Sa
 
 ### PDF 和 SVG 合成
 
-面片着色和材质独立于几何关系。光滑轮廓可提取视向与法向点积的零等值线，拟合时在尖角断开。PDF Gouraud 共享 Type 4 着色流，对精确多边形外环和孔洞做偶奇裁剪，流底部微裙边填补抗锯齿边界。SVG 消费相同的有序内容，使用自己的裁剪和分组。GLB 导出三维网格，出版用的透明分层和物理 pt 样式属于二维输出。
+面片着色和材质独立于几何关系。光照按面片的几何朝向确定受光侧，顶点法线决定光强，避免同一面内法线穿过视平面时翻转明暗。光滑轮廓可提取视向与法向点积的零等值线，拟合时在尖角断开。PDF Gouraud 共享 Type 4 着色流，对精确多边形外环和孔洞做偶奇裁剪，流底部微裙边填补抗锯齿边界。SVG 消费相同的有序内容，使用自己的裁剪和分组。GLB 导出三维网格，出版用的透明分层和物理 pt 样式属于二维输出。
 
 MDVA v1.1 的三角形批次按颜色选择编码。逐面常量色使用 `0x10`，每面一个 RGBA8。存在不同顶点色时使用 `0x11`，在文件头 `req_caps` 置位 `CAP_GOURAUD`（位 0），每个索引顶点对应一个 RGBA8。两者均按 R、G、B、A 分平面存储。后者以编码后的坐标和颜色共同去重，允许同一位置保留不同颜色。Rust 和 JS 读取器拒绝未知能力位及缺少能力声明的逐顶点批次。旧的逐面色帧流可直接用当前 `mathdraw wrap-html` 重新封装。
 
 MDVA 写入器只为实际使用的扩展设置 `req_caps`。当前读取器兼容旧的独立帧和显式折线。导出文件使用新能力时，封装 HTML 需要配套版本的 `mathdraw wrap-html`。
 
-- 位 1（`CAP_FRAME_DELTA`）启用参考帧差分。启用 DEFLATE 且总帧数不超过 2³¹ 时，每 15 帧一组，组首独立编码。组内等长帧把原始指令流与组首逐字节相减，按 256 取模。只有差分压缩后更短才使用它，帧块头的帧号最高位置 1。索引和块长布局沿用原格式。读取器最多读取两个块，先校验组首，再按模加回并校验目标帧 CRC。组首禁止引用其他帧。写入器保留一份组首字节，播放器缓存一个组首，随机跳转无需顺序回放。
+- 位 1（`CAP_FRAME_DELTA`）启用参考帧差分。使用逐帧 DEFLATE 且总帧数不超过 2³¹ 时，每 15 帧一组，组首独立编码。组内等长帧把原始指令流与组首逐字节相减，按 256 取模。只有差分压缩后更短才使用它，帧块头的帧号最高位置 1。索引和块长布局沿用原格式。读取器最多读取两个块，先校验组首，再按模加回并校验目标帧 CRC。组首禁止引用其他帧。写入器保留一份组首字节，播放器缓存一个组首，随机跳转无需顺序回放。
 - 位 2（`CAP_INDEXED_LINES`）允许 `0x23` 线段批次紧跟 `0x10` 或 `0x11`。当一批均为两点线段且每个端点都能按当前坐标编码精确匹配前一批顶点时，写入样式编号、虚线偏移、线段数和每段两个 u16 索引。索引沿用三角形的差分、ZigZag 和字节平面编码，从 0 起算。遇到未匹配的裁剪端点、跨批次引用或多点折线时，整批使用原 `0x22`。读取器验证索引范围并恢复原始折线，保留线序、样式和裁剪。
+
+- 位 3（`CAP_PATH_PREDICTIVE`）允许路径使用预测编码。位 4（`CAP_GOP_DEFLATE`）允许多帧共享 DEFLATE 块。分组大小大于 1 且总帧数大于 1 时，开启压缩的写入器使用分组路径。跳帧解码会读取该组。组大小影响写入和解码的临时内存，不能用 LRU 限额估算总进程内存。
 
 HTML 播放器按当前缩放和设备像素比重新采样矢量三角形。连续批次共用 2×2 子像素采样，扫描线采用上、左闭合和下、右开放规则。逐顶点色在屏幕空间线性插值，按画序进行预乘透明度合成，最后一次性解析到当前画层。裁剪、分组及路径指令构成批次边界。临时采样缓冲区按条带复用，不写入帧流。
 
 
 `Faceted` 下显式网格线去重。无网格线时，防白缝补边只用于不透明内容或透明组内部。`PerFacet` 逐片混合，`PerSheetGroup` 默认按片集隔离再施加透明度，`WholeObjectGroup` 将同一物体整组合成后再施加透明度。贴花透明组独立于材质分组。可见性计算排除抗锯齿补边与裙边。
+
+PDF 直接导出与 `transformBox` 的 `TriKeepRaw` 路径共用 `scene::facet_layers`。半透明 `PerFacet` 的原始三角形不带裙边。从近到远统计每个位置在该面之前的覆盖次数，再从远到近绘制。前景下方的折叠不会切开连续的前景渐变。层内三角形内部互不重叠，使用共享的 Type 4 着色流，按该层轮廓裁剪裙边并施加一次透明度。相邻面共享边不会叠色，前后面重叠处按原画序逐层混色。高重叠场景会增加矢量片段和导出耗时。
 
 ### 自动取景分层决策（`measureScene` 与 `Plain.fitView`）
 
@@ -304,6 +308,27 @@ python3 scripts/build_all_demos.py --skip-rust-build --filter decal-visibility
 
 各示例的输出路径由示例源码声明。脚本检查是否刷新且非空，并在测试模式下解析 PDF、SVG 根节点和 GLB 头及数据块。缺少 `pdfinfo` 会提示跳过 PDF 解析。[review/](../review) 汇集用于检查画序、透明度和排版的输出。
 
+### MDVA 动画示例
+
+`build_all_demos.py` 默认还生成下表的短样片。完整导出单独启用。两档分别写入 `review/animations/sample/` 和 `review/animations/full/` 下的样例目录。同一目录中有自包含 HTML、配套 MDVA 及示例实际导出的关键帧。HTML 可直接在浏览器打开。
+
+| 目录与源码 | 短样片 | 完整版 |
+| --- | --- | --- |
+| [rust-mug](../examples/rust/examples/mug_to_torus/main.rs) | 20 帧 | 1200 帧，60 fps |
+| [haskell-mug](../examples/plain/haskell/mug_to_torus/MugToTorus.hs) | 20 帧 | 1200 帧，60 fps |
+| [genus-morph](../examples/plain/haskell/GenusMorphAnim.hs) | 12 帧 | 600 帧，30 fps |
+| [sphere-eversion](../examples/plain/haskell/SphereEversionAnim.hs) | 12 帧 | 288 帧，24 fps |
+
+```sh
+python3 -B scripts/build_all_demos.py --animations off
+python3 -B scripts/build_all_demos.py --animations-only
+python3 -B scripts/build_all_demos.py --animations-only --animations full
+python3 -B scripts/build_all_demos.py --animations-only --filter sphere-eversion
+python3 -B scripts/run_stress.py --figure 10 --format svg
+```
+
+三个 Haskell 动画通过 Lab 的 Runner 封装 HTML，构建器在独立的 `lab/cabal.project` 环境编译，根项目保持隔离。Rust 示例需要 Cargo 的 example 目标，若使用 `--skip-rust-build` 请先运行 `cargo build --release --locked -p mathdraw-examples --example mug_to_torus`。动画导出检查文件头、帧率、索引、帧数和 HTML 封装。`--test` 在 Node.js 可用时还会调用仓库播放器逐帧解码并逐字节比对内嵌数据。浏览器播放和缩放效果另行目视审阅。
+
 ### 准备场景与逐帧输出
 
 `prepareScene` 验证场景和依赖并生成场景内稳定的网格节点 ID。`measurePreparedFrame` 与 `renderPreparedFrame` 接收相机、刚体姿态和材质，按准备时的基准状态独立求值。每帧仍走现有几何放置、裁剪、投影、消隐与画序。帧面板最后一个引用释放后回收。准备场景和帧面板在预算不足时以 `CACHE_BUDGET_EXCEEDED` 拒绝提交，单帧渲染的临时分配另计。接口边界见[原语接口](PRIMITIVES.zh-CN.md#29-准备场景与帧)。
@@ -311,6 +336,8 @@ python3 scripts/build_all_demos.py --skip-rust-build --filter decal-visibility
 同一帧可在一个作用域内输出到多个后端。十二面体示例将 70 张矢量帧封装为单文件 SVG，通过离散的 SVG `<animate>` 切换帧组，帧 ID 与相应引用各自隔离，首帧默认可见。播放帧率由上层封装决定。[README 动画](../assets/animations/dodecahedron-unfolding.svg) · [源码](../examples/plain/stress/DodecaNetDemo.hs)
 
 轨道观测台示例展示准备场景、姿态与材质更新、逐帧资源回收及 FFmpeg 视频编码。[示例与复现命令](OBSERVATORY.md)
+
+[平面绘图示例](../examples/plain/haskell/DrawOnPlane.hs) 使用同一平行投影绘制四个平面的网格、曲线和字形轮廓。启动 daemon 后运行 `cabal run exe:draw-on-plane`，输出 `review/draw-on-plane.pdf` 和同名 SVG。默认通过 TeX 查找 Latin Modern Math，也可用 `MATHDRAW_MATH_FONT` 指定支持数学字符的字体文件。
 
 ### 原语压测与合册审阅
 
@@ -325,6 +352,20 @@ python3 -B scripts/run_stress.py --figure 14 --format svg
 python3 -B scripts/check_stroke_exports.py
 python3 -B scripts/merge_review_pdfs.py --run
 ```
+
+合册需要支持 JSON v2 的 qpdf。默认从已生成的样张合并到 `review/mathdraw_demos.pdf`，同时写出 `mathdraw_demos.index.tsv`，列出源文件、起始页和页数。每份 PDF 都有跳往首页的书签。顶层按 Plain 与 Core、Rust、压力测试、Lab、文字与公式、描边、动画关键帧分组。脚本按每页可见裁剪框等比缩放，默认宽 600 PDF 点（72 点为一英寸），高度随原比例变化。书签和等宽处理使用 qpdf，页面仍保留原来的矢量和文字。原始单页及播放器单独保留。
+
+```sh
+python3 -B scripts/merge_review_pdfs.py --run --strict
+python3 -B scripts/merge_review_pdfs.py -o review/my-review.pdf --width 720
+python3 -B scripts/merge_review_pdfs.py --only lab --only text --original-width -o review/type.pdf
+python3 -B scripts/merge_review_pdfs.py --only stress --figure 14 --only stroke -o review/pens.pdf
+python3 -B scripts/test_review_pdfs.py
+```
+
+`--run` 重新生成所选类别，只收录此次刷新的文件。`--strict` 要求所选类别有输出且压测未报错。无 `--run` 时只合并已有文件。`-o` 相对仓库根解析，`--filter` 按最终 PDF 路径筛选。可重复指定 `--only demo|rust|stress|lab|text|stroke|animation`。`--full` 切换压力测试档位，动画档位独立使用 `--animations sample|full|off`。合册只纳入动画自带的 PDF 关键帧。默认 smoke 不含交互式 PDF 动画。选中带表单控件的交互式 PDF 时，合册保留静态屏幕外观，原文件仍供单独播放。带不支持的批注的外部文件可用 `--original-width` 保留页面尺寸。
+
+文字组运行[原生文字检查](../scripts/check_text_exports.py)、[八份 Lab 作品及定位字形](../lab/scripts/TextStudies.hs)和[公式对照](../lab/scripts/FormulaProof.hs)，使用 Poppler、Python 的 msgpack、fontTools、Pillow、所需字体和 TeX 工具。实时对照需要[已核对的 rtex、STIX、LuaLaTeX 和 Typst](../lab/evidence/formula-backends.md)，也可指定 `--formula replay` 使用录制的布局或 `--formula off` 跳过公式对照。自动模式在 rtex 或 Typst 缺席时选择回放，实时运行失败会明确报错。描边组三份独立样张由 [check_stroke_exports.py](../scripts/check_stroke_exports.py) 生成。第 14 号压测的六张极限页和 Lab 几何标记分别保留在原分组，历史合册不重复纳入。
 
 运行器从 `mathdraw-stress --list-cases` 取得图号、变体、档位和产物清单。新增用例在 Haskell 侧登记。2400 帧装配动画通过 `python3 -B scripts/run_stress.py --figure 13 --format mp4 --timeout 900` 显式运行。样例逐帧导出 SVG，再用带 librsvg 和 libx264 的 FFmpeg 编成 120 fps 的 MP4。FFprobe 校验帧数、帧率和时长。
 
@@ -343,7 +384,7 @@ python3 scripts/package_release.py
 python3 scripts/test_release.py
 ```
 
-发布验收脚本需要 Python 的 `msgpack` 包，用于连接临时安装的 daemon，执行 Core RPC 6 握手、建球、作用域与 SSI 请求。首发打包目标为 Linux x86-64。输出位于 `target/dist/`，包含运行时归档、Haskell 库源码归档和 SHA-256 清单。运行时包只分发生产程序、文档、最小 Cabal 模板、CAS 适配器示范及许可和清单。Giac、GHC、Cabal 和所选排版工具由目标环境提供。
+发布验收脚本需要 Python 的 `msgpack` 包，用于连接临时安装的 daemon，执行 Core RPC 10 握手、建球、作用域与 SSI 请求。首发打包目标为 Linux x86-64。输出位于 `target/dist/`，包含运行时归档、Haskell 库源码归档和 SHA-256 清单。运行时包只分发生产程序、文档、最小 Cabal 模板、CAS 适配器示范及许可和清单。Giac、GHC、Cabal 和所选排版工具由目标环境提供。
 
 安装器校验清单并写入版本化目录。`<prefix>/libexec/mathdraw/<version>/` 存放配套程序，`<prefix>/share/mathdraw/<version>/` 存放模板、库、文档和适配器。通过离线自检后切换 `bin/mathdraw`。升级用同一前缀，`python3 install.py --activate <version>` 可重新校验并切换版本，`--uninstall <version>` 校验后删除所属文件，改动过的文件会阻止卸载。切换后重启服务。
 
@@ -357,11 +398,11 @@ python3 scripts/test_release.py
 
 **原生文字与 PDF 接口已重新冻结**（2026-12-20）。从 `67aa0189df98aee076347ec52cbea028b3e184b4` 的 Core RPC v4 起，迁移至 v5。范围限于字体与单段塑形、字形度量和轮廓、语义文字资产及其资源引用，以及唯一的 `shipoutPdf` 策略与报告接口。普通文字的便捷构造和默认预设由 Plain 提供。原有 `assetSizePt`、`Label3D`、`StampedAsset2D`、`TexLabel`、SVG 和 GLB 调用形式保持不变。CAS 仍为 v2。本轮定向变更已结束，后续改动按 AGENTS.md 第 8 条重新裁定。[文字导出复验入口](../scripts/check_text_exports.py)
 
-定位字形增补同批批准 `glyphRunFromPositioned` 和必要的数据类型，复用相同的 run、快照及租约。realtime-tex 的协议和进程只属于 Lab。二维叠层按输入次序绘制，每层先路径 items，随后按 stamps 的原顺序绘制矢量、文字和位图。普通场景与准备场景共用此规则。[定位字形与公式验收](../lab/evidence/formula-backends.md)
+定位字形增补同批批准 `glyphRunFromPositioned` 和必要的数据类型，复用相同的 run、快照及租约。realtime-tex 的协议和进程只属于 Lab。二维叠层按输入次序绘制，每层按 `overlayNodes` 依次绘制路径、贴印与子组。普通场景与准备场景共用此规则。[定位字形与公式验收](../lab/evidence/formula-backends.md)
 
 Haskell 的 `MathDraw.Core` 原语已冻结。实体切分在提交结果前执行数值精度和拓扑一致性检查。离线动画的性能以具体场景为准。[轨道观测台示例与测量数据](OBSERVATORY.md)
 
 - **显式拓扑与边语义**：`TriMesh3D` 携带 `TopologyMap`（`Identity | Indexed`）与稀疏确定性 `EdgeTable`（`EdgeRole`、`EdgeConstraint`、`EdgeReconstruction`、`ViewEdgeOrigin`）。Manifold、LightCut 与视锥裁剪统一写入边语义与视图裁剪标记（`ViewEdgeOrigin::ViewClip`）；`visibility/silhouette.rs`、`scene/mesh.rs` 与 `geometry/rotation.rs` 直接消费拓扑和边表，仅对 `EdgeReconstruction::Verified` 的光滑交线子链执行 Bézier 拟合，`Locked` / `Discrete` 边严格保直。
 - **切分两半的共享界面与边界验证**：平面切分（Manifold 与 LightCut）只创建一份数学平面支撑（`support_id`），正负两半通过 `FaceSource.flipped` 记录相反定向；`boundary.rs` 对 Manifold 使用 27 邻桶双向唯一配对与反向片边界核对，对 LightCut 使用源边事件与有向截边检查。两条路径均检查双侧位移预算、一环法向、局部接触并原子回滚。Manifold 原始界面回滚后逐面检查双向覆盖，LightCut 在回投后共用一次封盖三角化；隐式切刀显式分类人工 AABB 闭合面并拒绝 `ARTIFICIAL_CLOSURE_INTERSECTION`。
 - **仿射变换、保留域与编译后的数值求值**：`AffinePlacement` 全链路可失败原子校验；`RetainedDomain` 取代布尔标记并显式拒绝 `UnresolvedTrim`；生产热路径统一使用编译态 `NumericFunction` + 可复用 `NumericWorkspace` 与尺度鲁棒 `normalize_implicit_eval`；`GridSurface` 明确双线性偏导契约。参数网格与平面求交只在参数可唯一恢复且局部横截成立时提交，移动限制在唯一来源单元内。已满足残差门槛的网格边界点逐个复核相邻单元及周期接缝，可原位提交。
-- **共享资源记账、作用域清理与协议版本**：`DaemonCache` 对网格共享定义按 `Arc` 分配身份跨条目去重，预留惰性格点索引预算，编译程序容量计入共享字节；Haskell `withScope` 以 `mask` + `onException` 保证异常安全与正常清理失败可见；CLI `--version`、安装 `manifest.json`、守护进程握手与 Haskell 客户端统一对齐 `Core RPC 6, CAS 2`。
+- **共享资源记账、作用域清理与协议版本**：`DaemonCache` 对网格共享定义按 `Arc` 分配身份跨条目去重，预留惰性格点索引预算，编译程序容量计入共享字节；Haskell `withScope` 以 `mask` + `onException` 保证异常安全与正常清理失败可见；CLI `--version`、安装 `manifest.json`、守护进程握手与 Haskell 客户端统一对齐 `Core RPC 10, CAS 2`。

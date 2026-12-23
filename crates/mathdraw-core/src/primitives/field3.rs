@@ -6,6 +6,7 @@ use glam::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub const MAX_FIELD3_SAMPLES: usize = 16_777_216;
 pub const MAX_FIELD3_BYTES: usize = MAX_FIELD3_SAMPLES * 8;
@@ -124,15 +125,53 @@ fn key_position(spec: Field3Spec, vals: &[f64], key: VKey) -> DVec3 {
     grid_point_linear(spec, a).lerp(grid_point_linear(spec, b), t)
 }
 
-fn push_oriented_tri(
-    spec: Field3Spec,
-    vals: &[f64],
-    a: VKey,
-    b: VKey,
-    c: VKey,
-    outward: DVec3,
-    out: &mut Vec<[VKey; 3]>,
-) {
+type Triangle = [VKey; 3];
+
+// A count pass is only necessary when the worst case could exceed the limit.
+// Use the same emission and degeneracy tests as the output pass. Count locally
+// in small batches so dense inputs do not contend on every triangle.
+struct Triangles<'a> {
+    budget: Option<&'a AtomicUsize>,
+    count: usize,
+    pending: usize,
+    data: Vec<Triangle>,
+}
+
+impl<'a> Triangles<'a> {
+    fn new(budget: Option<&'a AtomicUsize>, capacity: usize) -> Self {
+        Self { budget, count: 0, pending: 0, data: Vec::with_capacity(capacity) }
+    }
+
+    #[inline]
+    fn push(&mut self, tri: Triangle) {
+        if self.budget.is_some() {
+            self.pending += 1;
+        } else {
+            self.data.push(tri);
+        }
+    }
+
+    #[inline]
+    fn check_batch(&mut self) -> Result<(), Field3Error> {
+        if self.pending >= 256 {
+            self.check_budget()?;
+        }
+        Ok(())
+    }
+
+    fn check_budget(&mut self) -> Result<(), Field3Error> {
+        if let Some(remaining) = self.budget {
+            let n = std::mem::take(&mut self.pending);
+            remaining
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_sub(n))
+                .map_err(|_| Field3Error::new("MESH_BUDGET_EXCEEDED", "isosurface triangle count exceeds limit"))?;
+            self.count += n;
+        }
+        Ok(())
+    }
+}
+
+fn push_oriented_tri(spec: Field3Spec, vals: &[f64], a: VKey, b: VKey, c: VKey, outward: DVec3, out: &mut Triangles) {
     if a == b || b == c || c == a {
         return;
     }
@@ -146,7 +185,7 @@ fn push_oriented_tri(
     out.push(if n.dot(outward) >= 0.0 { [a, b, c] } else { [a, c, b] });
 }
 
-fn emit_tetra(spec: Field3Spec, vals: &[f64], corners: [usize; 4], out: &mut Vec<[VKey; 3]>) {
+fn emit_tetra(spec: Field3Spec, vals: &[f64], corners: [usize; 4], out: &mut Triangles) {
     let mut ids = corners;
     ids.sort_unstable_by_key(|&i| vals[i] >= 0.0);
     let neg = ids.iter().take_while(|&&i| vals[i] < 0.0).count();
@@ -172,7 +211,7 @@ fn emit_tetra(spec: Field3Spec, vals: &[f64], corners: [usize; 4], out: &mut Vec
     push_oriented_tri(spec, vals, ad, x, y, outward, out);
 }
 
-fn emit_cap_tri(spec: Field3Spec, vals: &[f64], tri: [usize; 3], out_n: DVec3, out: &mut Vec<[VKey; 3]>) {
+fn emit_cap_tri(spec: Field3Spec, vals: &[f64], tri: [usize; 3], out_n: DVec3, out: &mut Triangles) {
     let mut ids = tri;
     ids.sort_unstable_by_key(|&i| vals[i] >= 0.0);
     let neg = ids.iter().take_while(|&&i| vals[i] < 0.0).count();
@@ -194,46 +233,44 @@ fn emit_cap_tri(spec: Field3Spec, vals: &[f64], tri: [usize; 3], out_n: DVec3, o
     }
 }
 
-fn emit_voxel_tets(
-    spec: Field3Spec,
-    vals: &[f64],
-    s: usize,
-    sx: usize,
-    sy: usize,
-    sz: usize,
-    tris: &mut Vec<[VKey; 3]>,
-) {
+fn emit_voxel_tets(spec: Field3Spec, vals: &[f64], s: usize, sx: usize, sy: usize, sz: usize, tris: &mut Triangles) {
     let e = s + sx + sy + sz;
     for (a, b) in [(sx, sy), (sy, sx), (sx, sz), (sz, sx), (sy, sz), (sz, sy)] {
         emit_tetra(spec, vals, [s, s + a, s + a + b, e], tris);
     }
 }
 
-fn extract_z_slice_range(spec: Field3Spec, vals: &[f64], z_start: usize, z_end: usize) -> Vec<[VKey; 3]> {
+fn extract_z_slice_range(
+    spec: Field3Spec,
+    vals: &[f64],
+    z_start: usize,
+    z_end: usize,
+    tris: &mut Triangles,
+) -> Result<(), Field3Error> {
     let (sx, sy, sz) = (1, spec.nx, spec.nx * spec.ny);
-    let mut tris = Vec::new();
     for iz in z_start..z_end {
         for iy in 0..(spec.ny - 1) {
             let row_base = iy * sy + iz * sz;
             for ix in 0..(spec.nx - 1) {
-                emit_voxel_tets(spec, vals, row_base + ix, sx, sy, sz, &mut tris);
+                tris.check_batch()?;
+                emit_voxel_tets(spec, vals, row_base + ix, sx, sy, sz, tris);
             }
         }
     }
-    tris
+    tris.check_budget()
 }
 
-fn extract_box_caps(spec: Field3Spec, vals: &[f64]) -> Vec<[VKey; 3]> {
+fn extract_box_caps(spec: Field3Spec, vals: &[f64], tris: &mut Triangles) -> Result<(), Field3Error> {
     let (nx, ny, nz) = (spec.nx, spec.ny, spec.nz);
     let (sx, sy, sz) = (1usize, nx, nx * ny);
-    let mut tris = Vec::new();
     // Z faces (iz = 0 -> -Z, iz = nz-1 -> +Z), diagonal (0,0)-(1,1)
     for (iz, out_n) in [(0, -DVec3::Z), (nz - 1, DVec3::Z)] {
         for iy in 0..(ny - 1) {
             for ix in 0..(nx - 1) {
+                tris.check_batch()?;
                 let s = ix + iy * sy + iz * sz;
-                emit_cap_tri(spec, vals, [s, s + sx, s + sx + sy], out_n, &mut tris);
-                emit_cap_tri(spec, vals, [s, s + sx + sy, s + sy], out_n, &mut tris);
+                emit_cap_tri(spec, vals, [s, s + sx, s + sx + sy], out_n, tris);
+                emit_cap_tri(spec, vals, [s, s + sx + sy, s + sy], out_n, tris);
             }
         }
     }
@@ -241,9 +278,10 @@ fn extract_box_caps(spec: Field3Spec, vals: &[f64]) -> Vec<[VKey; 3]> {
     for (iy, out_n) in [(0, -DVec3::Y), (ny - 1, DVec3::Y)] {
         for iz in 0..(nz - 1) {
             for ix in 0..(nx - 1) {
+                tris.check_batch()?;
                 let s = ix + iy * sy + iz * sz;
-                emit_cap_tri(spec, vals, [s, s + sx, s + sx + sz], out_n, &mut tris);
-                emit_cap_tri(spec, vals, [s, s + sx + sz, s + sz], out_n, &mut tris);
+                emit_cap_tri(spec, vals, [s, s + sx, s + sx + sz], out_n, tris);
+                emit_cap_tri(spec, vals, [s, s + sx + sz, s + sz], out_n, tris);
             }
         }
     }
@@ -251,13 +289,14 @@ fn extract_box_caps(spec: Field3Spec, vals: &[f64]) -> Vec<[VKey; 3]> {
     for (ix, out_n) in [(0, -DVec3::X), (nx - 1, DVec3::X)] {
         for iz in 0..(nz - 1) {
             for iy in 0..(ny - 1) {
+                tris.check_batch()?;
                 let s = ix + iy * sy + iz * sz;
-                emit_cap_tri(spec, vals, [s, s + sy, s + sy + sz], out_n, &mut tris);
-                emit_cap_tri(spec, vals, [s, s + sy + sz, s + sz], out_n, &mut tris);
+                emit_cap_tri(spec, vals, [s, s + sy, s + sy + sz], out_n, tris);
+                emit_cap_tri(spec, vals, [s, s + sy + sz, s + sz], out_n, tris);
             }
         }
     }
-    tris
+    tris.check_budget()
 }
 
 fn finite_diff_gradient(spec: Field3Spec, vals: &[f64], idx: usize) -> DVec3 {
@@ -290,18 +329,14 @@ fn finite_diff_gradient(spec: Field3Spec, vals: &[f64], idx: usize) -> DVec3 {
 fn assemble_mesh_from_tris(
     spec: Field3Spec,
     vals: &[f64],
-    raw_tris: &[[VKey; 3]],
+    parts: Vec<Vec<Triangle>>,
     implicit: Option<(&NumericFunction, f64, u8)>,
 ) -> Result<TriMesh3D, Field3Error> {
-    if raw_tris.is_empty() {
+    let total = parts.iter().map(Vec::len).sum::<usize>();
+    if total == 0 {
         return Err(Field3Error::new("EMPTY_ISOSURFACE", "scalar field does not cross the requested level"));
     }
-    if raw_tris.len() > MAX_FIELD3_TRIS {
-        return Err(Field3Error::new(
-            "MESH_BUDGET_EXCEEDED",
-            format!("isosurface triangle count {} exceeds limit {MAX_FIELD3_TRIS}", raw_tris.len()),
-        ));
-    }
+    debug_assert!(total <= MAX_FIELD3_TRIS);
     let step = DVec3::new(
         (spec.max[0] - spec.min[0]) / (spec.nx - 1) as f64,
         (spec.max[1] - spec.min[1]) / (spec.ny - 1) as f64,
@@ -309,10 +344,10 @@ fn assemble_mesh_from_tris(
     )
     .length();
     let mut ws = implicit.map(|(f, _, _)| NumericWorkspace::for_function(f));
-    let mut map: HashMap<VKey, usize> = HashMap::with_capacity(raw_tris.len());
-    let mut vertices: Vec<MeshVertex> = Vec::with_capacity(raw_tris.len());
-    let mut indices: Vec<[usize; 3]> = Vec::with_capacity(raw_tris.len());
-    for &[ka, kb, kc] in raw_tris {
+    let mut map: HashMap<VKey, usize> = HashMap::with_capacity(total);
+    let mut vertices: Vec<MeshVertex> = Vec::with_capacity(total);
+    let mut indices: Vec<[usize; 3]> = Vec::with_capacity(total);
+    for [ka, kb, kc] in parts.into_iter().flatten() {
         let tri = [ka, kb, kc].map(|key| {
             *map.entry(key).or_insert_with(|| {
                 let (pos, normal) = resolve_vertex(spec, vals, key, implicit, ws.as_mut(), step);
@@ -408,39 +443,71 @@ fn patch_zero_normals(vertices: &mut [MeshVertex], indices: &[[usize; 3]]) {
     }
 }
 
+struct Extraction<'a> {
+    spec: Field3Spec,
+    vals: &'a [f64],
+    boundary: FieldBoundaryMode,
+    workers: usize,
+}
+
+impl Extraction<'_> {
+    fn run<'a>(
+        &self,
+        budget: Option<&'a AtomicUsize>,
+        capacities: &[usize],
+    ) -> Result<Vec<Triangles<'a>>, Field3Error> {
+        let end = self.spec.nz - 1;
+        let chunk = end.div_ceil(self.workers);
+        let slice = |i: usize| -> Result<Triangles<'a>, Field3Error> {
+            let mut tris = Triangles::new(budget, capacities[i]);
+            let start = i * chunk;
+            extract_z_slice_range(self.spec, self.vals, start, (start + chunk).min(end), &mut tris)?;
+            Ok(tris)
+        };
+        let mut parts = if self.workers == 1 {
+            vec![slice(0)?]
+        } else {
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = (0..end.div_ceil(chunk)).map(|i| scope.spawn(move || slice(i))).collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("field3 worker panicked"))
+                    .collect::<Result<Vec<_>, Field3Error>>()
+            })?
+        };
+        if self.boundary == FieldBoundaryMode::CapBox {
+            let mut caps = Triangles::new(budget, capacities[parts.len()]);
+            extract_box_caps(self.spec, self.vals, &mut caps)?;
+            parts.push(caps);
+        }
+        Ok(parts)
+    }
+
+    fn extract(&self, limit: usize) -> Result<Vec<Vec<Triangle>>, Field3Error> {
+        let [x, y, z] = [self.spec.nx - 1, self.spec.ny - 1, self.spec.nz - 1];
+        // Six tetrahedra per voxel, two triangles per tetrahedron. Each pair
+        // of opposite box faces contributes at most eight triangles per cell.
+        let caps = if self.boundary == FieldBoundaryMode::CapBox { 8 * (x * y + y * z + x * z) } else { 0 };
+        let mut capacities = vec![0; self.workers + 1];
+        if 12 * x * y * z + caps > limit {
+            let remaining = AtomicUsize::new(limit);
+            let counts = self.run(Some(&remaining), &capacities)?;
+            for (capacity, part) in capacities.iter_mut().zip(counts) {
+                *capacity = part.count;
+            }
+        }
+        Ok(self.run(None, &capacities)?.into_iter().map(|part| part.data).collect())
+    }
+}
+
 fn extract_all_tris_par(
     spec: Field3Spec,
     vals: &[f64],
     boundary: FieldBoundaryMode,
     max_threads: usize,
-) -> Vec<[VKey; 3]> {
-    let z_cells = spec.nz - 1;
-    let workers = max_threads.max(1).min(z_cells).min(32);
-    let mut all_tris = if workers <= 1 || z_cells < 4 {
-        extract_z_slice_range(spec, vals, 0, z_cells)
-    } else {
-        let chunk = z_cells.div_ceil(workers);
-        let parts: Vec<Vec<[VKey; 3]>> = std::thread::scope(|s| {
-            let handles: Vec<_> = (0..workers)
-                .filter_map(|w| {
-                    let z0 = w * chunk;
-                    let z1 = (z0 + chunk).min(z_cells);
-                    (z0 < z1).then(|| s.spawn(move || extract_z_slice_range(spec, vals, z0, z1)))
-                })
-                .collect();
-            handles.into_iter().map(|h| h.join().expect("field3 worker panicked")).collect()
-        });
-        let total: usize = parts.iter().map(Vec::len).sum();
-        let mut merged = Vec::with_capacity(total);
-        for p in parts {
-            merged.extend(p);
-        }
-        merged
-    };
-    if boundary == FieldBoundaryMode::CapBox {
-        all_tris.extend(extract_box_caps(spec, vals));
-    }
-    all_tris
+) -> Result<Vec<Vec<Triangle>>, Field3Error> {
+    let workers = if spec.nz < 5 { 1 } else { max_threads.clamp(1, 32).min(spec.nz - 1) };
+    Extraction { spec, vals, boundary, workers }.extract(MAX_FIELD3_TRIS)
 }
 
 fn normalize_residuals(vals: &mut [f64]) {
@@ -477,8 +544,8 @@ pub fn mesh_from_field3_par(
         vals.push(v - level);
     }
     normalize_residuals(&mut vals);
-    let raw_tris = extract_all_tris_par(spec, &vals, boundary, max_threads);
-    assemble_mesh_from_tris(spec, &vals, &raw_tris, None)
+    let raw_tris = extract_all_tris_par(spec, &vals, boundary, max_threads)?;
+    assemble_mesh_from_tris(spec, &vals, raw_tris, None)
 }
 
 pub fn mesh_from_field3(
@@ -503,9 +570,9 @@ pub fn mesh_from_implicit_par(
     let func = expr.compile().map_err(|e| Field3Error::new("INVALID_EXPR", e.to_string()))?;
     let mut vals = sample_implicit_grid_par(&func, spec, level, count, max_threads)?;
     normalize_residuals(&mut vals);
-    let raw_tris = extract_all_tris_par(spec, &vals, boundary, max_threads);
+    let raw_tris = extract_all_tris_par(spec, &vals, boundary, max_threads)?;
     let imp = if boundary == FieldBoundaryMode::CapBox { None } else { Some((&func, level, project_steps)) };
-    assemble_mesh_from_tris(spec, &vals, &raw_tris, imp)
+    assemble_mesh_from_tris(spec, &vals, raw_tris, imp)
 }
 
 fn sample_implicit_grid_par(
@@ -634,6 +701,34 @@ mod tests {
         let diff = boolean_meshes_checked(BoolSpec::default(), BoolOp::Difference, &capped, &sphere_b)
             .expect("capped field3 mesh must pass manifold boolean");
         assert!(is_watertight_mesh(&diff));
+    }
+
+    #[test]
+    fn field3_budget_counts_only_emitted_triangles_across_workers_and_caps() {
+        let spec = Field3Spec { nx: 5, ny: 5, nz: 7, min: [-1.; 3], max: [1.; 3] };
+        for boundary in [FieldBoundaryMode::Open, FieldBoundaryMode::CapBox] {
+            let vals: Vec<_> = (0..175).map(|i| grid_point_linear(spec, i).x).collect();
+            let expected = Extraction { spec, vals: &vals, boundary, workers: 1 }.extract(MAX_FIELD3_TRIS).unwrap();
+            let total = expected.iter().map(Vec::len).sum::<usize>();
+            assert!(total > 0);
+            for workers in [1, 4] {
+                let job = Extraction { spec, vals: &vals, boundary, workers };
+                assert_eq!(job.extract(total - 1).unwrap_err().code, "MESH_BUDGET_EXCEEDED");
+                assert!(job.extract(total).unwrap().iter().flatten().eq(expected.iter().flatten()));
+            }
+        }
+    }
+
+    #[test]
+    fn field3_stops_dense_count_pass_before_allocating_triangles() {
+        let remaining = AtomicUsize::new(300);
+        let mut out = Triangles::new(Some(&remaining), 0);
+        let spec = Field3Spec { nx: 17, ny: 17, nz: 2, min: [-1.; 3], max: [1.; 3] };
+        let vals: Vec<_> = (0..578).map(|i| if i % 2 == 0 { -1. } else { 1. }).collect();
+        let err = extract_z_slice_range(spec, &vals, 0, 1, &mut out).unwrap_err();
+        assert_eq!(err.code, "MESH_BUDGET_EXCEEDED");
+        assert_eq!(out.data.capacity(), 0);
+        assert!(out.count <= 300);
     }
 
     #[test]

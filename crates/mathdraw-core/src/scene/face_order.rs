@@ -21,12 +21,17 @@ pub(super) fn try_face_order_scc(
     group: &[usize],
     slots: &mut [Option<ProjectedMesh2D>],
     indexes: &[Index],
-    _raw: &[&SceneMesh],
 ) -> Option<Vec<ProjectedMesh2D>> {
-    let dag = build_face_dag(group, slots, indexes)?;
-    if let Some((plans, order)) = try_strict_scopes(group, slots, &dag) {
+    let dag = build_face_dag(group, slots, indexes);
+    if let Some((plans, order)) = dag.as_ref().and_then(|dag| try_strict_scopes(group, slots, dag)) {
         return Some(emit_ordered_groups(group, slots, plans, order, true));
     }
+    // An opaque cycle can be resolved by subtracting its hidden parts.
+    // Keep continuous sheets intact instead of cutting at DAG batch boundaries.
+    if group.iter().all(|&i| slots[i].as_ref().is_some_and(|m| m.material.base_color.a >= 1.)) {
+        return Some(split_component(group, slots, indexes));
+    }
+    let dag = dag?;
     if group.iter().all(|&i| slots[i].as_ref().is_some_and(can_split_sheets)) {
         let (plans, order) = greedy_sheet_batches(group, slots, &dag)?;
         return Some(emit_ordered_groups(group, slots, plans, order, false));

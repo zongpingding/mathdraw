@@ -10,7 +10,7 @@
 
 MathDraw 采用「**后台几何守护进程 + Haskell 绘图客户端**」架构：守护进程负责几何计算、消隐与矢量导出，Haskell 程序负责描述场景并向守护进程发送指令。
 
-本手册使用 **Core RPC v7**。升级时请同时更新 Haskell 库和 daemon，并重启旧服务。只导入 `MathDraw.Plain` 即可使用下文的画笔助手和 Core 记录。
+本手册使用 **Core RPC v10**。升级时请同时更新 Haskell 库和 daemon，并重启旧服务。只导入 `MathDraw.Plain` 即可使用下文的画笔助手和 Core 记录。
 
 ### 第 1 步：检查安装环境
 
@@ -165,15 +165,15 @@ drawPlot = do
   let blue = rgb 0.12 0.22 0.92
       axisGray = rgb 0.82 0.82 0.82
       axis = Path2DItem [MoveTo (16, 24), LineTo (160, 24)]
-               Nothing (Just (strokeSolid axisGray 1.0))
+               Nothing FillNonZero (Just (strokeSolid axisGray 1.0))
       line = Path2DItem [MoveTo (16, 24), LineTo (145, 76)]
-               Nothing (Just (strokeSolid (withAlpha 0.50 blue) 2.0))
-      baseLayer = Overlay2DLayer Nothing [axis] []
+               Nothing FillNonZero (Just (strokeSolid (withAlpha 0.50 blue) 2.0))
+      baseLayer = overlayFromPaths [axis]
 
   label <- assetText (defaultTextSpec { textSizePt = 10 }) black "y = x"
   let (wPt, hPt) = assetSizePt label
       stamp = StampedAsset2D 115 82 wPt hPt label Nothing
-      topLayer = Overlay2DLayer Nothing [line] [stamp]
+      topLayer = overlayFromNodes [OverlayPath line, OverlayStamp stamp]
       scene = mconcat [overlayNode baseLayer, overlayNode topLayer]
       view = defaultView
         { viewTuning = Just (defaultTuning { tunPanelBorderWidthPt = 0.0 }) }
@@ -192,7 +192,7 @@ main = do
 
 - `rgb` 构造 RGB 颜色，`withAlpha 0.50` 设为半透明，`black` 和 `white` 是 Plain 的颜色常量。`strokeSolid` 根据颜色和线宽生成描边。`defaultTextSpec` 让 `assetText` 使用默认文字排版。签名见[符号速查](SYMBOLS.md)。
 - `StampedAsset2D x y width height asset color` 依次接收左下角坐标、显示宽高、资产和颜色覆盖。坐标与尺寸都用 PostScript 点（bp）。`Nothing` 保留原颜色，`Just col` 指定覆盖色。例子直接用 `assetSizePt` 保留文字的自然尺寸。
-- `Overlay2DLayer clip items stamps` 依次接收裁剪路径、路径项和贴片。`Nothing` 表示该层没有额外裁剪，`Just cmds` 用闭合路径裁剪该层。路径项 `Path2DItem cmds fill stroke` 可以独立选择填充和描边。
+- `Overlay2DLayer clip clipRule opacity nodes` 按节点顺序绘制路径、贴印和子组。Plain 的 `overlayFromNodes` 默认无裁剪、非零绕数、整层不透明度 1。`overlayFromPaths` 只接收路径项。`Path2DItem cmds fill fillRule stroke` 的填充规则与图层裁剪规则独立。
 - `Overlay2DLayer` 自身没有 `Monoid` 实例。`overlayNode` 把每层包装成 `Scene3D`，再用 `mconcat` 按给定顺序合成，保留各层裁剪。这里的矢量底层先画，文字和蓝线所在上层后画。
 - `defaultView` 提供默认视图。两层记录更新分别设置 `viewTuning` 和 `tunPanelBorderWidthPt`，后者为 `0.0` 时隐藏边框。`renderScene` 返回布局盒，接下来可送给两个输出函数。
 - `main` 先创建相对于当前目录的 `review/`，再调用 `runMathDrawDefault`。`True` 允许目录已经存在，也允许按需创建父目录。
@@ -213,6 +213,7 @@ triangle :: Path2DItem
 triangle = Path2DItem
   [MoveTo (20, 68), LineTo (20, 94), LineTo (92, 68), ClosePath]
   (Just (withAlpha 0.10 black))
+  FillNonZero
   (Just geometryPen)
 ```
 
@@ -259,10 +260,10 @@ polygonCmds [] = []
 polygonCmds ps = polylineCmds ps ++ [ClosePath]
 
 strokePath :: Color -> Double -> [Pt2] -> Path2DItem
-strokePath col w pts = Path2DItem (polylineCmds pts) Nothing (Just (strokeSolid col w))
+strokePath col w pts = Path2DItem (polylineCmds pts) Nothing FillNonZero (Just (strokeSolid col w))
 
 fillPolygon :: Color -> [Pt2] -> Path2DItem
-fillPolygon col pts = Path2DItem (polygonCmds pts) (Just col) Nothing
+fillPolygon col pts = Path2DItem (polygonCmds pts) (Just col) FillNonZero Nothing
 ```
 
 ### 3.4 「点」：网格原点、样式标记与文字标注
@@ -345,10 +346,10 @@ bisectRoot f = go (50 :: Int)
         , stampAbove      aP4 9.0 black   p4         4.0
         ]
 
-      baseLayer = Overlay2DLayer Nothing (gridItems ++ axesItems) []
-      topLayer  = Overlay2DLayer Nothing
-        ([orangeLine, cyanLine, sinNeg, sinPos, expCurve, ellipseCurve] ++ pointItems)
-        labelStamps
+      baseLayer = overlayFromPaths (gridItems ++ axesItems)
+      topLayer  = overlayFromNodes
+        (map OverlayPath ([orangeLine, cyanLine, sinNeg, sinPos, expCurve, ellipseCurve] ++ pointItems)
+          ++ map OverlayStamp labelStamps)
 
       scene = mconcat
         [ overlayNode baseLayer

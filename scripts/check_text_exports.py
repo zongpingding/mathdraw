@@ -14,7 +14,7 @@ from extract import check, extracts, inspect, write
 from lifecycle import DEST, ordered, check as leases
 from pdf_objects import Document
 from positions import aliases, positions, render_pair
-from session import daemon
+from session import CORE_RPC_VERSION, daemon
 
 
 def proof():
@@ -45,7 +45,7 @@ def main():
     proof()
     compile_clients()
     leases(binary)
-    with daemon(binary,7,DEST/"exports.log") as rpc:
+    with daemon(binary,CORE_RPC_VERSION,DEST/"exports.log") as rpc:
         compare(rpc)
         invalid(rpc)
         publication(rpc)

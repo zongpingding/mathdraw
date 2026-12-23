@@ -232,3 +232,14 @@ executable quickstart-2d-demo
   default-language: Haskell2010
   ghc-options: -Wall -Werror
   build-depends: base >= 4.14 && < 5, directory, filepath, mathdraw
+
+executable draw-on-plane
+  hs-source-dirs:   .
+  main-is:          DrawOnPlane.hs
+  default-language: Haskell2010
+  ghc-options:      -Wall
+  build-depends:
+    base >= 4.14 && < 5,
+    directory,
+    process,
+    mathdraw

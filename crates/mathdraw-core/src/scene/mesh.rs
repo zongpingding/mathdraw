@@ -63,12 +63,18 @@ impl MeshProjectionAcc {
 fn shade_color(
     base: ColorRgba,
     normal: DVec3,
+    geo_normal: DVec3,
     view_dir: DVec3,
     light: LightingSpec,
     material: &MaterialSpec,
 ) -> ColorRgba {
     let mut n = normal.normalize_or_zero();
-    let is_back = n.dot(view_dir) < 0.0;
+    // The winding determines the material side for the whole triangle.
+    // A smooth vertex normal can cross the horizon within the same face.
+    let is_back = geo_normal.dot(view_dir) < 0.0;
+    if n.dot(geo_normal) < 0.0 {
+        n = -n;
+    }
     if is_back {
         n = -n;
     }
@@ -109,7 +115,7 @@ fn shade_vertex(
 ) -> ColorRgba {
     let n = if v.normal.length_squared() > 0.25 { v.normal } else { geo_normal };
     let view_dir = camera.view_dir_from(v.pos);
-    shade_color(base_col, n, view_dir, lighting, material)
+    shade_color(base_col, n, geo_normal, view_dir, lighting, material)
 }
 
 fn process_mesh_triangle(
@@ -164,7 +170,7 @@ fn process_mesh_triangle(
         (b0.b + b1.b + b2.b) / 3.0,
         sm.material.base_color.a,
     );
-    let color = shade_color(avg_base, shade_normal, view_dir, lighting, &sm.material);
+    let color = shade_color(avg_base, shade_normal, geo_normal, view_dir, lighting, &sm.material);
     let vertex_colors = if sm.material.shading == ShadingMode::Faceted {
         [color; 3]
     } else {
@@ -362,5 +368,34 @@ pub(super) fn classify_mesh_vs_plane(other: &TriMesh3D, p0: DVec3, n: DVec3) -> 
         Some(false)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn smooth_normals_crossing_the_horizon_keep_the_face_side() {
+        let base = ColorRgba::new(1., 1., 1., 0.5);
+        let mat = MaterialSpec {
+            base_color: base,
+            back_color: None,
+            specular: 0.,
+            shininess: 24.,
+            crease_angle_deg: 30.,
+            cel_bands: None,
+            mesh_edge: None,
+            transparency: crate::TransparencyMode::PerFacet,
+            shading: ShadingMode::Gouraud,
+        };
+        let lighting = LightingSpec { dir: DVec3::X, ambient: 0.2, diffuse: 0.8 };
+        let geo = DVec3::new(1., 0., 0.1).normalize();
+        let vertex = DVec3::new(1., 0., -0.1).normalize();
+        let front = shade_color(base, vertex, geo, DVec3::Z, lighting, &mat);
+        let back = shade_color(base, vertex, geo, -DVec3::Z, lighting, &mat);
+        assert!(front.r > 0.99);
+        assert_eq!(back.r, lighting.ambient * 0.88);
+        assert_eq!((front.a, back.a), (base.a, base.a));
     }
 }

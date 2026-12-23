@@ -13,7 +13,7 @@ from formula.reference import reference
 
 sys.path.insert(0, str(ROOT/"scripts/text_audit"))
 from pdf_objects import Document
-from session import daemon
+from session import CORE_RPC_VERSION, daemon
 
 
 def proof(mode):
@@ -23,7 +23,7 @@ def proof(mode):
             "-Wall","-Werror","-outputdir",OUT/"ghc","-o",tool,"scripts/FormulaProof.hs"],
            cwd=ROOT/"lab", check=True)
     binary = Path(os.environ.get("MATHDRAW_DAEMON",ROOT/"target/debug/mathdraw-daemon"))
-    with daemon(binary,5,OUT/(mode+".daemon.log")) as rpc:
+    with daemon(binary,CORE_RPC_VERSION,OUT/(mode+".daemon.log")) as rpc:
         sock = rpc.conn.getpeername()
         rpc.conn.shutdown(2)
         rpc.disconnected = True

@@ -1,10 +1,10 @@
 """Exercise the public Haskell client against a private Unix socket."""
 import subprocess
 from pathlib import Path
-from session import daemon
+from session import CORE_RPC_VERSION, daemon
 
 out = Path("target/text-audit/after")
-with daemon(Path("target/debug/mathdraw-daemon"),7,out/"proof.log") as rpc:
+with daemon(Path("target/debug/mathdraw-daemon"),CORE_RPC_VERSION,out/"proof.log") as rpc:
     path = rpc.conn.getpeername()
     rpc.conn.shutdown(2)
     rpc.disconnected = True

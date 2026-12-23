@@ -2,7 +2,8 @@
 -- Regular homotopy of immersions turning S^2 inside out without creases or tears.
 -- Uses per-frame adaptive arc-length equidistribution in both theta and phi,
 -- watertight analytic-limit polar caps (zero polar holes), native conformal
--- meshParamSurface with dual-sided cerulean/coral PerFacet transparency
+-- meshParamSurface for animation and contour-refined OBJ for print,
+-- with dual-sided cerulean/coral PerFacet transparency
 -- (engine-side unified front/back depth ordering & 3D self-intersection splitting),
 -- and surface-locked 3D HLR UV latitude/longitude curves.
 module Main (main) where
@@ -10,7 +11,11 @@ module Main (main) where
 import MathDraw.Plain
 import MathDraw.Lab.Runner
 import Data.Array (Array, listArray, (!))
-import System.Directory (createDirectoryIfMissing)
+import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
+import Control.Exception (bracket, finally)
+import System.Directory (createDirectoryIfMissing, getTemporaryDirectory, removeFile)
+import System.IO (openTempFile, hPutStr, hClose)
 import System.Environment (getArgs)
 import System.Exit (die)
 
@@ -216,11 +221,101 @@ adaptiveParams s uSegs vSegsInterior =
       vs = equidistribute pv wv vSegsInterior
   in (us, vs)
 
--- Build a single 100% conformal, watertight parametric mesh with adaptive arc-length
--- knots, exact collapsed polar apex caps (zero holes), smooth vertex normals, and
--- native dual-sided PerFacet translucency (cerulean exterior, warm coral interior).
-buildEversionSurface :: Double -> Draw (Double, [Double], [Double], Pt3, Pt3, Scene3D)
-buildEversionSurface s = do
+-- Print keyframes need shorter chords near apparent contours than the animation.
+-- Split in parameter space, evaluating new points and normals on the analytic
+-- surface. Both triangles sharing an edge must use the same subdivision.
+type Param = (Double, Double)
+type Face = (Param, Param, Param)
+
+canonical :: Param -> Param
+canonical (th, ph)
+  | abs th == pi / 2 = (th, 0)
+  | ph == pi = (th, -pi)
+  | otherwise = (th, ph)
+
+edgeKey :: Param -> Param -> (Param, Param)
+edgeKey p q = (min a b, max a b)
+  where (a, b) = (canonical p, canonical q)
+
+midParam :: Param -> Param -> Param
+midParam (t, p) (s, q) = ((t + s) / 2, (p + q) / 2)
+
+splitFace :: Set.Set (Param, Param) -> Face -> [Face]
+splitFace edges (a, b, c) =
+  case (cut a b, cut b c, cut c a) of
+    (False, False, False) -> [(a, b, c)]
+    (True, False, False) -> one a b c
+    (False, True, False) -> one b c a
+    (False, False, True) -> one c a b
+    (True, True, False) -> two a b c
+    (False, True, True) -> two b c a
+    (True, False, True) -> two c a b
+    (True, True, True) ->
+      let (d, e, f) = (midParam a b, midParam b c, midParam c a)
+      in [(a,d,f), (d,b,e), (f,e,c), (d,e,f)]
+  where
+    cut x y = Set.member (edgeKey x y) edges
+    one x y z = let d = midParam x y in [(x,d,z), (d,y,z)]
+    two x y z = let d = midParam x y
+                    e = midParam y z
+                in [(x,d,z), (d,e,z), (d,y,e)]
+
+contourMesh :: Double -> Vec3 -> [Double] -> [Double] -> [Face]
+contourMesh s eye us vs = iterate refine initial !! 2
+  where
+    initial = concat
+      [ [(a,b,d),(a,d,c)]
+      | (t,r) <- zip vs (tail vs), (p,q) <- zip us (tail us)
+      , let (a,b,c,d) = ((t,p),(t,q),(r,p),(r,q)) ]
+    direction = norm3 eye
+    facing (th, ph) = let (x,y,z) = evalNormal s th ph
+                          (i,j,k) = direction
+                      in x*i + y*j + z*k
+    refine faces =
+      let signs = Map.fromSet facing (Set.fromList [p | (a,b,c) <- faces, p <- [a,b,c]])
+          crosses (a,b,c) = let values = map (signs Map.!) [a,b,c]
+                            in minimum values <= 0 && maximum values >= 0
+          cuts = Set.fromList [edgeKey x y | f@(a,b,c) <- faces, crosses f,
+                               (x,y) <- [(a,b),(b,c),(c,a)]]
+      in concatMap (splitFace cuts) faces
+
+-- OBJ carries the indexed, irregular triangulation and exact sample normals.
+-- Only the static export needs this intermediate mesh.
+printMesh :: Double -> Vec3 -> Double -> String
+printMesh s eye zc = unlines (concatMap vertex params ++ map face faces)
+  where
+    (us, vs) = adaptiveParams s 96 52
+    interior = contourMesh s eye us vs
+    cap t th = let ring = Set.toAscList (Set.fromList
+                     [ph | (a,b,c) <- interior, (v,ph) <- [a,b,c], v == t])
+               in [if th > 0 then ((th,0),(t,q),(t,p)) else ((th,0),(t,p),(t,q))
+                  | (p,q) <- zip ring (tail ring)]
+    faces = interior ++ cap (head vs) (pi/2) ++ cap (last vs) (-pi/2)
+    params = Set.toAscList (Set.fromList [canonical v | (a,b,c) <- faces, v <- [a,b,c]])
+    ids = Map.fromAscList (zip params [1 :: Int ..])
+    coords (x,y,z) = unwords (map show [x,y,z])
+    vertex (t,p) =
+      let (pt,n) = if abs t == pi/2 then evalPole s (t > 0)
+                   else (evalEversion s t p, evalNormal s t p)
+      in ["v " ++ coords (sub3 pt (0,0,zc)), "vn " ++ coords n]
+    ref v = let i = show (ids Map.! canonical v) in i ++ "//" ++ i
+    face (a,b,c) = unwords ["f", ref a, ref b, ref c]
+
+withPrintMesh :: Double -> Double -> (FilePath -> IO a) -> IO a
+withPrintMesh s phase action = do
+  tmp <- getTemporaryDirectory
+  let (zc, _, _, _, _, _) = surfaceGrid s
+  bracket (openTempFile tmp "mathdraw-eversion.obj")
+          (\(path,h) -> hClose h `finally` removeFile path) $ \(path,h) -> do
+    let src = printMesh s (cameraEye phase) zc
+    hPutStr h src
+    hClose h
+    action path
+
+-- Share the same vertical origin, pole positions and UV samples between
+-- the interactive frames and the independently tessellated print surface.
+surfaceGrid :: Double -> (Double, [Double], [Double], Pt3, Pt3, ParamGridSpec)
+surfaceGrid s =
   let uSegs = 104 :: Int
       vSegsInterior = 58 :: Int
       (us, vsInterior) = adaptiveParams s uSegs vSegsInterior
@@ -246,6 +341,11 @@ buildEversionSurface s = do
         , paramUPeriodic = True
         , paramVPeriodic = False
         }
+  in (zc, us, vsInterior, shiftZ pNorthRaw, shiftZ pSouthRaw, spec)
+
+buildEversionSurface :: Maybe FilePath -> Double -> Draw (Double, [Double], [Double], Pt3, Pt3, Scene3D)
+buildEversionSurface path s = do
+  let (zc, us, vsInterior, north, south, spec) = surfaceGrid s
       mat = defaultMaterial
         { matBaseColor      = rgba 0.10 0.55 0.86 0.56
         , matBackColor      = Just (rgba 0.94 0.40 0.14 0.56)
@@ -255,12 +355,13 @@ buildEversionSurface s = do
         , matShininess      = 24.0
         , matShading        = Gouraud
         }
-  m <- meshParamSurface spec
-  pure (zc, us, vsInterior, shiftZ pNorthRaw, shiftZ pSouthRaw, meshNode m mat (SilhouetteSpec Nothing Nothing))
+  m <- case path of
+    Nothing -> meshParamSurface spec
+    Just obj -> meshImport (defaultMeshImport { importNormalizeUnit = False }) obj
+  pure (zc, us, vsInterior, north, south, meshNode m mat (SilhouetteSpec Nothing Nothing))
 
 -- Build clean, legible 3D UV latitude & longitude curves (plus highlighted equator)
--- sampled on the exact same adaptive (us, vsInterior) grid and polar apexes as the
--- surface mesh so UV polylines remain tightly locked to the surface at every stage.
+-- sampled on the analytic surface using its adaptive knots and pole positions.
 buildUvCurves :: Double -> Double -> [Double] -> [Double] -> Pt3 -> Pt3 -> Scene3D
 buildUvCurves s zc us vsInterior pNorth pSouth =
   let nLon = 12 :: Int
@@ -286,13 +387,17 @@ buildUvCurves s zc us vsInterior pNorth pSouth =
         ]
   in mconcat (meridians ++ parallels)
 
-frameAtStage :: Double -> Double -> Draw Box2D
-frameAtStage s orbitPhase = do
-  let vp = Viewport 960 720
-      az = (-42.0 + 160.0 * orbitPhase) * pi / 180.0
+cameraEye :: Double -> Pt3
+cameraEye orbitPhase =
+  let az = (-42.0 + 160.0 * orbitPhase) * pi / 180.0
       el = (28.0 + 10.0 * sin (2.0 * pi * orbitPhase)) * pi / 180.0
       rCam = 6.2
-      eye = (rCam * cos az * cos el, rCam * sin az * cos el, rCam * sin el)
+  in (rCam * cos az * cos el, rCam * sin az * cos el, rCam * sin el)
+
+frameAtStage :: Maybe FilePath -> Double -> Double -> Draw Box2D
+frameAtStage path s orbitPhase = do
+  let vp = Viewport 960 720
+      eye = cameraEye orbitPhase
       cam = defaultCamera
         { camEye = eye
         , camTarget = (0.0, 0.0, 0.0)
@@ -303,13 +408,19 @@ frameAtStage s orbitPhase = do
         , viewTuning = Just defaultTuning { tunPanelBorderWidthPt = 0.0 }
         , viewLighting = LightingSpec (-0.35, -0.45, 0.95) 0.56 0.44
         }
-  (zc, us, vsInterior, pNorth, pSouth, surf) <- buildEversionSurface s
-  let uvCurves = buildUvCurves s zc us vsInterior pNorth pSouth
+  (zc, us, vsInterior, pNorth, pSouth, surf) <- buildEversionSurface path s
+  let (curveU, curveV) = case path of
+        Nothing -> (us, vsInterior)
+        Just _  -> adaptiveParams s 416 232
+      uvCurves = buildUvCurves s zc curveU curveV pNorth pSouth
   rawBox <- renderScene view vp (surf <> uvCurves)
-  transformBox (transformCompact { btTriMode = TriKeepRaw }) rawBox
+  let raw = transformCompact { btTriMode = TriKeepRaw }
+  transformBox (case path of
+    Nothing -> raw
+    Just _  -> raw { btStrokeRdo = Nothing }) rawBox
 
 frameAt :: Double -> Draw Box2D
-frameAt tau = frameAtStage (stageAt tau) tau
+frameAt tau = frameAtStage Nothing (stageAt tau) tau
 
 main :: IO ()
 main = do
@@ -326,11 +437,15 @@ main = do
         }
   -- Export 6 static keyframe PDF/SVGs (including s=3.75 peak-stretch lobe frame).
   sock <- daemonSocketFromEnv
-  resStatic <- runMathDraw sock $ withScope ReleaseAll $
-    mapM_ (\(tag, sVal, ph) -> do
-      box <- frameAtStage sVal ph
-      _ <- shipoutPdf (dir ++ "/" ++ name ++ "_" ++ tag ++ ".pdf") defaultPdfSpec box
-      shipoutSvg (dir ++ "/" ++ name ++ "_" ++ tag ++ ".svg") box)
+  let render (tag, sVal, ph) = withPrintMesh sVal ph $ \path -> do
+        res <- runMathDraw sock $ withScope ReleaseAll $ do
+          box <- frameAtStage (Just path) sVal ph
+          _ <- shipoutPdf (dir ++ "/" ++ name ++ "_" ++ tag ++ ".pdf") defaultPdfSpec box
+          shipoutSvg (dir ++ "/" ++ name ++ "_" ++ tag ++ ".svg") box
+        case res of
+          Left err -> die ("static keyframe export failed: " ++ show err)
+          Right () -> pure ()
+  mapM_ render
       [ ("s0",   0.0,  0.00)
       , ("s2",   2.0,  0.28)
       , ("s35",  3.5,  0.50)
@@ -338,9 +453,6 @@ main = do
       , ("s5",   5.0,  0.72)
       , ("s7",   7.0,  1.00)
       ]
-  case resStatic of
-    Left err -> die ("static keyframe export failed: " ++ show err)
-    Right () -> pure ()
   report <- runAnimHtmlParWith
     (dir ++ "/" ++ name ++ ".html")
     (Just "Analytic Sphere Eversion (Bednorz & Bednorz, 2019)")

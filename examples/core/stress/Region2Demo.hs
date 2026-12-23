@@ -191,7 +191,7 @@ panel1Booleans = do
   quadItems <- mapM (\(op, (ox, oy), Color r g b _) -> do
     res <- regionBool op a bar
     comps <- regionComponents res
-    cls <- regionClassify res probePts
+    cls <- regionSign res probePts
     let sx = 15.5
         sy = 15.5
         cx = ox + 34.0

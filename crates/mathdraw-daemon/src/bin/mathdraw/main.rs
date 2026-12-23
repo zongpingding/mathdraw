@@ -3,6 +3,7 @@ mod runtime;
 
 use mathdraw_cas_worker::CasWorkerClient;
 use mathdraw_core::FormulaBackend;
+use mathdraw_daemon::CORE_RPC_VERSION;
 use std::env;
 use std::io::IsTerminal;
 use std::os::unix::process::CommandExt;
@@ -11,7 +12,6 @@ use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const CORE_RPC_VERSION: u32 = 8;
 const CAS_PROTOCOL_VERSION: u8 = mathdraw_cas_worker::VERSION;
 const HELP: &str = "Usage: mathdraw --help | --version
        mathdraw daemon [--socket PATH] [--max-cache-mb N] [--cas-timeout-ms N] [--cas-adapter /PATH]

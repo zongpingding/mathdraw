@@ -10,7 +10,7 @@ Start with a complete sphere program, then work through 2D overlays and 3D surfa
 
 MathDraw runs as a **background geometry daemon + Haskell client**: the daemon executes geometry, hidden-line removal, and PDF/SVG/GLB export, while your Haskell program describes the scene over a Unix socket.
 
-This guide uses **Core RPC v7**. Upgrade the Haskell library and daemon together and restart any running daemon. Importing `MathDraw.Plain` brings both the pen helpers and Core records into scope.
+This guide uses **Core RPC v10**. Upgrade the Haskell library and daemon together and restart any running daemon. Importing `MathDraw.Plain` brings both the pen helpers and Core records into scope.
 
 ### Step 1: Verify your installation
 
@@ -165,15 +165,15 @@ drawPlot = do
   let blue = rgb 0.12 0.22 0.92
       axisGray = rgb 0.82 0.82 0.82
       axis = Path2DItem [MoveTo (16, 24), LineTo (160, 24)]
-               Nothing (Just (strokeSolid axisGray 1.0))
+               Nothing FillNonZero (Just (strokeSolid axisGray 1.0))
       line = Path2DItem [MoveTo (16, 24), LineTo (145, 76)]
-               Nothing (Just (strokeSolid (withAlpha 0.50 blue) 2.0))
-      baseLayer = Overlay2DLayer Nothing [axis] []
+               Nothing FillNonZero (Just (strokeSolid (withAlpha 0.50 blue) 2.0))
+      baseLayer = overlayFromPaths [axis]
 
   label <- assetText (defaultTextSpec { textSizePt = 10 }) black "y = x"
   let (wPt, hPt) = assetSizePt label
       stamp = StampedAsset2D 115 82 wPt hPt label Nothing
-      topLayer = Overlay2DLayer Nothing [line] [stamp]
+      topLayer = overlayFromNodes [OverlayPath line, OverlayStamp stamp]
       scene = mconcat [overlayNode baseLayer, overlayNode topLayer]
       view = defaultView
         { viewTuning = Just (defaultTuning { tunPanelBorderWidthPt = 0.0 }) }
@@ -192,7 +192,7 @@ Keep the daemon running, run `cabal run --offline exe:first-plot`, and open `rev
 
 - `rgb` constructs a color and `withAlpha 0.50` makes it half transparent. `black` and `white` are Plain color constants. `strokeSolid` takes a color and line width. `defaultTextSpec` supplies text layout settings to `assetText`. See the [symbol index](SYMBOLS.md) for signatures.
 - `StampedAsset2D x y width height asset color` takes the lower-left position, displayed size, asset, and optional color override, in that order. Positions and sizes use PostScript points (bp). `Nothing` keeps the asset color. Use `Just col` to override it. Here `assetSizePt` gives the label its natural size.
-- `Overlay2DLayer clip items stamps` takes an optional clip path, a list of path items, and a list of stamps. `Nothing` leaves the layer unclipped. `Just cmds` clips it with a closed path. Each `Path2DItem cmds fill stroke` can fill, stroke, or do both.
+- `Overlay2DLayer clip clipRule opacity nodes` paints paths, stamps and groups in order. Plain’s `overlayFromNodes` uses no clip, nonzero winding and opacity 1. Use `overlayFromPaths` for path items only. In `Path2DItem cmds fill fillRule stroke`, the fill rule is independent of the layer clip rule.
 - `Overlay2DLayer` has no `Monoid` instance. Use `overlayNode` on each layer and `mconcat` on the resulting `Scene3D` values. That preserves the layer order and separate clip paths. This example draws the vector base layer before the blue line and label in the top layer.
 - `defaultView` supplies the starting view. The nested record updates set `viewTuning` and make `tunPanelBorderWidthPt` zero to hide the border. `renderScene` returns a layout box that both export calls use.
 - `main` creates `review/` relative to the current directory before calling `runMathDrawDefault`. The `True` argument permits an existing directory and creates parents as needed.
@@ -213,6 +213,7 @@ triangle :: Path2DItem
 triangle = Path2DItem
   [MoveTo (20, 68), LineTo (20, 94), LineTo (92, 68), ClosePath]
   (Just (withAlpha 0.10 black))
+  FillNonZero
   (Just geometryPen)
 ```
 
@@ -259,10 +260,10 @@ polygonCmds [] = []
 polygonCmds ps = polylineCmds ps ++ [ClosePath]
 
 strokePath :: Color -> Double -> [Pt2] -> Path2DItem
-strokePath col w pts = Path2DItem (polylineCmds pts) Nothing (Just (strokeSolid col w))
+strokePath col w pts = Path2DItem (polylineCmds pts) Nothing FillNonZero (Just (strokeSolid col w))
 
 fillPolygon :: Color -> [Pt2] -> Path2DItem
-fillPolygon col pts = Path2DItem (polygonCmds pts) (Just col) Nothing
+fillPolygon col pts = Path2DItem (polygonCmds pts) (Just col) FillNonZero Nothing
 ```
 
 ### 3.4 Points: Markers, Transparency, and Labels
@@ -345,10 +346,10 @@ These are the final lines of `buildDemo`. `baseLayer` draws the grid and axes. T
         , stampAbove      aP4 9.0 black   p4         4.0
         ]
 
-      baseLayer = Overlay2DLayer Nothing (gridItems ++ axesItems) []
-      topLayer  = Overlay2DLayer Nothing
-        ([orangeLine, cyanLine, sinNeg, sinPos, expCurve, ellipseCurve] ++ pointItems)
-        labelStamps
+      baseLayer = overlayFromPaths (gridItems ++ axesItems)
+      topLayer  = overlayFromNodes
+        (map OverlayPath ([orangeLine, cyanLine, sinNeg, sinPos, expCurve, ellipseCurve] ++ pointItems)
+          ++ map OverlayStamp labelStamps)
 
       scene = mconcat
         [ overlayNode baseLayer

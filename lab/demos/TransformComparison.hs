@@ -533,10 +533,10 @@ buildSdfShowcaseRow cellSz (x1, x2, x3, x4) yRow glyphB = do
         concat (zipWith (\col rs -> compsToStrokeItems (toCell x3) (solidStroke col 0.8) rs) contourCols contourRings)
         ++ compsToItems (toCell x3) (C.Color 0.11 0.22 0.38 0.92) rOrig
         ++ [ C.Path2DItem (circleCmds 64 (fst (toCell x3 polePt)) (snd (toCell x3 polePt)) (poleR * cellSz))
-                          (Just (C.Color 0.95 0.72 0.20 0.45))
+                          (Just (C.Color 0.95 0.72 0.20 0.45)) C.FillNonZero
                           (Just (solidStroke colAmber 1.1))
            , C.Path2DItem (circleCmds 24 (fst (toCell x3 polePt)) (snd (toCell x3 polePt)) 2.1)
-                          (Just colCrimson) Nothing
+                          (Just colCrimson) C.FillNonZero Nothing
            ]
 
       cell4Items =
@@ -673,7 +673,7 @@ figure = do
                     ]
 
       diagGuide = C.Path2DItem [C.MoveTo (x1, yRow2), C.LineTo (x1 + cellSz, yRow2 + cellSz)]
-                               Nothing (Just (dashedStroke colTeal 0.85 [3.5, 2.5]))
+                               Nothing C.FillNonZero (Just (dashedStroke colTeal 0.85 [3.5, 2.5]))
 
       row2Items =
         concatMap (\l -> compsToItems (toCell x1 yRow2) (layerColor l) (layerComps l)) vSrc

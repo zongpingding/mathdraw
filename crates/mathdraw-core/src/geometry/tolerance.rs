@@ -117,7 +117,6 @@ pub(crate) mod angular {
     pub(crate) const MARKER_ANTIPARALLEL_COS: f64 = -0.9999;
     pub(crate) const CONTOUR_STRAIGHT_COS: f64 = 0.999994;
     pub(crate) const CONTOUR_MITER_COS_MIN: f64 = 0.45;
-    pub(crate) const OPEN_BOUNDARY_GRAZING_COS: f64 = -0.05;
     pub(crate) const CREASE_TANGENT_COS_MIN: f64 = 0.5;
     pub(crate) const CREASE_NORMAL_COS: f64 = 0.90;
     pub(crate) const PARALLEL_DOT_EPS: f64 = 1e-9;
@@ -157,7 +156,15 @@ pub(crate) mod parametric {
 /// Scalar fields, equation residuals and derivatives in function units.
 pub mod scalar {
     pub(crate) const SSI_DEFAULT_TOL: f64 = 1e-10;
-    pub(crate) const SSI_TANGENT_SQ_EPS: f64 = 1e-10;
+    /// Minimum cosine of the angle between consecutive SSI tangents (about 14 degrees).
+    pub(crate) const SSI_TURN_COS_MIN: f64 = 0.97;
+    /// Maximum projection correction as a fraction of the predictor step.
+    pub(crate) const SSI_CORRECTION_RATIO: f64 = 0.25;
+    /// Resolve each step above the position uncertainty from nearly parallel normals.
+    pub(crate) const SSI_RESOLUTION_FACTOR: f64 = 8.0;
+    pub(crate) const SSI_STEP_HALVINGS: usize = 24;
+    pub(crate) const SSI_CLOSE_RATIO: f64 = 0.85;
+    pub(crate) const SSI_ANCHOR_RATIO: f64 = 0.9;
     pub const CAS_DEFAULT_RESIDUAL: f64 = 1e-9;
     pub const CAS_CHECK_RESIDUAL: f64 = 1e-8;
     pub(crate) const COLORMAP_RANGE_MIN: f64 = 1e-12;

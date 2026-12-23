@@ -10,6 +10,8 @@ import subprocess
 
 import msgpack
 
+CORE_RPC_VERSION = 10
+
 
 class Session:
     def __init__(self, conn, stream, pid):
@@ -49,6 +51,7 @@ def daemon(binary, version, log, budget=512):
                 with conn.makefile("rb") as stream:
                     rpc = Session(conn, stream, child.pid)
                     rpc("RequireProtocol", version=version)
+                    rpc.version = version
                     rpc.startup_ms = (perf_counter_ns() - start) / 1e6
                     yield rpc
                     if not rpc.disconnected:
@@ -74,8 +77,16 @@ def stamp(asset, x, y):
                 asset=asset["handle"])
 
 
+def overlay_layer(items=(), stamps=()):
+    nodes = [dict(kind="Path", item=item) for item in items]
+    nodes.extend(dict(kind="Stamp", stamp=s) for s in stamps)
+    return dict(nodes=nodes)
+
+
 def panel(rpc, stamps, w, h):
-    return rpc("Render2DOverlay", viewport_pt=[w, h], layer=dict(stamps=stamps))["diagram"]
+    # The historical text and stroke benchmarks use archived binaries.
+    layer = dict(stamps=stamps) if rpc.version < 8 else overlay_layer(stamps=stamps)
+    return rpc("Render2DOverlay", viewport_pt=[w, h], layer=layer)["diagram"]
 
 
 COLOR = dict(r=.125, g=.25, b=.625, a=.75)

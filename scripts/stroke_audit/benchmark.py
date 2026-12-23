@@ -1,4 +1,4 @@
-"""Measure the same inputs on saved v5 and current v6 release binaries."""
+"""Measure the same inputs on saved v5 and current release binaries."""
 
 import json
 import math
@@ -9,7 +9,7 @@ from statistics import median
 from time import perf_counter
 
 from lifecycle import VIEW
-from session import COLOR, daemon, panel, stamp
+from session import COLOR, CORE_RPC_VERSION, daemon, overlay_layer, panel, stamp
 
 
 def measure(fn):
@@ -20,7 +20,7 @@ def measure(fn):
 
 def fixture(case, version):
     pen = {"color": COLOR, "width_pt": 1.35, "dash_pt": []}
-    if version == 6:
+    if version >= 6:
         pen.update(line_cap="Round", line_join="Round", miter_limit=4.0)
     if case == "colored":
         pts = [[math.cos(t / 45), math.sin(t / 45), t / 600 - 1] for t in range(1200)]
@@ -41,7 +41,8 @@ def fixture(case, version):
             {"op": "LineTo", "x": x + 8.0, "y": y},
         ]
         items.append({"cmds": cmds, "stroke": pen})
-    return "Render2DOverlay", {"layer": {"items": items}, "viewport_pt": [400.0, 250.0]}
+    layer = overlay_layer(items) if version == CORE_RPC_VERSION else {"items": items}
+    return "Render2DOverlay", {"layer": layer, "viewport_pt": [400.0, 250.0]}
 
 
 def sample(rpc, out, task):
@@ -103,4 +104,4 @@ def benchmark(folder, version, repeats=9):
 if __name__ == "__main__":
     import sys
 
-    benchmark(Path(sys.argv[1]), int(sys.argv[2]))
+    benchmark(Path(sys.argv[1]), int(sys.argv[2]) if len(sys.argv) > 2 else CORE_RPC_VERSION)

@@ -44,6 +44,19 @@ def list_source_files() -> list[str]:
     return found
 
 
+def core_rpc_errors() -> list[str]:
+    patterns = {
+        "crates/mathdraw-daemon/src/lib.rs": r"pub const CORE_RPC_VERSION: u32 = (\d+);",
+        "haskell/src/MathDraw/Core/Session.hs": r'"RequireProtocol".*?"version", MpUInt (\d+)',
+        "scripts/text_audit/session.py": r"^CORE_RPC_VERSION = (\d+)$",
+    }
+    versions = {path: re.findall(pattern, (ROOT / path).read_text(), re.MULTILINE)
+                for path, pattern in patterns.items()}
+    if any(len(v) != 1 for v in versions.values()) or len({v[0] for v in versions.values()}) != 1:
+        return [f"Missing or inconsistent Core RPC versions: {versions}"]
+    return []
+
+
 def shared_tolerance_errors() -> list[str]:
     # Only values with identical physical meaning and defaults are shared.
     pairs = {
@@ -97,6 +110,7 @@ def main() -> int:
         print("HYGIENE CHECK FAILED: no Rust production sources found")
         return 1
     errors.extend(shared_tolerance_errors())
+    errors.extend(core_rpc_errors())
     if re.search(r"L\d+", (ROOT / "docs/PRIMITIVES.md").read_text(encoding="utf-8")):
         errors.append("Line-number reference in PRIMITIVES.md")
     result = subprocess.run(

@@ -218,11 +218,12 @@ fn collect_3d_penetration_ts(p0: DVec3, p1: DVec3, bvh: &ParryTriMesh, plane_eps
 
 /// Evaluates visibility of a 3D midpoint by offsetting toward the camera by ray_eps
 /// to avoid surface Z-fighting and finite-tessellation chord sagitta artifacts.
-pub(crate) fn is_midpoint_visible(
+pub(super) fn is_midpoint_visible(
     mid_3d: DVec3,
     bvh_opt: Option<&(ParryTriMesh, f64)>,
     camera: &CameraSpec,
     tuning: &TuningSpec,
+    grids: &[super::grid_hit::GridRange],
 ) -> bool {
     let Some((bvh, scale)) = bvh_opt else {
         return true;
@@ -240,7 +241,21 @@ pub(crate) fn is_midpoint_visible(
     let start = mid_3d + view_dir * ray_eps;
     let max_toi = (dist_to_cam - ray_eps).max(0.0);
     let ray = Ray::new(Point3::new(start.x, start.y, start.z), Vector3::new(view_dir.x, view_dir.y, view_dir.z));
-    bvh.cast_local_ray(&ray, max_toi, false).is_none()
+    if grids.is_empty() {
+        return bvh.cast_local_ray(&ray, max_toi, false).is_none();
+    }
+    use parry3d_f64::query::visitors::RayIntersectionsVisitor;
+    let mut visible = true;
+    let mut visit = |&id: &u32| {
+        if bvh.triangle(id).cast_local_ray(&ray, max_toi, false).is_some()
+            && !super::grid_hit::self_hit(grids, bvh, id as usize, mid_3d, view_dir, ray_eps)
+        {
+            visible = false;
+        }
+        visible
+    };
+    bvh.qbvh().traverse_depth_first(&mut RayIntersectionsVisitor::new(&ray, max_toi, &mut visit));
+    visible
 }
 
 pub(crate) fn screen_s_to_world_t(s: f64, z0: f64, z1: f64, is_ortho: bool) -> f64 {

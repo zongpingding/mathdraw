@@ -252,6 +252,10 @@ doubleArrowCurve :: StrokeStyle -> Maybe StrokeStyle -> MarkerKind -> [Pt3] -> S
 wrappedNode      :: Wrapped3D -> Scene3D
 labelNode        :: Label3D -> Scene3D
 marker3dNode     :: Marker3D -> Scene3D
+defaultOverlayLayer :: Overlay2DLayer
+overlayFromNodes :: [OverlayNode] -> Overlay2DLayer
+overlayFromPaths :: [Path2DItem] -> Overlay2DLayer
+overlayFromStamps :: [StampedAsset2D] -> Overlay2DLayer
 overlayNode      :: Overlay2DLayer -> Scene3D
 ```
 
@@ -262,7 +266,7 @@ overlayNode      :: Overlay2DLayer -> Scene3D
 
 **Note. `meshNode` and `meshNodeAt` return `Scene3D`. Use the `MeshNode` constructor for a node record.**
 
-`Overlay2DLayer` has no `Monoid` instance. Combine layers as `mconcat (map overlayNode layers)`. The resulting scene preserves list order and each layer’s clip. PDF and SVG paint each layer’s items before its stamps, preserving the order of vector, text and raster stamps. See the [symbol index](SYMBOLS.md).
+`Overlay2DLayer` has no `Monoid` instance. Combine layers as `mconcat (map overlayNode layers)`. The resulting scene preserves list order and each layer’s clip. PDF and SVG paint paths, stamps and nested groups in `overlayNodes` order. See the [symbol index](SYMBOLS.md).
 
 ### 2.6 Record Modifiers (14)
 

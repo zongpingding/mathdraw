@@ -137,7 +137,7 @@ fn crease_offset_normal(sample: IsoSample3D, dir: DVec3) -> DVec3 {
     best.map_or(sample.normal, |(_, n)| n)
 }
 
-fn find_zero_crossing(p: [DVec3; 2], n: [DVec3; 2], g: [f64; 2], kind: SampleKind) -> Option<IsoSample3D> {
+fn zero_crossing_param(g: [f64; 2]) -> Option<f64> {
     if (g[0] > 0.0 && g[1] > 0.0) || (g[0] < 0.0 && g[1] < 0.0) {
         return None;
     }
@@ -145,7 +145,11 @@ fn find_zero_crossing(p: [DVec3; 2], n: [DVec3; 2], g: [f64; 2], kind: SampleKin
     if denom.abs() < angular::SIL_DOT_DELTA_MIN {
         return None;
     }
-    let t = (g[0] / denom).clamp(0.0, 1.0);
+    Some((g[0] / denom).clamp(0.0, 1.0))
+}
+
+fn find_zero_crossing(p: [DVec3; 2], n: [DVec3; 2], g: [f64; 2], kind: SampleKind) -> Option<IsoSample3D> {
+    let t = zero_crossing_param(g)?;
     Some(IsoSample3D {
         pos: p[0].lerp(p[1], t),
         normal: n[0].lerp(n[1], t).normalize_or_zero(),
@@ -237,7 +241,13 @@ fn cached_blockers<'a>(mesh: &TriMesh3D, meshes: &[&TriMesh3D], owned: &'a [Visi
     owned.iter().zip(meshes).map(|(ctx, &m)| (ctx, std::ptr::eq(mesh, m))).collect()
 }
 
-fn sample_ray_origin(sample: IsoSample3D, own: bool, dir: DVec3, tol: crate::WorldTolerance) -> (DVec3, f64) {
+fn sample_ray_origin(
+    sample: IsoSample3D,
+    own: bool,
+    boundary_front: bool,
+    dir: DVec3,
+    tol: crate::WorldTolerance,
+) -> (DVec3, f64) {
     if !own {
         return (sample.pos + dir * tol.position_eps, tol.position_eps);
     }
@@ -253,11 +263,9 @@ fn sample_ray_origin(sample: IsoSample3D, own: bool, dir: DVec3, tol: crate::Wor
         }
         SampleKind::OpenBoundary => {
             let ed = tol.sil_open_bias;
-            if sample.normal.length_squared() >= 0.25 && sample.normal.dot(dir) >= angular::OPEN_BOUNDARY_GRAZING_COS {
-                (sample.pos + sample.normal * tol.sil_smooth_norm + dir * ed, ed)
-            } else {
-                (sample.pos + dir * ed, ed)
-            }
+            // On the back side a positive normal offset crosses the sheet at grazing angles.
+            let n = if boundary_front { sample.normal } else { DVec3::ZERO };
+            (sample.pos + n * tol.sil_smooth_norm + dir * ed, ed)
         }
         SampleKind::ConcaveSmooth => (sample.pos + dir * tol.sil_smooth_view, tol.sil_smooth_view),
         SampleKind::Smooth => {
@@ -331,6 +339,7 @@ fn is_own_fallback_visible(
 
 fn is_sample_visible_against(
     sample: IsoSample3D,
+    boundary_front: bool,
     bvhs: &[Blocker<'_>],
     camera: &CameraSpec,
     tuning: &TuningSpec,
@@ -345,7 +354,7 @@ fn is_sample_visible_against(
     for &(ctx, own) in bvhs {
         let Some((bvh, scale)) = &ctx.bvh else { continue };
         let tol = crate::WorldTolerance::from_scale(*scale, tuning);
-        let (origin, eps_d) = sample_ray_origin(sample, own, dir, tol);
+        let (origin, eps_d) = sample_ray_origin(sample, own, boundary_front, dir, tol);
         let max_toi = (camera.ray_limit(origin) - eps_d).max(0.);
         let ray = Ray::new(Point3::new(origin.x, origin.y, origin.z), Vector3::new(dir.x, dir.y, dir.z));
         if bvh.cast_local_ray(&ray, max_toi, false).is_some()
@@ -430,6 +439,13 @@ fn split_vis_hid_subchains(
         for (ctx, _) in bvhs {
             crate::hlr::collect_events(ctx, [q0, q1], [s0, s1], &mut ts);
         }
+        // Use the same linear field as the incident triangle, even after depth clipping.
+        // This is a visibility event only: it must not restart a continuous dash pattern.
+        let boundary = (a.kind == SampleKind::OpenBoundary && b.kind == SampleKind::OpenBoundary)
+            .then(|| [a, b].map(|p| silhouette_value(p.normal, p.pos, camera)));
+        if let Some(t) = boundary.and_then(zero_crossing_param).filter(|t| lo < *t && *t < hi) {
+            ts.push((t - lo) / (hi - lo));
+        }
         crossings.clear();
         push_smooth_sil_crossing(a.lerp(b, lo), b.lerp(a, 1. - hi), q0, q1, camera, &mut crossings);
         ts.extend_from_slice(&crossings);
@@ -440,8 +456,10 @@ fn split_vis_hid_subchains(
         };
         for interval in ts.windows(2) {
             let (u, v) = (interval[0], interval[1]);
-            let mid = a.lerp(b, lo + (hi - lo) * (u + v) * 0.5);
-            let kind = usize::from(!is_sample_visible_against(mid, bvhs, camera, tuning));
+            let t = lo + (hi - lo) * (u + v) * 0.5;
+            let mid = a.lerp(b, t);
+            let boundary_front = boundary.is_some_and(|[ga, gb]| ga + (gb - ga) * t > 0.);
+            let kind = usize::from(!is_sample_visible_against(mid, boundary_front, bvhs, camera, tuning));
             let start = screen(u);
             if crossings.contains(&u)
                 || kind != last
@@ -858,7 +876,7 @@ fn extend_crease_chain(
         while let [a, b] = adjacency[&end].as_slice() {
             let j = if used[*a] { *b } else { *a };
             let next = &segs[j];
-            if used[j] || next.smooth_pair != seed.smooth_pair {
+            if used[j] || next.a.kind != seed.a.kind || next.smooth_pair != seed.smooth_pair {
                 break;
             }
             used[j] = true;
@@ -938,6 +956,42 @@ fn project_edges(
 mod tests {
     use super::*;
     use crate::mesh::{CylinderSpec, TriMesh3D};
+    #[test]
+    fn wavy_saddle() {
+        let (mut points, mut normals) = (Vec::new(), Vec::new());
+        for j in 0..=48 {
+            let y: f64 = -1.45 + 2.9 * j as f64 / 48.;
+            for i in 0..=48 {
+                let x: f64 = -1.45 + 2.9 * i as f64 / 48.;
+                let (sx, cx) = (2. * x).sin_cos();
+                let (sy, cy) = (2. * y).sin_cos();
+                points.push([x, y, 0.28 * (x * x - y * y) + 0.16 * sx * cy]);
+                normals
+                    .push(DVec3::new(-0.56 * x - 0.32 * cx * cy, 0.56 * y + 0.32 * sx * sy, 1.).normalize().to_array());
+            }
+        }
+        let mesh = TriMesh3D::from_param_grid(crate::ParamSurfaceGrid {
+            u_count: 49,
+            v_count: 49,
+            points,
+            normals,
+            u_range: (-1.45, 1.45),
+            v_range: (-1.45, 1.45),
+            u_periodic: false,
+            v_periodic: false,
+        });
+        let cam = CameraSpec::perspective(DVec3::new(4.6, 4.1, 3.0), DVec3::new(0.25, 0., 0.18), 34.);
+        let vp = (215., 185.);
+        let (sv, sh) = extract_smooth_silhouettes_hlr(&mesh, &[&mesh], &cam, vp);
+        let (cv, ch) = extract_crease_edges_hlr(&mesh, &[&mesh], &cam, vp);
+        for (i, group) in [sv, sh, cv, ch].iter().enumerate() {
+            for b in group {
+                if (62.0..74.).contains(&b.p0.x) && (77.0..87.).contains(&b.p0.y) {
+                    eprintln!("{i} {:?} -> {:?}", b.p0, b.p3);
+                }
+            }
+        }
+    }
     #[test]
     fn separate_chains_survive_coincident_and_near_endpoints() {
         let mut paths = SilhouettePaths::default();

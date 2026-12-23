@@ -1,331 +1,143 @@
 #!/usr/bin/env python3
-"""Merge all MathDraw demo and stress PDFs into a single review PDF."""
+"""Assemble a bookmarked MathDraw review book without rasterizing its pages."""
 
 import argparse
-import os
-import re
+import csv
+import json
+import math
+from pathlib import Path
 import shutil
 import subprocess
 import sys
-from pathlib import Path
-from typing import List, Optional, Sequence, Tuple
+import tempfile
+
+from review_pdf import prepare_review
+from review_sources import GROUPS, REVIEW, ROOT, entries
+
+DEFAULT_OUTPUT = REVIEW / "mathdraw_demos.pdf"
 
 
-ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_OUTPUT = ROOT / "review" / "all_review.pdf"
+def inspect_input(path, work, number):
+    # TeX animate uses widget annotations, including ones outside AcroForm.
+    # Keep the original interactive file and merge its visible appearance.
+    cmd = ["qpdf", "--json=2", "--json-key=pages", "--json-key=acroform", path]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    warnings = [line for line in result.stderr.splitlines() if line.startswith("WARNING:")]
+    widget_warning = warnings and all("this widget annotation is not reachable" in w for w in warnings)
+    if result.returncode and not (result.returncode == 3 and widget_warning):
+        raise RuntimeError(f"Cannot read {path}: {result.stderr}")
+    info = json.loads(result.stdout)
+    if not info["pages"]:
+        raise ValueError(f"No pages in {path}")
+    if info["acroform"]["hasacroform"] or widget_warning:
+        print(f"Using static on-screen appearance of interactive PDF: {path}", file=sys.stderr)
+        poster = work / f"poster-{number}.pdf"
+        cmd = ["qpdf", path, "--flatten-annotations=screen", poster]
+        if widget_warning:
+            cmd.append("--warning-exit-0")
+        subprocess.run(cmd, check=True)
+        subprocess.run(["qpdf", "--check", poster], check=True, stdout=subprocess.DEVNULL)
+        path = poster
+    return len(info["pages"]), path
 
 
-def natural_key(text: str) -> List[object]:
-    """Sort strings with embedded integers in human numeric order."""
-    return [int(tok) if tok.isdigit() else tok.lower() for tok in re.split(r"(\d+)", text)]
+def build_index_rows(inputs, work):
+    rows, paths = [], []
+    start = 1
+    for category, path in inputs:
+        count, source = inspect_input(path, work, start)
+        rows.append((start, count, category, path))
+        paths.append(source)
+        start += count
+    return rows, paths
 
 
-def find_latest_stress_dir(stress_root: Path) -> Optional[Path]:
-    """Return the most recent target/stress/<run> directory containing PDFs."""
-    if not stress_root.is_dir():
-        return None
-    candidates = sorted(
-        (p for p in stress_root.iterdir() if p.is_dir()),
-        key=lambda p: p.name,
-        reverse=True,
-    )
-    for run_dir in candidates:
-        if any(run_dir.rglob("*.pdf")):
-            return run_dir
-    return None
-
-
-def collect_demo_pdfs(review_dir: Path, exclude: Path, substr: str) -> List[Tuple[str, Path]]:
-    """Collect demo PDFs from review/, excluding the merged output file."""
-    if not review_dir.is_dir():
-        return []
-    excl_resolved = exclude.resolve()
-    pdfs = []
-    for path in sorted(review_dir.glob("*.pdf"), key=lambda p: natural_key(p.name)):
-        if path.resolve() == excl_resolved:
-            continue
-        if substr and substr not in path.name.lower():
-            continue
-        if path.is_file() and path.stat().st_size > 0:
-            pdfs.append(("Demos", path))
-    return pdfs
-
-
-def collect_stress_pdfs(stress_dir: Optional[Path], substr: str) -> List[Tuple[str, Path]]:
-    """Collect stress figure PDFs from a target/stress/<run> directory."""
-    if stress_dir is None or not stress_dir.is_dir():
-        return []
-    found = []
-    for path in stress_dir.rglob("*.pdf"):
-        if path.name == "proof.pdf":
-            continue
-        rel = path.relative_to(stress_dir).as_posix()
-        if substr and substr not in rel.lower():
-            continue
-        if path.is_file() and path.stat().st_size > 0:
-            found.append((rel, path))
-    found.sort(key=lambda item: natural_key(item[0]))
-    return [("Stress", path) for _, path in found]
-
-
-def pdf_page_count(path: Path) -> int:
-    """Return page count of a PDF using pypdf or pdfinfo."""
-    try:
-        from pypdf import PdfReader  # type: ignore
-
-        return len(PdfReader(str(path)).pages)
-    except Exception:
-        pass
-    if shutil.which("pdfinfo"):
-        proc = subprocess.run(
-            ["pdfinfo", str(path)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proc.returncode == 0:
-            for line in proc.stdout.splitlines():
-                if line.startswith("Pages:"):
-                    return int(line.split(":", 1)[1].strip())
-    return 1
-
-
-def merge_with_pypdf(entries: Sequence[Tuple[str, Path]], output: Path) -> List[Tuple[int, int, str, Path]]:
-    """Lossless vector merge with 2-level PDF outline bookmarks via pypdf."""
-    from pypdf import PdfReader, PdfWriter  # type: ignore
-
-    writer = PdfWriter()
-    index_rows: List[Tuple[int, int, str, Path]] = []
-    section_parents = {}
-    current_page = 0
-
-    for category, path in entries:
-        reader = PdfReader(str(path))
-        n_pages = len(reader.pages)
-        if n_pages == 0:
-            continue
-        for page in reader.pages:
-            writer.add_page(page)
-        if category not in section_parents:
-            section_parents[category] = writer.add_outline_item(title=category, page_number=current_page)
-        writer.add_outline_item(title=path.stem, page_number=current_page, parent=section_parents[category])
-        index_rows.append((current_page + 1, n_pages, category, path))
-        current_page += n_pages
-
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with output.open("wb") as fh:
-        writer.write(fh)
-    return index_rows
-
-
-def build_index_rows(entries: Sequence[Tuple[str, Path]]) -> List[Tuple[int, int, str, Path]]:
-    """Compute 1-based start page and page count for each input PDF."""
-    rows: List[Tuple[int, int, str, Path]] = []
-    page = 1
-    for category, path in entries:
-        n_pages = pdf_page_count(path)
-        rows.append((page, n_pages, category, path))
-        page += n_pages
-    return rows
-
-
-def merge_with_cli(
-    backend: str,
-    entries: Sequence[Tuple[str, Path]],
-    output: Path,
-) -> List[Tuple[int, int, str, Path]]:
-    """Lossless vector merge via external CLI tools (pdfunite, qpdf, or gs)."""
-    paths = [str(p) for _, p in entries]
-    output.parent.mkdir(parents=True, exist_ok=True)
-    if backend == "pdfunite":
-        cmd = ["pdfunite", *paths, str(output)]
-    elif backend == "qpdf":
-        cmd = ["qpdf", "--empty", "--pages", *paths, "--", str(output)]
-    elif backend == "gs":
-        cmd = [
-            "gs",
-            "-q",
-            "-dBATCH",
-            "-dNOPAUSE",
-            "-sDEVICE=pdfwrite",
-            f"-sOutputFile={output}",
-            *paths,
-        ]
-    else:
-        raise ValueError(f"Unsupported CLI backend: {backend}")
-    subprocess.run(cmd, check=True)
-    return build_index_rows(entries)
-
-
-def select_backend(requested: str) -> str:
-    """Pick the best available PDF merge backend."""
-    if requested != "auto":
-        return requested
-    try:
-        import pypdf  # noqa: F401
-
-        return "pypdf"
-    except ImportError:
-        pass
-    for tool in ("pdfunite", "qpdf", "gs"):
-        if shutil.which(tool):
-            return tool
-    raise RuntimeError(
-        "No PDF merge backend found. Install one of: python-pypdf, poppler (pdfunite), qpdf, or ghostscript (gs)."
-    )
-
-
-def run_generators(args: argparse.Namespace) -> Optional[Path]:
-    """Optionally run build_all_demos.py and/or run_stress.py before merging."""
-    py = sys.executable
-    if not args.stress_only:
-        cmd = [py, "-B", str(ROOT / "scripts" / "build_all_demos.py")]
-        if args.filter:
-            cmd.extend(["--filter", args.filter])
-        print(f"[1/2] Running demos: {' '.join(cmd)}", flush=True)
-        subprocess.run(cmd, cwd=str(ROOT), check=True)
-
-    stress_dir: Optional[Path] = None
-    if not args.demos_only:
-        cmd = [py, "-u", "-B", str(ROOT / "scripts" / "run_stress.py"), "--format", "pdf"]
-        if args.full:
-            cmd.append("--full")
-        for fig in args.figure or []:
-            cmd.extend(["--figure", str(fig)])
-        print(f"[2/2] Running stress figures: {' '.join(cmd)}", flush=True)
-        env = dict(os.environ, PYTHONUNBUFFERED="1")
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(ROOT),
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=None,
-            text=True,
-            bufsize=1,
-        )
-        assert proc.stdout is not None
-        for line in proc.stdout:
-            sys.stdout.write(line)
-            sys.stdout.flush()
-            if stress_dir is None:
-                cand = Path(line.strip())
-                if cand.is_dir():
-                    stress_dir = cand
-        rc = proc.wait()
-        if rc != 0:
-            if args.strict or stress_dir is None or not any(stress_dir.rglob("*.pdf")):
-                raise RuntimeError(f"run_stress.py failed with exit code {rc}")
-            print(
-                f"[WARN] run_stress.py exited with code {rc}; continuing to merge generated PDFs from {stress_dir}",
-                file=sys.stderr,
-                flush=True,
-            )
-    return stress_dir
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser(
-        description="Merge all MathDraw demo and stress PDFs into a single review PDF."
-    )
-    parser.add_argument(
-        "-o",
-        "--output",
-        type=Path,
-        default=DEFAULT_OUTPUT,
-        help="Output merged PDF path (default: review/all_review.pdf).",
-    )
-    parser.add_argument(
-        "--stress-dir",
-        type=Path,
-        default=None,
-        help="Specific target/stress/<run> directory (default: latest run with PDFs).",
-    )
-    parser.add_argument(
-        "--run",
-        action="store_true",
-        help="Run build_all_demos.py and run_stress.py --format pdf before merging.",
-    )
-    parser.add_argument(
-        "--full",
-        action="store_true",
-        help="Pass --full to run_stress.py when used with --run.",
-    )
-    parser.add_argument(
-        "--figure",
-        action="append",
-        type=int,
-        help="Pass --figure N to run_stress.py when used with --run (repeatable).",
-    )
-    scope = parser.add_mutually_exclusive_group()
-    scope.add_argument("--demos-only", action="store_true", help="Include only review/*.pdf demos.")
-    scope.add_argument("--stress-only", action="store_true", help="Include only stress PDFs.")
-    parser.add_argument(
-        "--filter",
-        type=str,
-        default="",
-        help="Only include PDFs whose path contains this substring (case-insensitive).",
-    )
-    parser.add_argument(
-        "--strict",
-        action="store_true",
-        help="Abort merging if run_stress.py exits with a non-zero status.",
-    )
-    parser.add_argument(
-        "--backend",
-        choices=["auto", "pypdf", "pdfunite", "qpdf", "gs"],
-        default="auto",
-        help="PDF merge backend (default: auto, prefers pypdf for bookmarks then pdfunite).",
-    )
-    args = parser.parse_args()
-
-    output = args.output if args.output.is_absolute() else (ROOT / args.output)
-    stress_dir = args.stress_dir
-    if args.run:
-        generated_dir = run_generators(args)
-        if stress_dir is None:
-            stress_dir = generated_dir
-
-    if not args.demos_only and stress_dir is None:
-        stress_dir = find_latest_stress_dir(ROOT / "target" / "stress")
-
-    substr = args.filter.lower()
-    entries: List[Tuple[str, Path]] = []
-    if not args.stress_only:
-        entries.extend(collect_demo_pdfs(ROOT / "review", output, substr))
-    if not args.demos_only:
-        entries.extend(collect_stress_pdfs(stress_dir, substr))
-
-    if not entries:
-        raise RuntimeError(
-            "No PDF files found to merge. Run demos/stress first or pass --run."
-        )
-
-    backend = select_backend(args.backend)
+def concatenate(backend, paths, output):
     if backend == "pypdf":
-        rows = merge_with_pypdf(entries, output)
+        from pypdf import PdfWriter
+        writer = PdfWriter()
+        for path in paths:
+            writer.append(str(path), import_outline=False)
+        writer.write(str(output))
+        writer.close()
+        return
+    if backend == "pdfunite":
+        cmd = ["pdfunite", *paths, output]
+    elif backend == "gs":
+        cmd = ["gs", "-q", "-dBATCH", "-dNOPAUSE", "-sDEVICE=pdfwrite", f"-sOutputFile={output}", *paths]
     else:
-        rows = merge_with_cli(backend, entries, output)
+        cmd = ["qpdf", "--empty", "--pages", *paths, "--", output]
+    subprocess.run(cmd, check=True)
 
-    if shutil.which("pdfinfo"):
-        subprocess.run(["pdfinfo", str(output)], check=True, stdout=subprocess.DEVNULL)
 
-    total_pages = sum(n for _, n, _, _ in rows)
-    print(f"Merged {len(rows)} PDFs ({total_pages} pages) -> {output} [backend: {backend}]")
-    if stress_dir is not None and not args.demos_only:
-        print(f"Stress source: {stress_dir}")
-    print(f"{'Page':>5s}  {'Cnt':>3s}  {'Group':<6s}  Source")
-    for start, cnt, category, path in rows:
-        try:
-            rel = path.relative_to(ROOT).as_posix()
-        except ValueError:
-            rel = str(path)
-        print(f"{start:5d}  {cnt:3d}  {category:<6s}  {rel}")
-    return 0
+def merge(inputs, output, width, backend):
+    if not inputs:
+        raise RuntimeError("No matching PDF files. Generate the samples with --run first.")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as folder:
+        raw = Path(folder) / "raw.pdf"
+        book = Path(folder) / "book.pdf"
+        index = Path(folder) / "index.tsv"
+        rows, paths = build_index_rows(inputs, Path(folder))
+        concatenate(backend, paths, raw)
+        prepare_review(raw, book, rows, width)
+        with index.open("w", encoding="utf-8", newline="") as stream:
+            writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
+            writer.writerow(["page", "count", "group", "source"])
+            for start, count, category, path in rows:
+                rel = path.relative_to(ROOT) if ROOT in path.parents else path
+                writer.writerow([start, count, category, rel])
+                print(f"{start:4d}  {count:3d}  {category:20s}  {rel}")
+        book.replace(output)
+        index.replace(output.with_suffix(".index.tsv"))
+    print(f"Merged {len(rows)} PDFs ({sum(row[1] for row in rows)} pages) -> {output}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("-o", "--output", type=Path, default=DEFAULT_OUTPUT,
+                        help="Output path relative to repository root (default: review/mathdraw_demos.pdf)")
+    size = parser.add_mutually_exclusive_group()
+    size.add_argument("--width", type=float, default=600, help="Visible page width in PDF points (default: 600)")
+    size.add_argument("--original-width", action="store_true", help="Keep the original page sizes")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--only", choices=GROUPS, action="append", help="Include a category (repeatable)")
+    scope.add_argument("--demos-only", action="store_true", help="Only Plain/Core and Rust static demos")
+    scope.add_argument("--stress-only", action="store_true")
+    parser.add_argument("--run", action="store_true", help="Regenerate selected categories, ignoring stale outputs")
+    parser.add_argument("--stress-dir", type=Path, help="Use existing stress PDFs from this directory")
+    parser.add_argument("--full", action="store_true", help="Use full stress cases instead of smoke")
+    parser.add_argument("--figure", action="append", type=int, help="Stress figure number (repeatable)")
+    parser.add_argument("--animations", choices=("sample", "full", "off"), default="sample")
+    parser.add_argument("--formula", choices=("auto", "live", "replay", "off"), default="auto")
+    parser.add_argument("--filter", default="", help="Filter the final list of PDF paths, case-insensitive")
+    parser.add_argument("--strict", action="store_true", help="Fail on stress errors or a missing category")
+    parser.add_argument("--backend", choices=("auto", "qpdf", "pypdf", "pdfunite", "gs"), default="auto",
+                        help="Initial merge backend (auto uses qpdf). Bookmarks and scaling require qpdf JSON v2.")
+    args = parser.parse_args()
+    if not shutil.which("qpdf"):
+        parser.error("Install qpdf with JSON v2 support for bookmarks and page transformations")
+    if not math.isfinite(args.width) or args.width <= 0:
+        parser.error("--width must be finite and positive")
+    if args.run and args.stress_dir:
+        parser.error("--stress-dir selects existing outputs and cannot be used with --run")
+    output = ROOT / args.output
+    if output.suffix.lower() != ".pdf":
+        parser.error("--output must have a .pdf extension")
+    groups = set(args.only or GROUPS)
+    if args.demos_only:
+        groups = {"demo", "rust"}
+    if args.stress_only:
+        groups = {"stress"}
+    if args.animations == "off":
+        groups.discard("animation")
+    if not groups:
+        parser.error("Animation category disabled by --animations off")
+    merge(entries(args, groups, output), output, None if args.original_width else args.width, args.backend)
 
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(main())
+        main()
     except Exception as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        raise SystemExit(1)
+        sys.exit(f"ERROR: {exc}")

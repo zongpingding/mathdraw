@@ -2,7 +2,7 @@
 
 MathDraw 是一套基于 Rust 几何与渲染引擎和 Haskell2010 前端（零 `LANGUAGE` 扩展）的纯矢量三维数学绘图系统，支持参数曲面、解析自动微分、空间隐式交线（SSI）、布尔运算与平面剖切、精确消隐（HLR）及曲面 UV 贴图。PDF 与 SVG 输出保留完整矢量几何，并支持透明位图与公式嵌入；同时可导出 GLB 网格在三维查看器中交互检查。
 
-[快速入门](docs/QUICKSTART.zh-CN.md)（[English](docs/QUICKSTART.md)） · [符号速查](docs/SYMBOLS.md) · [示例与压力测试 PDF](review/all_review.pdf) · [核心原语](docs/PRIMITIVES.md)（[中文](docs/PRIMITIVES.zh-CN.md)） · [Plain 格式库](docs/PLAIN.md)（[中文](docs/PLAIN.zh-CN.md)） · [接入外部 CAS](docs/CAS_ADAPTER.md) · [架构与开发](docs/ARCHITECTURE.md) · [后续规划](docs/ROADMAP.md)
+[快速入门](docs/QUICKSTART.zh-CN.md)（[English](docs/QUICKSTART.md)） · [符号速查](docs/SYMBOLS.md) · [生成带书签的示例合册](docs/ARCHITECTURE.md#原语压测与合册审阅) · [核心原语](docs/PRIMITIVES.md)（[中文](docs/PRIMITIVES.zh-CN.md)） · [Plain 格式库](docs/PLAIN.md)（[中文](docs/PLAIN.zh-CN.md)） · [接入外部 CAS](docs/CAS_ADAPTER.md) · [架构与开发](docs/ARCHITECTURE.md) · [后续规划](docs/ROADMAP.md)
 
 ## 十二面体展开
 
@@ -18,7 +18,7 @@ python3 -B scripts/run_stress.py --figure 10 --format svg
 
 `mathdraw` Haskell 库遵循类 TeX 的分层设计，共暴露四个纯 Haskell2010 模块：
 
-- **`MathDraw.Core`**（搭配 `MathDraw.Core.Tuning`、`MathDraw.Core.Dual`）：不可约微核层，提供 `Draw` 原语与纯二维盒排版（Core RPC 6），零默认参数、零语法糖。详参 [PRIMITIVES.zh-CN.md](docs/PRIMITIVES.zh-CN.md)。
+- **`MathDraw.Core`**（搭配 `MathDraw.Core.Tuning`、`MathDraw.Core.Dual`）：不可约微核层，提供 `Draw` 原语与纯二维盒排版（Core RPC 10），零默认参数、零语法糖。详参 [PRIMITIVES.zh-CN.md](docs/PRIMITIVES.zh-CN.md)。
 - **几何描边**可分别指定折角、端帽和斜接上限。比较锐角、虚线和短线的效果见[极限描边示例](examples/plain/stress/StrokeExtremesDemo.hs)，从仓库根目录运行 `python3 -B scripts/run_stress.py --figure 14`。从旧版迁移请同时更新 Haskell 库和 daemon，参见[原语手册](docs/PRIMITIVES.zh-CN.md#描边与版本迁移)。
 - **`MathDraw.Plain`**：直接构建在 `MathDraw.Core` 之上的单文件日常格式库（类比 `plain.tex`），自动重导出 `Core` / `Tuning` / `Dual`，提供与 Rust 内核对齐的 `default*` 默认记录、管道符 `(|>)`、`with*` 记录修改器、三维向量/平面/矩阵代数、解析采样和二维盒排版组合子。详参 [PLAIN.zh-CN.md](docs/PLAIN.zh-CN.md)。
 

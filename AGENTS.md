@@ -24,7 +24,7 @@
 4. 生产源码按功能和职责命名。开发阶段编号只用于架构、开发记录、Git 历史和阶段性示例。
 5. Rust 数值容差与经验阈值集中到 `crates/mathdraw-core/src/geometry/tolerance.rs`，按物理含义和单位区分。生产代码不得散落未命名的 `1e-*`。Haskell 纯计算及共享默认值使用内部 `MathDraw.Core.Tolerance`，共享值由规范脚本检查。
 6. Haskell 保持 Haskell2010，内部实现模块使用 Cabal 的 `other-modules`。变更对外原语时，同步 [PRIMITIVES.md](docs/PRIMITIVES.md) 中的签名、默认值、单位、限制和示例。声明位置按文件和符号标注。
-7. 涉及 Haskell 客户端和 daemon 的 RPC 改动应同时核对两边的契约。外部 CAS 协议独立维护，契约变更同步 [CAS_ADAPTER.md](docs/CAS_ADAPTER.md)。
+7. Core RPC 在 daemon、CLI 和 Haskell 客户端三端必须使用相同版本。任一端升级协议时，须在同一变更中同步升级另外两端、发布清单、验收与审计脚本及接口文档，核对线协议契约，验证当前版握手成功和旧版被拒绝。外部 CAS 协议独立维护，契约变更同步 [CAS_ADAPTER.md](docs/CAS_ADAPTER.md)。
 8. Haskell 的内核原语（`MathDraw.Core`）已冻结。任何变更须先由维护者裁定。
 
 ## 验证入口

@@ -115,6 +115,12 @@ impl ProjectedTri2D {
     }
 }
 
+/// Groups projected facets for compositing. Each group has disjoint interiors,
+/// and facets with overlapping interiors retain their original paint order.
+pub fn facet_layers(tris: &[ProjectedTri2D]) -> Vec<Vec<ProjectedTri2D>> {
+    order::facet_layers(tris)
+}
+
 #[derive(Clone, Debug)]
 pub struct ProjectedEdge2D {
     pub source_face: u32,

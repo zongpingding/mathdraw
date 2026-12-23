@@ -29,6 +29,29 @@ fn test_sphere_scene() -> Scene3D {
 }
 
 #[test]
+fn translucent_sphere_keeps_both_coverings_in_direct_and_raw_pdf() {
+    use mathdraw_export::{transform_scene, BoxTransformSpec, RasterPolicy, TriVectorizeMode};
+    let spec = BoxTransformSpec {
+        tri_mode: TriVectorizeMode::KeepRaw,
+        stroke_rdo: None,
+        poly_rdo: None,
+        raster_policy: RasterPolicy::Keep,
+    };
+    let mut scene = test_sphere_scene();
+    for shading in [ShadingMode::Faceted, ShadingMode::Gouraud] {
+        scene.meshes[0].material.shading = shading;
+        let panel = scene.render_2d((200., 200.)).unwrap();
+        let transformed = transform_scene(&panel, &spec).unwrap();
+        for scene in [&panel, &transformed] {
+            let ps = [ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene }];
+            let (bytes, _) = write_vector_pdf(200., 200., &ps, mathdraw_export::PdfTextMode::PdfOutlines).unwrap();
+            let data = String::from_utf8_lossy(&bytes);
+            assert_eq!(data.matches("/ShadingType 4").count(), 2);
+        }
+    }
+}
+
+#[test]
 fn whole_object_group_and_svg_mesh_edge_distinct() {
     let mut scene = test_sphere_scene();
     let render = |s: &Scene3D| {

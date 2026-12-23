@@ -1,8 +1,8 @@
-# MathDraw 核心原语参考（Core / Protocol v7）
+# MathDraw 核心原语参考（Core / Protocol v10）
 
 > English version: [`PRIMITIVES.md`](PRIMITIVES.md)
 
-`MathDraw.Core` 是一个类 TeX 风格的不可约纯矢量三维数学绘图微核，通过 Unix Domain Socket 上的 MessagePack RPC（Protocol v7）与 `mathdraw-daemon` 通信。
+`MathDraw.Core` 是一个类 TeX 风格的不可约纯矢量三维数学绘图微核，通过 Unix Domain Socket 上的 MessagePack RPC（Protocol v10）与 `mathdraw-daemon` 通信。
 
 ## 1. 架构与模块接口
 
@@ -77,6 +77,8 @@ evalSurfaceWithNormal :: (Dual -> Dual -> (Dual, Dual, Dual)) -> Double -> Doubl
 ### 2.1 运行时会话与作用域
 
 ```haskell
+withSession :: FilePath -> (Session -> IO (Either DrawError a)) -> IO (Either DrawError a)
+runInSession :: Session -> Draw a -> IO (Either DrawError a)
 runMathDraw :: FilePath -> Draw a -> IO (Either DrawError a)
 withScope   :: ScopeExit a -> Draw a -> Draw a
 drawError   :: DrawError -> Draw a
@@ -91,10 +93,12 @@ wrappedResource  :: Wrapped3D -> ResourceRef
 preparedResource :: PreparedScene -> ResourceRef
 ```
 
-- `runMathDraw` 连接 Unix 套接字并执行 Protocol v7 握手。会话退出时尝试发送 `EndSession` 并关闭连接。连接失败等 I/O 异常可以由调用方捕获。
+- `runMathDraw` 连接 Unix 套接字并执行 Protocol v10 握手。会话退出时尝试发送 `EndSession` 并关闭连接。连接失败等 I/O 异常可以由调用方捕获。
 - `withScope` 创建词法资源作用域。`ReleaseAll` 释放本层引用。`TransferToParent` 从成功结果中选取资源引用，原子交接给直接父作用域。无效或过期引用返回 `INVALID_HANDLE`，对应数据即使仍在 LRU 中也一样。
 - `boxResources` 从排版树提取面板引用。例如 `withScope (TransferToParent boxResources) buildFigure` 将排版盒交给外层导出。`meshResource`、`regionResource`、`assetResource`、`pdfDocResource`、`wrappedResource` 和 `preparedResource` 是纯引用访问器。
 - `drawError`：在本地以结构化 `DrawError` 短路终止 `Draw` 计算。
+
+每个 `Session` 使用一条连接，在 `withSession` 回调内依次执行 `runInSession`。并行工作线程各用独立会话。
 
 ### 2.2 三维网格构造器（10）
 
@@ -148,6 +152,38 @@ meshProject         :: Plane3D -> Maybe Vec3 -> Mesh3D -> Draw Mesh3D
 - `meshSplit spec (ImplicitCutter eq opts) target` 基于 `Manifold::level_set_with_tolerance` 自动外扩构造闭流形曲面半空间 `{ f(x, y, z) >= level }` 并切分闭流形 `target`，返回 `splitPositive`（`f >= level`）与 `splitNegative`（`f <= level`），支持归一化残差截口精确投影与成对零裂隙边界提交。
 - `meshProject plane Nothing m` 执行正交投影；`meshProject plane (Just dir) m` 执行斜投影。
 
+### 三维标量场与顶点更新
+
+```haskell
+data Field3Spec = Field3Spec
+  { field3Nx  :: Int
+  , field3Ny  :: Int
+  , field3Nz  :: Int
+  , field3Min :: Pt3
+  , field3Max :: Pt3
+  }
+
+data FieldBoundaryMode
+  = FieldOpen
+  | FieldCapBox
+
+data SdfSignMode
+  = SdfWindingNumber
+  | SdfPseudonormal
+
+meshUpdateVertices :: [Pt3] -> Maybe [(Double, Double, Double)] -> Mesh3D -> Draw Mesh3D
+meshFromField3D :: Field3Spec -> Double -> FieldBoundaryMode -> ByteString -> Draw Mesh3D
+meshFromImplicit :: Field3Spec -> Double -> FieldBoundaryMode -> Int -> ImplicitEq -> Draw Mesh3D
+meshSignedDistance3D :: SdfSignMode -> Mesh3D -> [Pt3] -> Draw [Double]
+meshSignedField3D :: SdfSignMode -> Mesh3D -> Field3Spec -> Draw ByteString
+```
+
+定义见 [Core/Ops.hs](../haskell/src/MathDraw/Core/Ops.hs) 和 [Core/Types.hs](../haskell/src/MathDraw/Core/Types.hs)。
+
+- `meshUpdateVertices` 按拓扑顶点顺序提供位置，返回新网格并重算法向，清除原曲面定义。颜色可按拓扑或属性顶点给出。需要已知顶点顺序。
+- `Field3Spec` 的尺寸为含端点的采样点数，各轴至少 2，总计最多 16,777,216。小端 f64 按 X 最快、Z 最慢排列。`FieldOpen` 提取等值面，`FieldCapBox` 同时封闭盒面。总计最多 4,000,000 个三角形，超限返回 `MESH_BUDGET_EXCEEDED`。隐式投影步数限制在 0–4，仅用于开放模式。
+- 距离单位与网格一致，内部为负，表面容差内为正零。`SdfPseudonormal` 要求水密网格，`SdfWindingNumber` 用有向绕数阈值 0.5。例子见 [GenusMorphAnim.hs](../examples/plain/haskell/GenusMorphAnim.hs)。
+
 ### 2.4 空间求交与查询（5）
 
 ```haskell
@@ -160,6 +196,7 @@ measureScene          :: CameraSpec -> Viewport -> Scene3D -> Draw (Maybe SceneM
 
 - SSI 网格分辨率为 1–128，超时为正整数毫秒。符号成功须返回 exact 或 candidates_only，数值回退须返回 nil，缺字段或组合错误均拒绝。
 - `intersectSurfaces` 返回结构化 `SsiResult { ssiBranches, ssiSingularities, ssiBackend, ssiCompleteness }`，调用 CAS 后端锚定奇点。`ssiBackend` 明确报告 `SsiSymbolic <后端标识>` 或降级时的 `SsiNumericalFallback <原因>`；将 `SsiSpec.ssiRequireSymbolic` 设为 `True` 时，若符号求解不可用或超时会直接返回 `SSI_SYMBOLIC_UNAVAILABLE` 而非静默降级。
+- 数值后备追踪正则曲线，孤立相切时允许返回空结果。需要奇点时应要求符号支持，并核对返回的完备性。小于容差可分辨尺度的近切分支也可能遗漏。
 - `measureScene cam viewport scene` 按相机投影测量网格顶点、曲线采样点、三维标注和标记的屏幕范围。它计入描边或标记的近似范围，跳过消隐、着色、视口裁剪、二维叠层和曲面贴花。没有有限的三维采样点时返回 `Nothing`。
   - `smInkMin` / `smInkMax` 为未裁剪的屏幕范围，单位为 PostScript 点。有三维采样点但均无法投影时，两者均为 `(0, 0)`。
   - `smDepthRange`：沿视线方向的相机空间深度范围 `(zMin, zMax)`（`camEye` 前方为正，`<= 0` 表示位于相机平面及后方）。
@@ -225,7 +262,7 @@ strutY :: Double -> Box2D
 - `ViewSpec` 包含 `viewCamera`、`viewLighting`、`viewRender`（`curveVisibility`、`outlineVisibility`、`bgColor`、`renderFog`）与 `viewTuning :: Maybe TuningSpec`：
   - `CameraSpec` 采用**右手坐标系**（`look_at_rh`），默认上方向为 `(0, 0, 1)`（`+Z` 朝上）；当视线方向与 Z 轴近似共线时自动回退至 `(0, 1, 0)`。
 
-### 2.8 渲染与输出（6）
+### 2.8 渲染与输出
 
 ```haskell
 renderScene   :: ViewSpec -> Viewport -> Scene3D -> Draw Box2D
@@ -233,13 +270,21 @@ renderOverlay :: Viewport -> Overlay2DLayer -> Draw Box2D
 shipoutPdf    :: FilePath -> PdfSpec -> Box2D -> Draw PdfReport
 shipoutSvg    :: FilePath -> Box2D -> Draw ()
 shipoutGlb    :: FilePath -> Scene3D -> Draw ()
+transformBox :: BoxTransformSpec -> Box2D -> Draw Box2D
+stackBoxes :: [Box2D] -> Draw Box2D
+beginAnim :: FilePath -> MdvaSpec -> Int -> Draw Word64
+pushAnimFrame :: Word64 -> Int -> Box2D -> Draw ()
+finishAnim :: Word64 -> Draw AnimReport
+abortAnim :: Word64 -> Draw ()
 shipoutMdva   :: FilePath -> MdvaSpec -> Int -> (Int -> Draw Box2D) -> Draw AnimReport
 ```
 
 - `Label3D` 将 `Asset2D` 公告牌锚定在三维空间中：资源的**左下角 `(0, 0)`** 对齐至 `project(labelAnchor) + labelOffsetPt`，偏移采用 PostScript `pt` 坐标系（`+X` 向右、`+Y` 向上）。相比之下，`shipoutPdf` 中的 `TexLabel` 会输出配套的 `.pdf_tex` 叠层文件供外部 LaTeX 编译。
 - `shipoutGlb` 仅导出 `sceneMeshes`，并将 `nodeTransform` 应用到导出的网格顶点和法向（二维叠层、曲线与标注不导出至 `.glb`）。
+- `transformBox` 逐面板转换布局树。`TriKeepRaw` 保留三角形批次，线条仍可能重新拼接。`stackBoxes` 只接受非空的同尺寸单面板列表，按列表顺序叠放。色带和等值线会改变画面。
+- 动画 ID 为 `Data.Word.Word64`。在创建会话中结束或取消，工作会话可按从 0 开始的帧号提交。乱序提交需限制在途帧数。`mdvaGopSize > 1` 对多帧使用分组压缩，`mdvaPredictivePaths` 控制路径预测编码。定义见 [Core/Scene.hs](../haskell/src/MathDraw/Core/Scene.hs)。
 - `shipoutMdva path spec frameCount frameAt` 流式写出纯矢量 MDVA v1.1 二进制动画（要求 `frameCount >= 1` 且 `mdvaFpsNum` / `mdvaFpsDen` 为正）。每帧回调 `frameAt k`（`0 <= k < frameCount`）运行在独立的 `withScope ReleaseAll` 作用域内，推送完成后即时回收该帧临时面板；目标文件经临时文件原子发布，若流式生成中途出错或断连则自动触发 `AbortAnim` 并保留原有文件。生成的 `.mdva` 可配合 `mathdraw wrap-html <IN.mdva> <OUT.html> [--title TITLE]` 封装为自包含 HTML Canvas 播放器。
-- `shipoutMdva` 自动选择参考帧差分和网格线端点索引。两项优化都保留当前坐标精度和绘制顺序。使用匹配版本的 `mathdraw wrap-html` 封装新文件。当前播放器可读取旧文件，旧播放器遇到未支持的能力标志会拒绝打开。
+- 逐帧压缩时可自动选择参考帧差分，网格线也可复用顶点索引。两项优化都保留当前坐标精度和绘制顺序。使用匹配版本的 `mathdraw wrap-html` 封装新文件。当前播放器可读取旧文件，旧播放器遇到未支持的能力标志会拒绝打开。
 - MDVA 以 sRGB RGBA8 保留 `Gouraud` 的逐顶点颜色，HTML 播放器在三角形内部插值。`meshPolyhedron` 按面生成法向，相邻面仍可能存在明暗差异。需要连续光照时，可用 `meshParamSurface` 提供平滑法向。旧播放器会拒绝需要 Gouraud 能力的文件。旧动画若已丢失顶点颜色，需从场景重新导出。
 
 
@@ -253,7 +298,7 @@ shipoutMdva   :: FilePath -> MdvaSpec -> Int -> (Int -> Draw Box2D) -> Draw Anim
 - `glyphRunFromPositioned` 批量接收同一实例的最终原点和二维前进量，不再次塑形。对字号缩放后的局部点 (x,y) 应用 (a x+c y,b x+d y)，再加原点。矩阵有限可逆，offset 已计入原点，逻辑总 advance 单独给出。保留查询返回的实例指纹可检测字体变更。可选原文配合从 0 开始的 UTF-8 半开区间，重复区间表示同一 cluster，去重后必须完整覆盖原文。没有可靠映射时原文和所有区间都传 Nothing。`INVALID_CLUSTER`、`INVALID_GLYPH`、`FONT_MISMATCH`、`TEXT_LIMIT` 等通过 DrawError 返回。
 - `PdfOutlines` 输出轮廓，`PdfPreferEmbedded` 首选子集，允许时降级并报告原因，`PdfRequireEmbedded` 要求参与导出预检的语义文字贴印和公告牌成功嵌入。缺少 Unicode 映射仍允许嵌入，报告将对应字形计入 `pdfUnmappedGlyphs`。裁剪相交的文字段按整段统计。权限冲突、限制嵌入、禁止子集或仅位图都保守拒绝。静态 TrueType、CFF、TTC、可变 TrueType 静态化已验证。公式路径、导入 PDF、UV 贴花、挤出和手绘路径保持几何。检查 `pdfEmbeddedGlyphs`、`pdfUnmappedGlyphs` 和实际提取结果，严格嵌入本身不保证可复制。
 - `pdfTexLabels = Nothing` 只写 PDF，`Just []` 也写空标签叠层。TexLabel 依次指定从 0 开始的面板、面板内基线坐标与受信任的 LaTeX 文本。请求叠层时，PDF 文件名只允许 ASCII 字母、数字、点、连字符和下划线，且需以 `.pdf` 结尾。LaTeX 文档需加载 `graphicx` 和 `trimclip`，再从能解析底层 PDF 文件名的位置 `\input{plot.pdf_tex}`。报告记录本次输出的实例、子集字节、位置和降级情况。失败不会用空文件替换旧 PDF。
-- PDF 导入按页框保留留白，`pdfDocPage` 从 1 开始。导入会重建矢量图形，不能保证保留字体、图片及任意效果。普通和准备场景均按图层顺序绘制，每层先 items，再按 stamps 列表顺序贴印。
+- PDF 导入按页框保留留白，`pdfDocPage` 从 1 开始。导入会重建矢量图形，不能保证保留字体、图片及任意效果。普通和准备场景均按图层顺序绘制，每层按 `overlayNodes` 的顺序绘制路径、贴印和子组。
 
 ### 2.9 准备场景与帧
 
@@ -274,7 +319,7 @@ data NodeUpdate = NodeUpdate
 
 在 `withScope ReleaseAll` 内渲染并导出，可在帧结束时回收临时面板。同一帧可共用面板输出 PDF 和 SVG。准备场景及帧面板沿用 daemon 缓存预算，回收后仍不足时返回 `CACHE_BUDGET_EXCEEDED`。默认 512 MiB，可用 `mathdraw daemon --max-cache-mb N` 调整。详见[架构手册](ARCHITECTURE.md#准备场景与逐帧输出)。
 
-### 二维正则化区域（6 个）
+### 二维正则化区域
 
 ```haskell
 regionFromPath       :: FillRule -> AssetFlattenSpec -> [PathCmd] -> Draw Region2
@@ -289,14 +334,14 @@ regionSignedDistance :: Region2 -> [Pt2] -> Draw [Double]
 - `Region2` 为守护进程托管的不透明正则化二维点集句柄（数学 Y-up：外环 CCW、孔洞 CW，支持空集、多孤岛、孔中岛），自动纳入 `withScope` 词法释放与内容哈希缓存。
 - `regionFromPath` 为 Core 唯一路径构造入口，支持曲线自适应展平、未闭合子路径隐式闭合与 `FillNonZero`/`FillEvenOdd` 正则化；`regionFromAsset` 将矢量资产提取为 `Region2`；`regionFromField` 从行主序小端 `f64` 标量场提取 `f(x, y) <= level` 子水平集；`regionBool` 执行并/交/差/异或；`regionComponents`、`regionSign` 与 `regionSignedDistance` 提供分量读取、批量点内外/边界符号分类与基于 2D BVH 的精确带符号欧氏距离查询。
 
-## 3. 守护进程 Protocol v7（`RpcRequest`）
+## 3. 守护进程 Protocol v10（`RpcRequest`）
 
-- **会话与作用域**：`RequireProtocol`（`version: 7`）、`BeginScope`、`EndScope`（`transfer`）、`EndSession`
-- **三维网格构造**：`RegisterPrimitive`（`Cylinder` / `Sphere` / `Cone`）、`RegisterParamSurface`、`RegisterPolyhedron`、`RegisterRevolve`、`RegisterLoft`、`RegisterRegion`、`Sweep`、`ImportMesh3D`、`BuildInstancedMesh`
+- **会话与作用域**：`RequireProtocol`（`version: 10`）、`BeginScope`、`EndScope`（`transfer`）、`EndSession`
+- **三维网格构造**：`RegisterPrimitive`（`Cylinder` / `Sphere` / `Cone`）、`RegisterParamSurface`、`RegisterPolyhedron`、`RegisterRevolve`、`RegisterLoft`、`RegisterRegion`、`Sweep`、`ImportMesh3D`、`BuildInstancedMesh`, `MeshFromField3D`, `MeshFromImplicit`
 - **二维正则化区域**：`RegionFromPath`、`RegionFromAsset`、`RegionFromField`、`RegionBool`、`RegionComponents`、`RegionSign`、`RegionSignedDistance`
-- **三维网格算子与查询**：`TransformMesh`、`SetVertexColors`、`Split`、`BoolOp`、`ProjectMesh`、`IntersectSurfaces`、`IntersectCurveSurface`、`BoundingBox`、`ProjectPoint`、`MeasureScene`
+- **三维网格算子与查询**：`TransformMesh`、`UpdateMeshVertices`, `MeshSignedDistance3D`, `SetVertexColors`、`Split`、`BoolOp`、`ProjectMesh`、`IntersectSurfaces`、`IntersectCurveSurface`、`BoundingBox`、`ProjectPoint`、`MeasureScene`
 - **二维资源**：`ImportAsset`、`ImportPdfDoc`、`ExtractPdfPage`、`FormulaAsset`、`ShapeText`、`BuildPositionedGlyphRun`、`GetGlyphRunItems`、`BuildGlyphRunAsset`、`GetGlyphOutline`、`GetRunOutlines`、`BuildPath2D`、`ParseSvgPath`、`BuildPixelAsset`
-- **UV 映射与渲染**：`WrapWith`、`UnwrapItems`、`Render2DOverlay`、`RenderWith`
+- **UV 映射与渲染**：`WrapWith`、`UnwrapItems`、`Render2DOverlay`、`RenderWith`, `TransformBox`, `StackBoxes`
 - **准备场景**：`PrepareScene`、`MeasurePreparedFrame`、`RenderPreparedFrame`
 - **导出与动画**：`ExportPdf`、`ExportSvg`、`ExportGlb`、`BeginAnim`、`PushAnimFrame`、`FinishAnim`、`AbortAnim`
 
@@ -404,7 +449,7 @@ data TuningSpec = TuningSpec
 
 #### 描边与版本迁移
 
-声明见 [Core/Types.hs](../haskell/src/MathDraw/Core/Types.hs) 的 `StrokeStyle`、`LineJoin`、`LineCap`、`AssetFlattenSpec` 和 [Core/Encode.hs](../haskell/src/MathDraw/Core/Encode.hs) 的 `encStroke`。Core RPC v6 要求 `line_join`（Miter、Round、Bevel）、`line_cap`（Butt、Round、Square）和 `miter_limit`。v5 与 v6 的客户端及 daemon 需配套升级。CAS 仍为 v2。
+声明见 [Core/Types.hs](../haskell/src/MathDraw/Core/Types.hs) 的 `StrokeStyle`、`LineJoin`、`LineCap`、`AssetFlattenSpec` 和 [Core/Encode.hs](../haskell/src/MathDraw/Core/Encode.hs) 的 `encStroke`。Core RPC v10 要求 `line_join`（Miter、Round、Bevel）、`line_cap`（Butt、Round、Square）和 `miter_limit`。CLI、客户端和 daemon 需配套升级。CAS 仍为 v2。
 
 - 旧的三参数画笔按 `StrokeStyle c w ds JoinRound CapRound 4` 迁移。例子 `StrokeStyle (Color 0 0 0 1) 1.35 [] JoinMiter CapButt 20` 选择尖角和平帽。Core 构造器要求写齐所有字段。
 - 线宽与虚线以 pt 计，须有限、非负且能用后端单精度表示。空列表为实线，非空周期必须为正且有限。奇数项按两遍循环。直接绘制时零宽为发丝线，路径资产的零宽描边不产生墨迹。
@@ -419,7 +464,7 @@ strokeAssets :: Draw (Asset2D, Asset2D)
 strokeAssets = do
   let pen = StrokeStyle (Color 0 0 0 1) 1.35 [] JoinMiter CapButt 20
       cmds = [MoveTo (0, 0), LineTo (30, 20), LineTo (60, 0)]
-  a <- assetPath [Path2DItem cmds Nothing (Just pen)]
+  a <- assetPath [Path2DItem cmds Nothing FillNonZero (Just pen)]
   b <- assetSvgPath (AssetFlattenSpec 10) "M 0 20 L 30 0 L 60 20" Nothing (Just pen)
   pure (a, b)
 ```
@@ -545,6 +590,53 @@ data MdvaSpec = MdvaSpec
   , mdvaPlaybackMode :: PlaybackMode
   , mdvaExportPolicy :: ExportPolicy
   , mdvaBackground   :: Color
+  , mdvaGopSize :: Int
+  , mdvaPredictivePaths :: Bool
+  }
+
+data RdoProfile = RdoProfile
+  { rdoMaxErrPt :: Double
+  , rdoQpPt     :: Double
+  , rdoLambda   :: Double
+  }
+
+data ScalarChannel
+  = ChannelAutoPca Double
+  | ChannelLuminance
+  | ChannelHue
+
+data IsoBandSpec = IsoBandSpec
+  { isoBands      :: Int
+  , isoGamma      :: Double
+  , isoChannel    :: ScalarChannel
+  , isoMinAreaPt2 :: Double
+  , isoRdo        :: RdoProfile
+  }
+
+data ContourSpec = ContourSpec
+  { clLevels   :: Int
+  , clGamma    :: Double
+  , clChannel  :: ScalarChannel
+  , clStroke   :: StrokeStyle
+  , clBaseFill :: Maybe Color
+  , clRdo      :: Maybe RdoProfile
+  }
+
+data TriVectorizeMode
+  = TriKeepRaw
+  | TriIsoBands IsoBandSpec
+  | TriContourLines ContourSpec
+
+data RasterPolicy
+  = RasterKeep
+  | RasterDropAll
+  | RasterDropWrappedOnly
+
+data BoxTransformSpec = BoxTransformSpec
+  { btTriMode      :: TriVectorizeMode
+  , btStrokeRdo    :: Maybe RdoProfile
+  , btPolyRdo      :: Maybe RdoProfile
+  , btRasterPolicy :: RasterPolicy
   }
 
 data AnimReport = AnimReport
@@ -571,9 +663,19 @@ data AnimReport = AnimReport
 data PathCmd
   = MoveTo Pt2 | LineTo Pt2 | CubicTo Pt2 Pt2 Pt2 | QuadTo Pt2 Pt2
   | ArcTo Double Double Double Bool Bool Pt2 | ClosePath
-data Path2DItem       = Path2DItem { pathCmds :: [PathCmd], pathFill :: Maybe Color, pathStroke :: Maybe StrokeStyle }
+data Path2DItem       = Path2DItem { pathCmds :: [PathCmd], pathFill :: Maybe Color, pathFillRule :: FillRule, pathStroke :: Maybe StrokeStyle }
 data StampedAsset2D   = StampedAsset2D { stampXPt :: Double, stampYPt :: Double, stampWidthPt :: Double, stampHeightPt :: Double, stampAsset :: Asset2D, stampColor :: Maybe Color }
-data Overlay2DLayer   = Overlay2DLayer { overlayClip :: Maybe [PathCmd], overlayItems :: [Path2DItem], overlayStamps :: [StampedAsset2D] }
+data OverlayNode
+  = OverlayPath Path2DItem
+  | OverlayStamp StampedAsset2D
+  | OverlayGroup Overlay2DLayer
+
+data Overlay2DLayer = Overlay2DLayer
+  { overlayClip     :: Maybe [PathCmd]
+  , overlayClipRule :: FillRule
+  , overlayOpacity  :: Double
+  , overlayNodes    :: [OverlayNode]
+  }
 
 data UVRect     = UVRect Double Double Double Double
 data WrapSpec   = WrapSpec { wrapLift :: Double, wrapSubdivMax :: Double }

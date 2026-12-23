@@ -229,36 +229,52 @@ fn boundary_root(
     (a.f_world.abs() <= cfg.tol && b.f_world.abs() <= cfg.tol).then_some(x)
 }
 
-fn compute_step_tangent(
-    f1: &NumericFunction,
-    f2: &NumericFunction,
-    curr: DVec3,
-    prev_dir: DVec3,
-    ws1: &mut NumericWorkspace,
-    ws2: &mut NumericWorkspace,
-) -> DVec3 {
-    let (Some(e1), Some(e2)) = (eval_compiled_normalized(f1, curr, ws1), eval_compiled_normalized(f2, curr, ws2))
-    else {
-        return prev_dir;
-    };
-    let raw = e1.grad_world.cross(e2.grad_world);
-    if raw.length_squared() < scalar::SSI_TANGENT_SQ_EPS {
-        return prev_dir;
-    }
-    let unit = raw.normalize();
-    if unit.dot(prev_dir) < 0.0 {
-        -unit
-    } else {
-        unit
-    }
-}
-
 struct SsiTraceCtx<'a> {
     f1: &'a NumericFunction,
     f2: &'a NumericFunction,
     step_len: f64,
     singularities: &'a [DVec3],
     cfg: &'a SsiSpec,
+}
+
+impl SsiTraceCtx<'_> {
+    fn tangent(&self, p: DVec3, ws1: &mut NumericWorkspace, ws2: &mut NumericWorkspace) -> Option<DVec3> {
+        let a = eval_compiled_normalized(self.f1, p, ws1)?;
+        let b = eval_compiled_normalized(self.f2, p, ws2)?;
+        let cross = a.grad_world.cross(b.grad_world);
+        (cross.length_squared() >= scalar::SSI_GRAM_DET_MIN).then_some(cross)
+    }
+
+    fn advance(
+        &self,
+        curr: DVec3,
+        direction: DVec3,
+        mut step: f64,
+        ws1: &mut NumericWorkspace,
+        ws2: &mut NumericWorkspace,
+    ) -> Option<(DVec3, DVec3, f64)> {
+        let tol = self.cfg.tol.max(crate::tolerance::seam::SSI_RESIDUAL_TOL_FLOOR);
+        for _ in 0..=scalar::SSI_STEP_HALVINGS {
+            let guess = curr + direction * step;
+            let projected =
+                gauss_newton_project_compiled(self.f1, self.f2, guess, self.cfg.max_newton_iters, tol, ws1, ws2);
+            if let Some(next) = projected.filter(|p| p.distance(guess) <= step * scalar::SSI_CORRECTION_RATIO) {
+                let cross = self.tangent(next, ws1, ws2)?;
+                // Residual alone cannot distinguish a tiny regular loop from an
+                // isolated contact. Require a resolved transverse displacement.
+                if step * cross.length() <= tol * scalar::SSI_RESOLUTION_FACTOR {
+                    return None;
+                }
+                let tangent = cross.normalize();
+                let alignment = tangent.dot(direction);
+                if alignment.abs() >= scalar::SSI_TURN_COS_MIN {
+                    return Some((next, tangent * alignment.signum(), step));
+                }
+            }
+            step *= 0.5;
+        }
+        None
+    }
 }
 
 fn trace_branch_dir(
@@ -270,23 +286,15 @@ fn trace_branch_dir(
 ) -> Vec<DVec3> {
     let mut pts = Vec::new();
     let mut curr = start;
-    let mut prev_dir = init_dir;
+    let mut dir = init_dir;
+    let mut step = ctx.step_len;
 
-    for step_idx in 0..ctx.cfg.max_trace_steps {
-        let tang = compute_step_tangent(ctx.f1, ctx.f2, curr, prev_dir, ws1, ws2);
-
-        let guess = curr + tang * ctx.step_len;
-        let Some(next) =
-            gauss_newton_project_compiled(ctx.f1, ctx.f2, guess, ctx.cfg.max_newton_iters, ctx.cfg.tol, ws1, ws2)
-        else {
-            break;
-        };
-
-        if let Some(&sing) = ctx.singularities.iter().find(|s| s.distance(next) < ctx.step_len * 0.9) {
+    for _ in 0..ctx.cfg.max_trace_steps {
+        let Some((next, tangent, accepted)) = ctx.advance(curr, dir, step, ws1, ws2) else { break };
+        if let Some(&sing) = ctx.singularities.iter().find(|s| s.distance(next) < accepted * scalar::SSI_ANCHOR_RATIO) {
             pts.push(sing);
             break;
         }
-
         if !in_bbox(next, ctx.cfg.bbox_min, ctx.cfg.bbox_max) {
             if let Some(edge_pt) = clip_step_to_bbox(curr, next, ctx.cfg.bbox_min, ctx.cfg.bbox_max)
                 .and_then(|x| boundary_root(ctx.f1, ctx.f2, x, ctx.cfg, ws1, ws2))
@@ -295,14 +303,25 @@ fn trace_branch_dir(
             }
             break;
         }
-        pts.push(next);
-        prev_dir = (next - curr).normalize_or_zero();
-        curr = next;
 
-        if step_idx > 6 && curr.distance(start) < ctx.step_len * 0.85 {
+        // Close on the first aligned return from behind the starting normal
+        // plane. Do not append an overshooting point and retrace a chord.
+        let offset = next - start;
+        if pts.len() >= 2
+            && (curr - start).dot(init_dir) < 0.0
+            && offset.length() < accepted * scalar::SSI_CLOSE_RATIO
+            && tangent.dot(init_dir) >= scalar::SSI_TURN_COS_MIN
+        {
+            if offset.dot(init_dir) < 0.0 && offset.length() > accepted * scalar::SSI_CORRECTION_RATIO {
+                pts.push(next);
+            }
             pts.push(start);
             break;
         }
+        pts.push(next);
+        curr = next;
+        dir = tangent;
+        step = (accepted * 2.0).min(ctx.step_len);
     }
     pts
 }
@@ -462,19 +481,10 @@ pub fn intersect_implicit_exprs(
         let start = seeds[seed_idx];
         visited[seed_idx] = true;
 
-        let Some(e1) = eval_compiled_normalized(&c1, start, &mut ws1) else {
-            continue;
-        };
-        let Some(e2) = eval_compiled_normalized(&c2, start, &mut ws2) else {
-            continue;
-        };
-        let t0 = e1.grad_world.cross(e2.grad_world).normalize_or_zero();
-        if t0.length_squared() < 0.5 {
-            continue;
-        }
-
+        let Some(tangent) = trace_ctx.tangent(start, &mut ws1, &mut ws2) else { continue };
+        let t0 = tangent.normalize();
         let fwd = trace_branch_dir(&trace_ctx, start, t0, &mut ws1, &mut ws2);
-        let is_closed = fwd.last().is_some_and(|&end| end.distance(start) < step_len * 0.5);
+        let is_closed = fwd.last() == Some(&start);
         let mut branch = Vec::new();
         if !is_closed {
             let mut bwd = trace_branch_dir(&trace_ctx, start, -t0, &mut ws1, &mut ws2);
@@ -513,6 +523,49 @@ impl SsiSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sphere_pair(distance: f64, span: f64, res: usize, tol: f64) -> Vec<Vec<DVec3>> {
+        let cfg = SsiSpec {
+            bbox_min: DVec3::splat(-span),
+            bbox_max: DVec3::splat(span),
+            grid_res: res,
+            max_newton_iters: if tol == 1e-10 { 12 } else { 14 },
+            tol,
+            max_trace_steps: 4000,
+        };
+        let h = distance / 2.0;
+        intersect_implicit_surfaces(&format!("x^2+y^2+(z+{h})^2-1"), &format!("x^2+y^2+(z-{h})^2-1"), &[], cfg).unwrap()
+    }
+
+    #[test]
+    fn near_tangent_loops_close_once_in_order() {
+        for (d, span, res, tol) in [(1.9999, 2.5, 24, 1e-10), (1.999999, 1.2, 96, 1e-8), (1.9999, 0.03, 24, 1e-8)] {
+            let branches = sphere_pair(d, span, res, tol);
+            assert_eq!(branches.len(), 1);
+            let br = &branches[0];
+            assert_eq!(br.first(), br.last());
+            let mut turns = 0.0;
+            let mut length = 0.0;
+            for pair in br.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                turns += a.cross(b).z.atan2(a.dot(b)).abs();
+                length += a.distance(b);
+                assert!(a.z.abs() <= tol);
+                assert!((a.length_squared() + d * d / 4.0 - 1.0).abs() <= 2.1 * tol);
+            }
+            assert!((turns - std::f64::consts::TAU).abs() < 1e-8);
+            assert!((length / (std::f64::consts::TAU * (1.0 - d * d / 4.0).sqrt()) - 1.0).abs() < 0.005);
+        }
+    }
+
+    #[test]
+    fn numerical_contact_does_not_trace_spurious_loops() {
+        for d in [2.0, 2.000001] {
+            for (span, tol) in [(1.2, 1e-8), (0.003, 1e-8), (2.5, 1e-10)] {
+                assert!(sphere_pair(d, span, 24, tol).is_empty());
+            }
+        }
+    }
 
     #[test]
     fn viviani_ssi_converges_to_exact_equations_and_anchors_singularity() {

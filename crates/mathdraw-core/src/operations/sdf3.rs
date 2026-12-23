@@ -140,7 +140,14 @@ impl MeshSdfAccel {
         Ok(Self { tris, nodes, surface_eps, pseudonormals })
     }
 
+    /// The query must use the same sign convention as the acceleration structure,
+    /// including when the point lies within the surface tolerance.
     pub fn eval_point(&self, p: DVec3, mode: SdfSignMode) -> Result<f64, SdfError> {
+        let normals = match (mode, self.pseudonormals.as_ref()) {
+            (SdfSignMode::WindingNumber, None) => None,
+            (SdfSignMode::Pseudonormal, Some(data)) => Some(data),
+            _ => return Err(SdfError::new("SDF_MODE_MISMATCH", "SDF query mode differs from build mode")),
+        };
         if !p.is_finite() {
             return Err(SdfError::new("NON_FINITE_GEOMETRY", "SDF query point is non-finite"));
         }
@@ -153,13 +160,9 @@ impl MeshSdfAccel {
         if dist <= self.surface_eps {
             return Ok(0.0);
         }
-        let inside = match mode {
-            SdfSignMode::WindingNumber => self.winding_number(0, p) >= 0.5,
-            SdfSignMode::Pseudonormal => {
-                let pn = self.pseudonormals.as_ref().expect("pseudonormals built for Pseudonormal mode");
-                let n = pn.normal_for(best_tri, best_feat);
-                (p - best_pt).dot(n) < 0.0
-            }
+        let inside = match normals {
+            None => self.winding_number(0, p) >= 0.5,
+            Some(pn) => (p - best_pt).dot(pn.normal_for(best_tri, best_feat)) < 0.0,
         };
         Ok(if inside { -dist } else { dist })
     }
@@ -496,6 +499,19 @@ mod tests {
     use super::*;
     use crate::primitives::field3::{mesh_from_field3_par, FieldBoundaryMode};
     use crate::SphereSpec;
+
+    #[test]
+    fn sdf3_rejects_mode_mismatch_before_surface_shortcut() {
+        use SdfSignMode::{Pseudonormal, WindingNumber};
+        let sphere = TriMesh3D::sphere(SphereSpec { center: DVec3::ZERO, radius: 1.0, u_segs: 12, v_segs: 8 });
+        for (build, query) in [(WindingNumber, Pseudonormal), (Pseudonormal, WindingNumber)] {
+            let accel = MeshSdfAccel::build(&sphere, build).unwrap();
+            for p in [sphere.vertices[0].pos, DVec3::ZERO, DVec3::X * 2.0] {
+                assert_eq!(accel.eval_point(p, query).unwrap_err().code, "SDF_MODE_MISMATCH");
+                assert!(accel.eval_point(p, build).is_ok());
+            }
+        }
+    }
 
     #[test]
     fn sdf3_sphere_winding_and_pseudonormal_agree_and_surface_clamps_to_positive_zero() {

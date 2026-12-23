@@ -16,7 +16,7 @@ from stroke_audit.pdf import read, triangles
 
 sys.path.insert(0, str(Path(__file__).parent / "text_audit"))
 from lifecycle import VIEW, asset, reject, shape
-from session import daemon, stamp
+from session import CORE_RPC_VERSION, daemon, overlay_layer, stamp
 
 ROOT = Path("target/stroke-audit")
 OUT = Path("review/stroke")
@@ -52,7 +52,7 @@ def label(rpc, text, x, y, size=12.0):
 
 
 def overlay(rpc, w, h, items, stamps=()):
-    return rpc("Render2DOverlay", viewport_pt=[w, h], layer={"items": items, "stamps": stamps})["diagram"]
+    return rpc("Render2DOverlay", viewport_pt=[w, h], layer=overlay_layer(items, stamps))["diagram"]
 
 
 def export(rpc, diagram, base):
@@ -86,7 +86,7 @@ def check_matrix():
 
 
 def validate(rpc):
-    reject(rpc, "RequireProtocol", "PROTOCOL_MISMATCH", version=6)
+    reject(rpc, "RequireProtocol", "PROTOCOL_MISMATCH", version=CORE_RPC_VERSION - 1)
     cmd = line([(0.0, 0.0), (5.0, 5.0)], pen())
     wrong = [
         {"width_pt": -1.0},
@@ -385,10 +385,12 @@ def combine(baseline):
 if __name__ == "__main__":
     args = argparse.ArgumentParser()
     args.add_argument("--baseline", action="store_true", help="include archived v5 Lab fixtures and handshake")
+    args.add_argument("--proofs-only", action="store_true", help="Skip combining stress sheets")
     opt = args.parse_args()
     ROOT.mkdir(parents=True, exist_ok=True)
     OUT.mkdir(parents=True, exist_ok=True)
-    with daemon(Path("target/release/mathdraw-daemon"), 7, ROOT / "check.log") as client:
+    with daemon(Path("target/release/mathdraw-daemon"), CORE_RPC_VERSION, ROOT / "check.log") as client:
         for check in [validate, coordinates, alpha, assets, frames, colored_coverage]:
             check(client)
-    combine(opt.baseline)
+    if not opt.proofs_only:
+        combine(opt.baseline)

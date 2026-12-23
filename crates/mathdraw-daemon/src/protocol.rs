@@ -6,7 +6,7 @@ use mathdraw_core::{
 use mathdraw_core::{GeomHandle, GeomInput};
 use serde::{Deserialize, Serialize};
 
-pub const CORE_RPC_VERSION: u32 = 10;
+pub use mathdraw_daemon::CORE_RPC_VERSION;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub enum RpcSolver {
@@ -523,7 +523,7 @@ fn default_anim_background() -> ColorRgba {
     ColorRgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
 }
 
-/// Immediate Unix Domain Socket RPC request (MessagePack, Protocol v7).
+/// Immediate Unix Domain Socket RPC request (MessagePack).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum SdfQuery3D {

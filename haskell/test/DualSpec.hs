@@ -175,7 +175,7 @@ runLiveIntegration sockPath outDir = do
         assertTrue ("output exists: " ++ p) ex
         sz <- getFileSize p
         assertTrue ("output non-empty: " ++ p) (sz > 0)) [pdfPath, svgPath, glbPath]
-      putStrLn "Live Core v3 daemon integration test passed."
+      putStrLn "Live Core daemon integration test passed."
 
 testPlainLayer :: Double -> IO ()
 testPlainLayer eps = do

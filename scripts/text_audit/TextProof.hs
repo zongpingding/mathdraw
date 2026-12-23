@@ -23,7 +23,7 @@ proof dir = C.withScope C.ReleaseAll $ do
     ink <- C.assetGlyphRun (C.Color 0 0 0 1) clone
     let (w,h) = C.assetSizePt ink
         item = C.StampedAsset2D 8 8 w h ink Nothing
-    C.renderOverlay (C.Viewport (w+16) (h+16)) (C.Overlay2DLayer Nothing [] [item])
+    C.renderOverlay (C.Viewport (w+16) (h+16)) (C.Overlay2DLayer Nothing C.FillNonZero 1 [C.OverlayStamp item])
   let sheet = C.hcat [panel,panel]
   C.shipoutSvg (dir ++ "/outlines.svg") sheet
   outline <- C.shipoutPdf (dir ++ "/outlines.pdf") (C.PdfSpec C.PdfOutlines Nothing) sheet

@@ -63,7 +63,9 @@ def check_static_hygiene():
         cur_fn = None
         cur_start = 0
         for idx, line in enumerate(lines, 1):
-            if re.match(r"^[a-z][A-Za-z0-9_']*\s*::", line):
+            # A signature can start on the line following the function name.
+            next_line = lines[idx] if idx < len(lines) else ""
+            if re.match(r"^[a-z][A-Za-z0-9_']*\s*::", line + "\n" + next_line):
                 if cur_fn and (idx - cur_start) > 100:
                     raise AssertionError(f"Function {cur_fn} in {p.name} exceeds 100 lines ({idx - cur_start}L)")
                 cur_fn = line.split("::")[0].strip()
@@ -312,6 +314,33 @@ def run_smoke():
             sock.unlink()
 
 
+def review_jobs():
+    return [
+        ("01_multi_panel_gaussian", LAB_ROOT / "demos" / "MultiPanelGaussian.hs", "figure"),
+        ("02_quick_plot_2d", LAB_ROOT / "demos" / "QuickPlot2D.hs", "figure"),
+        ("02b_envelope", LAB_ROOT / "demos" / "QuickPlot2D.hs", "envelope"),
+        ("03_discontinuous_plot", LAB_ROOT / "demos" / "DiscontinuousPlot.hs", "figure"),
+        ("04_helix_section_3d", LAB_ROOT / "demos" / "HelixSection3D.hs", "figure"),
+        ("05_oblique_section", LAB_ROOT / "demos" / "ObliqueSection.hs", "figure"),
+        ("06_cylinder_decal", LAB_ROOT / "demos" / "CylinderDecal.hs", "figure"),
+        ("07_tangent_integral", LAB_ROOT / "demos" / "TangentIntegral.hs", "figure"),
+        ("08_taylor_family", LAB_ROOT / "demos" / "TaylorFamily.hs", "figure"),
+        ("09_geometry_marks", LAB_ROOT / "demos" / "GeometryMarks.hs", "figure"),
+        ("10_phase_portrait", LAB_ROOT / "demos" / "PhasePortrait.hs", "figure"),
+        ("11_gradient_contours", LAB_ROOT / "demos" / "GradientContours.hs", "figure"),
+        ("12_normal_section", LAB_ROOT / "demos" / "NormalSection.hs", "figure"),
+        ("12_normal_section_paper", LAB_ROOT / "demos" / "NormalSection.hs", "paper"),
+        ("13_wave_split", LAB_ROOT / "demos" / "WaveSplit.hs", "figure"),
+        ("14_torus_knot", LAB_ROOT / "demos" / "TorusKnot.hs", "figure"),
+        ("15_net_study", LAB_ROOT / "demos" / "NetStudy.hs", "figure"),
+        ("16_orbit_triptych", LAB_ROOT / "demos" / "OrbitMotion.hs", "figure"),
+        ("16b_orbit_storyboard", LAB_ROOT / "demos" / "OrbitMotion.hs", "storyboard"),
+        ("17_transform_comparison", LAB_ROOT / "demos" / "TransformComparison.hs", "figure"),
+        ("style_01_paper", LAB_ROOT / "demos" / "StyleReplications.hs", "gauss01Paper"),
+        ("style_07_textbook", LAB_ROOT / "demos" / "StyleReplications.hs", "work07Textbook"),
+    ]
+
+
 def run_all():
     check_static_hygiene()
     sock = Path(f"/tmp/mathdraw-lab-all-{os.getpid()}.sock")
@@ -320,29 +349,7 @@ def run_all():
     try:
         run_labspec(sock)
         print("[All 16 Works] Rendering all 16 works + variants + style replications + experiments...")
-        jobs = [
-            ("01_multi_panel_gaussian", LAB_ROOT / "demos" / "MultiPanelGaussian.hs", "figure"),
-            ("02_quick_plot_2d", LAB_ROOT / "demos" / "QuickPlot2D.hs", "figure"),
-            ("02b_envelope", LAB_ROOT / "demos" / "QuickPlot2D.hs", "envelope"),
-            ("03_discontinuous_plot", LAB_ROOT / "demos" / "DiscontinuousPlot.hs", "figure"),
-            ("04_helix_section_3d", LAB_ROOT / "demos" / "HelixSection3D.hs", "figure"),
-            ("05_oblique_section", LAB_ROOT / "demos" / "ObliqueSection.hs", "figure"),
-            ("06_cylinder_decal", LAB_ROOT / "demos" / "CylinderDecal.hs", "figure"),
-            ("07_tangent_integral", LAB_ROOT / "demos" / "TangentIntegral.hs", "figure"),
-            ("08_taylor_family", LAB_ROOT / "demos" / "TaylorFamily.hs", "figure"),
-            ("09_geometry_marks", LAB_ROOT / "demos" / "GeometryMarks.hs", "figure"),
-            ("10_phase_portrait", LAB_ROOT / "demos" / "PhasePortrait.hs", "figure"),
-            ("11_gradient_contours", LAB_ROOT / "demos" / "GradientContours.hs", "figure"),
-            ("12_normal_section", LAB_ROOT / "demos" / "NormalSection.hs", "figure"),
-            ("12_normal_section_paper", LAB_ROOT / "demos" / "NormalSection.hs", "paper"),
-            ("13_wave_split", LAB_ROOT / "demos" / "WaveSplit.hs", "figure"),
-            ("14_torus_knot", LAB_ROOT / "demos" / "TorusKnot.hs", "figure"),
-            ("15_net_study", LAB_ROOT / "demos" / "NetStudy.hs", "figure"),
-            ("16_orbit_triptych", LAB_ROOT / "demos" / "OrbitMotion.hs", "figure"),
-            ("16b_orbit_storyboard", LAB_ROOT / "demos" / "OrbitMotion.hs", "storyboard"),
-            ("style_01_paper", LAB_ROOT / "demos" / "StyleReplications.hs", "gauss01Paper"),
-            ("style_07_textbook", LAB_ROOT / "demos" / "StyleReplications.hs", "work07Textbook"),
-        ]
+        jobs = review_jobs()
         for name, hs, tgt in jobs:
             pdf = tmp_dir / f"{name}.pdf"
             run_cli_figure(sock, hs, pdf, tgt)

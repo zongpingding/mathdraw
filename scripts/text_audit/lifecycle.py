@@ -1,10 +1,10 @@
-"""v6 socket regression for snapshot ownership, placement and ordered raster stamps."""
+"""Core socket regression for snapshot ownership, placement and ordered raster stamps."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 import shutil
 
-from session import COLOR, daemon, panel, stamp
+from session import CORE_RPC_VERSION, COLOR, daemon, overlay_layer, panel, stamp
 
 DEST = Path("target/text-audit/after")
 FIXTURES = Path("assets/text")
@@ -39,7 +39,7 @@ def svg(rpc, diagram, name):
 
 
 def leases(rpc, path):
-    reject(rpc,"RequireProtocol","PROTOCOL_MISMATCH",version=6)
+    reject(rpc,"RequireProtocol","PROTOCOL_MISMATCH",version=CORE_RPC_VERSION - 1)
     shutil.copyfile(FIXTURES / "Latin.ttf",path)
     source = font(path)
     rpc("BeginScope")
@@ -97,7 +97,7 @@ def ordered(rpc):
     item = dict(cmds=cmds,fill=dict(r=0.,g=1.,b=0.,a=1.))
     vector = rpc("BuildPath2D",items=[item])
     stamps = [stamp(ink,0.,0.),stamp(raster,2.,2.),stamp(vector,0.,0.),stamp(ink,10.,2.)]
-    layers = [dict(items=[item],stamps=stamps),dict(stamps=[stamp(raster,5.,5.)])]
+    layers = [overlay_layer([item],stamps),overlay_layer(stamps=[stamp(raster,5.,5.)])]
     scene = dict(meshes=[],curves=[],decals=[],overlays_2d=layers)
     direct = rpc("Render2DOverlay",layer=layers[0],viewport_pt=[80.,40.])["diagram"]
     check_order(svg(rpc,direct,"ordered-direct"),False)
@@ -132,7 +132,7 @@ def check_order(svg_bytes, two_layers):
 
 def check(binary):
     DEST.mkdir(parents=True,exist_ok=True)
-    with TemporaryDirectory() as tmp, daemon(binary,7,DEST/"leases.log",8) as rpc:
+    with TemporaryDirectory() as tmp, daemon(binary,CORE_RPC_VERSION,DEST/"leases.log",8) as rpc:
         handle = leases(rpc,Path(tmp)/"字体样本.ttf")
         ordered(rpc)
         address = rpc.conn.getpeername()
@@ -145,12 +145,12 @@ def check(binary):
             conn.connect(address)
             with conn.makefile("rb") as stream:
                 other = Session(conn,stream,rpc.pid)
-                other("RequireProtocol",version=7)
-                reject(other,"Render2DOverlay",viewport_pt=[10.,10.],layer=dict(stamps=[
+                other("RequireProtocol",version=CORE_RPC_VERSION)
+                reject(other,"Render2DOverlay",viewport_pt=[10.,10.],layer=overlay_layer(stamps=[
                     dict(x_pt=0.,y_pt=0.,width_pt=2.,height_pt=2.,asset=handle)]))
                 shape(other,"AV")
                 other("EndSession")
-    print("v7 lease, snapshot, ordered stamp and prepared scene checks passed")
+    print("Core lease, snapshot, ordered stamp and prepared scene checks passed")
 
 
 if __name__ == "__main__":

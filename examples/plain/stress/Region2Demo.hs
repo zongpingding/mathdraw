@@ -98,7 +98,7 @@ buildFieldStencil = do
   regGlyph <- regionFromPath FillNonZero defaultFlatten regGlyphCmds
   regionBool RegionDifference regField regGlyph
 
--- Panel 1: 4 Boolean ops on island-in-hole + bar, with regionClassify probe dots
+-- Panel 1: 4 Boolean ops on island-in-hole + bar, with regionSign probe dots
 panel1Booleans :: Draw Box2D
 panel1Booleans = do
   a <- buildNested4
@@ -116,7 +116,7 @@ panel1Booleans = do
   quadItems <- mapM (\(op, (ox, oy), col) -> do
     res <- regionBool op a bar
     comps <- regionComponents res
-    cls <- regionClassify res probePts
+    cls <- regionSign res probePts
     let sx = 15.5
         sy = 15.5
         cx = ox + 34.0

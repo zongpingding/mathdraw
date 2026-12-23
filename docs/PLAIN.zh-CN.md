@@ -252,6 +252,10 @@ doubleArrowCurve :: StrokeStyle -> Maybe StrokeStyle -> MarkerKind -> [Pt3] -> S
 wrappedNode      :: Wrapped3D -> Scene3D
 labelNode        :: Label3D -> Scene3D
 marker3dNode     :: Marker3D -> Scene3D
+defaultOverlayLayer :: Overlay2DLayer
+overlayFromNodes :: [OverlayNode] -> Overlay2DLayer
+overlayFromPaths :: [Path2DItem] -> Overlay2DLayer
+overlayFromStamps :: [StampedAsset2D] -> Overlay2DLayer
 overlayNode      :: Overlay2DLayer -> Scene3D
 ```
 
@@ -262,7 +266,7 @@ overlayNode      :: Overlay2DLayer -> Scene3D
 
 **注意：`meshNode` 与 `meshNodeAt` 返回 `Scene3D`，不是 `MeshNode` 记录。需要记录时使用 `MeshNode` 构造器。**
 
-`Overlay2DLayer` 没有 `Monoid` 实例。用 `mconcat (map overlayNode layers)` 合成场景，场景保留列表顺序和每层独立的裁剪域。PDF 和 SVG 逐层绘制，层内先画 items，再按 stamps 顺序绘制矢量、文字和位图。[符号速查](SYMBOLS.md)
+`Overlay2DLayer` 没有 `Monoid` 实例。用 `mconcat (map overlayNode layers)` 合成场景，场景保留列表顺序和每层独立的裁剪域。PDF 和 SVG 在层内按 `overlayNodes` 的顺序绘制路径、贴印和子组。[符号速查](SYMBOLS.md)
 
 ### 2.6 记录修改器（14）
 
