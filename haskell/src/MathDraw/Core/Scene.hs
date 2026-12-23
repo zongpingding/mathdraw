@@ -158,8 +158,38 @@ parseDiagram val = do
     "StrutY" -> StrutY2D <$> (lookupKey "height_pt" d >>= expectDouble)
     _ -> Left ("Unexpected diagram kind: " ++ kind)
 
+validateChannel :: ScalarChannel -> Maybe String
+validateChannel (ChannelAutoPca r)
+  | isNaN r || isInfinite r || r < 0 || r > 1 =
+      Just ("invalid AutoPca min_variance_ratio " ++ show r ++ ": must be in [0, 1]")
+validateChannel _ = Nothing
+
+validateBoxTransformSpec :: BoxTransformSpec -> Maybe String
+validateBoxTransformSpec spec = case btTriMode spec of
+  TriKeepRaw -> Nothing
+  TriIsoBands iso
+    | isoBands iso <= 0 ->
+        Just ("TriIsoBands requires bands >= 1 (got " ++ show (isoBands iso) ++ ")")
+    | isoBands iso > 512 ->
+        Just ("TriIsoBands bands " ++ show (isoBands iso) ++ " exceeds max 512")
+    | isNaN (isoGamma iso) || isInfinite (isoGamma iso) || isoGamma iso <= 0 ->
+        Just ("TriIsoBands gamma " ++ show (isoGamma iso) ++ " must be finite and > 0")
+    | isNaN (isoMinAreaPt2 iso) || isInfinite (isoMinAreaPt2 iso) || isoMinAreaPt2 iso < 0 ->
+        Just ("TriIsoBands min_area_pt2 " ++ show (isoMinAreaPt2 iso) ++ " must be finite and >= 0")
+    | otherwise -> validateChannel (isoChannel iso)
+  TriContourLines cl
+    | clLevels cl <= 0 ->
+        Just ("TriContourLines requires levels >= 1 (got " ++ show (clLevels cl) ++ ")")
+    | clLevels cl > 512 ->
+        Just ("TriContourLines levels " ++ show (clLevels cl) ++ " exceeds max 512")
+    | isNaN (clGamma cl) || isInfinite (clGamma cl) || clGamma cl <= 0 ->
+        Just ("TriContourLines gamma " ++ show (clGamma cl) ++ " must be finite and > 0")
+    | otherwise -> validateChannel (clChannel cl)
+
 transformBox :: BoxTransformSpec -> Box2D -> Draw Box2D
-transformBox spec box = rpcDraw req (\kvs -> lookupKey "diagram" kvs >>= parseDiagram)
+transformBox spec box = case validateBoxTransformSpec spec of
+  Just msg -> drawError (DrawError "INVALID_TRANSFORM_SPEC" msg)
+  Nothing -> rpcDraw req (\kvs -> lookupKey "diagram" kvs >>= parseDiagram)
   where
     req = MpMap
       [ ("op", MpStr "TransformBox")

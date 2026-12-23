@@ -64,6 +64,7 @@ fn style(cmds: Vec<PathCmd>, c: C, width: f32) -> Path2DItem {
         fill: (width == 0.).then_some(c),
         fill_rule: mathdraw_core::FillRule::NonZero,
         stroke: (width > 0.).then(|| StrokeStyle::solid(c, width)),
+        dash_offset_pt: 0.0,
     }
 }
 fn pt_key(p: P, snap: f64) -> PtKey {

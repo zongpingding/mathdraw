@@ -1,20 +1,11 @@
-//! Coalesces contiguous same-style stroke paths inside a 2D overlay layer and stitches
-//! connected open polyline segments into maximal chains before RDO curve fitting.
-
-use std::collections::HashMap;
+//! Semantically faithful RDO stroke optimizer for a 2D overlay layer.
+//! Never reorders across distinct styles, never reverses path direction, and
+//! never merges dashed or semi-transparent strokes (preserving dash phase and alpha compositing).
 
 use glam::DVec2 as V;
 use mathdraw_core::{FillRule, Overlay2DLayer, OverlayNode, Path2DItem, PathCmd, StrokeStyle};
 
 use super::rdo_fit::{append_fitted_2d, RdoProfile};
-
-const STITCH_GRID: f64 = 16.0;
-
-type Key = (i32, i32);
-
-fn skey(v: V) -> Key {
-    ((v.x * STITCH_GRID).round() as i32, (v.y * STITCH_GRID).round() as i32)
-}
 
 fn same_stroke(a: &StrokeStyle, b: &StrokeStyle) -> bool {
     a.color.r.to_bits() == b.color.r.to_bits()
@@ -29,7 +20,16 @@ fn same_stroke(a: &StrokeStyle, b: &StrokeStyle) -> bool {
         && a.dash_pt.iter().zip(&b.dash_pt).all(|(x, y)| x.to_bits() == y.to_bits())
 }
 
-fn extract_polylines(cmds: &[PathCmd], polys: &mut Vec<Vec<V>>, passthrough: &mut Vec<PathCmd>) {
+fn is_mergeable_solid_stroke(item: &Path2DItem) -> bool {
+    let Some(ref st) = item.stroke else { return false };
+    item.fill.is_none() && st.color.a >= 1.0 && st.dash_pt.is_empty() && item.dash_offset_pt == 0.0
+}
+
+fn exact_same_point(a: V, b: V) -> bool {
+    a.x.to_bits() == b.x.to_bits() && a.y.to_bits() == b.y.to_bits()
+}
+
+fn extract_polylines(cmds: &[PathCmd], polys: &mut Vec<(Vec<V>, bool)>, passthrough: &mut Vec<PathCmd>) {
     let has_curves =
         cmds.iter().any(|c| matches!(c, PathCmd::QuadTo { .. } | PathCmd::CubicTo { .. } | PathCmd::ArcTo { .. }));
     if has_curves {
@@ -41,7 +41,7 @@ fn extract_polylines(cmds: &[PathCmd], polys: &mut Vec<Vec<V>>, passthrough: &mu
         match *cmd {
             PathCmd::MoveTo { x, y } => {
                 if cur.len() >= 2 {
-                    polys.push(std::mem::take(&mut cur));
+                    polys.push((std::mem::take(&mut cur), false));
                 } else {
                     cur.clear();
                 }
@@ -49,130 +49,114 @@ fn extract_polylines(cmds: &[PathCmd], polys: &mut Vec<Vec<V>>, passthrough: &mu
             }
             PathCmd::LineTo { x, y } => cur.push(V::new(x, y)),
             PathCmd::Close => {
-                if let Some(&first) = cur.first() {
-                    cur.push(first);
-                }
                 if cur.len() >= 2 {
-                    polys.push(std::mem::take(&mut cur));
+                    polys.push((std::mem::take(&mut cur), true));
+                } else {
+                    cur.clear();
                 }
             }
             _ => {}
         }
     }
     if cur.len() >= 2 {
-        polys.push(cur);
+        polys.push((cur, false));
     }
 }
 
-fn extend_chain(chain: &mut Vec<V>, polys: &[Vec<V>], adj: &HashMap<Key, Vec<(usize, bool)>>, used: &mut [bool]) {
-    loop {
-        let end_k = skey(*chain.last().unwrap());
-        let Some(cands) = adj.get(&end_k) else { break };
-        let Some(&(idx, is_start)) = cands.iter().find(|&&(i, _)| !used[i]) else { break };
-        used[idx] = true;
-        if is_start {
-            chain.extend_from_slice(&polys[idx][1..]);
-        } else {
-            chain.extend(polys[idx].iter().rev().skip(1).copied());
-        }
-    }
-}
-
-fn stitch_polylines(polys: Vec<Vec<V>>, rdo: Option<RdoProfile>, out: &mut Vec<PathCmd>) {
-    if polys.is_empty() {
-        return;
-    }
-    let mut adj: HashMap<Key, Vec<(usize, bool)>> = HashMap::with_capacity(polys.len() * 2);
-    for (i, poly) in polys.iter().enumerate() {
-        adj.entry(skey(poly[0])).or_default().push((i, true));
-        adj.entry(skey(*poly.last().unwrap())).or_default().push((i, false));
-    }
-    let mut used = vec![false; polys.len()];
-    for i in 0..polys.len() {
-        if used[i] {
+fn emit_forward_stitched(polys: Vec<(Vec<V>, bool)>, rdo: RdoProfile, out: &mut Vec<PathCmd>) {
+    let mut active: Option<Vec<V>> = None;
+    for (pts, closed) in polys {
+        if closed {
+            if let Some(chain) = active.take() {
+                append_fitted_2d(out, &chain, false, rdo);
+            }
+            append_fitted_2d(out, &pts, true, rdo);
             continue;
         }
-        used[i] = true;
-        let mut chain = polys[i].clone();
-        extend_chain(&mut chain, &polys, &adj, &mut used);
-        chain.reverse();
-        extend_chain(&mut chain, &polys, &adj, &mut used);
-        let closed = chain.len() >= 3 && skey(chain[0]) == skey(*chain.last().unwrap());
-        if closed {
-            chain.pop();
-        }
-        emit_chain(out, &chain, closed, rdo);
-    }
-}
-
-fn emit_chain(out: &mut Vec<PathCmd>, pts: &[V], closed: bool, rdo: Option<RdoProfile>) {
-    if pts.len() < 2 {
-        return;
-    }
-    if let Some(prof) = rdo {
-        append_fitted_2d(out, pts, closed, prof);
-        return;
-    }
-    out.push(PathCmd::MoveTo { x: pts[0].x, y: pts[0].y });
-    for &p in &pts[1..] {
-        out.push(PathCmd::LineTo { x: p.x, y: p.y });
-    }
-    if closed {
-        out.push(PathCmd::Close);
-    }
-}
-
-fn flush_stroke_run(run: &mut Vec<Path2DItem>, rdo: Option<RdoProfile>, out: &mut Vec<OverlayNode>) {
-    if run.is_empty() {
-        return;
-    }
-    let mut groups: Vec<(StrokeStyle, Vec<Vec<V>>, Vec<PathCmd>)> = Vec::new();
-    for item in run.drain(..) {
-        let Some(st) = item.stroke else { continue };
-        let pos = groups.iter().position(|(s, ..)| same_stroke(s, &st));
-        let idx = match pos {
-            Some(i) => i,
-            None => {
-                groups.push((st, Vec::new(), Vec::new()));
-                groups.len() - 1
+        match active.as_mut() {
+            Some(chain) if exact_same_point(*chain.last().unwrap(), pts[0]) => {
+                chain.extend_from_slice(&pts[1..]);
             }
-        };
-        let (_, ref mut polys, ref mut pass) = groups[idx];
-        extract_polylines(&item.cmds, polys, pass);
-    }
-    for (style, polys, mut cmds) in groups {
-        stitch_polylines(polys, rdo, &mut cmds);
-        if !cmds.is_empty() {
-            out.push(OverlayNode::Path(Path2DItem {
-                cmds,
-                fill: None,
-                fill_rule: FillRule::NonZero,
-                stroke: Some(style),
-            }));
+            Some(_) => {
+                let prev = active.take().unwrap();
+                append_fitted_2d(out, &prev, false, rdo);
+                active = Some(pts);
+            }
+            None => active = Some(pts),
         }
+    }
+    if let Some(chain) = active {
+        append_fitted_2d(out, &chain, false, rdo);
     }
 }
 
-/// Coalesces contiguous stroke-only paths by style and stitches connected polylines.
-/// Preserves exact z-order relative to fills, stamps, tri batches, and nested groups.
-pub(super) fn coalesce_layer_strokes(layer: &mut Overlay2DLayer, rdo: Option<RdoProfile>) {
+fn flush_adjacent_solid_run(run: &mut Vec<Path2DItem>, rdo: RdoProfile, out: &mut Vec<OverlayNode>) {
+    let Some(style) = run.first().and_then(|i| i.stroke.clone()) else {
+        run.clear();
+        return;
+    };
+    let mut polys = Vec::new();
+    let mut cmds = Vec::new();
+    for item in run.drain(..) {
+        extract_polylines(&item.cmds, &mut polys, &mut cmds);
+    }
+    emit_forward_stitched(polys, rdo, &mut cmds);
+    if !cmds.is_empty() {
+        out.push(OverlayNode::Path(Path2DItem {
+            cmds,
+            fill: None,
+            fill_rule: FillRule::NonZero,
+            stroke: Some(style),
+            dash_offset_pt: 0.0,
+        }));
+    }
+}
+
+fn fit_single_stroke_item(item: Path2DItem, rdo: RdoProfile) -> Path2DItem {
+    let mut polys = Vec::new();
+    let mut cmds = Vec::new();
+    extract_polylines(&item.cmds, &mut polys, &mut cmds);
+    for (pts, closed) in polys {
+        append_fitted_2d(&mut cmds, &pts, closed, rdo);
+    }
+    Path2DItem { cmds, ..item }
+}
+
+/// Applies direction-preserving RDO fitting to stroke paths in a 2D overlay layer.
+/// Strictly adjacent identical opaque solid strokes may be forward-joined at exact
+/// shared endpoints; z-order, dash phase, and translucent stroke separation are preserved.
+pub(super) fn coalesce_layer_strokes(layer: &mut Overlay2DLayer, rdo: RdoProfile) {
     let nodes = std::mem::take(&mut layer.nodes);
     let mut out = Vec::with_capacity(nodes.len());
     let mut run: Vec<Path2DItem> = Vec::new();
     for node in nodes {
         match node {
-            OverlayNode::Path(item) if item.fill.is_none() && item.stroke.is_some() => run.push(item),
+            OverlayNode::Path(item) if is_mergeable_solid_stroke(&item) => {
+                let same = run
+                    .last()
+                    .and_then(|prev| prev.stroke.as_ref())
+                    .zip(item.stroke.as_ref())
+                    .is_some_and(|(a, b)| same_stroke(a, b));
+                if !run.is_empty() && !same {
+                    flush_adjacent_solid_run(&mut run, rdo, &mut out);
+                }
+                run.push(item);
+            }
+            OverlayNode::Path(item) if item.fill.is_none() && item.stroke.is_some() => {
+                flush_adjacent_solid_run(&mut run, rdo, &mut out);
+                out.push(OverlayNode::Path(fit_single_stroke_item(item, rdo)));
+            }
             OverlayNode::Group(mut child) => {
-                flush_stroke_run(&mut run, rdo, &mut out);
+                flush_adjacent_solid_run(&mut run, rdo, &mut out);
                 coalesce_layer_strokes(&mut child, rdo);
                 out.push(OverlayNode::Group(child));
             }
             other => {
-                flush_stroke_run(&mut run, rdo, &mut out);
+                flush_adjacent_solid_run(&mut run, rdo, &mut out);
                 out.push(other);
             }
         }
     }
-    flush_stroke_run(&mut run, rdo, &mut out);
+    flush_adjacent_solid_run(&mut run, rdo, &mut out);
     layer.nodes = out;
 }

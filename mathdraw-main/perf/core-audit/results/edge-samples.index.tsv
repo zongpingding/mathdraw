@@ -1,0 +1,36 @@
+page	count	group	source
+1	1	UV	target/core-audit/uv/flat-control.pdf
+2	1	UV	target/core-audit/uv/fold-gap-1e-3.pdf
+3	1	UV	target/core-audit/uv/fold-gap-1e-8.pdf
+4	1	UV	target/core-audit/uv/sphere-seam.pdf
+5	1	UV	target/core-audit/uv/sphere-zero-control.pdf
+6	1	Glass	target/core-audit/after/render/glass/almost-facet-br.pdf
+7	1	Glass	target/core-audit/after/render/glass/almost-facet-rb.pdf
+8	1	Glass	target/core-audit/after/render/glass/almost-object-br.pdf
+9	1	Glass	target/core-audit/after/render/glass/almost-object-rb.pdf
+10	1	Glass	target/core-audit/after/render/glass/almost-sheet-br.pdf
+11	1	Glass	target/core-audit/after/render/glass/almost-sheet-rb.pdf
+12	1	Glass	target/core-audit/after/render/glass/coplanar-facet-br.pdf
+13	1	Glass	target/core-audit/after/render/glass/coplanar-facet-rb.pdf
+14	1	Glass	target/core-audit/after/render/glass/coplanar-object-br.pdf
+15	1	Glass	target/core-audit/after/render/glass/coplanar-object-rb.pdf
+16	1	Glass	target/core-audit/after/render/glass/coplanar-sheet-br.pdf
+17	1	Glass	target/core-audit/after/render/glass/coplanar-sheet-rb.pdf
+18	1	Glass	target/core-audit/after/render/glass/cross-facet-br.pdf
+19	1	Glass	target/core-audit/after/render/glass/cross-facet-rb.pdf
+20	1	Glass	target/core-audit/after/render/glass/cross-object-br.pdf
+21	1	Glass	target/core-audit/after/render/glass/cross-object-rb.pdf
+22	1	Glass	target/core-audit/after/render/glass/cross-sheet-br.pdf
+23	1	Glass	target/core-audit/after/render/glass/cross-sheet-rb.pdf
+24	1	Glass	target/core-audit/after/render/glass/shallow-facet-br.pdf
+25	1	Glass	target/core-audit/after/render/glass/shallow-facet-rb.pdf
+26	1	Glass	target/core-audit/after/render/glass/shallow-object-br.pdf
+27	1	Glass	target/core-audit/after/render/glass/shallow-object-rb.pdf
+28	1	Glass	target/core-audit/after/render/glass/shallow-sheet-br.pdf
+29	1	Glass	target/core-audit/after/render/glass/shallow-sheet-rb.pdf
+30	1	Box transforms	target/core-audit/strokes/order-source.pdf
+31	1	Box transforms	target/core-audit/strokes/order-keep.pdf
+32	1	Box transforms	target/core-audit/strokes/order-stack.pdf
+33	1	Box transforms	target/core-audit/strokes/dashes-source.pdf
+34	1	Box transforms	target/core-audit/strokes/dashes-keep.pdf
+35	1	Box transforms	target/core-audit/strokes/dashes-stack.pdf

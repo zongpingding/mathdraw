@@ -128,6 +128,13 @@ fn emit_path_item(out: &mut String, item: &Path2DItem, ox: f32, oy: f32, page_h:
         None => "fill=\"none\"".to_string(),
     };
     let stroke_str = match &item.stroke {
+        Some(st) if !st.dash_pt.is_empty() && item.dash_offset_pt != 0.0 => {
+            format!(
+                "{} stroke-dashoffset=\"{:.3}\"",
+                super::pen_attrs(st),
+                st.dash_phase(f64::from(item.dash_offset_pt))
+            )
+        }
         Some(st) => super::pen_attrs(st),
         None => "stroke=\"none\"".to_string(),
     };

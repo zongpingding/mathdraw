@@ -1,0 +1,25 @@
+[package]
+name = "mathdraw-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+glam.workspace = true
+parry3d-f64.workspace = true
+earcutr.workspace = true
+serde.workspace = true
+i_overlay.workspace = true
+manifold-rust.workspace = true
+usvg.workspace = true
+hayro-svg.workspace = true
+image.workspace = true
+ttf-parser.workspace = true
+tempfile = "3"
+nix = { version = "0.30", features = ["signal"] }
+rustybuzz.workspace = true
+sha2.workspace = true
+kurbo.workspace = true
+
+[dev-dependencies]
+serde_json = "1"

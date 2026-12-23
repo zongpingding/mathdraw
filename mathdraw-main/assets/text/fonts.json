@@ -1,0 +1,55 @@
+{
+  "fonttools": "4.69.1",
+  "sources": {
+    "noto/NotoSans-Regular.ttf": {
+      "sha256": "478c558ea716033cd60c03438f628dfa75694dcf6b5f6d505a2f05fd2b4f3823",
+      "face": 0,
+      "version": "Version 2.015; ttfautohint (v1.8.4.7-5d5b)",
+      "copyright": "Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic)",
+      "license": "This Font Software is licensed under the SIL Open Font License, Version 1.1. This license is available with a FAQ at: https://scripts.sil.org/OFL"
+    },
+    "noto/NotoSans-Bold.ttf": {
+      "sha256": "1df075a380fc7cb898acf64c1f7b3b4dd780de3caa860178bf929de35817a913",
+      "face": 0,
+      "version": "Version 2.015; ttfautohint (v1.8.4.7-5d5b)",
+      "copyright": "Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic)",
+      "license": "This Font Software is licensed under the SIL Open Font License, Version 1.1. This license is available with a FAQ at: https://scripts.sil.org/OFL"
+    },
+    "noto/NotoSansArabic-Regular.ttf": {
+      "sha256": "bdff3e5659d67e67def05b33f749683b9376ae819d65d3dd62ac4640b3aaef48",
+      "face": 0,
+      "version": "Version 2.013; ttfautohint (v1.8.4.16-eb64)",
+      "copyright": "Copyright 2022 The Noto Project Authors (https://github.com/notofonts/arabic)",
+      "license": "This Font Software is licensed under the SIL Open Font License, Version 1.1. This license is available with a FAQ at: https://openfontlicense.org"
+    },
+    "noto-cjk/NotoSansCJK-Regular.ttc": {
+      "sha256": "b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a",
+      "face": 2,
+      "version": "Version 2.004;hotconv 1.0.118;makeotfexe 2.5.65603",
+      "copyright": "© 2014-2021 Adobe (http://www.adobe.com/).",
+      "license": "This Font Software is licensed under the SIL Open Font License, Version 1.1. This Font Software is distributed on an \"AS IS\" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the SIL Open Font License for the specific language, permissions and limitations governing your use of this Font Software."
+    },
+    "Adwaita/AdwaitaSans-Regular.ttf": {
+      "sha256": "8381c33b9a44f066f2b99dba3d416a2342891e28c956a35dfd8d16ee2987e6d4",
+      "face": 0,
+      "version": "Version 4.001;git-9221beed3",
+      "copyright": "Copyright 2016 The Inter Project Authors",
+      "license": "This Font Software is licensed under the SIL Open Font License, Version 1.1. This license is available with a FAQ at: http://scripts.sil.org/OFL"
+    },
+    "public/junicodevf/JunicodeVF-Roman.ttf": {
+      "sha256": "0bc3b9312a240495d45aec4909bf0f55a64ad281d7cbabc1a34a782ea4786990",
+      "face": 0,
+      "version": "Version 2.218",
+      "copyright": "Copyright (c) 1998-2025 by Peter S. Baker",
+      "license": "Licensed under the SIL Open Font License, version 1.1"
+    }
+  },
+  "outputs": {
+    "Latin.ttf": "748034edaee24a65f461a3a6f23ece2d5ad5e8dafae9420e529fc24f0dee8f6f",
+    "Arabic.ttf": "0a12b56751ff5be9c8c6e35bad0c75ac250680545037ac93fd000af8f07aa501",
+    "Han.otf": "a9c911808aa3622befcfbd3b41b33169daf5f349fca8616e7e5e14478126f6fa",
+    "Variable.ttf": "c8c87c0e59b3e754301ab84dcfa4ea9b963d8f6ac2e338259f3db7fd140832c1",
+    "Faces.ttc": "9032c1864f89d513ec118862248287173ca9695ddc500e5ab2edd39b96dbac08",
+    "Width.ttf": "e72abeab8465c61ad2a264f3dfe72706fb7771ba741d028527cacc0186bd411f"
+  }
+}

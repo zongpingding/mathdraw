@@ -2,6 +2,7 @@ use crate::cache::DaemonCache;
 use crate::layout::{layout_diagram, measure_diagram};
 use crate::protocol::TexLabel;
 use crate::protocol::{Diagram2DRef, EngineError, RpcResponse, Scene3DRef};
+use mathdraw_core::tolerance::transform as tol;
 use mathdraw_core::{ColorRgba, GeomHandle, RenderedScene2D};
 use mathdraw_export::display_list::ResolvedPage;
 use mathdraw_export::{
@@ -11,6 +12,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::scene::{build_scene_from_ref, scene_inputs};
@@ -185,12 +187,16 @@ pub(super) fn glb(
     write_output_bytes(path, &bytes)
 }
 
+static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+
 struct SharedAnim {
     expected_frames: u32,
     next_expected_idx: u32,
+    canvas_size: Option<(f32, f32)>,
     pending: BTreeMap<u32, ResolvedOwnedDiagram>,
     background: ColorRgba,
     writer: Option<MdvaFileWriter>,
+    failed: Option<EngineError>,
 }
 
 impl Drop for SharedAnim {
@@ -201,10 +207,15 @@ impl Drop for SharedAnim {
     }
 }
 
+struct AnimEntry {
+    owner_session_id: u64,
+    anim: Arc<Mutex<SharedAnim>>,
+}
+
 #[derive(Default)]
 struct AnimRegistryInner {
     next_id: u64,
-    anims: HashMap<u64, Arc<Mutex<SharedAnim>>>,
+    anims: HashMap<u64, AnimEntry>,
 }
 
 /// Cross-connection MDVA animation registry supporting out-of-order concurrent frame submission.
@@ -214,15 +225,21 @@ pub(crate) struct AnimRegistry {
 }
 
 /// Tracks the animation session owned by a single client connection for disconnect cleanup.
-#[derive(Default)]
 pub(crate) struct AnimOwnership {
+    session_id: u64,
     owned: Option<u64>,
+}
+
+impl Default for AnimOwnership {
+    fn default() -> Self {
+        Self { session_id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed), owned: None }
+    }
 }
 
 impl AnimOwnership {
     pub(crate) fn abort_owned(&mut self, registry: &AnimRegistry) {
         if let Some(anim_id) = self.owned.take() {
-            registry.abort_if_present(anim_id);
+            registry.abort_if_present(anim_id, self.session_id);
         }
     }
 }
@@ -244,22 +261,45 @@ fn mdva_err(e: MdvaError) -> EngineError {
     EngineError::new(code, e.to_string())
 }
 
+fn check_admitted_canvas_size(
+    anim: &mut SharedAnim,
+    frame_idx: u32,
+    width_pt: f32,
+    height_pt: f32,
+) -> Result<(), EngineError> {
+    let eps = tol::VIEWPORT_MATCH_EPS as f32;
+    if let Some((ew, eh)) = anim.canvas_size {
+        if (width_pt - ew).abs() > eps || (height_pt - eh).abs() > eps {
+            return Err(mdva_err(MdvaError::CanvasSizeMismatch {
+                frame_idx,
+                expected: (ew, eh),
+                actual: (width_pt, height_pt),
+            }));
+        }
+    } else {
+        anim.canvas_size = Some((width_pt, height_pt));
+    }
+    Ok(())
+}
+
 impl AnimRegistry {
-    pub(crate) fn begin(&self, path: &str, spec: MdvaSpec) -> Result<u64, EngineError> {
+    pub(crate) fn begin(&self, owner_session_id: u64, path: &str, spec: MdvaSpec) -> Result<u64, EngineError> {
         let expected_frames = spec.expected_frames;
         let background = spec.page_background;
         let writer = MdvaFileWriter::create(path, spec).map_err(mdva_err)?;
         let shared = Arc::new(Mutex::new(SharedAnim {
             expected_frames,
             next_expected_idx: 0,
+            canvas_size: None,
             pending: BTreeMap::new(),
             background,
             writer: Some(writer),
+            failed: None,
         }));
         let mut guard = self.inner.lock().unwrap();
         guard.next_id += 1;
         let anim_id = guard.next_id;
-        guard.anims.insert(anim_id, shared);
+        guard.anims.insert(anim_id, AnimEntry { owner_session_id, anim: shared });
         Ok(anim_id)
     }
 
@@ -271,11 +311,14 @@ impl AnimRegistry {
     ) -> Result<(), EngineError> {
         let entry = {
             let guard = self.inner.lock().unwrap();
-            guard.anims.get(&anim_id).cloned()
+            guard.anims.get(&anim_id).map(|e| Arc::clone(&e.anim))
         }
         .ok_or_else(|| EngineError::new("INVALID_ANIM_ID", format!("unknown or inactive anim_id {anim_id}")))?;
 
         let mut anim = entry.lock().unwrap();
+        if let Some(err) = &anim.failed {
+            return Err(err.clone());
+        }
         if anim.writer.is_none() {
             return Err(EngineError::new("INVALID_ANIM_ID", format!("animation {anim_id} is no longer active")));
         }
@@ -288,17 +331,33 @@ impl AnimRegistry {
                 format!("unexpected or duplicate frame_idx {frame_idx} (next={})", anim.next_expected_idx),
             ));
         }
+        check_admitted_canvas_size(&mut anim, frame_idx, frame.width_pt, frame.height_pt)?;
         anim.pending.insert(frame_idx, frame);
         flush_contiguous_frames(&mut anim)
     }
 
-    pub(crate) fn finish(&self, anim_id: u64) -> Result<mathdraw_export::AnimReport, EngineError> {
-        let entry = {
-            let mut guard = self.inner.lock().unwrap();
-            guard.anims.remove(&anim_id)
+    fn take_owned(&self, anim_id: u64, session_id: u64) -> Result<Arc<Mutex<SharedAnim>>, EngineError> {
+        let mut guard = self.inner.lock().unwrap();
+        let owner = guard
+            .anims
+            .get(&anim_id)
+            .map(|e| e.owner_session_id)
+            .ok_or_else(|| EngineError::new("INVALID_ANIM_ID", format!("unknown or inactive anim_id {anim_id}")))?;
+        if owner != session_id {
+            return Err(EngineError::new(
+                "ANIM_OWNER_MISMATCH",
+                format!("animation {anim_id} is owned by another connection"),
+            ));
         }
-        .ok_or_else(|| EngineError::new("INVALID_ANIM_ID", format!("unknown or inactive anim_id {anim_id}")))?;
+        Ok(guard.anims.remove(&anim_id).expect("verified anim entry").anim)
+    }
+
+    pub(crate) fn finish(&self, anim_id: u64, session_id: u64) -> Result<mathdraw_export::AnimReport, EngineError> {
+        let entry = self.take_owned(anim_id, session_id)?;
         let mut anim = entry.lock().unwrap();
+        if let Some(err) = anim.failed.clone() {
+            return Err(err);
+        }
         let writer = anim
             .writer
             .take()
@@ -306,12 +365,8 @@ impl AnimRegistry {
         writer.finish().map_err(mdva_err)
     }
 
-    pub(crate) fn abort(&self, anim_id: u64) -> Result<(), EngineError> {
-        let entry = {
-            let mut guard = self.inner.lock().unwrap();
-            guard.anims.remove(&anim_id)
-        }
-        .ok_or_else(|| EngineError::new("INVALID_ANIM_ID", format!("unknown or inactive anim_id {anim_id}")))?;
+    pub(crate) fn abort(&self, anim_id: u64, session_id: u64) -> Result<(), EngineError> {
+        let entry = self.take_owned(anim_id, session_id)?;
         let mut anim = entry.lock().unwrap();
         anim.pending.clear();
         if let Some(writer) = anim.writer.take() {
@@ -320,13 +375,13 @@ impl AnimRegistry {
         Ok(())
     }
 
-    pub(crate) fn abort_if_present(&self, anim_id: u64) {
-        let _ = self.abort(anim_id);
+    pub(crate) fn abort_if_present(&self, anim_id: u64, session_id: u64) {
+        let _ = self.abort(anim_id, session_id);
     }
 }
 
 fn flush_contiguous_frames(anim: &mut SharedAnim) -> Result<(), EngineError> {
-    while let Some(frame) = anim.pending.remove(&anim.next_expected_idx) {
+    while let Some(frame) = anim.pending.get(&anim.next_expected_idx) {
         let idx = anim.next_expected_idx;
         let panels = borrow_viewport_panels(&frame.panels);
         let page = ResolvedPage {
@@ -335,8 +390,16 @@ fn flush_contiguous_frames(anim: &mut SharedAnim) -> Result<(), EngineError> {
             background: anim.background,
             panels: &panels,
         };
-        let writer = anim.writer.as_mut().expect("active writer");
-        writer.push_frame(idx, &page).map_err(mdva_err)?;
+        let push_res = anim.writer.as_mut().expect("active writer").push_frame(idx, &page).map_err(mdva_err);
+        if let Err(err) = push_res {
+            anim.pending.clear();
+            if let Some(writer) = anim.writer.take() {
+                writer.abort();
+            }
+            anim.failed = Some(err.clone());
+            return Err(err);
+        }
+        anim.pending.remove(&idx);
         anim.next_expected_idx += 1;
     }
     Ok(())
@@ -376,7 +439,7 @@ pub(super) fn begin_anim(
         predictive_paths,
         page_background: background,
     };
-    match registry.begin(path, spec) {
+    match registry.begin(ownership.session_id, path, spec) {
         Ok(anim_id) => {
             ownership.owned = Some(anim_id);
             RpcResponse::AnimSession { anim_id }
@@ -386,21 +449,141 @@ pub(super) fn begin_anim(
 }
 
 pub(super) fn finish_anim(anim_id: u64, registry: &AnimRegistry, ownership: &mut AnimOwnership) -> RpcResponse {
+    let res = registry.finish(anim_id, ownership.session_id);
     if ownership.owned == Some(anim_id) {
         ownership.owned = None;
     }
-    match registry.finish(anim_id) {
+    match res {
         Ok(report) => RpcResponse::AnimReport { report: report.into() },
         Err(error) => RpcResponse::Err { error },
     }
 }
 
 pub(super) fn abort_anim(anim_id: u64, registry: &AnimRegistry, ownership: &mut AnimOwnership) -> RpcResponse {
+    let res = registry.abort(anim_id, ownership.session_id);
     if ownership.owned == Some(anim_id) {
         ownership.owned = None;
     }
-    match registry.abort(anim_id) {
+    match res {
         Ok(()) => RpcResponse::Ok,
         Err(error) => RpcResponse::Err { error },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mathdraw_export::{CoordMode, ExportPolicy, PlaybackMode};
+    use tempfile::tempdir;
+
+    fn test_spec(expected_frames: u32, export_policy: ExportPolicy) -> MdvaSpec {
+        MdvaSpec {
+            expected_frames,
+            fps_num: 30,
+            fps_den: 1,
+            coord_mode: CoordMode::I32PlanarDelta,
+            coord_scale: 16.0,
+            playback_mode: PlaybackMode::Loop,
+            export_policy,
+            compress_frames: true,
+            gop_size: 4,
+            predictive_paths: true,
+            page_background: ColorRgba::rgb(1.0, 1.0, 1.0),
+        }
+    }
+
+    fn blank_frame(w: f32, h: f32) -> ResolvedOwnedDiagram {
+        let scene = Arc::new(RenderedScene2D::empty((f64::from(w), f64::from(h))));
+        ResolvedOwnedDiagram {
+            width_pt: w,
+            height_pt: h,
+            panels: vec![OwnedPanel { offset_x_pt: 0.0, offset_y_pt: 0.0, scene }],
+        }
+    }
+
+    #[test]
+    fn non_owner_cannot_abort_or_finish_another_connections_animation() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("owned.mdva");
+        let registry = AnimRegistry::default();
+        let mut owner = AnimOwnership::default();
+        let worker = AnimOwnership::default();
+
+        let anim_id =
+            registry.begin(owner.session_id, path.to_str().unwrap(), test_spec(2, ExportPolicy::VectorOnly)).unwrap();
+        owner.owned = Some(anim_id);
+
+        assert_eq!(registry.abort(anim_id, worker.session_id).unwrap_err().code, "ANIM_OWNER_MISMATCH");
+        assert_eq!(registry.finish(anim_id, worker.session_id).unwrap_err().code, "ANIM_OWNER_MISMATCH");
+        assert_eq!(owner.owned, Some(anim_id));
+        assert!(worker.owned.is_none());
+
+        assert!(matches!(abort_anim(anim_id, &registry, &mut owner), RpcResponse::Ok));
+        assert!(owner.owned.is_none());
+    }
+
+    #[test]
+    fn out_of_order_size_mismatch_does_not_corrupt_next_expected_idx() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("sizes.mdva");
+        let registry = AnimRegistry::default();
+        let owner = AnimOwnership::default();
+
+        let anim_id =
+            registry.begin(owner.session_id, path.to_str().unwrap(), test_spec(2, ExportPolicy::VectorOnly)).unwrap();
+        registry.push_frame(anim_id, 1, blank_frame(24.0, 24.0)).unwrap();
+
+        let err1 = registry.push_frame(anim_id, 0, blank_frame(12.0, 12.0)).unwrap_err();
+        assert_eq!(err1.code, "CANVAS_SIZE_MISMATCH");
+        let err2 = registry.push_frame(anim_id, 0, blank_frame(12.0, 12.0)).unwrap_err();
+        assert_eq!(err2.code, "CANVAS_SIZE_MISMATCH");
+
+        // Retrying frame 0 with matching dimensions succeeds and flushes both frames.
+        registry.push_frame(anim_id, 0, blank_frame(24.0, 24.0)).unwrap();
+        let report = registry.finish(anim_id, owner.session_id).unwrap();
+        assert_eq!(report.frame_count, 2);
+    }
+
+    #[test]
+    fn flush_stage_error_atomically_aborts_and_poisons_animation() {
+        use mathdraw_core::{Overlay2DLayer, OverlayNode, ProjectedRaster2D, StampContent, StampedAsset2D};
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("flush_err.mdva");
+        let registry = AnimRegistry::default();
+        let owner = AnimOwnership::default();
+
+        let anim_id =
+            registry.begin(owner.session_id, path.to_str().unwrap(), test_spec(2, ExportPolicy::VectorOnly)).unwrap();
+
+        let mut bad_scene = RenderedScene2D::empty((24.0, 24.0));
+        bad_scene.overlays_2d.push(Overlay2DLayer::from_nodes(vec![OverlayNode::Stamp(StampedAsset2D {
+            rect: [0.0, 0.0, 10.0, 10.0],
+            content: StampContent::Raster(Box::new(ProjectedRaster2D {
+                interpolate: false,
+                bbox_min: glam::DVec2::ZERO,
+                bbox_max: glam::DVec2::new(10.0, 10.0),
+                width: 1,
+                height: 1,
+                rgb: Arc::from([255u8, 0, 0]),
+                alpha: Arc::from([255u8]),
+                clip_rings: vec![],
+            })),
+        })]));
+        let bad_frame = ResolvedOwnedDiagram {
+            width_pt: 24.0,
+            height_pt: 24.0,
+            panels: vec![OwnedPanel { offset_x_pt: 0.0, offset_y_pt: 0.0, scene: Arc::new(bad_scene) }],
+        };
+
+        // Queue frame 1 (contains disallowed raster) first, then push valid frame 0 to trigger flush.
+        registry.push_frame(anim_id, 1, bad_frame).unwrap();
+        let err = registry.push_frame(anim_id, 0, blank_frame(24.0, 24.0)).unwrap_err();
+        assert_eq!(err.code, "DISALLOWED_RASTER");
+        assert!(err.message.contains("frame 1"), "expected failing frame 1 in error: {}", err.message);
+
+        // Subsequent finish must surface the failure rather than publishing a partial file.
+        let finish_err = registry.finish(anim_id, owner.session_id).unwrap_err();
+        assert_eq!(finish_err.code, "DISALLOWED_RASTER");
+        assert!(!path.exists());
     }
 }

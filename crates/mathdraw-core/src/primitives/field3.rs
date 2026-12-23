@@ -346,17 +346,25 @@ fn assemble_mesh_from_tris(
     let mut ws = implicit.map(|(f, _, _)| NumericWorkspace::for_function(f));
     let mut map: HashMap<VKey, usize> = HashMap::with_capacity(total);
     let mut vertices: Vec<MeshVertex> = Vec::with_capacity(total);
+    let mut linear_pos: Vec<DVec3> = Vec::with_capacity(total);
     let mut indices: Vec<[usize; 3]> = Vec::with_capacity(total);
     for [ka, kb, kc] in parts.into_iter().flatten() {
         let tri = [ka, kb, kc].map(|key| {
             *map.entry(key).or_insert_with(|| {
-                let (pos, normal) = resolve_vertex(spec, vals, key, implicit, ws.as_mut(), step);
+                let lin = key_position(spec, vals, key);
+                let (pos, normal) = resolve_vertex(spec, vals, key, lin, implicit, ws.as_mut(), step);
                 let id = vertices.len();
+                linear_pos.push(lin);
                 vertices.push(MeshVertex { pos, normal, uv: DVec2::ZERO });
                 id
             })
         });
         indices.push(tri);
+    }
+    if let (Some((func, _, steps)), Some(ws)) = (implicit, ws.as_mut()) {
+        if steps > 0 {
+            revert_flipped_projections(&mut vertices, &linear_pos, &indices, func, ws);
+        }
     }
     patch_zero_normals(&mut vertices, &indices);
     Ok(TriMesh3D {
@@ -371,8 +379,45 @@ fn assemble_mesh_from_tris(
     })
 }
 
+fn decode_index(spec: Field3Spec, idx: usize) -> (usize, usize, usize) {
+    let xy = spec.nx * spec.ny;
+    let iz = idx / xy;
+    let rem = idx % xy;
+    (rem % spec.nx, rem / spec.nx, iz)
+}
+
+fn boundary_free_axes(spec: Field3Spec, (a, b): VKey) -> [bool; 3] {
+    let (ax, ay, az) = decode_index(spec, a);
+    let (bx, by, bz) = decode_index(spec, b);
+    let pinned = |i: usize, j: usize, n: usize| (i == 0 && j == 0) || (i + 1 == n && j + 1 == n);
+    [!pinned(ax, bx, spec.nx), !pinned(ay, by, spec.ny), !pinned(az, bz, spec.nz)]
+}
+
+fn in_bounds(spec: Field3Spec, p: DVec3) -> bool {
+    p.x >= spec.min[0]
+        && p.x <= spec.max[0]
+        && p.y >= spec.min[1]
+        && p.y <= spec.max[1]
+        && p.z >= spec.min[2]
+        && p.z <= spec.max[2]
+}
+
+fn damped_in_bounds(spec: Field3Spec, pos: DVec3, mut delta: DVec3) -> Option<DVec3> {
+    for _ in 0..3 {
+        let next = pos - delta;
+        if in_bounds(spec, next) {
+            return Some(next);
+        }
+        delta *= 0.5;
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
 fn project_implicit_vertex(
+    spec: Field3Spec,
     mut pos: DVec3,
+    free: [bool; 3],
     func: &NumericFunction,
     level: f64,
     steps: u8,
@@ -381,21 +426,30 @@ fn project_implicit_vertex(
 ) -> (DVec3, DVec3) {
     let mut grad = DVec3::ZERO;
     let mut g = [0.0_f64; 3];
-    for _ in 0..steps.min(4) {
+    let can_move = free[0] || free[1] || free[2];
+    for _ in 0..if can_move { steps.min(4) } else { 0 } {
         let Ok(v) = func.eval_value_and_grad_with(&[pos.x, pos.y, pos.z], ws, &mut g) else {
             break;
         };
         let gv = DVec3::new(g[0], g[1], g[2]);
-        let g2 = gv.length_squared();
         grad = gv;
+        let gp = DVec3::new(
+            if free[0] { gv.x } else { 0.0 },
+            if free[1] { gv.y } else { 0.0 },
+            if free[2] { gv.z } else { 0.0 },
+        );
+        let g2 = gp.length_squared();
         if g2 <= WorldTolerance::FIELD3_GRAD_LEN_SQ_MIN {
             break;
         }
-        let delta = gv * ((v - level) / g2);
+        let delta = gp * ((v - level) / g2);
         if !delta.is_finite() || delta.length() > max_step {
             break;
         }
-        pos -= delta;
+        let Some(next) = damped_in_bounds(spec, pos, delta) else {
+            break;
+        };
+        pos = next;
     }
     if func.eval_value_and_grad_with(&[pos.x, pos.y, pos.z], ws, &mut g).is_ok() {
         grad = DVec3::new(g[0], g[1], g[2]);
@@ -403,17 +457,66 @@ fn project_implicit_vertex(
     (pos, grad.normalize_or_zero())
 }
 
+fn mark_flipped_vertices(
+    vertices: &[MeshVertex],
+    linear_pos: &[DVec3],
+    indices: &[[usize; 3]],
+    reverted: &[bool],
+) -> Vec<usize> {
+    let mut bad = vec![false; vertices.len()];
+    for &[a, b, c] in indices {
+        let n_lin = (linear_pos[b] - linear_pos[a]).cross(linear_pos[c] - linear_pos[a]);
+        let lin2 = n_lin.length_squared();
+        if lin2 <= 0.0 {
+            continue;
+        }
+        let n_cur = (vertices[b].pos - vertices[a].pos).cross(vertices[c].pos - vertices[a].pos);
+        if n_cur.length_squared() <= WorldTolerance::FIELD3_PROJ_AREA_SQ_RATIO_MIN * lin2 || n_cur.dot(n_lin) <= 0.0 {
+            for id in [a, b, c] {
+                bad[id] |= !reverted[id] && vertices[id].pos != linear_pos[id];
+            }
+        }
+    }
+    bad.into_iter().enumerate().filter_map(|(id, is_bad)| is_bad.then_some(id)).collect()
+}
+
+fn revert_flipped_projections(
+    vertices: &mut [MeshVertex],
+    linear_pos: &[DVec3],
+    indices: &[[usize; 3]],
+    func: &NumericFunction,
+    ws: &mut NumericWorkspace,
+) {
+    let mut reverted = vec![false; vertices.len()];
+    let mut g = [0.0_f64; 3];
+    for _ in 0..2 {
+        let to_revert = mark_flipped_vertices(vertices, linear_pos, indices, &reverted);
+        if to_revert.is_empty() {
+            break;
+        }
+        for id in to_revert {
+            let p = linear_pos[id];
+            vertices[id].pos = p;
+            if func.eval_value_and_grad_with(&[p.x, p.y, p.z], ws, &mut g).is_ok() {
+                vertices[id].normal = DVec3::new(g[0], g[1], g[2]).normalize_or_zero();
+            }
+            reverted[id] = true;
+        }
+    }
+}
+
 fn resolve_vertex(
     spec: Field3Spec,
     vals: &[f64],
     key: VKey,
+    pos: DVec3,
     implicit: Option<(&NumericFunction, f64, u8)>,
     ws: Option<&mut NumericWorkspace>,
     max_step: f64,
 ) -> (DVec3, DVec3) {
-    let pos = key_position(spec, vals, key);
     if let (Some((func, level, steps)), Some(ws)) = (implicit, ws) {
-        return project_implicit_vertex(pos, func, level, steps, ws, max_step);
+        let free = boundary_free_axes(spec, key);
+        return project_implicit_vertex(spec, pos, free, func, level, steps, ws, max_step);
     }
     let (a, b) = key;
     let normal = if a == b {
@@ -510,13 +613,17 @@ fn extract_all_tris_par(
     Extraction { spec, vals, boundary, workers }.extract(MAX_FIELD3_TRIS)
 }
 
-fn normalize_residuals(vals: &mut [f64]) {
-    let max_abs = vals.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
-    let residual = max_abs * 8.0 * f64::EPSILON;
+fn compute_scaled_residuals(vals: &mut [f64], level: f64) {
+    let scale = vals.iter().fold(level.abs(), |acc, &v| acc.max(v.abs()));
+    if scale == 0.0 {
+        return;
+    }
+    let s_level = level / scale;
     for v in vals.iter_mut() {
-        if v.abs() <= residual {
-            *v = 0.0;
-        }
+        let sv = *v / scale;
+        let diff = sv - s_level;
+        let local_tol = 8.0 * f64::EPSILON * sv.abs().max(s_level.abs());
+        *v = if diff.abs() <= local_tol { 0.0 } else { diff };
     }
 }
 
@@ -541,9 +648,9 @@ pub fn mesh_from_field3_par(
         if !v.is_finite() {
             return Err(Field3Error::new("NON_FINITE_GEOMETRY", "field3 contains non-finite scalar sample"));
         }
-        vals.push(v - level);
+        vals.push(v);
     }
-    normalize_residuals(&mut vals);
+    compute_scaled_residuals(&mut vals, level);
     let raw_tris = extract_all_tris_par(spec, &vals, boundary, max_threads)?;
     assemble_mesh_from_tris(spec, &vals, raw_tris, None)
 }
@@ -568,8 +675,8 @@ pub fn mesh_from_implicit_par(
     let count = validate_field3_spec(spec, level)?;
     let expr = ScalarFunction::parse_implicit_xyz(eq).map_err(|e| Field3Error::new("INVALID_EXPR", e))?;
     let func = expr.compile().map_err(|e| Field3Error::new("INVALID_EXPR", e.to_string()))?;
-    let mut vals = sample_implicit_grid_par(&func, spec, level, count, max_threads)?;
-    normalize_residuals(&mut vals);
+    let mut vals = sample_implicit_grid_par(&func, spec, count, max_threads)?;
+    compute_scaled_residuals(&mut vals, level);
     let raw_tris = extract_all_tris_par(spec, &vals, boundary, max_threads)?;
     let imp = if boundary == FieldBoundaryMode::CapBox { None } else { Some((&func, level, project_steps)) };
     assemble_mesh_from_tris(spec, &vals, raw_tris, imp)
@@ -578,13 +685,12 @@ pub fn mesh_from_implicit_par(
 fn sample_implicit_grid_par(
     func: &NumericFunction,
     spec: Field3Spec,
-    level: f64,
     count: usize,
     max_threads: usize,
 ) -> Result<Vec<f64>, Field3Error> {
     let workers = max_threads.max(1).min(spec.nz).min(32);
     if workers <= 1 || spec.nz < 4 {
-        return sample_implicit_slices(func, spec, level, 0, spec.nz);
+        return sample_implicit_slices(func, spec, 0, spec.nz);
     }
     let chunk = spec.nz.div_ceil(workers);
     let parts: Vec<Result<Vec<f64>, Field3Error>> = std::thread::scope(|s| {
@@ -592,7 +698,7 @@ fn sample_implicit_grid_par(
             .filter_map(|w| {
                 let z0 = w * chunk;
                 let z1 = (z0 + chunk).min(spec.nz);
-                (z0 < z1).then(|| s.spawn(move || sample_implicit_slices(func, spec, level, z0, z1)))
+                (z0 < z1).then(|| s.spawn(move || sample_implicit_slices(func, spec, z0, z1)))
             })
             .collect();
         handles.into_iter().map(|h| h.join().expect("implicit sampler panicked")).collect()
@@ -608,7 +714,6 @@ fn sample_implicit_plane(
     func: &NumericFunction,
     ws: &mut NumericWorkspace,
     spec: Field3Spec,
-    level: f64,
     iz: usize,
     out: &mut Vec<f64>,
 ) -> Result<(), Field3Error> {
@@ -620,7 +725,7 @@ fn sample_implicit_plane(
             if !v.is_finite() {
                 return Err(Field3Error::new("NON_FINITE_GEOMETRY", "implicit expression evaluated non-finite"));
             }
-            out.push(v - level);
+            out.push(v);
         }
     }
     Ok(())
@@ -629,14 +734,13 @@ fn sample_implicit_plane(
 fn sample_implicit_slices(
     func: &NumericFunction,
     spec: Field3Spec,
-    level: f64,
     z0: usize,
     z1: usize,
 ) -> Result<Vec<f64>, Field3Error> {
     let mut ws = NumericWorkspace::for_function(func);
     let mut out = Vec::with_capacity(spec.nx * spec.ny * (z1 - z0));
     for iz in z0..z1 {
-        sample_implicit_plane(func, &mut ws, spec, level, iz, &mut out)?;
+        sample_implicit_plane(func, &mut ws, spec, iz, &mut out)?;
     }
     Ok(out)
 }
@@ -736,5 +840,36 @@ mod tests {
         let huge = Field3Spec { nx: 512, ny: 512, nz: 512, min: [-1.0; 3], max: [1.0; 3] };
         let err = validate_field3_spec(huge, 0.0).unwrap_err();
         assert_eq!(err.code, "FIELD_BUDGET_EXCEEDED");
+    }
+
+    #[test]
+    fn field3_extreme_dynamic_range_and_outliers_do_not_overflow_or_erase_crossings() {
+        let spec = Field3Spec { nx: 2, ny: 2, nz: 2, min: [0.0; 3], max: [1.0; 3] };
+        let data = [-1.0e308_f64, 1.5e308_f64].repeat(4).into_iter().flat_map(f64::to_le_bytes).collect::<Vec<_>>();
+        let mesh = mesh_from_field3(spec, 1.0e308, FieldBoundaryMode::Open, &data).expect("no overflow");
+        assert_eq!(mesh.indices.len(), 8);
+        for v in &mesh.vertices {
+            assert!((v.pos.x - 0.8).abs() < 1.0e-12, "expected x=0.8, got {}", v.pos.x);
+        }
+
+        let s3 = Field3Spec { nx: 5, ny: 5, nz: 5, min: [-1.5; 3], max: [1.5; 3] };
+        let corner = grid_point(s3, 0, 0, 0);
+        let bytes = pack_field(s3, |p| if p == corner { 1.0e200 } else { p.length() - 0.8 });
+        let sphere = mesh_from_field3(s3, 0.0, FieldBoundaryMode::Open, &bytes).expect("outlier safe");
+        assert!(!sphere.indices.is_empty());
+    }
+
+    #[test]
+    fn implicit_projection_stays_strictly_inside_clipping_box_with_low_residual() {
+        let spec = Field3Spec { nx: 6, ny: 6, nz: 6, min: [0.0; 3], max: [1.0; 3] };
+        let m0 = mesh_from_implicit_par("x^2+y^2+z^2-1.2", spec, 0.0, FieldBoundaryMode::Open, 0, 1).unwrap();
+        let m4 = mesh_from_implicit_par("x^2+y^2+z^2-1.2", spec, 0.0, FieldBoundaryMode::Open, 4, 1).unwrap();
+        assert_eq!(m0.indices.len(), m4.indices.len());
+        let max_res =
+            |m: &TriMesh3D| m.vertices.iter().map(|v| (v.pos.length_squared() - 1.2).abs()).fold(0.0_f64, f64::max);
+        for v in &m4.vertices {
+            assert!(in_bounds(spec, v.pos), "vertex escaped box: {:?}", v.pos);
+        }
+        assert!(max_res(&m4) < max_res(&m0) * 0.25, "expected residual drop: {} vs {}", max_res(&m4), max_res(&m0));
     }
 }

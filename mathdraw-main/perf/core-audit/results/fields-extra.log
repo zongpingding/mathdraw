@@ -1,0 +1,4 @@
+control: Ok(8)
+residual overflow: Err(Field3Error { code: "EMPTY_ISOSURFACE", message: "scalar field does not cross the requested level" })
+unit box, steps=0, max coordinate=1
+unit box, steps=4, max coordinate=1.0084389681792216

@@ -1,0 +1,220 @@
+cabal-version:      2.4
+name:               mathdraw-core-examples
+version:            0.1.0.0
+synopsis:           MathDraw drawing and regression examples
+license:            MIT
+build-type:         Simple
+
+executable core-viviani-m0b
+  hs-source-dirs:   .
+  main-is:          VivianiM0b.hs
+  default-language: Haskell2010
+  ghc-options:      -Wall
+  build-depends:
+    base >= 4.14 && < 5,
+    directory,
+    filepath,
+    mathdraw
+
+executable core-phase2-demo
+  hs-source-dirs:   .
+  main-is:          Phase2Demo.hs
+  default-language: Haskell2010
+  ghc-options:      -Wall
+  build-depends:
+    base >= 4.14 && < 5,
+    directory,
+    filepath,
+    mathdraw
+
+executable core-phase3-demo
+  hs-source-dirs:   .
+  main-is:          Phase3Demo.hs
+  default-language: Haskell2010
+  ghc-options:      -Wall
+  build-depends:
+    base >= 4.14 && < 5,
+    directory,
+    filepath,
+    mathdraw
+
+executable core-phase3-csg-demo
+  hs-source-dirs:   .
+  main-is:          Phase3CsgDemo.hs
+  default-language: Haskell2010
+  ghc-options:      -Wall
+  build-depends:
+    base >= 4.14 && < 5,
+    directory,
+    filepath,
+    mathdraw
+
+executable core-phase3-tex-wrap-demo
+  hs-source-dirs:   .
+  main-is:          Phase3TexWrapDemo.hs
+  default-language: Haskell2010
+  ghc-options:      -Wall
+  build-depends:
+    base >= 4.14 && < 5,
+    directory,
+    filepath,
+    mathdraw
+
+executable core-phase35-wrap-demo
+  hs-source-dirs:   .
+  main-is:          Phase35WrapDemo.hs
+  default-language: Haskell2010
+  ghc-options:      -Wall
+  build-depends:
+    base >= 4.14 && < 5,
+    directory,
+    filepath,
+    mathdraw
+
+executable core-phase35-primitives-demo
+  hs-source-dirs:   .
+  main-is:          Phase35PrimitivesDemo.hs
+  default-language: Haskell2010
+  ghc-options:      -Wall
+  build-depends:
+    base >= 4.14 && < 5,
+    directory,
+    filepath,
+    mathdraw
+
+executable core-phase39-path-arrow-demo
+  main-is:             Phase39PathArrowDemo.hs
+  hs-source-dirs:      .
+  default-language:    Haskell2010
+  ghc-options:         -Wall -Werror
+  build-depends:
+    base >= 4.14 && < 5,
+    directory,
+    filepath,
+    mathdraw
+
+executable core-phase39-solids-field-demo
+  main-is:             Phase39SolidsFieldDemo.hs
+  hs-source-dirs:      .
+  default-language:    Haskell2010
+  ghc-options:         -Wall -Werror
+  build-depends:
+    base >= 4.14 && < 5,
+    directory,
+    filepath,
+    mathdraw
+
+executable core-phase39-curvature-heatmap-demo
+  main-is:             Phase39CurvatureHeatmapDemo.hs
+  hs-source-dirs:      .
+  default-language:    Haskell2010
+  ghc-options:         -Wall -Werror
+  build-depends:
+    base >= 4.14 && < 5,
+    directory,
+    filepath,
+    mathdraw
+
+executable core-phase39-mesh-import-demo
+  main-is:          Phase39MeshImportDemo.hs
+  hs-source-dirs:   .
+  default-language: Haskell2010
+  ghc-options:      -Wall -Werror
+  build-depends:
+    base >= 4.14 && < 5,
+    directory,
+    filepath,
+    mathdraw
+
+executable core-phase39-colorfunction-demo
+  main-is:          Phase39ColorFunctionDemo.hs
+  hs-source-dirs:   .
+  default-language: Haskell2010
+  ghc-options:      -Wall -Werror
+  build-depends:
+    base >= 4.14 && < 5,
+    directory,
+    filepath,
+    mathdraw
+
+executable core-phase39-tuning-demo
+  main-is:             Phase39TuningDemo.hs
+  hs-source-dirs:      .
+  default-language:    Haskell2010
+  ghc-options:         -Wall -Werror
+  build-depends:       base >= 4.14 && < 5
+                     , directory
+                     , filepath
+                     , mathdraw
+
+executable core-luadraw-sugar-box-demo
+  main-is:             LuadrawSugarBoxDemo.hs
+  hs-source-dirs:      .
+  default-language:    Haskell2010
+  ghc-options:         -Wall -Werror
+  build-depends:       base >= 4.14 && < 5
+                     , directory
+                     , filepath
+                     , mathdraw
+
+executable core-luadraw-villarceau-demo
+  main-is:             LuadrawVillarceauDemo.hs
+  hs-source-dirs:      .
+  default-language:    Haskell2010
+  ghc-options:         -Wall -Werror
+  build-depends:       base >= 4.14 && < 5
+                     , directory
+                     , filepath
+                     , mathdraw
+
+executable core-type4-clip-stress-demo
+  main-is:             Type4ClipStressDemo.hs
+  hs-source-dirs:      .
+  default-language:    Haskell2010
+  ghc-options:         -Wall -Werror
+  build-depends:       base >= 4.14 && < 5
+                     , directory
+                     , filepath
+                     , mathdraw
+
+executable core-formula-backends-demo
+  hs-source-dirs: .
+  main-is: FormulaBackendsDemo.hs
+  default-language: Haskell2010
+  ghc-options: -Wall -Werror
+  build-depends: base >= 4.14 && < 5, directory, filepath, mathdraw
+
+executable core-revolution-edges-demo
+  hs-source-dirs: .
+  main-is: RevolutionEdgesDemo.hs
+  default-language: Haskell2010
+  ghc-options: -Wall -Werror
+  build-depends: base >= 4.14 && < 5, directory, filepath, mathdraw
+
+executable core-decal-visibility-demo
+  hs-source-dirs: .
+  main-is: DecalVisibilityDemo.hs
+  default-language: Haskell2010
+  ghc-options: -Wall -Werror
+  build-depends: base >= 4.14 && < 5, directory, filepath, mathdraw
+
+executable core-unwrap-visibility-demo
+  hs-source-dirs: .
+  main-is: UnwrapVisibilityDemo.hs
+  default-language: Haskell2010
+  ghc-options: -Wall -Werror
+  build-depends: base >= 4.14 && < 5, directory, filepath, mathdraw
+
+executable core-surface-split-demo
+  hs-source-dirs: .
+  main-is: SurfaceSplitDemo.hs
+  default-language: Haskell2010
+  ghc-options: -Wall -Werror
+  build-depends: base >= 4.14 && < 5, directory, filepath, mathdraw
+
+executable core-section-intersection-demo
+  hs-source-dirs: .
+  main-is: SectionIntersectionDemo.hs
+  default-language: Haskell2010
+  ghc-options: -Wall -Werror
+  build-depends: base >= 4.14 && < 5, directory, filepath, mathdraw

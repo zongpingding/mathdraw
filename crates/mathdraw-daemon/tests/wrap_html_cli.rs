@@ -37,6 +37,7 @@ fn mathdraw_cli_wrap_html_publishes_self_contained_html() {
             fill: Some(ColorRgba::rgb(0.2, 0.5, 0.8)),
             fill_rule: FillRule::NonZero,
             stroke: None,
+            dash_offset_pt: 0.0,
         };
         let mut scene = RenderedScene2D::empty((80.0, 60.0));
         scene.background = Some(ColorRgba::rgb(1.0, 1.0, 1.0));

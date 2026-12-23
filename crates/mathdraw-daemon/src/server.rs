@@ -355,6 +355,7 @@ mod tests {
                         fill: Some(mathdraw_core::ColorRgba::rgb(0.2, 0.4, 0.8)),
                         fill_rule: mathdraw_core::FillRule::NonZero,
                         stroke: None,
+                        dash_offset_pt: 0.0,
                     },
                 }],
                 ..Default::default()

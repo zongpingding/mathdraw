@@ -716,7 +716,7 @@ fn lower_overlay_node<S: DisplaySink>(
             }
             if let Some(ref stroke) = item.stroke {
                 let st = DisplayStroke::from_style(stroke);
-                sink.path_stroke(&st, 0.0, &cmds)?;
+                sink.path_stroke(&st, item.dash_offset_pt, &cmds)?;
             }
             Ok(())
         }

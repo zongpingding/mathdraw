@@ -41,6 +41,7 @@ impl WorldTolerance {
     pub(crate) const FIELD3_DEGEN_CROSS_SQ_MIN: f64 = 1e-28;
     pub(crate) const FIELD3_GRAD_LEN_SQ_MIN: f64 = 1e-24;
     pub(crate) const FIELD3_NORMAL_LEN_SQ_MIN: f64 = 1e-12;
+    pub const FIELD3_PROJ_AREA_SQ_RATIO_MIN: f64 = 1.0e-24;
     pub(crate) const SDF3_SURFACE_REL_EPS: f64 = 1e-11;
     pub(crate) const SDF3_SURFACE_MIN_EPS: f64 = 1e-12;
     pub(crate) const SDF3_DIPOLE_DIST_MIN: f64 = 1e-12;

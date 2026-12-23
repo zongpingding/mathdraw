@@ -122,6 +122,9 @@ fn emit_path_item(content: &mut Content, item: &Path2DItem, ox: f32, oy: f32, ct
     }
     if let Some(ref st) = item.stroke {
         super::drawing::apply_pen(content, st);
+        if !st.dash_pt.is_empty() && item.dash_offset_pt != 0.0 {
+            content.set_dash_pattern(st.dash_pt.iter().copied(), st.dash_phase(f64::from(item.dash_offset_pt)));
+        }
     }
     emit_pdf_path_cmds(content, &item.cmds, ox, oy);
     match (item.fill.is_some(), item.stroke.is_some(), item.fill_rule) {

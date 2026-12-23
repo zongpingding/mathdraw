@@ -110,12 +110,14 @@ fn build_test_overlays() -> Vec<Overlay2DLayer> {
                 fill: None,
                 fill_rule: FillRule::NonZero,
                 stroke: Some(dashed),
+                dash_offset_pt: 0.0,
             }),
             OverlayNode::Path(Path2DItem {
                 cmds: vec![PathCmd::MoveTo { x: 20.0, y: 175.0 }, PathCmd::LineTo { x: 180.0, y: 175.0 }],
                 fill: None,
                 fill_rule: FillRule::NonZero,
                 stroke: Some(hairline),
+                dash_offset_pt: 0.0,
             }),
             OverlayNode::Path(Path2DItem {
                 cmds: vec![
@@ -127,6 +129,7 @@ fn build_test_overlays() -> Vec<Overlay2DLayer> {
                 fill: Some(ColorRgba::new(0.95, 0.25, 0.35, 0.85)),
                 fill_rule: FillRule::NonZero,
                 stroke: None,
+                dash_offset_pt: 0.0,
             }),
             OverlayNode::Stamp(StampedAsset2D {
                 rect: [145.0, 145.0, 32.0, 22.0],
@@ -150,6 +153,7 @@ fn build_test_overlays() -> Vec<Overlay2DLayer> {
             fill: Some(ColorRgba::rgb(1.0, 0.0, 1.0)),
             fill_rule: FillRule::NonZero,
             stroke: Some(StrokeStyle::solid(ColorRgba::rgb(1.0, 0.0, 1.0), 3.0)),
+            dash_offset_pt: 0.0,
         })],
     };
 

@@ -11,6 +11,56 @@ use serde::{Deserialize, Serialize};
 use super::rdo_fit::{append_fitted_2d, ring_area_2d, RdoProfile};
 
 const EDGE_GRID: f64 = 32.0;
+pub const MAX_ISO_LEVELS: usize = 512;
+pub const MAX_ISO_WORK_BUDGET: usize = 16_000_000;
+
+fn validate_channel(channel: ScalarChannel) -> Result<(), String> {
+    if let ScalarChannel::AutoPca { min_variance_ratio } = channel {
+        if !min_variance_ratio.is_finite() || !(0.0..=1.0).contains(&min_variance_ratio) {
+            return Err(format!("invalid AutoPca min_variance_ratio {min_variance_ratio}: must be in [0, 1]"));
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_iso_band_spec(spec: &IsoBandSpec, tri_count: usize) -> Result<(), String> {
+    if spec.bands == 0 {
+        return Err("TriIsoBands requires bands >= 1 (got 0)".into());
+    }
+    if spec.bands > MAX_ISO_LEVELS {
+        return Err(format!("TriIsoBands bands {} exceeds max {MAX_ISO_LEVELS}", spec.bands));
+    }
+    if !spec.gamma.is_finite() || spec.gamma <= 0.0 {
+        return Err(format!("TriIsoBands gamma {} must be finite and > 0", spec.gamma));
+    }
+    if !spec.min_area_pt2.is_finite() || spec.min_area_pt2 < 0.0 {
+        return Err(format!("TriIsoBands min_area_pt2 {} must be finite and >= 0", spec.min_area_pt2));
+    }
+    validate_channel(spec.channel)?;
+    let work = tri_count.saturating_mul(spec.bands);
+    if work > MAX_ISO_WORK_BUDGET {
+        return Err(format!("TriIsoBands work {work} exceeds budget {MAX_ISO_WORK_BUDGET}"));
+    }
+    Ok(())
+}
+
+pub fn validate_contour_spec(spec: &ContourSpec, tri_count: usize) -> Result<(), String> {
+    if spec.levels == 0 {
+        return Err("TriContourLines requires levels >= 1 (got 0)".into());
+    }
+    if spec.levels > MAX_ISO_LEVELS {
+        return Err(format!("TriContourLines levels {} exceeds max {MAX_ISO_LEVELS}", spec.levels));
+    }
+    if !spec.gamma.is_finite() || spec.gamma <= 0.0 {
+        return Err(format!("TriContourLines gamma {} must be finite and > 0", spec.gamma));
+    }
+    validate_channel(spec.channel)?;
+    let work = tri_count.saturating_mul(spec.levels);
+    if work > MAX_ISO_WORK_BUDGET {
+        return Err(format!("TriContourLines work {work} exceeds budget {MAX_ISO_WORK_BUDGET}"));
+    }
+    Ok(())
+}
 
 /// Scalar projection axis used to convert RGB vertex colors into a 1D field.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -276,7 +326,13 @@ fn build_iso_band_node(stri: &[ScalarTri], levels: &[f64], k: usize, spec: &IsoB
     }
     let hi = if k + 1 == bands { 1.01 } else { levels[k + 1] };
     let col = band_color(stri, level, hi);
-    Some(OverlayNode::Path(Path2DItem { cmds, fill: Some(col), fill_rule: FillRule::NonZero, stroke: None }))
+    Some(OverlayNode::Path(Path2DItem {
+        cmds,
+        fill: Some(col),
+        fill_rule: FillRule::NonZero,
+        stroke: None,
+        dash_offset_pt: 0.0,
+    }))
 }
 
 /// Extracts nested superlevel iso-band contours fitted with RDO Beziers using up to `max_threads`.
@@ -452,6 +508,7 @@ pub fn vectorize_contour_lines_par(
                 fill: Some(fill),
                 fill_rule: FillRule::NonZero,
                 stroke: None,
+                dash_offset_pt: 0.0,
             }));
         }
     }
@@ -464,6 +521,7 @@ pub fn vectorize_contour_lines_par(
             fill: None,
             fill_rule: FillRule::NonZero,
             stroke: Some(spec.stroke.clone()),
+            dash_offset_pt: 0.0,
         }));
     }
     Some(nodes)

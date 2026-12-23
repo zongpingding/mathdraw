@@ -30,6 +30,8 @@ pub struct Path2DItem {
     pub fill_rule: FillRule,
     #[serde(default)]
     pub stroke: Option<StrokeStyle>,
+    #[serde(default)]
+    pub dash_offset_pt: f32,
 }
 
 /// Ordered 2D scene-graph node inside an `Overlay2DLayer`.
@@ -296,6 +298,7 @@ mod tests {
             fill: Some(ColorRgba::new(0.2, 0.4, 0.8, 1.0)),
             fill_rule: FillRule::NonZero,
             stroke: None,
+            dash_offset_pt: 0.0,
         }];
         let a1 = build_path2d_asset(&items).unwrap();
         assert!(matches!(a1, Asset2D::Vector { .. }));

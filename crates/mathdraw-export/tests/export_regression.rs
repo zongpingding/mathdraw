@@ -467,6 +467,7 @@ fn empty_overlay_clip_suppresses_vector_drawing_in_pdf_and_svg() {
         fill: Some(ColorRgba::rgb(0.0, 0.0, 0.0)),
         fill_rule: mathdraw_core::FillRule::NonZero,
         stroke: None,
+        dash_offset_pt: 0.0,
     };
     let mut panel = RenderedScene2D {
         background: None,
@@ -528,6 +529,7 @@ fn unified_overlay_tree_transparency_group_evenodd_and_tribatch_across_pdf_svg_m
         fill: Some(ColorRgba::rgb(0.1, 0.4, 0.8)),
         fill_rule: FillRule::EvenOdd,
         stroke: None,
+        dash_offset_pt: 0.0,
     };
     let child_group = Overlay2DLayer {
         clip_cmds: Some(clip_rect),

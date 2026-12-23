@@ -40,6 +40,7 @@ fn path_and_svg_dashes_preserve_gaps_and_caps() {
         fill: None,
         fill_rule: mathdraw_core::FillRule::NonZero,
         stroke: Some(p.clone()),
+        dash_offset_pt: 0.0,
     }])
     .unwrap();
     for ink in [a, path("M0 0 L100 0", p)] {

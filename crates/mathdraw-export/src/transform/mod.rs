@@ -79,6 +79,14 @@ fn stroke_from_display(st: &DisplayStroke) -> StrokeStyle {
     }
 }
 
+fn validate_tri_mode(tri_mode: &TriVectorizeMode, tri_count: usize) -> Result<(), String> {
+    match tri_mode {
+        TriVectorizeMode::KeepRaw => Ok(()),
+        TriVectorizeMode::IsoBands(iso) => iso_bands::validate_iso_band_spec(iso, tri_count),
+        TriVectorizeMode::ContourLines(cl) => iso_bands::validate_contour_spec(cl, tri_count),
+    }
+}
+
 struct TransformSink<'a> {
     page_h: f64,
     spec: &'a BoxTransformSpec,
@@ -162,6 +170,7 @@ impl DisplaySink for TransformSink<'_> {
         if tris.is_empty() {
             return Ok(());
         }
+        validate_tri_mode(&self.spec.tri_mode, tris.len())?;
         let panel_tris: Vec<([V; 3], [ColorRgba; 3])> = tris
             .iter()
             .map(|t| {
@@ -205,6 +214,7 @@ impl DisplaySink for TransformSink<'_> {
                 fill: Some(color),
                 fill_rule: unmap_fill_rule(rule),
                 stroke: None,
+                dash_offset_pt: 0.0,
             }));
         }
         Ok(())
@@ -213,7 +223,7 @@ impl DisplaySink for TransformSink<'_> {
     fn path_stroke(
         &mut self,
         style: &DisplayStroke,
-        _dash_offset_pt: f32,
+        dash_offset_pt: f32,
         path: &[DisplayPathCmd],
     ) -> Result<(), Self::Error> {
         let cmds = rdo_fit::convert_display_path(path, self.page_h, None);
@@ -223,6 +233,7 @@ impl DisplaySink for TransformSink<'_> {
                 fill: None,
                 fill_rule: FillRule::NonZero,
                 stroke: Some(stroke_from_display(style)),
+                dash_offset_pt,
             }));
         }
         Ok(())
@@ -231,7 +242,7 @@ impl DisplaySink for TransformSink<'_> {
     fn polyline_batch(
         &mut self,
         style: &DisplayStroke,
-        _dash_offset_pt: f32,
+        dash_offset_pt: f32,
         lines: &[Vec<[f64; 2]>],
     ) -> Result<(), Self::Error> {
         let mut cmds = Vec::new();
@@ -255,6 +266,7 @@ impl DisplaySink for TransformSink<'_> {
                 fill: None,
                 fill_rule: FillRule::NonZero,
                 stroke: Some(stroke_from_display(style)),
+                dash_offset_pt,
             }));
         }
         Ok(())
@@ -292,9 +304,13 @@ impl DisplaySink for TransformSink<'_> {
     }
 }
 
-fn transform_overlay_layer(layer: &Overlay2DLayer, spec: &BoxTransformSpec, max_threads: usize) -> Overlay2DLayer {
+fn transform_overlay_layer(
+    layer: &Overlay2DLayer,
+    spec: &BoxTransformSpec,
+    max_threads: usize,
+) -> Result<Overlay2DLayer, String> {
     if layer.clip_cmds.as_deref().is_some_and(|c| c.is_empty()) || layer.opacity <= 0.0 {
-        return Overlay2DLayer { clip_cmds: Some(Vec::new()), ..Overlay2DLayer::default() };
+        return Ok(Overlay2DLayer { clip_cmds: Some(Vec::new()), ..Overlay2DLayer::default() });
     }
     let mut nodes = Vec::with_capacity(layer.nodes.len());
     for node in &layer.nodes {
@@ -308,6 +324,7 @@ fn transform_overlay_layer(layer: &Overlay2DLayer, spec: &BoxTransformSpec, max_
                 }
             }
             OverlayNode::TriBatch(tris) => {
+                validate_tri_mode(&spec.tri_mode, tris.len())?;
                 let panel_tris: Vec<([V; 3], [ColorRgba; 3])> = tris.iter().map(|t| (t.p, t.vertex_colors)).collect();
                 let converted = match &spec.tri_mode {
                     TriVectorizeMode::KeepRaw => None,
@@ -325,14 +342,14 @@ fn transform_overlay_layer(layer: &Overlay2DLayer, spec: &BoxTransformSpec, max_
                 }
             }
             OverlayNode::Group(child) => {
-                let transformed = transform_overlay_layer(child, spec, max_threads);
+                let transformed = transform_overlay_layer(child, spec, max_threads)?;
                 if !transformed.nodes.is_empty() {
                     nodes.push(OverlayNode::Group(transformed));
                 }
             }
         }
     }
-    Overlay2DLayer { clip_cmds: layer.clip_cmds.clone(), clip_rule: layer.clip_rule, opacity: layer.opacity, nodes }
+    Ok(Overlay2DLayer { clip_cmds: layer.clip_cmds.clone(), clip_rule: layer.clip_rule, opacity: layer.opacity, nodes })
 }
 
 fn transform_path_item(item: &Path2DItem, spec: &BoxTransformSpec) -> Path2DItem {
@@ -354,6 +371,7 @@ fn transform_path_item(item: &Path2DItem, spec: &BoxTransformSpec) -> Path2DItem
         fill: item.fill,
         fill_rule: item.fill_rule,
         stroke: item.stroke.clone(),
+        dash_offset_pt: item.dash_offset_pt,
     }
 }
 
@@ -364,6 +382,7 @@ pub fn transform_scene_with_threads(
     spec: &BoxTransformSpec,
     max_threads: usize,
 ) -> Result<RenderedScene2D, String> {
+    validate_tri_mode(&spec.tri_mode, 0)?;
     let max_threads = max_threads.max(1);
     let mut out = RenderedScene2D::empty(scene.viewport_pt);
     out.background = scene.background;
@@ -390,14 +409,16 @@ pub fn transform_scene_with_threads(
         let mut sink = TransformSink::new(scene.viewport_pt.1, spec, max_threads);
         lower_page_to_sink(&page, &mut sink)?;
         let mut layer = sink.finish();
-        stitch::coalesce_layer_strokes(&mut layer, spec.stroke_rdo);
+        if let Some(rdo) = spec.stroke_rdo {
+            stitch::coalesce_layer_strokes(&mut layer, rdo);
+        }
         if !layer.nodes.is_empty() {
             out.overlays_2d.push(layer);
         }
     }
 
     for layer in &scene.overlays_2d {
-        let transformed = transform_overlay_layer(layer, spec, max_threads);
+        let transformed = transform_overlay_layer(layer, spec, max_threads)?;
         if !transformed.nodes.is_empty() {
             out.overlays_2d.push(transformed);
         }
@@ -457,6 +478,7 @@ pub fn stack_scenes(scenes: &[&RenderedScene2D]) -> Result<RenderedScene2D, Stri
                     fill: Some(bg),
                     fill_rule: FillRule::NonZero,
                     stroke: None,
+                    dash_offset_pt: 0.0,
                 })]));
             }
         }
@@ -658,6 +680,118 @@ mod tests {
                 let c = p.fill.expect("fill color");
                 assert!(c.r < 0.25 && c.g < 0.35 && c.b < 0.45, "occluded bright back leaked: {:?}", c);
             }
+        }
+    }
+
+    #[test]
+    fn transform_scene_rejects_zero_or_excessive_iso_levels_and_bad_gamma() {
+        let raw = RenderedScene2D::empty((100.0, 100.0));
+        let bad_iso_zero = BoxTransformSpec {
+            tri_mode: TriVectorizeMode::IsoBands(IsoBandSpec {
+                bands: 0,
+                gamma: 1.0,
+                channel: ScalarChannel::Luminance,
+                min_area_pt2: 1.0,
+                rdo: RdoProfile { max_err_pt: 0.5, qp_pt: 0.5, lambda: 0.02 },
+            }),
+            stroke_rdo: None,
+            poly_rdo: None,
+            raster_policy: RasterPolicy::Keep,
+        };
+        assert!(transform_scene(&raw, &bad_iso_zero).is_err());
+
+        let bad_iso_many = BoxTransformSpec {
+            tri_mode: TriVectorizeMode::IsoBands(IsoBandSpec {
+                bands: iso_bands::MAX_ISO_LEVELS + 1,
+                gamma: 1.0,
+                channel: ScalarChannel::Luminance,
+                min_area_pt2: 1.0,
+                rdo: RdoProfile { max_err_pt: 0.5, qp_pt: 0.5, lambda: 0.02 },
+            }),
+            stroke_rdo: None,
+            poly_rdo: None,
+            raster_policy: RasterPolicy::Keep,
+        };
+        assert!(transform_scene(&raw, &bad_iso_many).is_err());
+
+        let bad_cl_zero = BoxTransformSpec {
+            tri_mode: TriVectorizeMode::ContourLines(ContourSpec {
+                levels: 0,
+                gamma: 1.0,
+                channel: ScalarChannel::Luminance,
+                stroke: StrokeStyle::solid(ColorRgba::rgb(0.1, 0.1, 0.1), 1.0),
+                base_fill: None,
+                rdo: None,
+            }),
+            stroke_rdo: None,
+            poly_rdo: None,
+            raster_policy: RasterPolicy::Keep,
+        };
+        assert!(transform_scene(&raw, &bad_cl_zero).is_err());
+    }
+
+    #[test]
+    fn transform_scene_preserves_interleaved_stroke_order_and_dash_phase() {
+        use mathdraw_core::Curve3D;
+        let blue = StrokeStyle::solid(ColorRgba::rgb(0.0, 0.2, 0.9), 4.0);
+        let orange = StrokeStyle::solid(ColorRgba::rgb(0.95, 0.4, 0.0), 4.0);
+        let mut dashed = StrokeStyle::solid(ColorRgba::rgb(0.1, 0.1, 0.1), 2.0);
+        dashed.dash_pt = vec![11.0, 5.0];
+        let mk = |pts: Vec<glam::DVec3>, st: StrokeStyle| Curve3D {
+            points: pts,
+            visible_stroke: st,
+            hidden_stroke: None,
+            engineering_lines: false,
+            vertex_colors: None,
+            markers: vec![],
+        };
+
+        let scene = Scene3D {
+            meshes: vec![],
+            curves: vec![
+                mk(vec![glam::DVec3::new(-1.0, 0.0, 0.0), glam::DVec3::new(0.0, 0.0, 0.0)], blue.clone()),
+                mk(vec![glam::DVec3::new(0.0, -1.0, 0.0), glam::DVec3::new(0.0, 1.0, 0.0)], orange.clone()),
+                mk(vec![glam::DVec3::new(0.0, 0.0, 0.0), glam::DVec3::new(1.0, 0.0, 0.0)], blue.clone()),
+                mk(vec![glam::DVec3::new(-1.0, 0.5, 0.0), glam::DVec3::new(1.0, 0.5, 0.0)], dashed),
+            ],
+            decals: vec![],
+            labels: vec![],
+            markers_3d: vec![],
+            overlays_2d: vec![],
+            lighting: LightingSpec::default(),
+            camera: CameraSpec::perspective(glam::DVec3::new(0.0, 0.0, 4.0), glam::DVec3::ZERO, 40.0),
+            tuning: Default::default(),
+        };
+        let mut raw = scene.render_2d((200.0, 200.0)).expect("render curves");
+        raw.tuning.panel_border_width_pt = 0.0;
+        let keep = BoxTransformSpec {
+            tri_mode: TriVectorizeMode::KeepRaw,
+            stroke_rdo: None,
+            poly_rdo: None,
+            raster_policy: RasterPolicy::Keep,
+        };
+        let transformed = transform_scene(&raw, &keep).expect("transform");
+        let strokes: Vec<&Path2DItem> = transformed.overlays_2d[0]
+            .nodes
+            .iter()
+            .filter_map(|n| match n {
+                OverlayNode::Path(p) if p.stroke.is_some() => Some(p),
+                _ => None,
+            })
+            .collect();
+        assert!(strokes.len() >= 4);
+        let rgba = |p: &Path2DItem| {
+            let c = p.stroke.as_ref().unwrap().color;
+            [c.r, c.g, c.b, c.a]
+        };
+        assert_eq!(rgba(strokes[0]), [blue.color.r, blue.color.g, blue.color.b, blue.color.a]);
+        assert_eq!(rgba(strokes[1]), [orange.color.r, orange.color.g, orange.color.b, orange.color.a]);
+        assert_eq!(rgba(strokes[2]), [blue.color.r, blue.color.g, blue.color.b, blue.color.a]);
+        // Dashed stroke must keep its original left-to-right direction (not reversed).
+        if let [PathCmd::MoveTo { x: x0, .. }, PathCmd::LineTo { x: x1, .. }, ..] = strokes[3].cmds.as_slice() {
+            assert!(x0 < x1, "dashed stroke direction was reversed: {x0} -> {x1}");
+        } else {
+            panic!("expected MoveTo + LineTo for dashed stroke, got {:?}", strokes[3].cmds);
         }
     }
 }

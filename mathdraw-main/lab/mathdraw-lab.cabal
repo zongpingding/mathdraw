@@ -1,0 +1,67 @@
+cabal-version: 2.4
+name:          mathdraw-lab
+version:       0.1.0.0
+synopsis:      Experimental high-level mathematical drawing library over MathDraw.Core
+license:       BSD-3-Clause
+author:        MathDraw Contributors
+build-type:    Simple
+
+library
+  hs-source-dirs:   src
+  default-language: Haskell2010
+  ghc-options:      -Wall -Werror
+  exposed-modules:
+    MathDraw.Lab
+    MathDraw.Lab.Base
+    MathDraw.Lab.Layout
+    MathDraw.Lab.Style
+    MathDraw.Lab.Annotation
+    MathDraw.Lab.Calculus
+    MathDraw.Lab.Geometry
+    MathDraw.Lab.VectorFields
+    MathDraw.Lab.Surfaces
+    MathDraw.Lab.Topology
+    MathDraw.Lab.Animation
+    MathDraw.Lab.Runner
+    MathDraw.Lab.Formula
+  other-modules:
+    MathDraw.Lab.Internal.Diagnostic
+    MathDraw.Lab.Internal.Plot2D
+    MathDraw.Lab.Internal.Mat4
+    MathDraw.Lab.Internal.Eval3D
+  build-depends:
+    base >= 4.14 && < 5,
+    bytestring >= 0.10,
+    process >= 1.6 && < 1.7,
+    mathdraw >= 0.3.0.0 && < 0.4
+
+test-suite lab-test
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   test src
+  main-is:          LabSpec.hs
+  default-language: Haskell2010
+  ghc-options:      -Wall -Werror -threaded -rtsopts -with-rtsopts=-N
+  other-modules:
+    MathDraw.Lab
+    MathDraw.Lab.Base
+    MathDraw.Lab.Layout
+    MathDraw.Lab.Style
+    MathDraw.Lab.Annotation
+    MathDraw.Lab.Calculus
+    MathDraw.Lab.Geometry
+    MathDraw.Lab.VectorFields
+    MathDraw.Lab.Surfaces
+    MathDraw.Lab.Topology
+    MathDraw.Lab.Animation
+    MathDraw.Lab.Runner
+    MathDraw.Lab.Formula
+    MathDraw.Lab.Internal.Diagnostic
+    MathDraw.Lab.Internal.Plot2D
+    MathDraw.Lab.Internal.Mat4
+    MathDraw.Lab.Internal.Eval3D
+  build-depends:
+    base >= 4.14 && < 5,
+    bytestring >= 0.10,
+    process >= 1.6 && < 1.7,
+    directory >= 1.3,
+    mathdraw >= 0.3.0.0 && < 0.4
