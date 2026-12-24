@@ -1,8 +1,0 @@
-[package]
-name="probe"
-version="0.1.0"
-edition="2021"
-[dependencies]
-pdf-writer="=0.12.1"
-
-[workspace]
