@@ -281,7 +281,7 @@ buildRightPanel engineering external = do
   let blk      = rgb 0.04 0.04 0.05
       loadPen  = strokeSolid blk 1.85
       loadHead = CurveMarker 1.0 (ConeMarker3D 0.095 0.30 blk ConeAlignChord)
-      fz1Arrow = curve3dNode loadPen Nothing False [loadHead] [(0.0, -0.22, 4.0), (0.0, -0.22, 2.75)]
+      fz1Arrow = curve3dNode loadPen Nothing False [loadHead] [(0.0, -0.30, 4.0), (0.0, -0.30, 2.75)]
       fy1Arrow = curve3dNode loadPen Nothing False [loadHead] [(2.0, -2.45, 4.5), (2.0, -0.26, 4.5)]
 
   -- 4. Distributed Wind Load w_x (19 horizontal arrows, z = 0.50 .. 5.00 step 0.25)
@@ -314,9 +314,9 @@ buildRightPanel engineering external = do
       dimH2 = dim2 (4.5, 0.0, 4.0) (4.5, 0.0, 5.0)
 
       extB2 = poly3d thinPen Nothing [(4.0, 0.0, 3.95), (4.0, 0.0, 2.95)]
-      dimB2 = dim2 (0.0, -0.22, 3.4) (4.0, -0.22, 3.4)
+      dimB2 = dim2 (0.0, -0.255, 3.4) (4.0, -0.255, 3.4)
 
-      yf = -0.255
+      yf = -0.305
       tickZ = poly3d thinPen Nothing [(2.0, yf, 4.5), (2.0, yf, 4.75)]
       tickX = poly3d thinPen Nothing [(2.0, yf, 4.5), (2.25, yf, 4.5)]
       dimZ1 = dim2 (2.125, yf, 4.5) (2.125, yf, 4.02)

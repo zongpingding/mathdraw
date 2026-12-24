@@ -1,4 +1,4 @@
-//! Stage A1 minimal visibility ground-truth regression tests with an
+//! Minimal visibility ground-truth regression tests with an
 //! independent brute-force point-sampling reference evaluator.
 use glam::{DVec2, DVec3};
 use mathdraw_core::scene::{ProjectedMesh2D, ProjectedTri2D, RenderedScene2D, Scene3D, SceneMesh};
@@ -362,7 +362,7 @@ fn a1_degenerate_input_recovers_cleanly() {
     assert_eq!(painter_front_color(&r2, DVec2::new(80.0, 80.0)), Some((2, 8, 2)));
 }
 
-/// Stage D regression: adding 100 distant unrelated opaque quads must not change
+/// Regression: adding 100 distant unrelated opaque quads must not change
 /// the number of split triangles produced for two crossing quads.
 #[test]
 fn d_unrelated_distant_faces_do_not_increase_crossing_splits() {

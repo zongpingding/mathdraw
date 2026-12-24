@@ -1,4 +1,4 @@
-//! Stage D: Local penetration splitting, Tarjan SCC condensation, selective FAS
+//! Local penetration splitting, Tarjan SCC condensation, selective FAS
 //! cycle clipping, verification, and atomic rollback to local full difference.
 use super::face_pool::{build_face_graph, classify_pair, FaceGraph, FacePool, PairRelation, PoolFace};
 use super::{

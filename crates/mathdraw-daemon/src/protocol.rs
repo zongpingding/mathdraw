@@ -949,7 +949,7 @@ pub enum RpcResponse {
 #[cfg(test)]
 mod tests {
     use super::RpcRequest;
-    use mathdraw_core::{MaterialSpec, RevolveSpec, SweepSpec, TuningSpec};
+    use mathdraw_core::{RevolveSpec, TuningSpec};
     use serde::Serialize;
 
     #[derive(Serialize)]
@@ -959,11 +959,6 @@ mod tests {
     struct PartialTuning {
         panel_border_width_pt: f32,
         raster_max_px: u32,
-    }
-
-    #[derive(Serialize)]
-    struct LegacySweep {
-        sweep_cap: bool,
     }
 
     #[test]
@@ -1058,7 +1053,7 @@ mod tests {
     }
 
     #[test]
-    fn tuning_and_sweep_rmp_defaults_preserve_backward_compat() {
+    fn tuning_and_revolve_rmp_defaults_deserialize() {
         let empty_buf = rmp_serde::to_vec_named(&EmptyMap {}).unwrap();
         let t: TuningSpec = rmp_serde::from_slice(&empty_buf).expect("empty map deserializes");
         assert!((t.anti_seam_bevel_pt - 0.18).abs() < 1e-6);
@@ -1072,64 +1067,14 @@ mod tests {
         assert_eq!(pt.raster_max_px, 800);
         assert!((pt.hlr_ray_bias - 0.0025).abs() < 1e-9);
 
-        let sw_buf = rmp_serde::to_vec_named(&LegacySweep { sweep_cap: true }).unwrap();
-        let sw: SweepSpec = rmp_serde::from_slice(&sw_buf).expect("legacy sweep deserializes");
-        assert!(sw.sweep_cap);
-        assert_eq!(sw.closed_spine, None);
-        assert!((sw.closure_eps - 1e-4).abs() < 1e-9);
-
         let rev: RevolveSpec = rmp_serde::from_slice(&empty_buf).expect("default revolve");
         assert!(rev.clamp_full_turn);
         assert!(!rev.closed_v);
         assert!(!rev.cap_ends);
-
-        #[derive(Serialize)]
-        struct LegacyMat {
-            base_color: mathdraw_core::ColorRgba,
-            specular: f32,
-            cel_bands: Option<u8>,
-            mesh_edge: Option<mathdraw_core::StrokeStyle>,
-            transparency: mathdraw_core::TransparencyMode,
-            shading: mathdraw_core::ShadingMode,
-        }
-        let mat_buf = rmp_serde::to_vec_named(&LegacyMat {
-            base_color: mathdraw_core::ColorRgba::rgb(0.5, 0.5, 0.5),
-            specular: 0.2,
-            cel_bands: None,
-            mesh_edge: None,
-            transparency: mathdraw_core::TransparencyMode::PerSheetGroup,
-            shading: mathdraw_core::ShadingMode::Gouraud,
-        })
-        .unwrap();
-        let mat: MaterialSpec = rmp_serde::from_slice(&mat_buf).expect("legacy material");
-        assert!((mat.shininess - 24.0).abs() < 1e-5);
-        assert!((mat.crease_angle_deg - 32.0).abs() < 1e-5);
     }
 
     #[test]
-    fn v11_register_region_rejects_legacy_extrusion_and_extrude_requires_spec() {
-        #[derive(Serialize)]
-        struct LegacyNil {
-            op: &'static str,
-            region: u64,
-            extrusion: Option<mathdraw_core::ExtrudeSpec>,
-        }
-        let nil_buf = rmp_serde::to_vec_named(&LegacyNil { op: "RegisterRegion", region: 1, extrusion: None }).unwrap();
-        assert!(
-            rmp_serde::from_slice::<RpcRequest>(&nil_buf).is_err(),
-            "RegisterRegion with legacy extrusion: nil must be rejected"
-        );
-        let some_buf = rmp_serde::to_vec_named(&LegacyNil {
-            op: "RegisterRegion",
-            region: 1,
-            extrusion: Some(mathdraw_core::ExtrudeSpec::default()),
-        })
-        .unwrap();
-        assert!(
-            rmp_serde::from_slice::<RpcRequest>(&some_buf).is_err(),
-            "RegisterRegion with legacy extrusion payload must be rejected"
-        );
-
+    fn register_region_and_extrude_decode_strict_fields() {
         #[derive(Serialize)]
         struct CleanRegion {
             op: &'static str,

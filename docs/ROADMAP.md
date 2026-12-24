@@ -11,7 +11,8 @@
 - **四阅读器兼容性验证**：建立面向 Adobe Acrobat、Chrome（PDFium）、Apple Preview 与 MuPDF 的专项验证矩阵，记录验证日期、样本路径与已知渲染差异，重点覆盖：
   - Type 4 高密度三角网格（百万级三角）的打开与缩放帧率；
   - `0 w` 发丝线在各阅读器与不同 DPI 下的最小线宽表现；
-  - `W* n` 奇偶裁剪路径在半透明透明度组（`/Group`）中的一致性。
+  - `W* n` 奇偶裁剪路径在半透明透明度组（`/Group`）中的一致性；
+  - **Type 4 内部三角形边界抗锯齿（MuPDF / Chrome PDFium 差异）**：MuPDF（`fz_paint_shade`）与 Chrome PDFium 仅对矢量裁切路径（`W* n`）与描边（`S`）抗锯齿，不对单个 `/ShadingType 4` 流内部三角形边界抗锯齿（Adobe Acrobat 自带内部抗锯齿）。由于连续不透明面片保持单流合批以保证零白缝，且封闭不透明高亏格曲面（如双环面）的内孔近端边缘与远端内壁同属 `front_tris`，仅拆分 `back_tris`/`front_tris` 无法消除其内孔锯齿，而在内核按地平线切分 `front_tris` 深度子片存在尖点白缝回归风险与额外开销；当前暂不修改，后续可按需评估针对开放不透明壳体的单物体 `back`/`front` 分离裁切，或在材质/示例层提供极细自适配轮廓描边。
 - **分形与隐式场的缩放边界**：主流静态 PDF 阅读器不会在缩放时对 `/ShadingType 1` + `/FunctionType 4` 实时重算（例如 MuPDF 复用固定 `256 × 256` 细分，Poppler 在深迭代下报 PostScript 递归过深）。静态出版与缩放动画统一通过显式重指定数学计算域（`heatmap2d` / 像素层替换）实现，不依赖 PDF 内嵌脚本重求值。
 
 ## 2. 二维盒排版弹性胶水（TeX-style Glue）

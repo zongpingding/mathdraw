@@ -177,17 +177,13 @@ impl TriColorGrid {
         xs: std::ops::RangeInclusive<usize>,
         q: DVec2,
         tris: &[ProjectedTri2D],
-        best_dist2: &mut f64,
-        best_col: &mut ColorRgba,
-    ) -> bool {
+        best: &mut (f64, usize, ColorRgba),
+    ) {
         for x in xs {
-            for &idx in &self.bins[y * self.side + x] {
-                if update_nearest_tri_color(q, &tris[idx], best_dist2, best_col) {
-                    return true;
-                }
+            for &idx in self.bins[y * self.side + x].iter().rev() {
+                update_nearest_tri_color(q, idx, &tris[idx], best);
             }
         }
-        false
     }
 
     fn sample(&self, q: DVec2, tris: &[ProjectedTri2D]) -> ColorRgba {
@@ -196,35 +192,31 @@ impl TriColorGrid {
         let x1 = (cx + 1).min(self.side - 1);
         let y0 = cy.saturating_sub(1);
         let y1 = (cy + 1).min(self.side - 1);
-        let mut best_dist2 = f64::INFINITY;
-        let mut best_col = ColorRgba::new(0.5, 0.5, 0.5, 1.0);
+        let mut best = (f64::INFINITY, 0usize, ColorRgba::new(0.5, 0.5, 0.5, 1.0));
         for y in y0..=y1 {
-            if self.scan_row(y, x0..=x1, q, tris, &mut best_dist2, &mut best_col) {
-                return best_col;
-            }
+            self.scan_row(y, x0..=x1, q, tris, &mut best);
         }
-        if best_dist2.is_finite() {
-            return best_col;
+        if best.0.is_finite() {
+            return best.2;
         }
-        for tri in tris {
-            if update_nearest_tri_color(q, tri, &mut best_dist2, &mut best_col) {
-                return best_col;
-            }
+        for (idx, tri) in tris.iter().enumerate().rev() {
+            update_nearest_tri_color(q, idx, tri, &mut best);
         }
-        best_col
+        best.2
     }
 }
 
-fn update_nearest_tri_color(q: DVec2, tri: &ProjectedTri2D, best_dist2: &mut f64, best_col: &mut ColorRgba) -> bool {
+fn update_nearest_tri_color(q: DVec2, idx: usize, tri: &ProjectedTri2D, best: &mut (f64, usize, ColorRgba)) {
+    let snap = ScreenTolerancePt::SAMPLE_SNAP_SQ_PT2;
     for k in 0..3 {
         let d2 = tri.p[k].distance_squared(q);
-        if d2 < *best_dist2 {
-            *best_dist2 = d2;
-            *best_col = tri.vertex_colors[k];
+        let better_snap = d2 < snap && (best.0 >= snap || idx > best.1);
+        if better_snap || (best.0 >= snap && d2 < best.0) {
+            *best = (d2, idx, tri.vertex_colors[k]);
         }
-        if *best_dist2 < ScreenTolerancePt::SAMPLE_SNAP_SQ_PT2 {
-            return true;
-        }
+    }
+    if best.0 < snap {
+        return;
     }
     for k in 0..3 {
         let a = tri.p[k];
@@ -236,18 +228,20 @@ fn update_nearest_tri_color(q: DVec2, tri: &ProjectedTri2D, best_dist2: &mut f64
         }
         let t = ((q - a).dot(ab) / ab2).clamp(0.0, 1.0);
         let d2 = (a + ab * t).distance_squared(q);
-        if d2 < *best_dist2 {
-            *best_dist2 = d2;
+        if d2 < best.0 {
             let (ca, cb, tf) = (tri.vertex_colors[k], tri.vertex_colors[(k + 1) % 3], t as f32);
-            *best_col = ColorRgba::new(
-                ca.r + (cb.r - ca.r) * tf,
-                ca.g + (cb.g - ca.g) * tf,
-                ca.b + (cb.b - ca.b) * tf,
-                ca.a + (cb.a - ca.a) * tf,
+            *best = (
+                d2,
+                idx,
+                ColorRgba::new(
+                    ca.r + (cb.r - ca.r) * tf,
+                    ca.g + (cb.g - ca.g) * tf,
+                    ca.b + (cb.b - ca.b) * tf,
+                    ca.a + (cb.a - ca.a) * tf,
+                ),
             );
         }
     }
-    false
 }
 
 fn build_ring_bleed_skirt(
@@ -422,5 +416,39 @@ mod tests {
         let contours = build_smooth_clip_and_skirt(&mut tris);
         assert_eq!(contours.len(), 1);
         assert_eq!(contours[0].points.len(), 4);
+    }
+
+    #[test]
+    fn bleed_skirt_samples_frontmost_triangle_at_shared_rim_vertex() {
+        let dark = ColorRgba::new(0.05, 0.05, 0.05, 1.0);
+        let bright = ColorRgba::new(0.95, 0.80, 0.15, 1.0);
+        // Painter's order: dark back cap (index 0) behind bright lit cone wall (index 1),
+        // sharing the rim edge (0,0)-(10,0).
+        let tris = vec![
+            ProjectedTri2D {
+                source_face: 0,
+                p: [DVec2::new(0.0, 0.0), DVec2::new(10.0, 0.0), DVec2::new(5.0, 5.0)],
+                depth: 2.0,
+                depth_key: glam::DVec3::splat(-2.0),
+                color: dark,
+                vertex_colors: [dark, dark, dark],
+                front_facing: false,
+            },
+            ProjectedTri2D {
+                source_face: 1,
+                p: [DVec2::new(0.0, 0.0), DVec2::new(10.0, 0.0), DVec2::new(5.0, 8.0)],
+                depth: 1.0,
+                depth_key: glam::DVec3::splat(-1.0),
+                color: bright,
+                vertex_colors: [bright, bright, bright],
+                front_facing: true,
+            },
+        ];
+        let grid = TriColorGrid::new(&tris);
+        let sampled = grid.sample(DVec2::new(0.0, 0.0), &tris);
+        assert!(
+            sampled.r > 0.8 && sampled.g > 0.7,
+            "bleed skirt must sample frontmost lit triangle color, got {sampled:?}"
+        );
     }
 }

@@ -120,7 +120,6 @@ meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 - `meshRegion region` builds a planar thin sheet from all components of a `Region2` (empty `Region2` yields a valid empty `Mesh3D`). `meshExtrude spec region` extrudes every component along `+Z` by `extrudeHeight` (world units; watertight when `extrudeCapped = True`, and rejects invalid `ExtrudeSpec` even on an empty `Region2`).
 - `meshRevolve opts profileRz angleRange uSegs` revolves a `(r, z)` profile around the Z axis. Set `revolveCapEnds = True` (default `False`) to cap the start and end meridian cross-sections of a non-full-turn revolution of a closed, simple, positive-area profile (full turns do not duplicate caps; open, self-intersecting, zero-area, or unclamped multi-turn capped requests fail explicitly).
 - Vector assets (LaTeX/Typst formulas, text glyphs, SVG) are converted to `Region2` via `regionFromAsset` before optional 2D booleans or `meshExtrude` extrusion.
-- **Core RPC v11 migration**: replace `meshRegion Nothing r` with `meshRegion r`, `meshRegion (Just spec) r` with `meshExtrude spec r`, and update positional `RevolveSpec clamp closedV` constructors to `RevolveSpec clamp closedV False` (or record update on `defaultRevolve`).
 - `meshParamSurface` sends the points and normals on each request. The daemon can reuse a registered mesh by content. Reuse the returned handle within the session to avoid resending the arrays.
 
 #### Capability Matrix
@@ -220,7 +219,7 @@ pdfDocPageCount        :: PdfDoc -> Int
   - `FormulaLaTeX`: compiles inside `\documentclass[10pt]{article}` with `\usepackage{amsmath,amssymb,graphicx}` and `\pagestyle{empty}` (`latex -no-shell-escape` + `dvisvgm --no-fonts --exact-bbox`). Wrap math expressions explicitly in `$...$`; standard text and `graphicx` commands (such as `\textit{...}`, `\rotatebox{angle}{...}`, `\scalebox{...}{...}`) work directly.
   - `FormulaTypst`: compiles raw Typst markup at `10pt` on an `auto`-sized transparent page (`#set page(width:auto,height:auto,margin:0pt,fill:none)`). Wrap math expressions explicitly in `$...$`; Typst markup such as `#rotate(...)` works directly.
 - `assetPath items` uses mathematical coordinates (Y up). `assetSvgPath opts d fill stroke` takes SVG path data (Y down). For a complete SVG file use `assetImport AssetSvg path`. Both path constructors expand the stroke, including caps and miter tips in the tight bounds. Stamp at `assetSizePt` to preserve widths. The stamp origin follows the tight bounds.
-- `AssetFlattenSpec` has a single field, `flattenCurveSteps`. The Haskell encoder `encFlattenSpec` sets a minimum of 2 steps. The same record also goes to `regionFromPath`. See [stroke geometry and migration](#stroke-geometry-and-migration).
+- `AssetFlattenSpec` has a single field, `flattenCurveSteps`. The Haskell encoder `encFlattenSpec` sets a minimum of 2 steps. The same record also goes to `regionFromPath`. See [stroke geometry](#stroke-geometry).
 - `assetPixels` takes a row-major `RGB8` or `RGBA8` `ByteString`. The width and height must be positive. The buffer must match the dimensions at 3 or 4 bytes per pixel and be at most 128 MiB. Use the asset with `Overlay2DLayer` or `wrapOnto`.
 - `assetSizePt` and `pdfDocPageCount` are pure O(1) accessors reading metadata cached in the Haskell handle at creation time (zero RPCs).
 
@@ -274,7 +273,7 @@ shipoutMdva   :: FilePath -> MdvaSpec -> Int -> (Int -> Draw Box2D) -> Draw Anim
 - Animation IDs are `Data.Word.Word64`. Finish or abort on the creating session. Workers can submit zero-based frames. Limit outstanding out-of-order frames. `mdvaGopSize > 1` selects group compression for multi-frame exports. `mdvaPredictivePaths` enables predictive path coding. See [Core/Scene.hs](../haskell/src/MathDraw/Core/Scene.hs).
 - `shipoutMdva path spec frameCount frameAt` streams a pure-vector MDVA v1.1 binary animation (`frameCount >= 1`, positive `mdvaFpsNum`/`mdvaFpsDen`). Each frame callback `frameAt k` (`0 <= k < frameCount`) runs inside an isolated `withScope ReleaseAll` so temporary frame panels are reclaimed immediately after `PushAnimFrame`. Publishing is atomic via a temporary file: any mid-stream error or disconnect triggers `AbortAnim` and preserves any pre-existing target file. Pair the `.mdva` output with `mathdraw wrap-html <IN.mdva> <OUT.html> [--title TITLE]` to package a self-contained HTML Canvas player.
 - With per-frame compression, `shipoutMdva` can select reference-frame deltas and indexed mesh edges while preserving the selected coordinate precision and draw order. Use the matching version of `mathdraw wrap-html` for new files. The current player reads older files. Older players reject files that require unsupported capabilities.
-- MDVA preserves distinct per-vertex colours for `Gouraud` as straight sRGB RGBA8. The HTML player interpolates these colours inside triangles. `meshPolyhedron` constructs face normals, so adjacent faces can still differ in brightness. For continuous lighting, supply smooth normals via `meshParamSurface`. Older players reject files requiring Gouraud support. Re-export old flat-colour animations to recover vertex shading.
+- MDVA preserves distinct per-vertex colours for `Gouraud` as straight sRGB RGBA8. The HTML player interpolates these colours inside triangles. `meshPolyhedron` constructs face normals, so adjacent faces can still differ in brightness. For continuous lighting, supply smooth normals via `meshParamSurface`.
 
 
 ### Text runs and PDF policy
@@ -461,15 +460,15 @@ data TuningSpec = TuningSpec
   , tunRasterMaxPx :: Int, tunAntiSeamBevelPt :: Double, tunPanelBorderWidthPt :: Double }
 ```
 
-#### Stroke geometry and migration
+#### Stroke geometry
 
 See `StrokeStyle`, `LineJoin`, `LineCap`, and `AssetFlattenSpec` in [Core/Types.hs](../haskell/src/MathDraw/Core/Types.hs) and `encStroke` in [Core/Encode.hs](../haskell/src/MathDraw/Core/Encode.hs). Core RPC v11 requires `line_join` (Miter, Round, Bevel), `line_cap` (Butt, Round, Square), and `miter_limit`. Upgrade the CLI, client and daemon together. CAS stays at v2.
 
-- Migrate a three-argument pen to `StrokeStyle c w ds JoinRound CapRound 4`. For sharp corners and flat ends use `StrokeStyle (Color 0 0 0 1) 1.35 [] JoinMiter CapButt 20`. Core requires every field.
+- For sharp corners and flat ends use `StrokeStyle (Color 0 0 0 1) 1.35 [] JoinMiter CapButt 20`. Core requires every field.
 - Width and dash lengths are finite, nonnegative pt values representable in single precision. An empty list gives a solid stroke. A nonempty list needs a finite positive period. Odd lists repeat twice per period. Zero width gives a native hairline and leaves no stroke ink in path assets.
 - `ClosePath` joins the seam. Open ends, individual mesh edges and each dash use caps. Butt extends zero along the tangent. Round and Square extend half the width. Vertices and control points stay fixed. Fill and stroke have independent alpha.
 - The dimensionless limit must be finite, representable and at least 1. Only `JoinMiter` uses it. If the required ratio `1 / sin(θ/2)` for interior angle θ exceeds the limit, that corner becomes a bevel. Explicit dash expansion on curves with changing vertex colors has a budget of 2,000,000 pattern intervals per panel. Exceeding it fails rendering.
-- Replace `AssetFlattenSpec 10 0.35` with `AssetFlattenSpec 10`. Steps control curve flattening. The pen specifies the miter limit. Ordinary vector assets use the bounds of their outlines. Imported PDF pages keep page bounds. Flattening introduces its own approximation error.
+- `AssetFlattenSpec 10` controls curve flattening steps. The pen specifies the miter limit. Ordinary vector assets use the bounds of their outlines. Imported PDF pages keep page bounds. Flattening introduces its own approximation error.
 
 The example defines its own `strokeAssets` function using only `import MathDraw.Core`. Both constructors apply the same pen to a mathematical polyline and its SVG counterpart.
 

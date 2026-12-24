@@ -219,7 +219,7 @@ triangle = Path2DItem
 
 `geometryPen` 和 `triangle` 是本例自定义的名称。`strokeSolid` 来自 Plain，默认圆角、圆帽、上限 4。`StrokeStyle`、`LineJoin`、`LineCap` 来自 Core。把 `JoinMiter` 改成 `JoinRound` 或 `JoinBevel` 可比较三个角。`ClosePath` 使首尾也按 join 相接。用 `LineTo (20, 68)` 代替它时首尾仍为开放端点，这时试试 `CapButt`、`CapRound`、`CapSquare`。换画笔保持数学顶点不动，斜接上限是无量纲比例。
 
-直接写 Core 构造器时，等价的画笔为 `StrokeStyle black 1.35 [] JoinMiter CapButt 20`，这里的 `black` 也来自 Plain。若要把三角形制成资产，在 `Draw` 中调用 `assetPath [triangle]`。若已有 SVG 路径字符串 `d`，则调用 `assetSvgPath defaultFlatten d Nothing (Just geometryPen)`，第一个参数为展平设置。Plain 的 `defaultFlatten` 等于 `AssetFlattenSpec 10`。详见[原语手册](PRIMITIVES.zh-CN.md#描边与版本迁移)。
+直接写 Core 构造器时，等价的画笔为 `StrokeStyle black 1.35 [] JoinMiter CapButt 20`，这里的 `black` 也来自 Plain。若要把三角形制成资产，在 `Draw` 中调用 `assetPath [triangle]`。若已有 SVG 路径字符串 `d`，则调用 `assetSvgPath defaultFlatten d Nothing (Just geometryPen)`，第一个参数为展平设置。Plain 的 `defaultFlatten` 等于 `AssetFlattenSpec 10`。详见[原语手册](PRIMITIVES.zh-CN.md#描边几何)。
 
 ### 3.2 运行综合二维示例
 

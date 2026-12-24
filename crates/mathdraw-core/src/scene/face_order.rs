@@ -274,28 +274,75 @@ fn pick_ready_bucket(ready: &[Vec<usize>]) -> Option<usize> {
     best.map(|(_, _, inv_b)| usize::MAX - inv_b)
 }
 
-/// Drains a verified face-level DAG into maximal contiguous `(mesh, sheet)`
-/// batches so continuous sheets stay intact without 2D polygon splitting.
-fn drain_bucket(
-    b: usize,
-    adj: &[Vec<usize>],
-    bucket_of: &[usize],
-    tri_of: &[usize],
-    in_deg: &mut [usize],
-    ready: &mut [Vec<usize>],
-) -> Vec<usize> {
-    let mut tris = Vec::new();
-    while let Some(u) = ready[b].pop() {
-        tris.push(tri_of[u]);
+/// Computes whether each face has a directed path in `adj` to any face in a
+/// different `(mesh, sheet)` bucket. Faces with `false` form a DAG-closed suffix
+/// that can be deferred so non-blocking front flanks stay united with their sheet.
+fn compute_blocks_other(adj: &[Vec<usize>], bucket_of: &[usize]) -> Option<Vec<bool>> {
+    let n = adj.len();
+    let mut in_deg = vec![0usize; n];
+    for nbrs in adj {
+        for &v in nbrs {
+            in_deg[v] += 1;
+        }
+    }
+    let mut order: Vec<usize> = (0..n).filter(|&u| in_deg[u] == 0).collect();
+    let mut head = 0;
+    while head < order.len() {
+        let u = order[head];
+        head += 1;
         for &v in &adj[u] {
             in_deg[v] -= 1;
             if in_deg[v] == 0 {
-                ready[bucket_of[v]].push(v);
+                order.push(v);
+            }
+        }
+    }
+    if order.len() != n {
+        return None;
+    }
+    let mut blocks = vec![false; n];
+    for &u in order.iter().rev() {
+        let bu = bucket_of[u];
+        blocks[u] = adj[u].iter().any(|&v| bucket_of[v] != bu || blocks[v]);
+    }
+    Some(blocks)
+}
+
+/// Drains one ready bucket while routing newly unlocked faces to either the
+/// blocking queues or the deferred non-blocking suffix queues.
+fn drain_bucket(
+    (b, q_idx): (usize, usize),
+    dag: &FaceDag,
+    bucket_of: &[usize],
+    tri_of: &[usize],
+    blocks_other: &[bool],
+    in_deg: &mut [usize],
+    queues: &mut [Vec<Vec<usize>>; 2],
+) -> Vec<usize> {
+    let mut tris = Vec::new();
+    while let Some(u) = queues[q_idx][b].pop() {
+        tris.push(tri_of[u]);
+        for &v in &dag.adj[u] {
+            in_deg[v] -= 1;
+            if in_deg[v] == 0 {
+                let dst = usize::from(!blocks_other[v]);
+                queues[dst][bucket_of[v]].push(v);
             }
         }
     }
     tris.sort_unstable();
     tris
+}
+
+fn push_or_merge_plan(plans: &mut Vec<GroupPlan>, b: usize, tris: Vec<usize>) {
+    let mesh_local = b / 2;
+    let is_front = (b & 1) == 1;
+    if let Some(last) = plans.last_mut().filter(|p| p.mesh_local == mesh_local && p.is_front == is_front) {
+        last.tri_indices.extend(tris);
+        last.tri_indices.sort_unstable();
+        return;
+    }
+    plans.push(GroupPlan { mesh_local, is_whole: false, is_front, tri_indices: tris });
 }
 
 fn greedy_sheet_batches(
@@ -306,24 +353,28 @@ fn greedy_sheet_batches(
     let n = dag.adj.len();
     let num_buckets = group.len() * 2;
     let (bucket_of, tri_of) = build_face_buckets(group, slots, dag);
+    let blocks_other = compute_blocks_other(&dag.adj, &bucket_of)?;
     let mut in_deg = vec![0usize; n];
     for nbrs in &dag.adj {
         for &v in nbrs {
             in_deg[v] += 1;
         }
     }
-    let mut ready = vec![Vec::new(); num_buckets];
+    let mut queues = [vec![Vec::new(); num_buckets], vec![Vec::new(); num_buckets]];
     for (f, &d) in in_deg.iter().enumerate() {
         if d == 0 {
-            ready[bucket_of[f]].push(f);
+            queues[usize::from(!blocks_other[f])][bucket_of[f]].push(f);
         }
     }
     let mut plans = Vec::new();
     let mut emitted = 0usize;
-    while let Some(b) = pick_ready_bucket(&ready) {
-        let tris = drain_bucket(b, &dag.adj, &bucket_of, &tri_of, &mut in_deg, &mut ready);
-        emitted += tris.len();
-        plans.push(GroupPlan { mesh_local: b / 2, is_whole: false, is_front: (b & 1) == 1, tri_indices: tris });
+    for use_suffix in [false, true] {
+        let q_idx = usize::from(use_suffix);
+        while let Some(b) = pick_ready_bucket(&queues[q_idx]) {
+            let tris = drain_bucket((b, q_idx), dag, &bucket_of, &tri_of, &blocks_other, &mut in_deg, &mut queues);
+            emitted += tris.len();
+            push_or_merge_plan(&mut plans, b, tris);
+        }
     }
     if emitted != n {
         return None;
@@ -382,4 +433,78 @@ fn emit_ordered_groups(
         out.push(m);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_tri() -> ProjectedTri2D {
+        let c = ColorRgba::new(0.2, 0.4, 0.8, 0.96);
+        ProjectedTri2D {
+            p: [DVec2::ZERO, DVec2::X, DVec2::Y],
+            color: c,
+            vertex_colors: [c; 3],
+            depth: 1.0,
+            depth_key: DVec3::splat(-1.0),
+            source_face: 0,
+            front_facing: true,
+        }
+    }
+
+    fn dummy_mesh(nf: usize, nb: usize, alpha: f32) -> ProjectedMesh2D {
+        let mat = MaterialSpec {
+            base_color: ColorRgba::new(0.2, 0.4, 0.8, alpha),
+            back_color: None,
+            specular: 0.2,
+            shininess: 32.0,
+            crease_angle_deg: 32.0,
+            mesh_edge: None,
+            transparency: crate::TransparencyMode::PerSheetGroup,
+            shading: crate::ShadingMode::Gouraud,
+            cel_bands: None,
+        };
+        ProjectedMesh2D {
+            material: mat,
+            front_tris: vec![dummy_tri(); nf],
+            back_tris: vec![dummy_tri(); nb],
+            front_clip_contours: Vec::new(),
+            back_clip_contours: Vec::new(),
+            front_mesh_edges: Vec::new(),
+            back_mesh_edges: Vec::new(),
+            smooth_silhouettes: crate::silhouette::SilhouettePaths::default(),
+            hidden_smooth_silhouettes: crate::silhouette::SilhouettePaths::default(),
+            silhouette_stroke: None,
+            hidden_silhouette_stroke: None,
+            avg_depth: 1.0,
+            surface_ids: Vec::new(),
+            source_mesh: 0,
+        }
+    }
+
+    #[test]
+    fn greedy_sheet_batches_keeps_non_blocking_front_flanks_united_with_front_center() {
+        // Mesh 0 (torus, alpha=0.96): front tris 0 (far rim), 1 (near flank), 2 (near center).
+        // Mesh 1 (cone, alpha=0.65): front tri 0 (center cone, global face 3).
+        // Dependencies: torus far rim (0) -> cone (3) -> torus near center (2).
+        // Torus near flank (1) has no outgoing cross-bucket dependency and must NOT be
+        // drained prematurely into the far-rim batch before the cone.
+        let slots = vec![Some(dummy_mesh(3, 0, 0.96)), Some(dummy_mesh(1, 0, 0.65))];
+        let dag =
+            FaceDag { adj: vec![vec![3], vec![], vec![], vec![2]], offsets: vec![0, 3], front_counts: vec![3, 1] };
+        let (plans, order) = greedy_sheet_batches(&[0, 1], &slots, &dag).expect("acyclic DAG");
+        let front_batches: Vec<&Vec<usize>> = order
+            .iter()
+            .map(|&gid| &plans[gid])
+            .filter(|p| p.mesh_local == 0 && p.is_front)
+            .map(|p| &p.tri_indices)
+            .collect();
+        assert_eq!(front_batches.len(), 2, "expected 2 torus front batches (far, unified near)");
+        assert_eq!(front_batches[0], &vec![0], "far batch must contain only blocking far rim");
+        assert_eq!(
+            front_batches[1],
+            &vec![1, 2],
+            "near flank (1) and near center (2) must stay united in one unbroken front batch"
+        );
+    }
 }

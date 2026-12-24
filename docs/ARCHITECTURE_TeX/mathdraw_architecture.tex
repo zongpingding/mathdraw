@@ -415,9 +415,9 @@ PDF 按实际面板收集文字，按字体实例预检权限并构建子集。�
 
 面片着色和材质独立于几何关系。光照按面片的几何朝向确定受光侧，顶点法线决定光强，避免同一面内法线穿过视平面时翻转明暗。光滑轮廓可提取视向与法向点积的零等值线，拟合时在尖角断开。PDF Gouraud 共享 Type~4 着色流，对精确多边形外环和孔洞做偶奇裁剪，流底部微裙边填补抗锯齿边界。SVG 消费相同的有序内容，使用自己的裁剪和分组。GLB 导出三维网格，出版用的透明分层和物理 pt 样式属于二维输出。
 
-MDVA v1.1 的三角形批次按颜色选择编码。逐面常量色使用 \id{0x10}，每面一个 RGBA8。存在不同顶点色时使用 \id{0x11}，在文件头 \id{req_caps} 置位 \id{CAP_GOURAUD}（位 0），每个索引顶点对应一个 RGBA8。两者均按 R、G、B、A 分平面存储。后者以编码后的坐标和颜色共同去重，允许同一位置保留不同颜色。Rust 和 JS 读取器拒绝未知能力位及缺少能力声明的逐顶点批次。旧的逐面色帧流可直接用当前 \code{mathdraw wrap-html} 重新封装。
+MDVA v1.1 的三角形批次按颜色选择编码。逐面常量色使用 \id{0x10}，每面一个 RGBA8。存在不同顶点色时使用 \id{0x11}，在文件头 \id{req_caps} 置位 \id{CAP_GOURAUD}（位 0），每个索引顶点对应一个 RGBA8。两者均按 R、G、B、A 分平面存储。后者以编码后的坐标和颜色共同去重，允许同一位置保留不同颜色。Rust 和 JS 读取器拒绝未知能力位及缺少能力声明的逐顶点批次。
 
-MDVA 写入器只为实际使用的扩展设置 \id{req_caps}。当前读取器兼容旧的独立帧和显式折线。导出文件使用新能力时，封装 HTML 需要配套版本的 \code{mathdraw wrap-html}：
+MDVA 写入器只为实际使用的扩展设置 \id{req_caps}。导出文件使用扩展能力时，封装 HTML 需要配套版本的 \code{mathdraw wrap-html}：
 
 \begin{itemize}
   \item 位 1（\id{CAP_FRAME_DELTA}）启用参考帧差分。使用逐帧 DEFLATE 且总帧数不超过 $2^{31}$ 时，每 15 帧一组，组首独立编码。组内等长帧把原始指令流与组首逐字节相减，按 256 取模。只有差分压缩后更短才使用它，帧块头的帧号最高位置 1。索引和块长布局沿用原格式。读取器最多读取两个块，先校验组首，再按模加回并校验目标帧 CRC。组首禁止引用其他帧。写入器保留一份组首字节，播放器缓存一个组首，随机跳转无需顺序回放。
@@ -524,7 +524,7 @@ PDF 直接导出与 \id{transformBox} 的 \id{TriKeepRaw} 路径共用 \id{scene
 \subsection{微核扩展原语的设计决策（\id{Overlay2DLayer}、\id{transformBox}、\id{GlyphRun}、\id{Field3D}）}
 
 \begin{itemize}
-  \item \textbf{统一二维叠层节点树（\id{Overlay2DLayer} / \id{OverlayNode}）}：旧版将路径与贴印拆为平行列表，无法表达“路径—贴印—带局部裁剪/透明度的子组”任意交错的绘制顺序，也容易在普通场景、准备场景与纯二维面板间产生画序分叉。内核统一为单一递归节点树（\code{OverlayPath | OverlayStamp | OverlayGroup}），每层保有独立的 \id{overlayClip} 与 \id{overlayOpacity}，并刻意不为 \id{Overlay2DLayer} 实现 \id{Monoid}（避免静默丢弃或误合并裁剪域；多层通过 \code{mconcat (map overlayNode layers)} 显式顺序组合），使 PDF、SVG 与 MDVA 共享唯一画序契约。
+  \item \textbf{统一二维叠层节点树（\id{Overlay2DLayer} / \id{OverlayNode}）}：采用单一递归节点树（\code{OverlayPath | OverlayStamp | OverlayGroup}）统一表达路径、贴印与带局部裁剪/透明度的子组的任意交错画序；每层保有独立的 \id{overlayClip} 与 \id{overlayOpacity}，并刻意不为 \id{Overlay2DLayer} 实现 \id{Monoid}（避免静默丢弃或误合并裁剪域；多层通过 \code{mconcat (map overlayNode layers)} 显式顺序组合），使 PDF、SVG 与 MDVA 共享唯一画序契约。
   \item \textbf{显示列表后处理（\id{transformBox}）与面板叠合（\id{stackBoxes}）}：矢量等值带（\id{TriIsoBands}）、亮度等值线（\id{TriContourLines}）和 RDO 曲线化简本质上作用于渲染后的二维显示列表，而非三维几何或材质属性。将其抽离为 \code{Box2D -> Draw Box2D} 后处理原语而非塞入 \id{MaterialSpec} / \id{renderScene}，既保持三维 HLR 管线纯粹，又允许同一份三维渲染结果零重复消隐地派生多种二维输出风格（如印刷级原始 PDF vs.\ 轻量色带动画）。默认严格保真（保留路径方向、虚线相位 \id{dash_offset_pt} 与独立透明覆盖），并拒绝 0 或非有限参数（\id{INVALID_ARG}）。\id{stackBoxes} 则将独立二维阴影/标注面板与三维面板按精确画序合成。
   \item \textbf{语义文字与定位字形（\id{GlyphRun} / \id{shapeText} / \id{glyphRunFromPositioned}）}：若仅将文字展平为路径（outlines），会丢失字体身份与 Unicode 语义，导致 PDF 不可选中检索且多页体积膨胀；但微核又必须保持零 TeX 依赖。因此在 Core 引入带字体指纹、字形 ID 与可选 UTF-8 源码映射的 \id{GlyphRun} 句柄：\id{shapeText} 负责单段原生塑形，\id{glyphRunFromPositioned} 承接外部排版器（如 Lab 的 \id{realtime-tex}）产出的精确定位字形，并将语义一路穿透至 \id{shipoutPdf} 的字体子集嵌入（\id{PdfPreferEmbedded} / \id{PdfRequireEmbedded}），兼顾出版级可检索文字与外部公式后端解耦。
   \item \textbf{三维体场与带符号距离（\id{Field3D} / \id{SDF3D}）}：\id{meshFromField3D} 与 \id{meshFromImplicit} 先按体素数与封盖面积估算三角形上界，仅在可能超过 400 万面预算时先行无分配计数（$80^3$ 极端交替场实测峰值 RSS 由 358.9~MiB 降至 11.0~MiB，降幅 96.9\%）；等值面残差采用先按公共尺度规约再相减，避免极端 \id{f64} 动态范围下减法溢出；\id{meshFromImplicit} 在开放边界模式采用盒约束牛顿投影（0--4 步）配合一环翻面回退，保证投影顶点不越出采样盒。三维 SDF 中，\id{SdfWindingNumber} 基于分层广义绕数（阈值 0.5），不强制水密并在开放网格上平滑退化；\id{SdfPseudonormal} 强制局部拓扑水密（否则 \id{OPEN_MESH_SDF}）；查询与构建模式不一致直接返回 \id{SDF_MODE_MISMATCH}。
@@ -541,7 +541,7 @@ PDF 直接导出与 \id{transformBox} 的 \id{TriKeepRaw} 路径共用 \id{scene
   \end{itemize}
   \item \textbf{已落地的无损编码优化与实测对比}：
   \begin{itemize}
-    \item 写入器、Rust 读取器与 HTML 播放器已同步接入\textbf{参考帧差分}与\textbf{网格线端点索引（\id{0x23}）}，通过显式能力位向后兼容，逐帧按实际压缩长度在基线与候选间择优，严格保持坐标、画序、透明分组与 CRC。
+    \item 写入器、Rust 读取器与 HTML 播放器均支持\textbf{参考帧差分}与\textbf{网格线端点索引（\id{0x23}）}，按能力位显式声明，逐帧按实际压缩长度在基线与候选间择优，严格保持坐标、画序、透明分组与 CRC。
     \item 600 帧（60~fps、$960\times 720$~pt）实测体积降幅：双球自包含 HTML 由 9.85~MB 降至 2.22~MB；形变曲面 + UV（$28\times 14$）由 9.33~MB 降至 4.52~MB；$48\times 24$ 由 24.81~MB 降至 9.65~MB。
     \item 通用压缩器对照表明，在复杂三维动态网格（如 600 帧原始 Gouraud 马克杯 89.56~MB）上仅将 DEFLATE 换为 Zstd 难以跨越量级差距；真正有效的途径是\textbf{无损结构压缩}（批内折线坐标字典、同色相邻不透明三角形区域合并、已有色带边界提取）或在上层显式通过 \id{transformBox}（\id{TriIsoBands} + RDO）控制几何密度。
   \end{itemize}
@@ -764,7 +764,7 @@ python3 scripts/tests/test_release.py
 
 \textbf{描边接口已重新冻结}（2026-12-20，Core RPC v6，CAS v2）。本次获批的范围为 \id{LineJoin}、\id{LineCap}、\id{StrokeStyle} 三个字段和 \id{AssetFlattenSpec} 删除旧斜接参数。直接描边保留数学路径，PDF 与 SVG 共用几何语义。填充与描边透明度分开。矢量资产在局部坐标按虚线、轮廓展开、变换、填充规则合并、归一化的次序处理。投影视轮廓保留链边界，独立网格边按独立子路径绘制。物理端点和描边对齐留给 Plain 专题。未新增 Draw 原语、节点字段或请求种类。第 14 组 6 页及 Lab 09、透明度、资产、三维帧 6 页均已通过目视审核。Core-Gap-01 已关闭，后续变更按 \id{AGENTS.md} 第 8 条重新裁定（复验入口：\id{scripts/audits/check_stroke_exports.py}）。
 
-\textbf{原生文字与 PDF 接口已重新冻结}（2026-12-20）。从 \id{67aa0189df98aee076347ec52cbea028b3e184b4} 的 Core RPC v4 起，迁移至 v5。范围限于字体与单段塑形、字形度量和轮廓、语义文字资产及其资源引用，以及唯一的 \id{shipoutPdf} 策略与报告接口。普通文字的便捷构造和默认预设由 Plain 提供。原有 \id{assetSizePt}、\id{Label3D}、\id{StampedAsset2D}、\id{TexLabel}、SVG 和 GLB 调用形式保持不变。CAS 仍为 v2。本轮定向变更已结束，后续改动按 \id{AGENTS.md} 第 8 条重新裁定（复验入口：\id{scripts/audits/check_text_exports.py}）。
+\textbf{原生文字与 PDF 接口契约}：核心层提供字体与单段塑形、字形度量和轮廓、语义文字资产及其资源引用，以及统一的 \id{shipoutPdf} 策略与报告接口；普通文字的便捷构造和默认预设由 Plain 提供（复验入口：\id{scripts/audits/check_text_exports.py}）。
 
 定位字形增补同批批准 \id{glyphRunFromPositioned} 和必要的数据类型，复用相同的 run、快照及租约。\id{realtime-tex} 的协议和进程只属于 Lab。二维叠层按输入次序绘制，每层按 \id{overlayNodes} 依次绘制路径、贴印与子组。普通场景与准备场景共用此规则（验收记录见 \id{lab/evidence/formula-backends.md}）。
 

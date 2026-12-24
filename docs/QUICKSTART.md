@@ -219,7 +219,7 @@ triangle = Path2DItem
 
 This example defines `geometryPen` and `triangle`. Plain supplies `strokeSolid` with round joins, round caps and a limit of 4. Core defines `StrokeStyle`, `LineJoin` and `LineCap`. Change `JoinMiter` to `JoinRound` or `JoinBevel` to compare corners. `ClosePath` also joins the seam. Replacing it with `LineTo (20, 68)` leaves two open ends. Try `CapButt`, `CapRound` and `CapSquare` there. Changing the pen leaves the vertices fixed. The miter limit is a dimensionless ratio.
 
-The equivalent Core constructor is `StrokeStyle black 1.35 [] JoinMiter CapButt 20`, where `black` also comes from Plain. Use `assetPath [triangle]` in a `Draw` action for a reusable asset. For an SVG path string `d`, use `assetSvgPath defaultFlatten d Nothing (Just geometryPen)`. Plain's `defaultFlatten` equals `AssetFlattenSpec 10`. See [stroke geometry and migration](PRIMITIVES.md#stroke-geometry-and-migration).
+The equivalent Core constructor is `StrokeStyle black 1.35 [] JoinMiter CapButt 20`, where `black` also comes from Plain. Use `assetPath [triangle]` in a `Draw` action for a reusable asset. For an SVG path string `d`, use `assetSvgPath defaultFlatten d Nothing (Just geometryPen)`. Plain's `defaultFlatten` equals `AssetFlattenSpec 10`. See [stroke geometry](PRIMITIVES.md#stroke-geometry).
 
 ### 3.2 Run the comprehensive 2D demo
 

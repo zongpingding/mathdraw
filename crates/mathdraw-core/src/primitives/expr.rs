@@ -979,7 +979,7 @@ fn parse_single(input: &str, allowed_vars: Option<&[&str]>) -> Result<Expr, Stri
 }
 
 #[test]
-fn checked_binding_and_legacy_evaluation_share_domain() {
+fn checked_binding_and_scalar_evaluation_share_domain() {
     let e = Expr::parse_implicit("(-2)^(x*x)").unwrap();
     assert!(e.eval_val(DVec3::ZERO).is_nan());
     assert!(e.try_eval_jet(DVec3::ZERO).is_err());

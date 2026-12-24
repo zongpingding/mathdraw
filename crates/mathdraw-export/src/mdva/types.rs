@@ -130,7 +130,7 @@ pub struct MdvaSpec {
     pub export_policy: ExportPolicy,
     pub compress_frames: bool,
     pub page_background: ColorRgba,
-    /// Number of frames grouped per DEFLATE L9 block (`<= 1` uses legacy per-frame blocks).
+    /// Number of frames grouped per DEFLATE L9 block (`<= 1` uses per-frame blocks).
     pub gop_size: u32,
     /// Use 2-bit packed commands + 2nd-order predictive ZigZag LEB128 for quantized paths.
     pub predictive_paths: bool,

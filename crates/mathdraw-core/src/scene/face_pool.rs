@@ -1,4 +1,4 @@
-//! Stage C: Shared projected face pool, spatial candidate indexes (Grid & BVH),
+//! Shared projected face pool, BVH spatial candidate index,
 //! and unified exact pair-relation graph.
 use super::{profile, Face, ProjectedMesh2D, ProjectedTri2D};
 use crate::tolerance::WorldTolerance;

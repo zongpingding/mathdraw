@@ -1,4 +1,4 @@
-//! Stage B0/B1/B2 production PDF Type 4 readback and opaque coverage merging tests.
+//! Production PDF Type 4 readback and opaque coverage merging tests.
 use flate2::read::ZlibDecoder;
 use glam::{DVec2, DVec3};
 use mathdraw_core::scene::{ProjectedEdge2D, ProjectedMesh2D, ProjectedTri2D};

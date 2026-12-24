@@ -119,7 +119,6 @@ meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 - `meshPolyhedron vertices faces`：面顶点索引采用 **0 起始**（`0 .. length vertices - 1`），面绕序采用右手定则下的**逆时针（CCW）朝外**约定。
 - `meshRegion region` 构建单层平面薄片（非水密，无 UV `ChartDomain`，空区域返回合法空网格）；`meshExtrude spec region` 沿 `+Z` 方向拉伸 `extrudeHeight`（世界单位，空区域亦校验非法拉伸参数，`extrudeCapped = True` 时水密）。
 - `meshRevolve opts profileRz angleRange uSegs` 绕 Z 轴旋转 `(r, z)` 轮廓；`revolveCapEnds = True`（默认 `False`）对合法闭合简单正面积截面的非整圆旋转生成两端封口（整圆不加重复盖；开放、自交、零面积或未钳制多圈封口明确报错）。
-- **Core RPC v11 迁移示例**：`meshRegion Nothing r` 改为 `meshRegion r`，`meshRegion (Just spec) r` 改为 `meshExtrude spec r`，位置构造 `RevolveSpec clamp closedV` 改为 `RevolveSpec clamp closedV False`（或基于 `defaultRevolve` 更新字段）。
 - `meshParamSurface` 每次请求都传送点阵和法向数组。服务端可按内容复用已注册的网格。可以在同一会话中复用返回的网格句柄，省去反复传送数组。
 
 #### 能力矩阵
@@ -219,7 +218,7 @@ pdfDocPageCount        :: PdfDoc -> Int
   - `FormulaLaTeX`：在 `\documentclass[10pt]{article}` + `\usepackage{amsmath,amssymb,graphicx}` + `\pagestyle{empty}` 环境下编译（`latex -no-shell-escape` + `dvisvgm --no-fonts --exact-bbox`）。数学公式需显式写 `$...$`，同时可直接使用文本与 `graphicx` 宏（如 `\textit{...}`、`\rotatebox{角度}{...}`、`\scalebox{...}{...}`）。
   - `FormulaTypst`：在 `auto` 尺寸透明页面与 `10pt` 字号下直接编译原始 Typst 标记（`#set page(width:auto,height:auto,margin:0pt,fill:none)`）。数学公式需显式写 `$...$`，同时可直接使用 `#rotate(...)` 等 Typst 标记。
 - `assetPath items` 使用数学坐标（Y 向上）。`assetSvgPath opts d fill stroke` 接受 SVG 的路径数据字符串（Y 向下）。读取完整 SVG 文件用 `assetImport AssetSvg path`。两种路径构造都会展开画笔，紧凑外框包含端帽和斜接尖端。按 `assetSizePt` 的自然尺寸贴印可保留线宽，原路径坐标原点不会作为贴印原点保存。
-- `AssetFlattenSpec` 仅有 `flattenCurveSteps` 一个字段。Haskell 的 `encFlattenSpec` 将传入的步数下限设为 2。这个参数也用于 `regionFromPath`。画笔和旧版迁移见[描边与版本迁移](#描边与版本迁移)。
+- `AssetFlattenSpec` 仅有 `flattenCurveSteps` 一个字段。Haskell 的 `encFlattenSpec` 将传入的步数下限设为 2。这个参数也用于 `regionFromPath`。画笔与描边规则见[描边几何](#描边几何)。
 - `assetPixels` 接受行主序的 `RGB8` 或 `RGBA8` `ByteString`。宽高须为正，每像素分别占 3 或 4 字节，缓冲区长度须与宽高和格式匹配，最多 128 MiB。生成的素材可用于 `Overlay2DLayer` 或 `wrapOnto`。
 - `assetSizePt` 与 `pdfDocPageCount` 为纯 $O(1)$ 访问器，直接读取创建时缓存在 Haskell 句柄中的元数据（零 RPC）。
 
@@ -444,15 +443,15 @@ data TuningSpec = TuningSpec
   , tunRasterMaxPx :: Int, tunAntiSeamBevelPt :: Double, tunPanelBorderWidthPt :: Double }
 ```
 
-#### 描边与版本迁移
+#### 描边几何
 
 声明见 [Core/Types.hs](../haskell/src/MathDraw/Core/Types.hs) 的 `StrokeStyle`、`LineJoin`、`LineCap`、`AssetFlattenSpec` 和 [Core/Encode.hs](../haskell/src/MathDraw/Core/Encode.hs) 的 `encStroke`。Core RPC v11 要求 `line_join`（Miter、Round、Bevel）、`line_cap`（Butt、Round、Square）和 `miter_limit`。CLI、客户端和 daemon 需配套升级。CAS 仍为 v2。
 
-- 旧的三参数画笔按 `StrokeStyle c w ds JoinRound CapRound 4` 迁移。例子 `StrokeStyle (Color 0 0 0 1) 1.35 [] JoinMiter CapButt 20` 选择尖角和平帽。Core 构造器要求写齐所有字段。
+- `StrokeStyle (Color 0 0 0 1) 1.35 [] JoinMiter CapButt 20` 选择尖角和平帽。Core 构造器要求写齐所有字段。
 - 线宽与虚线以 pt 计，须有限、非负且能用后端单精度表示。空列表为实线，非空周期必须为正且有限。奇数项按两遍循环。直接绘制时零宽为发丝线，路径资产的零宽描边不产生墨迹。
 - `ClosePath` 的闭合处用 join。开放路径、独立网格边及每段虚线的端点用 cap。平帽沿切向外延为 0，圆帽与方帽各延伸半个线宽。数学顶点与控制点不移动。填充与描边各自使用自己的 alpha。
 - 斜接上限为可表示的有限无量纲数，最小为 1，仅影响 `JoinMiter`。当内角 θ 所需的 `1 / sin(θ/2)` 超过上限，该处改为斜切。逐顶点变色曲线需要显式展开虚线时，每面板最多预算 2,000,000 个模式区间，超出时渲染报错。
-- `AssetFlattenSpec 10 0.35` 迁移为 `AssetFlattenSpec 10`。步数控制曲线离散，斜接限制由画笔提供。普通矢量资产以实际轮廓定尺寸，PDF 页面保留页面范围。直接路径与资产几何的离散误差不能混为一谈。
+- `AssetFlattenSpec 10` 的步数控制曲线离散，斜接限制由画笔提供。普通矢量资产以实际轮廓定尺寸，PDF 页面保留页面范围。直接路径与资产几何的离散误差不能混为一谈。
 
 以下自定义函数 `strokeAssets` 仅需 `import MathDraw.Core`。两个入口使用同一支笔，把向上的数学折线和相应的 SVG 折线转成资产。
 

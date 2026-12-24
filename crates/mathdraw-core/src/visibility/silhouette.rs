@@ -879,8 +879,15 @@ fn extend_crease_chain(
             if used[j] || next.a.kind != seed.a.kind || next.smooth_pair != seed.smooth_pair {
                 break;
             }
+            let (v, join, sample) =
+                if next.key.0 == end { (next.key.1, next.a, next.b) } else { (next.key.0, next.b, next.a) };
+            // Break across sharp apex/cusp reversals where the two joined segments carry opposing
+            // face normals (e.g., opposite horizon generators meeting at a cone apex), otherwise
+            // dropping `join.normal` flips the interpolated self-occlusion bias inward.
+            if chain.last().is_some_and(|prev| prev.normal.dot(join.normal) <= 0.0) {
+                break;
+            }
             used[j] = true;
-            let (v, sample) = if next.key.0 == end { (next.key.1, next.b) } else { (next.key.0, next.a) };
             end = v;
             chain.push(sample);
         }
@@ -1559,4 +1566,37 @@ fn rim_fitting_requires_explicit_evidence_per_edge() {
     assert!(verified_fit_pair(&m, *key, faces, true).is_none());
     m.edges = None;
     assert!(verified_fit_pair(&m, *key, faces, true).is_none());
+}
+
+#[test]
+fn cone_marker_horizon_has_no_near_apex_gap() {
+    use crate::markers::build_curve_cone_mesh_from_base;
+    use crate::ColorRgba;
+
+    let tgt = DVec3::new(1.65, 0.35, 2.75);
+    let eye = tgt + DVec3::new(24.0 * 0.3338, -24.0 * 0.8817, 24.0 * 0.3335);
+    let cam = CameraSpec::orthographic(eye, tgt, 4.15);
+    let cone = build_curve_cone_mesh_from_base(
+        DVec3::new(0.0, -0.30, 3.05),
+        DVec3::NEG_Z,
+        0.095,
+        0.30,
+        ColorRgba::new(0.04, 0.04, 0.05, 1.0),
+    )
+    .unwrap();
+    let post = TriMesh3D::cylinder(crate::CylinderSpec {
+        center: DVec3::ZERO,
+        radius: 0.20,
+        z_min: 0.0,
+        z_max: 4.0,
+        u_segs: 40,
+        v_segs: 4,
+        capped: true,
+    });
+    let (_vis, hid) = extract_smooth_silhouettes_hlr(&cone.mesh, &[&cone.mesh, &post], &cam, (400.0, 340.0));
+    assert!(
+        hid.is_empty(),
+        "unoccluded cone marker must not self-occlude its horizon near the apex, got {} hidden segments",
+        hid.len()
+    );
 }
