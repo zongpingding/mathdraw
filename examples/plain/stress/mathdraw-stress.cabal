@@ -27,3 +27,4 @@ executable mathdraw-stress
     StrokeExtremesDemo
     PantheonStage1Demo
     PantheonStage2Demo
+    GridOccludersDemo

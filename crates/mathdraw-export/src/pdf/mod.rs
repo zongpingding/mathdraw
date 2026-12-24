@@ -36,6 +36,12 @@ struct OpaqueSheet<'a> {
     clip: &'a [mathdraw_core::clip_contour::ClipContour2D],
 }
 
+#[derive(Default)]
+struct OpaqueRun<'a> {
+    sheets: Vec<OpaqueSheet<'a>>,
+    sils: Vec<(&'a mathdraw_core::silhouette::SilhouettePaths, &'a mathdraw_core::StrokeStyle)>,
+}
+
 fn has_paint_slot(scene: &RenderedScene2D, slot: usize) -> bool {
     scene.paint.iter().any(|p| p.before == slot)
 }
@@ -59,36 +65,30 @@ fn collect_real_opaque_tris(sheets: &[OpaqueSheet<'_>]) -> Vec<mathdraw_core::sc
     out
 }
 
-fn flush_opaque_run(
-    run: &mut Vec<OpaqueSheet<'_>>,
-    content: &mut Content,
-    frame: PdfPanelFrame,
-    ctx: &mut PdfRenderCtx,
-) {
-    if run.is_empty() {
-        return;
-    }
-    if run.len() == 1 && !ctx.direct_opaque_l0 {
-        let s = &run[0];
+fn flush_opaque_run(run: &mut OpaqueRun<'_>, content: &mut Content, frame: PdfPanelFrame, ctx: &mut PdfRenderCtx) {
+    if run.sheets.len() == 1 && !ctx.direct_opaque_l0 {
+        let s = &run.sheets[0];
         emit_sheet_tris(content, s.mesh, s.tris, s.clip, frame, ctx);
-        run.clear();
-        return;
+        run.sheets.clear();
+    } else if !run.sheets.is_empty() {
+        let mut merged = collect_real_opaque_tris(&run.sheets);
+        run.sheets.clear();
+        if !merged.is_empty() {
+            let clip = if ctx.direct_opaque_l0 {
+                Vec::new()
+            } else {
+                mathdraw_core::clip_contour::build_smooth_clip_and_skirt(&mut merged)
+            };
+            drawing::emit_gouraud_sheet(content, &merged, &clip, 1.0, frame, ctx);
+        }
     }
-    let mut merged = collect_real_opaque_tris(run);
-    run.clear();
-    if merged.is_empty() {
-        return;
+    for (beziers, style) in run.sils.drain(..) {
+        draw_beziers_stream(content, beziers, style, frame.ox, frame.oy, ctx);
     }
-    if ctx.direct_opaque_l0 {
-        drawing::emit_gouraud_sheet(content, &merged, &[], 1.0, frame, ctx);
-        return;
-    }
-    let clip = mathdraw_core::clip_contour::build_smooth_clip_and_skirt(&mut merged);
-    drawing::emit_gouraud_sheet(content, &merged, &clip, 1.0, frame, ctx);
 }
 
 fn push_or_emit_sheet<'a>(
-    run: &mut Vec<OpaqueSheet<'a>>,
+    run: &mut OpaqueRun<'a>,
     content: &mut Content,
     mesh: &'a mathdraw_core::scene::ProjectedMesh2D,
     tris: &'a [mathdraw_core::scene::ProjectedTri2D],
@@ -100,7 +100,7 @@ fn push_or_emit_sheet<'a>(
         return;
     }
     if mesh.material.base_color.a >= 1.0 {
-        run.push(OpaqueSheet { mesh, tris, clip });
+        run.sheets.push(OpaqueSheet { mesh, tris, clip });
         return;
     }
     flush_opaque_run(run, content, frame, ctx);
@@ -116,7 +116,7 @@ fn draw_panel_meshes(
     ctx: &mut PdfRenderCtx,
 ) {
     let frame = PdfPanelFrame { ox, oy, vp };
-    let mut run: Vec<OpaqueSheet<'_>> = Vec::new();
+    let mut run = OpaqueRun::default();
     for (i, mesh) in scene.meshes.iter().enumerate() {
         let whole = mesh.material.transparency == TransparencyMode::WholeObjectGroup && mesh.material.base_color.a < 1.;
         if has_paint_slot(scene, 2 * i) {
@@ -159,8 +159,12 @@ fn draw_panel_meshes(
             draw_edges_stream(content, &mesh.front_mesh_edges, style.style(), ox, oy, ctx);
         }
         if let Some(sil) = mesh.silhouette_stroke.as_ref().filter(|_| !mesh.smooth_silhouettes.is_empty()) {
-            flush_opaque_run(&mut run, content, frame, ctx);
-            draw_beziers_stream(content, &mesh.smooth_silhouettes, sil, ox, oy, ctx);
+            if mesh.material.base_color.a >= 1.0 {
+                run.sils.push((&mesh.smooth_silhouettes, sil));
+            } else {
+                flush_opaque_run(&mut run, content, frame, ctx);
+                draw_beziers_stream(content, &mesh.smooth_silhouettes, sil, ox, oy, ctx);
+            }
         }
     }
     flush_opaque_run(&mut run, content, frame, ctx);

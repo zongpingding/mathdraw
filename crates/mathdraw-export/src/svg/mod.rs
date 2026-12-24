@@ -193,7 +193,7 @@ fn emit_svg_tris(
     style: SvgSheetStyle<'_>,
     vp: SvgViewport,
 ) {
-    if tris.is_empty() {
+    if tris.is_empty() && style.edges.is_empty() {
         return;
     }
     let SvgSheetStyle { clip_id, alpha, per_sheet, bevel_pt, mesh_edge, edges } = style;

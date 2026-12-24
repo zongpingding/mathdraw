@@ -25,6 +25,7 @@ import qualified Region2Demo
 import qualified ChainedBoolDemo
 import qualified PantheonStage1Demo
 import qualified PantheonStage2Demo
+import qualified GridOccludersDemo
 
 data Profile = Smoke | Full | Selected
   deriving (Show)
@@ -131,6 +132,7 @@ catalog =
   , makeCase 15 ["15-pantheon-exterior"] [Full, Selected] (panel PantheonStage1Demo.buildScene)
   , makeCase 16 ["16-pantheon-cutaway"] [Full, Selected] (panel PantheonStage2Demo.buildScene)
   , makeCase 16 ["16-pantheon-unsplit"] [Selected] (panel PantheonStage2Demo.buildUnsplitScene)
+  , makeCase 17 ["17-grid-occluders"] [Full, Selected] (panel GridOccludersDemo.buildScene)
   ]
 
 extraCase :: [String] -> Maybe Case
