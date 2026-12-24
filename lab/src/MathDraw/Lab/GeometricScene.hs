@@ -50,6 +50,13 @@ module MathDraw.Lab.GeometricScene
   , Conjecture (..)
   , findGeometricConjectures
   , formatConjecture
+    -- * Wu's Method Algebraic Prover (Discover -> Prove Closed Loop)
+  , ProofResult (..)
+  , ProvedConjecture (..)
+  , isProved
+  , provePredicate
+  , proveConjecture
+  , findAndProveConjectures
     -- * Famous Theorem Scene Entities
   , sceneMalfatti
   , sceneVarignon
@@ -57,10 +64,12 @@ module MathDraw.Lab.GeometricScene
   , sceneSimsonLine
   ) where
 
-import Data.List (minimumBy, sortOn)
+import Data.List (minimumBy, nub, sortOn)
 import Data.Ord (comparing)
+import Data.Ratio (approxRational, denominator, numerator)
 import qualified MathDraw.Core as C
 import MathDraw.Lab.Internal.GeoSolver
+import MathDraw.Lab.Internal.WuProver
 
 -- ============================================================================
 -- Scene Variables, Symbolic Expressions & Declarative Constraints
@@ -722,3 +731,205 @@ sceneSimsonLine =
              , CCollinear pE pC pA, CPerpendicular pP pE pC pA
              , CCollinear pF pA pB, CPerpendicular pP pF pA pB ] s9
   in (sc, (pA, pB, pC), pP, cO, (pD, pE, pF))
+
+-- ============================================================================
+-- Wu's Method Algebraic Theorem Prover (Ritt-Wu Characteristic Set)
+-- ============================================================================
+
+data ProofResult
+  = ProofProved
+      { prTriangularSize :: Int
+      , prNonDegeneracy  :: [String]
+      , prSummary        :: String
+      }
+  | ProofUnproved
+      { prRemainderTerms :: Int
+      , prSummary        :: String
+      }
+  | ProofUnsupported String
+  deriving (Show, Eq)
+
+data ProvedConjecture = ProvedConjecture
+  { pcConjecture :: Conjecture
+  , pcProof      :: ProofResult
+  } deriving (Show, Eq)
+
+isProved :: ProofResult -> Bool
+isProved (ProofProved {}) = True
+isProved _                = False
+
+-- Convert a Double constant to exact Rational-cleared polynomial (d * v - n = 0).
+polyLinearConst :: Poly -> Double -> Poly
+polyLinearConst p val =
+  let r = approxRational val 1.0e-12
+      n = numerator r
+      d = denominator r
+  in polySub (polyScale d p) (polyConst n)
+
+polySqDist :: (Poly, Poly) -> (Poly, Poly) -> Poly
+polySqDist (x1, y1) (x2, y2) =
+  let dx = polySub x2 x1
+      dy = polySub y2 y1
+  in polyAdd (polyMul dx dx) (polyMul dy dy)
+
+polyConcyclic :: (Poly, Poly) -> (Poly, Poly) -> (Poly, Poly) -> (Poly, Poly) -> Poly
+polyConcyclic (x1, y1) (x2, y2) (x3, y3) (x4, y4) =
+  let ax = polySub x2 x1; ay = polySub y2 y1; asq = polyAdd (polyMul ax ax) (polyMul ay ay)
+      bx = polySub x3 x1; by = polySub y3 y1; bsq = polyAdd (polyMul bx bx) (polyMul by by)
+      cx = polySub x4 x1; cy = polySub y4 y1; csq = polyAdd (polyMul cx cx) (polyMul cy cy)
+      t1 = polyMul ax  (polySub (polyMul by csq) (polyMul bsq cy))
+      t2 = polyMul ay  (polySub (polyMul bx csq) (polyMul bsq cx))
+      t3 = polyMul asq (polySub (polyMul bx cy)  (polyMul by cx))
+  in polyAdd (polySub t1 t2) t3
+
+-- Build a variable-to-polynomial map applying WLOG Euclidean gauge (A=(0,0), yB=0)
+-- whenever the scene has >= 2 unconstrained points and no fixed-coordinate pins.
+sceneVarSetup :: SceneSpec -> (VarId -> Poly, VarId -> Int, VarId -> String)
+sceneVarSetup sc =
+  let hasFixed = any isFixedCoord (ssConstraints sc)
+      uncPts   = [i | UncPoint (PtVar i) _ <- ssUnconstrained sc]
+      uncScs   = [i | UncScalar (ScalarVar i) _ <- ssUnconstrained sc]
+      zeroVars = case uncPts of
+                   (p1 : p2 : _) | not hasFixed -> [p1, p1 + 1, p2 + 1]
+                   _                            -> []
+      paramVars = concat [[i, i + 1] | i <- uncPts] ++ uncScs
+      vPoly i = if i `elem` zeroVars then polyZero else polyVar i
+      vRank i = if i `elem` paramVars then 0 else i + 1
+      ptNames = concat [[(i, "x_" ++ nm), (i + 1, "y_" ++ nm)] | (nm, PtVar i) <- ssPointNames sc]
+      cNames  = concat [[(i, "x_" ++ nm), (i + 1, "y_" ++ nm), (i + 2, "r_" ++ nm)] | (nm, CircVar i) <- ssCircleNames sc]
+      allNames = ptNames ++ cNames
+      vName i = maybe ("v" ++ show i) id (lookup i allNames)
+  in (vPoly, vRank, vName)
+  where
+    isFixedCoord (CFixPoint {})        = True
+    isFixedCoord (CFixCircle {})       = True
+    isFixedCoord (CFixCircleCenter {}) = True
+    isFixedCoord _                     = False
+
+constraintToPolys :: (VarId -> Poly) -> [Int] -> Constraint -> [Poly]
+constraintToPolys vp uncScs con =
+  let pt (PtVar i)   = (vp i, vp (i + 1))
+      ci (CircVar i) = (vp i, vp (i + 1), vp (i + 2))
+  in case con of
+    CFixPoint pv (tx, ty)        -> let (x, y) = pt pv in [polyLinearConst x tx, polyLinearConst y ty]
+    CFixCircle cv (tx, ty) tr    -> let (cx, cy, r) = ci cv in [polyLinearConst cx tx, polyLinearConst cy ty, polyLinearConst r tr]
+    CFixCircleCenter cv (tx, ty) -> let (cx, cy, _) = ci cv in [polyLinearConst cx tx, polyLinearConst cy ty]
+    CFixScalar (ScalarVar i) tv  -> [polyLinearConst (vp i) tv]
+    CDistEq a b d                -> [polyLinearConst (polySqDist (pt a) (pt b)) (d * d)]
+    CEqualDist a b c d           -> [polySub (polySqDist (pt a) (pt b)) (polySqDist (pt c) (pt d))]
+    CRatioEq a b c d k           ->
+      let r = approxRational (k * k) 1.0e-12
+      in [polySub (polyScale (denominator r) (polySqDist (pt a) (pt b)))
+                  (polyScale (numerator r)   (polySqDist (pt c) (pt d)))]
+    CMidpoint m a b ->
+      let (xm, ym) = pt m; (xa, ya) = pt a; (xb, yb) = pt b
+      in [polySub (polyScale 2 xm) (polyAdd xa xb), polySub (polyScale 2 ym) (polyAdd ya yb)]
+    CCollinear a b c ->
+      let (x1, y1) = pt a; (x2, y2) = pt b; (x3, y3) = pt c
+      in [polySub (polyMul (polySub x2 x1) (polySub y3 y1)) (polyMul (polySub y2 y1) (polySub x3 x1))]
+    CParallel a b c d ->
+      let (x1, y1) = pt a; (x2, y2) = pt b; (x3, y3) = pt c; (x4, y4) = pt d
+      in [polySub (polyMul (polySub x2 x1) (polySub y4 y3)) (polyMul (polySub y2 y1) (polySub x4 x3))]
+    CPerpendicular a b c d ->
+      let (x1, y1) = pt a; (x2, y2) = pt b; (x3, y3) = pt c; (x4, y4) = pt d
+      in [polyAdd (polyMul (polySub x2 x1) (polySub x4 x3)) (polyMul (polySub y2 y1) (polySub y4 y3))]
+    CConcyclic a b c d -> [polyConcyclic (pt a) (pt b) (pt c) (pt d)]
+    COnCircle p c ->
+      let (cx, cy, r) = ci c
+      in [polySub (polySqDist (pt p) (cx, cy)) (polyMul r r)]
+    CCongruentTri (a1, b1, c1) (a2, b2, c2) ->
+      [ polySub (polySqDist (pt a1) (pt b1)) (polySqDist (pt a2) (pt b2))
+      , polySub (polySqDist (pt b1) (pt c1)) (polySqDist (pt b2) (pt c2))
+      , polySub (polySqDist (pt c1) (pt a1)) (polySqDist (pt c2) (pt a2)) ]
+    CSimilarTri (a1, b1, c1) (a2, b2, c2) ->
+      [ polySub (polyMul (polySqDist (pt a1) (pt b1)) (polySqDist (pt b2) (pt c2)))
+                (polyMul (polySqDist (pt b1) (pt c1)) (polySqDist (pt a2) (pt b2)))
+      , polySub (polyMul (polySqDist (pt b1) (pt c1)) (polySqDist (pt c2) (pt a2)))
+                (polyMul (polySqDist (pt c1) (pt a1)) (polySqDist (pt b2) (pt c2))) ]
+    CEqualExpr e1 e2 ->
+      -- Skip auxiliary equations that merely bind an unconstrained scalar.
+      if exprUsesAny uncScs e1 || exprUsesAny uncScs e2 then [] else []
+    _ -> []
+
+exprUsesAny :: [Int] -> GeoExpr -> Bool
+exprUsesAny ids expr = case expr of
+  ExprScalar (ScalarVar i) -> i `elem` ids
+  ExprAdd a b              -> exprUsesAny ids a || exprUsesAny ids b
+  ExprSub a b              -> exprUsesAny ids a || exprUsesAny ids b
+  ExprMul a b              -> exprUsesAny ids a || exprUsesAny ids b
+  ExprDiv a b              -> exprUsesAny ids a || exprUsesAny ids b
+  _                        -> False
+
+predicateToPolys :: (VarId -> Poly) -> GeoPredicate -> Maybe [Poly]
+predicateToPolys vp pr = case pr of
+  PredCollinear a b c       -> Just (constraintToPolys vp [] (CCollinear a b c))
+  PredConcyclic a b c d     -> Just (constraintToPolys vp [] (CConcyclic a b c d))
+  PredParallel a b c d      -> Just (constraintToPolys vp [] (CParallel a b c d))
+  PredPerpendicular a b c d -> Just (constraintToPolys vp [] (CPerpendicular a b c d))
+  PredEqualDist a b c d     -> Just (constraintToPolys vp [] (CEqualDist a b c d))
+  PredMidpoint m a b        -> Just (constraintToPolys vp [] (CMidpoint m a b))
+  PredOnCircle p c          -> Just (constraintToPolys vp [] (COnCircle p c))
+  _                         -> Nothing
+
+wuTermBudget :: Int
+wuTermBudget = 2500
+
+proveWithTri :: (VarId -> Poly) -> (VarId -> String) -> Maybe ([(VarId, Poly)], [Poly]) -> GeoPredicate -> ProofResult
+proveWithTri vp vName mTri pr = case mTri of
+  Nothing -> ProofUnsupported "Triangulation exceeded polynomial term budget"
+  Just (triSet, triInits) -> case predicateToPolys vp pr of
+    Nothing -> ProofUnsupported "Predicate is not algebraic (inequality or transcendental)"
+    Just goals -> case mapM (wuReduceBounded wuTermBudget triSet) goals of
+      Nothing -> ProofUnsupported "Pseudo-reduction exceeded polynomial term budget"
+      Just results ->
+        let rems    = map fst results
+            allZero = all polyIsZero rems
+            rawInits = triInits ++ concatMap snd results
+            nonDeg  = nub [s ++ " /= 0" | p <- map polyPrimitive rawInits, polyNumTerms p > 0, let s = formatPoly vName p, any (`elem` ['_', 'v']) s]
+        in if allZero
+             then ProofProved (length triSet) nonDeg
+                    ("QED (Wu's method, triangular set size " ++ show (length triSet) ++ ")")
+             else
+               let remTerms = sum (map polyNumTerms rems)
+               in ProofUnproved remTerms ("Nonzero pseudo-remainder (" ++ show remTerms ++ " terms)")
+
+-- Prove a geometric predicate algebraically via Wu's Method (Ritt-Wu triangulation).
+provePredicate :: SceneSpec -> GeoPredicate -> ProofResult
+provePredicate sc pr =
+  let (vp, vRank, vName) = sceneVarSetup sc
+      uncScs = [i | UncScalar (ScalarVar i) _ <- ssUnconstrained sc]
+      hyps   = concatMap (constraintToPolys vp uncScs) (ssConstraints sc)
+      mTri   = wuTriangulate wuTermBudget vRank hyps
+  in proveWithTri vp vName mTri pr
+
+conjectureToPredicate :: SceneSpec -> Conjecture -> Maybe GeoPredicate
+conjectureToPredicate sc conj =
+  let lk nm = lookup nm (ssPointNames sc)
+  in case conjKind conj of
+    ConjCollinear a b c     -> PredCollinear <$> lk a <*> lk b <*> lk c
+    ConjMidpoint m a b      -> PredMidpoint <$> lk m <*> lk a <*> lk b
+    ConjConcyclic a b c d   -> PredConcyclic <$> lk a <*> lk b <*> lk c <*> lk d
+    ConjParallel a b c d    -> PredParallel <$> lk a <*> lk b <*> lk c <*> lk d
+    ConjPerp a b c d        -> PredPerpendicular <$> lk a <*> lk b <*> lk c <*> lk d
+    ConjEqualDist a b c d   -> PredEqualDist <$> lk a <*> lk b <*> lk c <*> lk d
+
+proveConjecture :: SceneSpec -> Conjecture -> ProofResult
+proveConjecture sc conj =
+  case conjectureToPredicate sc conj of
+    Nothing -> ProofUnsupported "Named points in conjecture not found in SceneSpec"
+    Just pr -> provePredicate sc pr
+
+-- Closed-loop automated discovery + algebraic proof:
+-- 1. Numerically discover invariant conjectures across random instances.
+-- 2. Triangulate the hypothesis ideal ONCE, then prove each conjecture with Wu's Method.
+findAndProveConjectures :: Int -> Int -> SceneSpec -> [ProvedConjecture]
+findAndProveConjectures seed numInst sc =
+  let conjs = findGeometricConjectures seed numInst sc
+      (vp, vRank, vName) = sceneVarSetup sc
+      uncScs = [i | UncScalar (ScalarVar i) _ <- ssUnconstrained sc]
+      hyps   = concatMap (constraintToPolys vp uncScs) (ssConstraints sc)
+      mTri   = wuTriangulate wuTermBudget vRank hyps
+      proveOne c = case conjectureToPredicate sc c of
+                     Nothing -> ProofUnsupported "Named points in conjecture not found"
+                     Just pr -> proveWithTri vp vName mTri pr
+  in [ProvedConjecture c (proveOne c) | c <- conjs]

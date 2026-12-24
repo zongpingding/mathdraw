@@ -72,7 +72,7 @@ main = runMathDrawDefault example >>= either (die . show) pure
 
 两个独立的 Lab 示例展示了六种用法。[字形与曲面](lab/demos/TypographyDemo.hs)组合曲线排字、可变字体及立体字。[区域排版](lab/demos/RegionTypesettingDemo.hs)比较裁剪、布尔求交与保留完整字形的排版，再演示带孔分栏和字形填充。[运行方法与样张](lab/evidence/text-studies.md)
 
-另有四组基于 `FigureTheme` 出版主题体系的 Lab 综合示例：[出版主题对照](lab/demos/ThemeShowcase.hs)（`themeTextbook` / `themeMonograph` / `themeScientific` 与可组合 `PlotChrome`）、[欧氏几何作图](lab/demos/EuclidShowcase.hs)（`MathDraw.Lab.Euclid` 复刻 `tkz-euclide` / `tkz-elements` 风格阿波罗尼奥斯圆、圆内外裁切玫瑰窗与似中线构造）、[进阶反演与双曲几何](lab/demos/AdvancedEuclid.hs)（整数阿波罗尼奥斯垫片、庞加莱圆盘 $\{5,4\}$ 双曲铺砌与庞斯莱闭合包络）以及[声明式几何约束求解](lab/demos/GeometricSceneShowcase.hs)（`MathDraw.Lab.GeometricScene` 复刻 Wolfram `GeometricScene` 风格：Malfatti 问题、21 未知数 Steiner 6 圆链、`RandomInstance` 采样与 `FindGeometricConjectures` 自动定理发现）。
+另有四组基于 `FigureTheme` 出版主题体系的 Lab 综合示例：[出版主题对照](lab/demos/ThemeShowcase.hs)（`themeTextbook` / `themeMonograph` / `themeScientific` 与可组合 `PlotChrome`）、[欧氏几何作图](lab/demos/EuclidShowcase.hs)（`MathDraw.Lab.Euclid` 复刻 `tkz-euclide` / `tkz-elements` 风格阿波罗尼奥斯圆、圆内外裁切玫瑰窗与似中线构造）、[进阶反演与双曲几何](lab/demos/AdvancedEuclid.hs)（整数阿波罗尼奥斯垫片、庞加莱圆盘 $\{5,4\}$ 双曲铺砌与庞斯莱闭合包络）、[声明式几何约束求解](lab/demos/GeometricSceneShowcase.hs)（`MathDraw.Lab.GeometricScene` 复刻 Wolfram `GeometricScene` 风格：Malfatti 问题、21 未知数 Steiner 6 圆链、`RandomInstance` 采样与 `FindGeometricConjectures` + 吴方法自动定理证明）以及[密集标签自动避让](lab/demos/AutoLabelShowcase.hs)（`euAutoLabels` 零手工方位提示自动排版 33 个几何标签）。
 
 ## 离线动画与视频导出
 

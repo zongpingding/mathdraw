@@ -62,6 +62,7 @@ python3 lab/scripts/check_lab.py --bench   # Compile, shared-split, watch, and 3
 - `lab/evidence/watch.md` — `--watch` cold/hot compile & save-to-PDF benchmarks
 - `lab/evidence/animation.md` — 300-frame single-session long run, out-of-order SHA & memory profiling
 - `lab/evidence/api.tsv` — symbol-level usage & classification table
+- `lab/API_REFERENCE.md` — complete module-by-module API reference manual for all 15 public `MathDraw.Lab.*` modules
 - `lab/evidence/decisions.md` — final Group 6 architectural decisions, 6 deletion experiments, and 3 `MathDraw.Plain` comparisons
 
 ## Publication Themes & Synthetic Euclidean Geometry
@@ -75,6 +76,7 @@ lab/scripts/mathdraw-lab lab/demos/ThemeShowcase.hs -o lab/out/theme_showcase.pd
 lab/scripts/mathdraw-lab lab/demos/EuclidShowcase.hs -o lab/out/euclid_showcase.pdf
 lab/scripts/mathdraw-lab lab/demos/AdvancedEuclid.hs -o lab/out/advanced_euclid.pdf
 lab/scripts/mathdraw-lab lab/demos/GeometricSceneShowcase.hs -o lab/out/geometric_scene_showcase.pdf
+lab/scripts/mathdraw-lab lab/demos/AutoLabelShowcase.hs -o lab/out/auto_label_showcase.pdf
 ```
 
 ## Text studies

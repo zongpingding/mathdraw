@@ -150,9 +150,9 @@ simsonConjecture =
       pine    = figureAccent fig 2
 
       (sc, (vA, vB, vC), vP, cO, (vD, vE, vF)) = sceneSimsonLine
-      -- Automatically discover Collinear(D, E, F) across 5 independent random instances!
-      conjs = findGeometricConjectures 7 5 sc
-      foundSimson = any (\c -> conjKind c == ConjCollinear "D" "E" "F") conjs
+      -- Discover Collinear(D, E, F) numerically, then prove it algebraically with Wu's Method!
+      proved = findAndProveConjectures 7 5 sc
+      foundSimson = any (\pc -> conjKind (pcConjecture pc) == ConjCollinear "D" "E" "F" && isProved (pcProof pc)) proved
 
       sol = case randomInstance 42 defaultSolveConfig sc of
               Right r  -> r
@@ -173,7 +173,7 @@ simsonConjecture =
       midX = 0.5 * (xMin + xMax)
 
       badge = if foundSimson
-                then "\\text{Simson Line: } \\mathsf{Collinear}(D,E,F) \\text{ auto-discovered}"
+                then "\\text{Simson Line: } \\mathsf{Collinear}(D,E,F) \\text{ — Wu-Proved (QED)}"
                 else "\\text{Simson Line}"
 
       items =
@@ -221,8 +221,8 @@ varignonRandomPanel =
 
       (sc, (vA, vB, vC, vD), (m1, m2, m3, m4)) = sceneVarignon
       sols = randomInstances 11 2 defaultSolveConfig sc
-      conjs = findGeometricConjectures 11 4 sc
-      hasPar = any (\c -> conjKind c == ConjParallel "M1" "M2" "M3" "M4") conjs
+      proved = findAndProveConjectures 11 4 sc
+      hasPar = any (\pc -> conjKind (pcConjecture pc) == ConjParallel "M1" "M2" "M3" "M4" && isProved (pcProof pc)) proved
 
       -- Verify Area(M1M2M3M4) / Area(ABCD) == 0.5 via GeometricSolveValues
       areaQuad a b c d = ExprAdd (ExprArea a b c) (ExprArea a c d)
@@ -254,7 +254,7 @@ varignonRandomPanel =
 
       instItems = concat [drawInst (fromIntegral i * 5.3) s | (i, s) <- zip [0 :: Int ..] sols]
       caption = if hasPar
-                  then "\\text{Varignon (}\\mathsf{RandomInstance}\\times 2\\text{, } M_1M_2 \\parallel M_3M_4\\text{)}"
+                  then "\\text{Varignon (}\\mathsf{RandomInstance}\\times 2\\text{, } M_1M_2 \\parallel M_3M_4\\text{, QED)}"
                   else "\\text{Varignon (}\\mathsf{RandomInstance}\\times 2\\text{)}"
       items = instItems ++ [euCenterLabel 0.70 ink (4.95, -1.18) caption]
   in renderEuclid (euclidScene fig (-0.45, 10.35, -1.52, 4.15) (C.Viewport 280.0 235.0) items)

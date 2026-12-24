@@ -340,6 +340,7 @@ def review_jobs():
         ("19_euclid_showcase", LAB_ROOT / "demos" / "EuclidShowcase.hs", "figure"),
         ("20_advanced_euclid", LAB_ROOT / "demos" / "AdvancedEuclid.hs", "figure"),
         ("21_geometric_scene", LAB_ROOT / "demos" / "GeometricSceneShowcase.hs", "figure"),
+        ("22_auto_label_showcase", LAB_ROOT / "demos" / "AutoLabelShowcase.hs", "figure"),
         ("style_01_paper", LAB_ROOT / "demos" / "StyleReplications.hs", "gauss01Paper"),
         ("style_07_textbook", LAB_ROOT / "demos" / "StyleReplications.hs", "work07Textbook"),
     ]

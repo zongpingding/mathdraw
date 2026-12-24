@@ -33,6 +33,8 @@ library
     MathDraw.Lab.Internal.Mat4
     MathDraw.Lab.Internal.Eval3D
     MathDraw.Lab.Internal.GeoSolver
+    MathDraw.Lab.Internal.WuProver
+    MathDraw.Lab.Internal.LabelPlacer
   build-depends:
     base >= 4.14 && < 5,
     bytestring >= 0.10,
@@ -67,6 +69,8 @@ test-suite lab-test
     MathDraw.Lab.Internal.Mat4
     MathDraw.Lab.Internal.Eval3D
     MathDraw.Lab.Internal.GeoSolver
+    MathDraw.Lab.Internal.WuProver
+    MathDraw.Lab.Internal.LabelPlacer
   build-depends:
     base >= 4.14 && < 5,
     bytestring >= 0.10,

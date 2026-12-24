@@ -7,6 +7,7 @@ import Data.List (isInfixOf)
 import qualified MathDraw.Core as C
 import qualified MathDraw.Core.Dual as D
 import MathDraw.Lab
+import qualified MathDraw.Lab.Internal.LabelPlacer as LP
 import MathDraw.Lab.Internal.Diagnostic
 import MathDraw.Lab.Internal.Mat4
 import MathDraw.Lab.Internal.Plot2D
@@ -540,6 +541,47 @@ runGeometricSceneTests = do
       assertTrue "GeometricTest confirms InTriangle(M,A,B,C)"
         (toPassed (geometricTest 1.0e-6 [sol] (PredInTriangle qM qA qB qC)))
 
+  -- Wu's Method automated algebraic prover (Discover -> Prove closed loop)
+  let varProved = findAndProveConjectures 11 4 scVar
+      eulerProved = findAndProveConjectures 5 4 scEuler
+      simsonProved = findAndProveConjectures 7 4 scSimson
+      (_, (eA, eB, eC), _) = sceneEulerLine
+  assertTrue "Wu's method proves Varignon M1M2 || M3M4 (QED)"
+    (any (\pc -> conjKind (pcConjecture pc) == ConjParallel "M1" "M2" "M3" "M4" && isProved (pcProof pc)) varProved)
+  assertTrue "Wu's method proves Varignon |M1M2| = |M3M4| (QED)"
+    (any (\pc -> conjKind (pcConjecture pc) == ConjEqualDist "M1" "M2" "M3" "M4" && isProved (pcProof pc)) varProved)
+  assertTrue "Wu's method proves Euler line Collinear(O, G, H) (QED)"
+    (any (\pc -> conjKind (pcConjecture pc) == ConjCollinear "O" "G" "H" && isProved (pcProof pc)) eulerProved)
+  assertTrue "Wu's method proves Simson line Collinear(D, E, F) (QED)"
+    (any (\pc -> conjKind (pcConjecture pc) == ConjCollinear "D" "E" "F" && isProved (pcProof pc)) simsonProved)
+  assertTrue "Wu's method rejects false statement Collinear(A, B, C)"
+    (not (isProved (provePredicate scEuler (PredCollinear eA eB eC))))
+
+
+runAutoLabelTests :: IO ()
+runAutoLabelTests = do
+  -- Exact box-vs-segment and box-vs-circle distance kernels
+  let b = LP.Box 10.0 10.0 20.0 20.0
+  assertTrue "LP.boxSegmentDist detects intersecting chord" (LP.boxSegmentDist b (0.0, 0.0) (30.0, 30.0) == 0.0)
+  assertTrue "LP.boxSegmentDist measures exact exterior distance" (abs (LP.boxSegmentDist b (25.0, 10.0) (25.0, 20.0) - 5.0) < 1.0e-9)
+  assertTrue "LP.boxCircleDist detects intersecting circle perimeter" (LP.boxCircleDist b (0.0, 15.0) 15.0 == 0.0)
+  assertTrue "LP.boxCircleDist measures exact exterior distance" (abs (LP.boxCircleDist b (0.0, 15.0) 5.0 - 5.0) < 1.0e-9)
+
+  -- Stress test: 30 tightly clustered labels + crossing segments + circle => zero label-label overlap
+  let obs = [ LP.ObsSegment (20.0, 150.0) (280.0, 150.0)
+            , LP.ObsSegment (150.0, 20.0) (150.0, 280.0)
+            , LP.ObsCircle  (150.0, 150.0) 75.0
+            ]
+      reqs = [ LP.LabelReq (80.0 + 18.0 * fromIntegral (i `mod` 6), 95.0 + 22.0 * fromIntegral (i `div` 6)) 12.0 8.0
+             | i <- [0 .. 29 :: Int] ]
+      placed = LP.placeLabels 300.0 300.0 obs reqs
+      boxes  = map LP.plBox placed
+      overlaps = [ LP.boxOverlapArea (boxes !! i) (boxes !! j)
+                 | i <- [0 .. length boxes - 1], j <- [i + 1 .. length boxes - 1]
+                 , LP.boxOverlapArea (boxes !! i) (boxes !! j) > 1.0e-6 ]
+  assertTrue "placeLabels returns all 30 labels" (length placed == 30)
+  assertTrue "placeLabels achieves zero label-label overlaps on 30-point dense grid" (null overlaps)
+
 main :: IO ()
 main = do
   runPurePlotTests
@@ -549,6 +591,7 @@ main = do
   runThemeTests
   runEuclidTests
   runGeometricSceneTests
+  runAutoLabelTests
   sock <- daemonSocketFromEnv
   runLiveDaemonTests sock
   putStrLn "ALL LABSPEC TESTS PASSED."

@@ -55,11 +55,14 @@ module MathDraw.Lab.Euclid
   , euSegmentMark
   , euLabel
   , euCenterLabel
+  , euAutoLabel
+  , euAutoLabels
   , renderEuclid
   ) where
 
 import qualified MathDraw.Core as C
 import MathDraw.Lab.Base (Figure, dashedStroke, rgba, strokeOf)
+import MathDraw.Lab.Internal.LabelPlacer
 import MathDraw.Lab.Theme
 
 -- ============================================================================
@@ -288,6 +291,7 @@ data EuclidItem
   | EuPoincarePoly [C.Pt2] (Maybe C.Color) (Maybe C.StrokeStyle)
   | EuLabel C.Pt2 LabelPos Double C.Color String
   | EuCenterLabel C.Pt2 Double C.Color String
+  | EuAutoLabel C.Pt2 Double C.Color String
 
 data EuclidScene = EuclidScene
   { esTheme    :: FigureTheme
@@ -352,6 +356,12 @@ euLabel pos sc col pt tex = EuLabel pt pos sc col tex
 
 euCenterLabel :: Double -> C.Color -> C.Pt2 -> String -> EuclidItem
 euCenterLabel sc col pt tex = EuCenterLabel pt sc col tex
+
+euAutoLabel :: Double -> C.Color -> C.Pt2 -> String -> EuclidItem
+euAutoLabel sc col pt tex = EuAutoLabel pt sc col tex
+
+euAutoLabels :: Double -> C.Color -> [(C.Pt2, String)] -> [EuclidItem]
+euAutoLabels sc col = map (\(pt, tex) -> EuAutoLabel pt sc col tex)
 
 -- Smooth 4-arc cubic Bezier circle path.
 circleCmds :: C.Pt2 -> Double -> [C.PathCmd]
@@ -452,8 +462,10 @@ renderEuclid sc = do
       bg = C.OverlayPath $ C.Path2DItem
              (polygonCmds [(0, 0), (vw, 0), (vw, vh), (0, vh)])
              (Just (fpBackground (ftPalette th))) C.FillNonZero Nothing
-  nodes <- mapM (emitItem vw vh uScale toScr) (esItems sc)
-  C.renderOverlay vp (C.Overlay2DLayer Nothing C.FillNonZero 1.0 (bg : nodes))
+  let (regularItems, autoSpecs) = partitionAutoItems (esItems sc)
+  regNodes  <- mapM (emitItem vw vh uScale toScr) regularItems
+  autoNodes <- emitAutoLabels vw vh uScale toScr regularItems autoSpecs
+  C.renderOverlay vp (C.Overlay2DLayer Nothing C.FillNonZero 1.0 (bg : regNodes ++ autoNodes))
 
 emitItem :: Double -> Double -> Double -> (C.Pt2 -> C.Pt2) -> EuclidItem -> C.Draw C.OverlayNode
 emitItem vw vh uScale toScr item = case item of
@@ -508,3 +520,48 @@ emitItem vw vh uScale toScr item = case item of
         (w, h) = (w0 * sc, h0 * sc)
         (sx, sy) = toScr p
     pure $ C.OverlayStamp (C.StampedAsset2D (sx - 0.5 * w) (sy - 0.5 * h) w h a (Just col))
+  EuAutoLabel {} ->
+    pure $ C.OverlayGroup (C.Overlay2DLayer Nothing C.FillNonZero 1.0 [])
+
+partitionAutoItems :: [EuclidItem] -> ([EuclidItem], [(C.Pt2, Double, C.Color, String)])
+partitionAutoItems [] = ([], [])
+partitionAutoItems (it : rest) =
+  let (regs, autos) = partitionAutoItems rest
+  in case it of
+       EuAutoLabel p sc col tex -> (regs, (p, sc, col, tex) : autos)
+       _                        -> (it : regs, autos)
+
+itemObstacles :: Double -> (C.Pt2 -> C.Pt2) -> EuclidItem -> [Obstacle]
+itemObstacles uScale toScr item = case item of
+  EuSegment a b _ -> [ObsSegment (toScr a) (toScr b)]
+  EuPolygon pts _ (Just _) ->
+    let spts = map toScr pts
+    in [ObsSegment a b | (a, b) <- zip spts (drop 1 spts ++ take 1 spts)]
+  EuCircle c r _ (Just _) -> [ObsCircle (toScr c) (r * uScale)]
+  EuSemicircle c s _      -> [ObsCircle (toScr c) (dist2 (toScr c) (toScr s))]
+  EuPoint p rPt _ _       -> [ObsPoint (toScr p) rPt]
+  EuClipped _ _ _ ch      -> concatMap (itemObstacles uScale toScr) ch
+  _                       -> []
+
+emitAutoLabels
+  :: Double -> Double -> Double -> (C.Pt2 -> C.Pt2)
+  -> [EuclidItem] -> [(C.Pt2, Double, C.Color, String)]
+  -> C.Draw [C.OverlayNode]
+emitAutoLabels _ _ _ _ _ [] = pure []
+emitAutoLabels vw vh uScale toScr regItems specs = do
+  let obs = concatMap (itemObstacles uScale toScr) regItems
+  measured <- mapM (\(p, sc, col, tex) -> do
+    a <- C.assetFormula C.FormulaLaTeX (ensureMath tex)
+    let (w0, h0) = C.assetSizePt a
+    pure (LabelReq (toScr p) (w0 * sc) (h0 * sc), a, col)) specs
+  let reqs   = [r | (r, _, _) <- measured]
+      placed = placeLabels vw vh obs reqs
+      leaderSt = strokeOf (rgba 0.45 0.48 0.52 0.55) 0.35
+      toNodes ((_, a, col), PlacedLabel (Box x0 y0 x1 y1) _ mLead) =
+        let stamp = C.OverlayStamp (C.StampedAsset2D x0 y0 (x1 - x0) (y1 - y0) a (Just col))
+        in case mLead of
+             Nothing       -> [stamp]
+             Just (p1, p2) ->
+               [ C.OverlayPath (C.Path2DItem [C.MoveTo p1, C.LineTo p2] Nothing C.FillNonZero (Just leaderSt))
+               , stamp ]
+  pure (concatMap toNodes (zip measured placed))
