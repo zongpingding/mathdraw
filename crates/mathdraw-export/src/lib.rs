@@ -14,7 +14,9 @@ pub use mdva::{
     MdvaFileWriter, MdvaFooter, MdvaHeader, MdvaLimits, MdvaReader, MdvaSpec, MdvaWriter, PlaybackMode, RasterEntry,
     StyleEntry,
 };
-pub use pdf::{write_vector_pdf, PdfError, PdfReport, PdfTextMode};
+pub use pdf::{
+    write_vector_pdf, write_vector_pdf_with_options, CoordBits, PdfError, PdfExportOptions, PdfReport, PdfTextMode,
+};
 pub use svg::write_vector_svg;
 pub use transform::{
     stack_scenes, transform_scene, transform_scene_with_threads, BoxTransformSpec, ContourSpec, IsoBandSpec,

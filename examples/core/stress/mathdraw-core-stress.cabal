@@ -23,3 +23,5 @@ executable core-mathdraw-stress
     DodecaNetDemo
     Region2Demo
     ChainedBoolDemo
+    PantheonStage1Demo
+    PantheonStage2Demo

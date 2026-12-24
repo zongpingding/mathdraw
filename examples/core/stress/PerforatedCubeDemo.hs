@@ -50,7 +50,7 @@ cube r = do
         ([a, b, c, 0.0, u, v, w, 0.0, b * w - c * v, c * u - a * w, a * v - b * u, 0.0, x, y, z, 1.0], Nothing)
   let ringCmds [] = []; ringCmds (p:ps) = MoveTo p : map LineTo ps ++ [ClosePath]
   faceReg <- regionFromPath FillEvenOdd (AssetFlattenSpec 10) (ringCmds square ++ ringCmds hole)
-  face <- meshRegion Nothing faceReg
+  face <- meshRegion faceReg
   meshInstanced face (map frame frames)
 
 -- Control: the original ten triangles and inner shell, without the backdrop mesh.

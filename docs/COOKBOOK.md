@@ -91,8 +91,8 @@ glyph    <- assetText (defaultTextSpec { textSizePt = 32.0 }) black "M"
 regGlyph <- regionFromAsset 0.55 glyph
 regFinal <- regionBool RegionDifference regField regGlyph
 comps    <- regionComponents regFinal
--- 2D masked heatmap via clipByRegion + outline via paintRegion, and 3D solid via meshRegion:
-solid    <- meshRegion (Just (defaultExtrude { extrudeHeight = 0.65 })) regFinal
+-- 2D masked heatmap via clipByRegion + outline via paintRegion, and 3D solid via meshExtrude:
+solid    <- meshExtrude (defaultExtrude { extrudeHeight = 0.65 }) regFinal
 ```
 
 ### Text and publication

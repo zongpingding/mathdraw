@@ -10,7 +10,7 @@
 
 MathDraw 采用「**后台几何守护进程 + Haskell 绘图客户端**」架构：守护进程负责几何计算、消隐与矢量导出，Haskell 程序负责描述场景并向守护进程发送指令。
 
-本手册使用 **Core RPC v10**。升级时请同时更新 Haskell 库和 daemon，并重启旧服务。只导入 `MathDraw.Plain` 即可使用下文的画笔助手和 Core 记录。
+本手册使用 **Core RPC v11**。升级时请同时更新 Haskell 库和 daemon，并重启旧服务。只导入 `MathDraw.Plain` 即可使用下文的画笔助手和 Core 记录。
 
 ### 第 1 步：检查安装环境
 

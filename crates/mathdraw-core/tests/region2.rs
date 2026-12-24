@@ -2,12 +2,12 @@ use std::f64::consts::PI;
 
 use glam::{DVec2, DVec3};
 use mathdraw_core::{
-    boolean_meshes, is_watertight_mesh, mesh_from_region, project_mesh_onto_plane, region_bool, region_from_asset,
-    region_from_field, region_from_path, region_sign, region_signed_distance, split_mesh, unwrap_items,
-    wrap_region_onto_host, Asset2D, AssetFlattenSpec, BoolOp, CameraSpec, ColorRgba, Cutter, CylinderSpec, ExtrudeSpec,
-    Field2Spec, FillRule, MaterialSpec, PathCmd, PointClass, RasterImage2D, Region2Data, RegionOp, Scene3D, SceneMesh,
-    ShadingMode, SphereSpec, StrokeStyle, SurfaceInstance, TransparencyMode, TriMesh3D, UVItem, UVRect, WrapSpec,
-    WrapStyle, WrappedAsset3D,
+    boolean_meshes, is_watertight_mesh, mesh_extrude, mesh_from_region, project_mesh_onto_plane, region_bool,
+    region_from_asset, region_from_field, region_from_path, region_sign, region_signed_distance, split_mesh,
+    unwrap_items, wrap_region_onto_host, Asset2D, AssetFlattenSpec, BoolOp, CameraSpec, ColorRgba, Cutter,
+    CylinderSpec, ExtrudeSpec, Field2Spec, FillRule, MaterialSpec, PathCmd, PointClass, RasterImage2D, Region2Data,
+    RegionOp, Scene3D, SceneMesh, ShadingMode, SphereSpec, StrokeStyle, SurfaceInstance, TransparencyMode, TriMesh3D,
+    UVItem, UVRect, WrapSpec, WrapStyle, WrappedAsset3D,
 };
 
 fn rect_cmds(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<PathCmd> {
@@ -118,10 +118,10 @@ fn empty_set_constructors_booleans_classify_and_3d_extrusion() {
 
     assert_eq!(region_sign(&e0, &[[0.0, 0.0], [1.0, 1.0]]), vec![PointClass::Outside, PointClass::Outside]);
 
-    let empty_sheet = mesh_from_region(&e0, None).unwrap();
-    let empty_solid = mesh_from_region(&e0, Some(ExtrudeSpec::default())).unwrap();
+    let empty_sheet = mesh_from_region(&e0).unwrap();
+    let empty_solid = mesh_extrude(&e0, ExtrudeSpec::default()).unwrap();
     assert!(empty_sheet.indices.is_empty() && empty_solid.indices.is_empty());
-    assert!(mesh_from_region(&e0, Some(ExtrudeSpec { height: 0.0, v_segs: 1, capped: true })).is_err());
+    assert!(mesh_extrude(&e0, ExtrudeSpec { height: 0.0, v_segs: 1, capped: true }).is_err());
 }
 
 #[test]
@@ -166,10 +166,10 @@ fn multi_island_2d_booleans_classify_and_3d_extrusion() {
     assert!((xored.signed_area() - 12.0).abs() < 1e-9);
 
     // Extrude multi-island region into a watertight 3D mesh with exact volume.
-    let solid = mesh_from_region(&islands, Some(ExtrudeSpec { height: 2.5, v_segs: 2, capped: true })).unwrap();
+    let solid = mesh_extrude(&islands, ExtrudeSpec { height: 2.5, v_segs: 2, capped: true }).unwrap();
     assert!(is_watertight_mesh(&solid));
     assert!((mesh_volume(&solid) - 30.0).abs() < 1e-8);
-    let sheet = mesh_from_region(&islands, None).unwrap();
+    let sheet = mesh_from_region(&islands).unwrap();
     assert!((mesh_xy_area(&sheet) - 12.0).abs() < 1e-8);
 }
 
@@ -222,7 +222,7 @@ fn island_in_hole_concentric_nesting_booleans_and_3d_pipeline() {
     assert!((clipped.signed_area() - 21.375).abs() < 1e-8);
 
     // 2D -> 3D extrusion -> 3D plane cut + 3D projection + 3D boolean.
-    let solid = mesh_from_region(&nested, Some(ExtrudeSpec { height: 2.0, v_segs: 2, capped: true })).unwrap();
+    let solid = mesh_extrude(&nested, ExtrudeSpec { height: 2.0, v_segs: 2, capped: true }).unwrap();
     assert!(is_watertight_mesh(&solid));
     assert!((mesh_volume(&solid) - 85.5).abs() < 1e-7);
 
@@ -271,7 +271,7 @@ fn curves_large_coordinates_dual_disk_boolean_and_error_handling() {
     );
     assert_eq!(combined.components.len(), 1);
     assert_canonical_winding(&combined);
-    let solid = mesh_from_region(&combined, Some(ExtrudeSpec { height: 1.5, v_segs: 1, capped: true })).unwrap();
+    let solid = mesh_extrude(&combined, ExtrudeSpec { height: 1.5, v_segs: 1, capped: true }).unwrap();
     assert!(is_watertight_mesh(&solid));
     assert!((mesh_volume(&solid) - combined.signed_area() * 1.5).abs() < 1e-6);
 
@@ -309,7 +309,7 @@ fn scalar_field_boundary_closure_saddle_holes_nan_and_3d_extrusion() {
     assert_eq!(r_field.components.len(), 2);
     assert_eq!(r_field.components.iter().map(|c| c.holes.len()).sum::<usize>(), 1);
     assert_canonical_winding(&r_field);
-    let field_solid = mesh_from_region(&r_field, Some(ExtrudeSpec { height: 0.8, v_segs: 1, capped: true })).unwrap();
+    let field_solid = mesh_extrude(&r_field, ExtrudeSpec { height: 0.8, v_segs: 1, capped: true }).unwrap();
     assert!(is_watertight_mesh(&field_solid));
     assert!((mesh_volume(&field_solid) - r_field.signed_area() * 0.8).abs() < 1e-6);
 
@@ -353,7 +353,7 @@ fn region_from_asset_glyph_boolean_punchout_and_watertight_extrusion() {
     assert_canonical_winding(&stencil);
     assert!((stencil.signed_area() - (plate.signed_area() - r_glyph.signed_area())).abs() < 1e-5);
 
-    let solid = mesh_from_region(&stencil, Some(ExtrudeSpec { height: 0.5, v_segs: 1, capped: true })).unwrap();
+    let solid = mesh_extrude(&stencil, ExtrudeSpec { height: 0.5, v_segs: 1, capped: true }).unwrap();
     assert!(is_watertight_mesh(&solid));
     assert!((mesh_volume(&solid) - stencil.signed_area() * 0.5).abs() < 1e-5);
 
@@ -416,14 +416,14 @@ fn island_in_hole_3d_boolean_union_intersect_and_difference() {
     assert_eq!(reg.components.len(), 2);
 
     let base_h = 1.6;
-    let solid = mesh_from_region(&reg, Some(ExtrudeSpec { height: base_h, v_segs: 2, capped: true })).unwrap();
+    let solid = mesh_extrude(&reg, ExtrudeSpec { height: base_h, v_segs: 2, capped: true }).unwrap();
     assert!(is_watertight_mesh(&solid));
     let v_solid = mesh_volume(&solid);
     assert!((v_solid - 26.28 * base_h).abs() < 1e-5);
 
     // Oblique/horizontal piercing bar intersecting both the outer wall and the inner island.
     let bar_reg = region_from_path(FillRule::NonZero, fl, &rect_cmds(-3.5, -0.45, 3.5, 0.45)).unwrap();
-    let mut bar = mesh_from_region(&bar_reg, Some(ExtrudeSpec { height: 0.8, v_segs: 1, capped: true })).unwrap();
+    let mut bar = mesh_extrude(&bar_reg, ExtrudeSpec { height: 0.8, v_segs: 1, capped: true }).unwrap();
     for v in &mut bar.vertices {
         v.pos.z += 0.4;
     }
@@ -579,7 +579,7 @@ fn build_centered_m_solid() -> (Region2Data, TriMesh3D) {
     }
     let g_centered = region_from_path(FillRule::NonZero, flat, &cmds).unwrap();
     let punched = region_bool(RegionOp::Difference, &disk, &g_centered);
-    let solid = mesh_from_region(&punched, Some(ExtrudeSpec { height: 0.65, v_segs: 2, capped: true })).unwrap();
+    let solid = mesh_extrude(&punched, ExtrudeSpec { height: 0.65, v_segs: 2, capped: true }).unwrap();
     (g_centered, solid)
 }
 
@@ -728,4 +728,91 @@ fn region_signed_distance_matches_exact_geometry_and_holes() {
     let d_empty = region_signed_distance(&empty, &[[0.0, 0.0], [f64::NAN, 0.0]]);
     assert!(d_empty[0].is_infinite() && d_empty[0].is_sign_positive());
     assert!(d_empty[1].is_nan());
+}
+
+fn signed_volume(mesh: &mathdraw_core::TriMesh3D) -> f64 {
+    mesh.indices
+        .iter()
+        .map(|t| {
+            let [a, b, c] = t.map(|i| mesh.vertices[i].pos);
+            a.dot(b.cross(c)) / 6.0
+        })
+        .sum()
+}
+
+#[test]
+fn f2_revolve_cap_ends_contracts_volume_and_boolean_niche() {
+    use mathdraw_core::{build_revolve_with, BoolOp, RevolveSpec};
+    use std::f64::consts::PI;
+
+    let rect = vec![(1.0, 0.0), (2.0, 0.0), (2.0, 1.5), (1.0, 1.5)];
+    let capped = RevolveSpec { clamp_full_turn: true, closed_v: true, cap_ends: true };
+
+    // Positive half-turn: watertight, exact discrete volume, boolean niche carving works.
+    let pos = build_revolve_with(&rect, (0.0, PI), 32, capped).unwrap();
+    assert!(is_watertight_mesh(&pos));
+    let exact_vol = 0.5 * PI * (4.0 - 1.0) * 1.5;
+    let vol_pos = signed_volume(&pos);
+    assert!((vol_pos - exact_vol).abs() / exact_vol < 0.01, "pos vol={vol_pos} vs {exact_vol}");
+
+    // Negative half-turn: watertight and same positive outward volume.
+    let neg = build_revolve_with(&rect, (PI, 0.0), 32, capped).unwrap();
+    assert!(is_watertight_mesh(&neg));
+    let vol_neg = signed_volume(&neg);
+    assert!((vol_neg - vol_pos).abs() < 1e-6, "neg vol={vol_neg} vs {vol_pos}");
+
+    // Concave L-section + duplicate closed endpoint: watertight.
+    let concave = vec![(1.0, 0.0), (2.2, 0.0), (2.2, 0.5), (1.5, 0.5), (1.5, 1.5), (1.0, 1.5), (1.0, 0.0)];
+    let l_solid = build_revolve_with(&concave, (0.0, PI), 24, capped).unwrap();
+    assert!(is_watertight_mesh(&l_solid));
+    assert!(signed_volume(&l_solid) > 0.0);
+
+    // Axis boundary segment (D-shape half-cylinder): watertight with zero degenerate side walls.
+    let d_shape = vec![(0.0, 0.0), (1.5, 0.0), (1.5, 2.0), (0.0, 2.0)];
+    let half_cyl = build_revolve_with(&d_shape, (0.0, PI), 24, capped).unwrap();
+    assert!(is_watertight_mesh(&half_cyl));
+    let cyl_vol = 0.5 * PI * 1.5 * 1.5 * 2.0;
+    assert!((signed_volume(&half_cyl) - cyl_vol).abs() / cyl_vol < 0.01);
+
+    // Full turn and near-full turn with clamp_full_turn=true do not add duplicate internal end caps.
+    let full_cap = build_revolve_with(&rect, (0.0, 2.0 * PI), 24, capped).unwrap();
+    let full_nocap =
+        build_revolve_with(&rect, (0.0, 2.0 * PI), 24, RevolveSpec { closed_v: true, ..Default::default() }).unwrap();
+    assert_eq!(full_cap.indices.len(), full_nocap.indices.len());
+    assert!(is_watertight_mesh(&full_cap));
+
+    // Uncapped default on non-full turn remains open (not watertight).
+    let open = build_revolve_with(&rect, (0.0, PI), 16, RevolveSpec { closed_v: true, ..Default::default() }).unwrap();
+    assert!(!is_watertight_mesh(&open));
+
+    // Error contracts: open profile, self-intersecting profile, unclamped multi-turn.
+    assert!(build_revolve_with(
+        &rect,
+        (0.0, PI),
+        16,
+        RevolveSpec { closed_v: false, cap_ends: true, ..Default::default() }
+    )
+    .is_err());
+    let bowtie = vec![(1.0, 0.0), (2.0, 1.0), (1.0, 1.0), (2.0, 0.0)];
+    assert!(build_revolve_with(&bowtie, (0.0, PI), 16, capped).is_err());
+    let multi = RevolveSpec { clamp_full_turn: false, closed_v: true, cap_ends: true };
+    assert!(build_revolve_with(&rect, (0.0, 3.0 * PI), 24, multi).is_err());
+
+    // Actual boolean carving of a wall niche out of the capped half-drum.
+    let niche_reg = region_from_path(
+        FillRule::NonZero,
+        AssetFlattenSpec::default(),
+        &[
+            PathCmd::MoveTo { x: -0.3, y: 1.0 },
+            PathCmd::LineTo { x: 0.3, y: 1.0 },
+            PathCmd::LineTo { x: 0.3, y: 2.2 },
+            PathCmd::LineTo { x: -0.3, y: 2.2 },
+            PathCmd::Close,
+        ],
+    )
+    .unwrap();
+    let niche = mesh_extrude(&niche_reg, ExtrudeSpec { height: 0.9, v_segs: 1, capped: true }).unwrap();
+    let carved = boolean_meshes(BoolOp::Difference, &pos, &niche).unwrap();
+    assert!(is_watertight_mesh(&carved));
+    assert!(signed_volume(&carved) < vol_pos - 0.05);
 }

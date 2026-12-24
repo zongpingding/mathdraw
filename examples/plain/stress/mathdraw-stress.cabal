@@ -25,3 +25,5 @@ executable mathdraw-stress
     ChainedBoolDemo
     ObservatoryBuildDemo
     StrokeExtremesDemo
+    PantheonStage1Demo
+    PantheonStage2Demo

@@ -7,7 +7,7 @@ use mathdraw_core::{
 use pdf_writer::types::{LineCapStyle, LineJoinStyle};
 use pdf_writer::{Content, Name, Rect, Ref};
 
-use super::mesh_shading::{encode_flat_stream, encode_gouraud_stream};
+use super::mesh_shading::{encode_flat_stream_bits, encode_gouraud_stream_bits};
 use super::resources::PdfRenderCtx;
 
 /// Underpaint adjacent facets in a single mesh so subpixel antialiasing
@@ -23,7 +23,8 @@ fn draw_triangles_stream(
 ) {
     let (ox, oy) = offset;
     if underpaint && tris.len() > 1 {
-        let sh = ctx.register_shading(encode_flat_stream(tris, ox, oy), form.is_none());
+        let sh =
+            ctx.register_shading(encode_flat_stream_bits(tris, ox as f64, oy as f64, ctx.coord_bits), form.is_none());
         content.shading(Name(sh.0.as_bytes()));
         if let Some(refs) = form {
             refs.push(sh);
@@ -289,7 +290,7 @@ pub(super) fn emit_gouraud_sheet(
     let is_opaque = alpha >= 1.0;
     let gs = ctx.gs_name_for(alpha);
     if is_opaque {
-        let data = encode_gouraud_stream(tris, ox, oy);
+        let data = encode_gouraud_stream_bits(tris, ox as f64, oy as f64, ctx.coord_bits);
         let (sh_name, _) = ctx.register_shading(data, true);
         page_content.save_state();
         page_content.set_parameters(Name(gs.as_bytes()));
@@ -299,7 +300,7 @@ pub(super) fn emit_gouraud_sheet(
         return;
     }
 
-    let data = encode_gouraud_stream(tris, 0.0, 0.0);
+    let data = encode_gouraud_stream_bits(tris, 0.0, 0.0, ctx.coord_bits);
     let (sh_name, sh_ref) = ctx.register_shading(data, false);
     let mut x_content = Content::new();
     emit_clip_contours_pdf(&mut x_content, clip_contours, 0.0, 0.0);
@@ -419,7 +420,7 @@ pub(super) fn whole_object(mesh: &ProjectedMesh2D, vp: (f32, f32), ctx: &mut Pdf
             continue;
         }
         if mesh.material.shading == ShadingMode::Gouraud {
-            let sh = ctx.register_shading(encode_gouraud_stream(tris, 0., 0.), false);
+            let sh = ctx.register_shading(encode_gouraud_stream_bits(tris, 0.0, 0.0, ctx.coord_bits), false);
             content.save_state();
             emit_clip_contours_pdf(&mut content, clip, 0., 0.);
             content.shading(Name(sh.0.as_bytes()));

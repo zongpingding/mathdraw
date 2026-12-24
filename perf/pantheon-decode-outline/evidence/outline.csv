@@ -1,0 +1,16 @@
+case,engine,pixels,reference_partial,actual_partial,mae
+direct,poppler,6952,2065,0,0.15695461
+direct,mupdf,6952,2065,0,0.12104093
+direct,ghostscript,6952,2065,0,0.12916697
+clipped,poppler,6952,2065,0,0.10013306
+clipped,mupdf,6952,2065,2044,0.00344936
+clipped,ghostscript,6952,2065,0,0.15681076
+path,poppler,6952,2065,1621,0.01679927
+path,mupdf,6952,2065,2044,0.00344936
+path,ghostscript,6952,2065,1623,0.04002620
+direct-stroke,poppler,6949,2061,1504,0.01933754
+direct-stroke,mupdf,6949,2061,2050,0.00666579
+direct-stroke,ghostscript,6949,2061,1604,0.04046402
+clipped-stroke,poppler,6949,2061,1605,0.01796959
+clipped-stroke,mupdf,6949,2061,2078,0.00333497
+clipped-stroke,ghostscript,6949,2061,1503,0.04139517

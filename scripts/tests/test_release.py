@@ -12,7 +12,7 @@ import time
 from xml.etree import ElementTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from text_audit.session import CORE_RPC_VERSION
+from text_audit.session import CAS_PROTOCOL_VERSION, CORE_RPC_VERSION
 
 
 def run(*cmd, code=0, env=None, cwd=None):
@@ -44,6 +44,45 @@ def installed_rpc(path, symbolic):
             sphere = dict(center=[0., 0., 0.], radius=1., u_segs=24, v_segs=12)
             mesh = request("RegisterPrimitive", spec={"Sphere": sphere})
             assert mesh["status"] == "Handle", mesh
+            reg = request(
+                "RegionFromPath",
+                fill_rule="NonZero",
+                cmds=[
+                    {"op": "MoveTo", "x": 0.0, "y": 0.0},
+                    {"op": "LineTo", "x": 1.0, "y": 0.0},
+                    {"op": "LineTo", "x": 1.0, "y": 1.0},
+                    {"op": "LineTo", "x": 0.0, "y": 1.0},
+                    {"op": "Close"},
+                ],
+            )
+            assert reg["status"] == "Handle", reg
+            reg_planar = request("RegisterRegion", region=reg["handle"])
+            assert reg_planar["status"] == "Handle", reg_planar
+            reg_legacy = request("RegisterRegion", region=reg["handle"], extrusion=None)
+            assert reg_legacy["status"] == "Err", reg_legacy
+            reg_ext = request(
+                "RegisterExtrude",
+                region=reg["handle"],
+                extrusion=dict(height=1.0, v_segs=1, capped=True),
+            )
+            assert reg_ext["status"] == "Handle" and reg_ext["handle"] != reg_planar["handle"], reg_ext
+            prof = [[1.0, 0.0], [2.0, 0.0], [2.0, 1.0], [1.0, 1.0], [1.0, 0.0]]
+            rev_open = request(
+                "RegisterRevolve",
+                profile_rz=prof,
+                angle_range=[0.0, 3.141592653589793],
+                u_segs=12,
+                opts=dict(clamp_full_turn=True, closed_v=True, cap_ends=False),
+            )
+            rev_cap = request(
+                "RegisterRevolve",
+                profile_rz=prof,
+                angle_range=[0.0, 3.141592653589793],
+                u_segs=12,
+                opts=dict(clamp_full_turn=True, closed_v=True, cap_ends=True),
+            )
+            assert rev_open["status"] == "Handle" and rev_cap["status"] == "Handle"
+            assert rev_open["handle"] != rev_cap["handle"], (rev_open, rev_cap)
             assert request("EndScope", transfer=[])["status"] == "Ok"
             args = dict(eq1="x*y", eq2="z", grid_res=8, bbox_min=[-1.] * 3,
                         bbox_max=[1.] * 3, timeout_ms=5000, require_symbolic=True)
@@ -197,7 +236,9 @@ def check_package(root, folder):
     original = manifest.read_bytes()
     parsed_manifest = json.loads(original)
     assert parsed_manifest["core_rpc"] == CORE_RPC_VERSION
-    assert f"Core RPC {CORE_RPC_VERSION}," in run(cli, "--version")
+    assert parsed_manifest["cas"] == CAS_PROTOCOL_VERSION
+    version_out = run(cli, "--version")
+    assert f"Core RPC {CORE_RPC_VERSION}, CAS {CAS_PROTOCOL_VERSION})" in version_out
     try:
         for field in ("cas", "core_rpc"):
             tampered = dict(parsed_manifest)

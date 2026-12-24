@@ -115,7 +115,8 @@ pub(crate) fn request(req: &mut RpcRequest, map: &mut Map<'_>) -> Result<(), Eng
         RegionComponents { region }
         | RegionSign { region, .. }
         | RegionSignedDistance { region, .. }
-        | RegisterRegion { region, .. } => map(region),
+        | RegisterRegion(crate::protocol::RegisterRegionReq { region })
+        | RegisterExtrude(crate::protocol::RegisterExtrudeReq { region, .. }) => map(region),
         MeasureScene { scene: s, .. }
         | RenderWith { scene: s, .. }
         | ExportGlb { scene: s, .. }

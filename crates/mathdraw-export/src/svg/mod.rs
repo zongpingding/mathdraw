@@ -81,6 +81,7 @@ fn emit_svg_clip_contours(
     true
 }
 
+#[derive(Clone, Copy)]
 struct SvgSheetStyle<'a> {
     clip_id: &'a str,
     alpha: f32,
@@ -95,6 +96,94 @@ struct SvgViewport {
     ox: f32,
     oy: f32,
     page_h: f32,
+}
+
+fn push_f2(out: &mut String, v: f32) {
+    let mut buf = format!("{v:.2}");
+    if buf.contains('.') {
+        while buf.ends_with('0') {
+            buf.pop();
+        }
+        if buf.ends_with('.') {
+            buf.pop();
+        }
+    }
+    if buf == "-0" {
+        out.push('0');
+    } else {
+        out.push_str(&buf);
+    }
+}
+
+fn push_tri_subpath(out: &mut String, tri: &ProjectedTri2D, vp: SvgViewport, canonical_winding: bool) {
+    let x0 = vp.ox + tri.p[0].x as f32;
+    let y0 = vp.page_h - (vp.oy + tri.p[0].y as f32);
+    let mut x1 = vp.ox + tri.p[1].x as f32;
+    let mut y1 = vp.page_h - (vp.oy + tri.p[1].y as f32);
+    let mut x2 = vp.ox + tri.p[2].x as f32;
+    let mut y2 = vp.page_h - (vp.oy + tri.p[2].y as f32);
+    if canonical_winding && (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0) < 0.0 {
+        std::mem::swap(&mut x1, &mut x2);
+        std::mem::swap(&mut y1, &mut y2);
+    }
+    out.push('M');
+    push_f2(out, x0);
+    out.push(' ');
+    push_f2(out, y0);
+    out.push('L');
+    push_f2(out, x1);
+    out.push(' ');
+    push_f2(out, y1);
+    out.push('L');
+    push_f2(out, x2);
+    out.push(' ');
+    push_f2(out, y2);
+    out.push('Z');
+}
+
+fn emit_svg_opaque_tri_runs(out: &mut String, tris: &[ProjectedTri2D], bevel_pt: f32, vp: SvgViewport) {
+    let use_bevel = bevel_pt > 0.0;
+    if use_bevel {
+        let _ = writeln!(
+            out,
+            "<g fill=\"currentColor\" stroke=\"currentColor\" stroke-width=\"{:.3}\" stroke-linejoin=\"bevel\">",
+            bevel_pt
+        );
+    }
+    let mut i = 0;
+    while i < tris.len() {
+        let fill = fmt_rgb(avg_tri_color(&tris[i]));
+        let mut j = i + 1;
+        while !use_bevel && j < tris.len() && fmt_rgb(avg_tri_color(&tris[j])) == fill {
+            j += 1;
+        }
+        out.push_str("<path d=\"");
+        let merge = j - i > 1;
+        for tri in &tris[i..j] {
+            push_tri_subpath(out, tri, vp, merge);
+        }
+        if use_bevel {
+            let _ = writeln!(out, "\" color=\"{fill}\"/>");
+        } else {
+            let _ = writeln!(out, "\" fill=\"{fill}\"/>");
+        }
+        i = j;
+    }
+    if use_bevel {
+        let _ = writeln!(out, "</g>");
+    }
+}
+
+fn emit_svg_translucent_tris(out: &mut String, tris: &[ProjectedTri2D], alpha: f32, vp: SvgViewport) {
+    // Keep per-facet translucent triangles as separate paths to preserve exact overlap alpha compositing.
+    let _ = writeln!(out, "<g fill-opacity=\"{alpha}\">");
+    for tri in tris {
+        let fill = fmt_rgb(avg_tri_color(tri));
+        out.push_str("<path d=\"");
+        push_tri_subpath(out, tri, vp, false);
+        let _ = writeln!(out, "\" fill=\"{fill}\"/>");
+    }
+    let _ = writeln!(out, "</g>");
 }
 
 fn emit_svg_tris(
@@ -119,28 +208,10 @@ fn emit_svg_tris(
         let _ = writeln!(out, "<g opacity=\"{}\">", alpha);
     }
     let tri_alpha = if grouped { 1.0 } else { alpha };
-    for tri in tris {
-        let c = avg_tri_color(tri);
-        let fill = fmt_rgb(c);
-        let x0 = ox + tri.p[0].x as f32;
-        let y0 = page_h - (oy + tri.p[0].y as f32);
-        let x1 = ox + tri.p[1].x as f32;
-        let y1 = page_h - (oy + tri.p[1].y as f32);
-        let x2 = ox + tri.p[2].x as f32;
-        let y2 = page_h - (oy + tri.p[2].y as f32);
-        if tri_alpha >= 1.0 && bevel_pt > 0.0 {
-            let _ = writeln!(
-                out,
-                "<path d=\"M{:.2} {:.2}L{:.2} {:.2}L{:.2} {:.2}Z\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{:.3}\" stroke-linejoin=\"bevel\"/>",
-                x0, y0, x1, y1, x2, y2, fill, fill, bevel_pt
-            );
-        } else {
-            let _ = writeln!(
-                out,
-                "<path d=\"M{:.2} {:.2}L{:.2} {:.2}L{:.2} {:.2}Z\" fill=\"{}\" fill-opacity=\"{}\"/>",
-                x0, y0, x1, y1, x2, y2, fill, tri_alpha
-            );
-        }
+    if tri_alpha >= 1.0 {
+        emit_svg_opaque_tri_runs(out, tris, bevel_pt, vp);
+    } else {
+        emit_svg_translucent_tris(out, tris, tri_alpha, vp);
     }
     if let Some(edge) = mesh_edge {
         let attrs = stroke_attrs(edge.style());
@@ -597,4 +668,46 @@ pub fn write_vector_svg(page_w_pt: f32, page_h_pt: f32, panels: &[ViewportPanel<
     emit_hairline_css(&mut out);
     let _ = writeln!(out, "</svg>");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::DVec2;
+    use mathdraw_core::scene::ProjectedTri2D;
+
+    fn sample_tri(p: [DVec2; 3], color: ColorRgba) -> ProjectedTri2D {
+        ProjectedTri2D::from_display(p, [color; 3])
+    }
+
+    #[test]
+    fn svg_lossless_compression_respects_bevel_and_translucent_semantics() {
+        let vp = SvgViewport { ox: 0.0, oy: 0.0, page_h: 100.0 };
+        let c = ColorRgba::rgb(0.5, 0.25, 0.75);
+        let t1 = sample_tri([DVec2::new(0.0, 0.0), DVec2::new(10.0, 0.0), DVec2::new(0.0, 10.0)], c);
+        let t2 = sample_tri([DVec2::new(10.0, 0.0), DVec2::new(0.0, 10.0), DVec2::new(10.0, 10.0)], c);
+        let tris = [t1, t2];
+
+        // 1. Beveled opaque: hoist style to <g>, keep separate paths to preserve bevel AA.
+        let mut out_bevel = String::new();
+        let st_bevel =
+            SvgSheetStyle { clip_id: "c0", alpha: 1.0, per_sheet: false, bevel_pt: 0.18, mesh_edge: None, edges: &[] };
+        emit_svg_tris(&mut out_bevel, &tris, &[], st_bevel, vp);
+        assert_eq!(out_bevel.matches(r#"stroke-linejoin="bevel""#).count(), 1);
+        assert_eq!(out_bevel.matches("<path ").count(), 2);
+        assert!(out_bevel.contains("M0 100L10 100L0 90Z"));
+
+        // 2. Unbeveled opaque: merge contiguous same-color triangles into one <path>.
+        let mut out_flat = String::new();
+        let st_flat = SvgSheetStyle { bevel_pt: 0.0, ..st_bevel };
+        emit_svg_tris(&mut out_flat, &tris, &[], st_flat, vp);
+        assert_eq!(out_flat.matches("<path ").count(), 1);
+
+        // 3. Per-facet translucent: never merge into a single fill path.
+        let mut out_alpha = String::new();
+        let st_alpha = SvgSheetStyle { alpha: 0.5, per_sheet: false, bevel_pt: 0.0, ..st_bevel };
+        emit_svg_tris(&mut out_alpha, &tris, &[], st_alpha, vp);
+        assert_eq!(out_alpha.matches(r#"fill-opacity="0.5""#).count(), 1);
+        assert_eq!(out_alpha.matches("<path ").count(), 2);
+    }
 }

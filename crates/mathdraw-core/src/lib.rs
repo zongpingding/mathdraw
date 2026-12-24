@@ -92,3 +92,5 @@ pub use wrap::{
     wrap_asset_onto_host, wrap_onto_host, wrap_raster_onto_host, wrap_region_onto_host, Decal, Polygon2D, WrapSpec,
     WrapStyle, WrappedAsset3D, WrappedPolygon3D, WrappedRaster3D,
 };
+
+pub use crate::operations::extrude::mesh_extrude;

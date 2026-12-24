@@ -3,7 +3,21 @@ mod mesh_shading;
 mod overlay;
 mod resources;
 mod text;
+pub use mesh_shading::CoordBits;
 pub use text::{PdfError, PdfFont, PdfOccurrence, PdfReport, PdfTextMode};
+
+/// Internal PDF encoding controls for shading precision and outline strategy.
+#[derive(Clone, Copy, Debug)]
+pub struct PdfExportOptions {
+    pub coord_bits: CoordBits,
+    pub direct_opaque_l0: bool,
+}
+
+impl Default for PdfExportOptions {
+    fn default() -> Self {
+        Self { coord_bits: CoordBits::DEFAULT, direct_opaque_l0: false }
+    }
+}
 
 use crate::ViewportPanel;
 use mathdraw_core::scene::RenderedScene2D;
@@ -16,6 +30,83 @@ use self::drawing::{
 };
 use self::resources::{compress_zlib, write_page_resources, write_pdf_indirect_objects, PdfRenderCtx};
 
+struct OpaqueSheet<'a> {
+    mesh: &'a mathdraw_core::scene::ProjectedMesh2D,
+    tris: &'a [mathdraw_core::scene::ProjectedTri2D],
+    clip: &'a [mathdraw_core::clip_contour::ClipContour2D],
+}
+
+fn has_paint_slot(scene: &RenderedScene2D, slot: usize) -> bool {
+    scene.paint.iter().any(|p| p.before == slot)
+}
+
+fn collect_real_opaque_tris(sheets: &[OpaqueSheet<'_>]) -> Vec<mathdraw_core::scene::ProjectedTri2D> {
+    let total: usize = sheets.iter().map(|s| s.tris.len()).sum();
+    let mut out = Vec::with_capacity(total);
+    for s in sheets {
+        let flat = s.mesh.material.shading != mathdraw_core::ShadingMode::Gouraud;
+        for tri in s.tris {
+            if tri.is_skirt() {
+                continue;
+            }
+            let mut t = tri.clone();
+            if flat {
+                t.vertex_colors = [t.color; 3];
+            }
+            out.push(t);
+        }
+    }
+    out
+}
+
+fn flush_opaque_run(
+    run: &mut Vec<OpaqueSheet<'_>>,
+    content: &mut Content,
+    frame: PdfPanelFrame,
+    ctx: &mut PdfRenderCtx,
+) {
+    if run.is_empty() {
+        return;
+    }
+    if run.len() == 1 && !ctx.direct_opaque_l0 {
+        let s = &run[0];
+        emit_sheet_tris(content, s.mesh, s.tris, s.clip, frame, ctx);
+        run.clear();
+        return;
+    }
+    let mut merged = collect_real_opaque_tris(run);
+    run.clear();
+    if merged.is_empty() {
+        return;
+    }
+    if ctx.direct_opaque_l0 {
+        drawing::emit_gouraud_sheet(content, &merged, &[], 1.0, frame, ctx);
+        return;
+    }
+    let clip = mathdraw_core::clip_contour::build_smooth_clip_and_skirt(&mut merged);
+    drawing::emit_gouraud_sheet(content, &merged, &clip, 1.0, frame, ctx);
+}
+
+fn push_or_emit_sheet<'a>(
+    run: &mut Vec<OpaqueSheet<'a>>,
+    content: &mut Content,
+    mesh: &'a mathdraw_core::scene::ProjectedMesh2D,
+    tris: &'a [mathdraw_core::scene::ProjectedTri2D],
+    clip: &'a [mathdraw_core::clip_contour::ClipContour2D],
+    frame: PdfPanelFrame,
+    ctx: &mut PdfRenderCtx,
+) {
+    if tris.is_empty() {
+        return;
+    }
+    if mesh.material.base_color.a >= 1.0 {
+        run.push(OpaqueSheet { mesh, tris, clip });
+        return;
+    }
+    flush_opaque_run(run, content, frame, ctx);
+    emit_sheet_tris(content, mesh, tris, clip, frame, ctx);
+}
+
 fn draw_panel_meshes(
     content: &mut Content,
     scene: &RenderedScene2D,
@@ -24,28 +115,34 @@ fn draw_panel_meshes(
     vp: (f32, f32),
     ctx: &mut PdfRenderCtx,
 ) {
+    let frame = PdfPanelFrame { ox, oy, vp };
+    let mut run: Vec<OpaqueSheet<'_>> = Vec::new();
     for (i, mesh) in scene.meshes.iter().enumerate() {
         let whole = mesh.material.transparency == TransparencyMode::WholeObjectGroup && mesh.material.base_color.a < 1.;
-        paint(content, scene, 2 * i, ox, oy, vp, ctx);
+        if has_paint_slot(scene, 2 * i) {
+            flush_opaque_run(&mut run, content, frame, ctx);
+            paint(content, scene, 2 * i, ox, oy, vp, ctx);
+        }
         if !whole {
-            emit_sheet_tris(
-                content,
-                mesh,
-                &mesh.back_tris,
-                &mesh.back_clip_contours,
-                PdfPanelFrame { ox, oy, vp },
-                ctx,
-            );
-            if let Some(ref style) = mesh.material.mesh_edge {
+            push_or_emit_sheet(&mut run, content, mesh, &mesh.back_tris, &mesh.back_clip_contours, frame, ctx);
+            if let Some(style) = mesh.material.mesh_edge.as_ref().filter(|_| !mesh.back_mesh_edges.is_empty()) {
+                flush_opaque_run(&mut run, content, frame, ctx);
                 draw_edges_stream(content, &mesh.back_mesh_edges, style.style(), ox, oy, ctx);
             }
         }
-        if let Some(ref hid_sil) = mesh.hidden_silhouette_stroke {
+        if let Some(hid_sil) =
+            mesh.hidden_silhouette_stroke.as_ref().filter(|_| !mesh.hidden_smooth_silhouettes.is_empty())
+        {
+            flush_opaque_run(&mut run, content, frame, ctx);
             draw_beziers_stream(content, &mesh.hidden_smooth_silhouettes, hid_sil, ox, oy, ctx);
         }
-        paint(content, scene, 2 * i + 1, ox, oy, vp, ctx);
+        if has_paint_slot(scene, 2 * i + 1) {
+            flush_opaque_run(&mut run, content, frame, ctx);
+            paint(content, scene, 2 * i + 1, ox, oy, vp, ctx);
+        }
         if whole {
             if !mesh.front_tris.is_empty() || !mesh.back_tris.is_empty() {
+                flush_opaque_run(&mut run, content, frame, ctx);
                 let x_name = whole_object(mesh, vp, ctx);
                 let gs = ctx.gs_name_for(mesh.material.base_color.a);
                 content.save_state();
@@ -55,22 +152,18 @@ fn draw_panel_meshes(
                 content.restore_state();
             }
         } else {
-            emit_sheet_tris(
-                content,
-                mesh,
-                &mesh.front_tris,
-                &mesh.front_clip_contours,
-                PdfPanelFrame { ox, oy, vp },
-                ctx,
-            );
+            push_or_emit_sheet(&mut run, content, mesh, &mesh.front_tris, &mesh.front_clip_contours, frame, ctx);
         }
-        if let Some(ref style) = mesh.material.mesh_edge {
+        if let Some(style) = mesh.material.mesh_edge.as_ref().filter(|_| !mesh.front_mesh_edges.is_empty()) {
+            flush_opaque_run(&mut run, content, frame, ctx);
             draw_edges_stream(content, &mesh.front_mesh_edges, style.style(), ox, oy, ctx);
         }
-        if let Some(ref sil) = mesh.silhouette_stroke {
+        if let Some(sil) = mesh.silhouette_stroke.as_ref().filter(|_| !mesh.smooth_silhouettes.is_empty()) {
+            flush_opaque_run(&mut run, content, frame, ctx);
             draw_beziers_stream(content, &mesh.smooth_silhouettes, sil, ox, oy, ctx);
         }
     }
+    flush_opaque_run(&mut run, content, frame, ctx);
 }
 
 fn paint_curve(
@@ -245,9 +338,23 @@ pub fn write_vector_pdf(
     panels: &[ViewportPanel<'_>],
     mode: PdfTextMode,
 ) -> Result<(Vec<u8>, PdfReport), PdfError> {
+    write_vector_pdf_with_options(page_w_pt, page_h_pt, panels, mode, PdfExportOptions::default())
+}
+
+/// Encodes panels into a pure-vector PDF byte stream with explicit shading/outline options.
+pub fn write_vector_pdf_with_options(
+    page_w_pt: f32,
+    page_h_pt: f32,
+    panels: &[ViewportPanel<'_>],
+    mode: PdfTextMode,
+    options: PdfExportOptions,
+) -> Result<(Vec<u8>, PdfReport), PdfError> {
+    let export_t = std::env::var_os("MATHDRAW_PROFILE").map(|_| std::time::Instant::now());
     let mut pdf = Pdf::new();
     let (catalog_id, pages_id, page_id, content_id) = (Ref::new(1), Ref::new(2), Ref::new(3), Ref::new(4));
     let mut ctx = PdfRenderCtx::new(5);
+    ctx.coord_bits = options.coord_bits;
+    ctx.direct_opaque_l0 = options.direct_opaque_l0;
     ctx.text = text::TextPlan::prepare(panels, mode, &mut pdf, &mut ctx)?;
     let mut page_content = Content::new();
 
@@ -292,5 +399,14 @@ pub fn write_vector_pdf(
 
     let page_bytes = compress_zlib(&page_content.finish());
     pdf.stream(content_id, &page_bytes).filter(Filter::FlateDecode);
-    Ok((pdf.finish(), ctx.text.report))
+    let out = pdf.finish();
+    if let Some(t) = export_t {
+        eprintln!(
+            "profile_export type4_streams={} pdf_export_us={} pdf_bytes={}",
+            ctx.shading_count(),
+            t.elapsed().as_micros(),
+            out.len(),
+        );
+    }
+    Ok((out, ctx.text.report))
 }

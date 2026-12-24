@@ -8,7 +8,7 @@ fn sphere(r: f64, u: usize, v: usize) -> TriMesh3D {
 fn unit_box(size: f64) -> TriMesh3D {
     let h = 0.5 * size;
     ProfileRegion { outer: vec![[-h, -h], [h, -h], [h, h], [-h, h]], holes: vec![] }
-        .mesh(Some(ExtrudeSpec { height: size, v_segs: 1, capped: true }))
+        .mesh_extrude(ExtrudeSpec { height: size, v_segs: 1, capped: true })
         .unwrap()
         .translate(DVec3::new(0.0, 0.0, -h))
         .unwrap()

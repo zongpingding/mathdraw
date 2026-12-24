@@ -203,7 +203,7 @@ defaultSsi        :: SsiSpec
 | `defaultLoft` | `LoftSpec` | `loftUSegs = 32`, `loftVSubdivs = 1`, `loftClosedU = True`, `loftSmoothV = True` |
 | `defaultExtrude` | `ExtrudeSpec` | `extrudeHeight = 1.0`, `extrudeVSegs = 1`, `extrudeCapped = True` |
 | `defaultSweep` | `SweepSpec` | `sweepCap = True`, `sweepClosed = Nothing`, `sweepClosureEps = 1.0e-4` |
-| `defaultRevolve` | `RevolveSpec` | `revolveClampFull = True`, `revolveClosedV = False` |
+| `defaultRevolve` | `RevolveSpec` | `revolveClampFull = True`, `revolveClosedV = False`, `revolveCapEnds = False` |
 | `defaultSplit` | `SplitSpec` | `splitSolver = SolverAuto`, `splitCreaseAngleDeg = 32.0` |
 | `defaultPlaneCut` | `PlaneCutSpec` | `planeCutCap = True`, `planeCutEps = 1.0e-8` |
 | `defaultImplicitCut` | `ImplicitCutSpec` | `implicitCutEdgeLength = Nothing`, `implicitCutLevel = 0.0`, `implicitCutTolerance = Nothing` |
@@ -358,7 +358,7 @@ extrudeAsset       :: ExtrudeSpec -> Double -> Asset2D -> Draw Mesh3D
 - `regionFromRings` wraps `Core.regionFromPath` for polygon ring lists; `regionRect`, `regionDisk`, and `regionHalfPlane` construct common 2D building blocks.
 - `regionFromScalarFn` streams IEEE-754 little-endian `f64` samples via `Data.ByteString.Builder.doubleLE` into `Core.regionFromField`.
 - `paintRegion` and `clipByRegion` turn `regionComponents` into styled 2D overlay layers or raster/vector clipping masks (including holed and multi-island masks for `assetPixels` heatmaps).
-- `extrudeAsset spec h asset` composes `regionFromAsset h asset >>= meshRegion (Just spec)`.
+- `extrudeAsset spec h asset` composes `regionFromAsset h asset >>= meshExtrude spec`.
 
 ### 2.11 Display-List Transform & Animation Presets
 

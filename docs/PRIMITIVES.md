@@ -1,8 +1,8 @@
-# MathDraw Core Primitives Reference (Core / Protocol v10)
+# MathDraw Core Primitives Reference (Core / Protocol v11)
 
 > 中文版：[`PRIMITIVES.zh-CN.md`](PRIMITIVES.zh-CN.md)
 
-`MathDraw.Core` is a TeX-style irreducible microkernel for pure-vector 3D mathematical graphics, paired with `mathdraw-daemon` over Unix Domain Socket MessagePack RPC (Protocol v10).
+`MathDraw.Core` is a TeX-style irreducible microkernel for pure-vector 3D mathematical graphics, paired with `mathdraw-daemon` over Unix Domain Socket MessagePack RPC (Protocol v11).
 
 ## 1. Architecture & Module Surface
 
@@ -93,7 +93,7 @@ wrappedResource  :: Wrapped3D -> ResourceRef
 preparedResource :: PreparedScene -> ResourceRef
 ```
 
-- `runMathDraw` connects to the Unix socket and performs the Protocol v10 handshake. On session exit it attempts `EndSession` and closes the connection. Connection failures can raise an I/O exception.
+- `runMathDraw` connects to the Unix socket and performs the Protocol v11 handshake. On session exit it attempts `EndSession` and closes the connection. Connection failures can raise an I/O exception.
 - `withScope` brackets a lexical resource scope. `ReleaseAll` releases its references. `TransferToParent` selects references from the successful result and atomically transfers them one level outward. Invalid or expired references fail with `INVALID_HANDLE` even if the payload still resides in the LRU.
 - `boxResources` extracts panel references from a layout tree. For example, `withScope (TransferToParent boxResources) buildFigure` lets the caller export the resulting box. `meshResource`, `regionResource`, `assetResource`, `pdfDocResource`, `glyphRunResource` (Section 2.5), `wrappedResource`, and `preparedResource` are pure reference accessors.
 - `drawError`: Short-circuits `Draw` locally with a structured `DrawError`.
@@ -110,14 +110,17 @@ meshParamSurface :: ParamGridSpec -> Draw Mesh3D
 meshPolyhedron   :: [Pt3] -> [[Int]] -> Draw Mesh3D
 meshRevolve      :: RevolveSpec -> [(Double, Double)] -> (Double, Double) -> Int -> Draw Mesh3D
 meshLoft         :: LoftSpec -> [[Pt3]] -> Draw Mesh3D
-meshRegion       :: Maybe ExtrudeSpec -> Region2 -> Draw Mesh3D
+meshRegion       :: Region2 -> Draw Mesh3D
+meshExtrude      :: ExtrudeSpec -> Region2 -> Draw Mesh3D
 meshSweep        :: SweepSpec -> Profile2D -> Curve3D -> Draw Mesh3D
 meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 ```
 
 - `meshPolyhedron vertices faces`: face vertex indices are **0-based** (`0 .. length vertices - 1`) with **counter-clockwise (CCW) outward-facing** winding under the right-hand rule.
-- `meshRegion Nothing region` builds a planar thin sheet from all components of a `Region2` (empty `Region2` yields a valid empty `Mesh3D`); `meshRegion (Just spec) region` extrudes every component along `+Z` by `extrudeHeight` (watertight when `extrudeCapped = True`).
-- Vector assets (LaTeX/Typst formulas, text glyphs, SVG) are converted to `Region2` via `regionFromAsset` before optional 2D booleans or `meshRegion` extrusion.
+- `meshRegion region` builds a planar thin sheet from all components of a `Region2` (empty `Region2` yields a valid empty `Mesh3D`). `meshExtrude spec region` extrudes every component along `+Z` by `extrudeHeight` (world units; watertight when `extrudeCapped = True`, and rejects invalid `ExtrudeSpec` even on an empty `Region2`).
+- `meshRevolve opts profileRz angleRange uSegs` revolves a `(r, z)` profile around the Z axis. Set `revolveCapEnds = True` (default `False`) to cap the start and end meridian cross-sections of a non-full-turn revolution of a closed, simple, positive-area profile (full turns do not duplicate caps; open, self-intersecting, zero-area, or unclamped multi-turn capped requests fail explicitly).
+- Vector assets (LaTeX/Typst formulas, text glyphs, SVG) are converted to `Region2` via `regionFromAsset` before optional 2D booleans or `meshExtrude` extrusion.
+- **Core RPC v11 migration**: replace `meshRegion Nothing r` with `meshRegion r`, `meshRegion (Just spec) r` with `meshExtrude spec r`, and update positional `RevolveSpec clamp closedV` constructors to `RevolveSpec clamp closedV False` (or record update on `defaultRevolve`).
 - `meshParamSurface` sends the points and normals on each request. The daemon can reuse a registered mesh by content. Reuse the returned handle within the session to avoid resending the arrays.
 
 #### Capability Matrix
@@ -131,7 +134,8 @@ meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 | `meshLoft` | Yes | Yes | When `loftClosedU = True` and both end sections collapse to poles |
 | `meshSweep` | Yes | Yes | When `ClosedProfile` with cap or closed spine |
 | `meshPolyhedron` | No | No | When closed outward-oriented manifold |
-| `meshRegion` | No | No | When `Just spec` with `extrudeCapped = True` |
+| `meshRegion` | No | No | No (planar sheet) |
+| `meshExtrude` | No | No | When `extrudeCapped = True` |
 | `meshImport` | No | No | When input OBJ/STL is a closed watertight mesh |
 
 ### 2.3 Mesh Transforms, Attributes & Spatial Operators
@@ -335,10 +339,10 @@ regionSignedDistance :: Region2 -> [Pt2] -> Draw [Double]
 
 - **Known boundary**: The only uncovered combination is interior continuous `colorFunction` shading on an **arbitrary holed `Region2`** under a strict **"zero `/Subtype /Image` objects in PDF" (mandatory Type 4)** constraint. In practice, `Region2` vector clipping paired with `assetPixels` (`pixelInterpolate = True`) preserves the outer and hole boundaries as vectors. The interior remains a raster image, and gradient quality depends on image resolution and viewer interpolation.
 
-## 3. Daemon Protocol v10 (`RpcRequest`)
+## 3. Daemon Protocol v11 (`RpcRequest`)
 
-- **Session & Scope**: `RequireProtocol` (`version: 10`), `BeginScope`, `EndScope` (`transfer`), `EndSession`
-- **3D Mesh Construction**: `RegisterPrimitive` (`Cylinder` / `Sphere` / `Cone`), `RegisterParamSurface`, `RegisterPolyhedron`, `RegisterRevolve`, `RegisterLoft`, `RegisterRegion`, `Sweep`, `ImportMesh3D`, `BuildInstancedMesh`, `MeshFromField3D`, `MeshFromImplicit`
+- **Session & Scope**: `RequireProtocol` (`version: 11`), `BeginScope`, `EndScope` (`transfer`), `EndSession`
+- **3D Mesh Construction**: `RegisterPrimitive` (`Cylinder` / `Sphere` / `Cone`), `RegisterParamSurface`, `RegisterPolyhedron`, `RegisterRevolve`, `RegisterLoft`, `RegisterRegion`, `RegisterExtrude`, `Sweep`, `ImportMesh3D`, `BuildInstancedMesh`, `MeshFromField3D`, `MeshFromImplicit`
 - **2D Regularized Regions**: `RegionFromPath`, `RegionFromAsset`, `RegionFromField`, `RegionBool`, `RegionComponents`, `RegionSign`, `RegionSignedDistance`
 - **3D Mesh Ops & Queries**: `TransformMesh`, `UpdateMeshVertices`, `MeshSignedDistance3D` (`query.kind = Points` for `meshSignedDistance3D`, `Grid` for `meshSignedField3D`), `SetVertexColors`, `Split`, `BoolOp`, `ProjectMesh`, `IntersectSurfaces`, `IntersectCurveSurface`, `BoundingBox`, `ProjectPoint`, `MeasureScene`
 - **2D Assets**: `ImportAsset`, `ImportPdfDoc`, `ExtractPdfPage`, `FormulaAsset`, `ShapeText`, `BuildPositionedGlyphRun`, `GetGlyphRunItems`, `BuildGlyphRunAsset`, `GetGlyphOutline`, `GetRunOutlines`, `BuildPath2D`, `ParseSvgPath`, `BuildPixelAsset`
@@ -391,7 +395,7 @@ data FieldBoundaryMode = FieldOpen | FieldCapBox
 data SdfSignMode       = SdfWindingNumber | SdfPseudonormal
 data Profile2D      = ClosedProfile [Pt2] | OpenProfile [Pt2]
 data SweepSpec      = SweepSpec { sweepCap :: Bool, sweepClosed :: Maybe Bool, sweepClosureEps :: Double }
-data RevolveSpec    = RevolveSpec { revolveClampFull :: Bool, revolveClosedV :: Bool }
+data RevolveSpec    = RevolveSpec { revolveClampFull :: Bool, revolveClosedV :: Bool, revolveCapEnds :: Bool }
 data GeometrySolver = SolverAuto | SolverLightCut | SolverManifold
 data BoolOp         = BoolUnion | BoolIntersect | BoolDifference
 data BoolSpec       = BoolSpec { boolSolver :: GeometrySolver, boolCreaseAngleDeg :: Double }
@@ -459,7 +463,7 @@ data TuningSpec = TuningSpec
 
 #### Stroke geometry and migration
 
-See `StrokeStyle`, `LineJoin`, `LineCap`, and `AssetFlattenSpec` in [Core/Types.hs](../haskell/src/MathDraw/Core/Types.hs) and `encStroke` in [Core/Encode.hs](../haskell/src/MathDraw/Core/Encode.hs). Core RPC v10 requires `line_join` (Miter, Round, Bevel), `line_cap` (Butt, Round, Square), and `miter_limit`. Upgrade the CLI, client and daemon together. CAS stays at v2.
+See `StrokeStyle`, `LineJoin`, `LineCap`, and `AssetFlattenSpec` in [Core/Types.hs](../haskell/src/MathDraw/Core/Types.hs) and `encStroke` in [Core/Encode.hs](../haskell/src/MathDraw/Core/Encode.hs). Core RPC v11 requires `line_join` (Miter, Round, Bevel), `line_cap` (Butt, Round, Square), and `miter_limit`. Upgrade the CLI, client and daemon together. CAS stays at v2.
 
 - Migrate a three-argument pen to `StrokeStyle c w ds JoinRound CapRound 4`. For sharp corners and flat ends use `StrokeStyle (Color 0 0 0 1) 1.35 [] JoinMiter CapButt 20`. Core requires every field.
 - Width and dash lengths are finite, nonnegative pt values representable in single precision. An empty list gives a solid stroke. A nonempty list needs a finite positive period. Odd lists repeat twice per period. Zero width gives a native hairline and leaves no stroke ink in path assets.

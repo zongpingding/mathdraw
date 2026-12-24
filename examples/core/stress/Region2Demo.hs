@@ -291,7 +291,7 @@ panel3WrapRegion = do
 panel4NestedExtrude :: Draw Box2D
 panel4NestedExtrude = do
   reg <- buildNested4
-  solid <- meshRegion (Just (ExtrudeSpec 0.85 2 True)) reg
+  solid <- meshExtrude (ExtrudeSpec 0.85 2 True) reg
   banner <- titleBanner "4. Island-in-Hole 3D Extrude"
   let sil = SilhouetteSpec (Just (strokeSolid (rgb 0.10 0.14 0.20) 0.55)) Nothing
       scene = mempty
@@ -306,9 +306,9 @@ panel5Bool3D = do
   rH1  <- regionFromPath FillNonZero flatSpec (rectCmds (-1.2, -1.2) (1.2, 1.2))
   rIsl <- regionFromPath FillNonZero flatSpec (rectCmds (-0.65, -0.65) (0.65, 0.65))
   reg  <- regionBool RegionDifference rOut rH1 >>= \ring -> regionBool RegionUnion ring rIsl
-  base <- meshRegion (Just (ExtrudeSpec 1.1 2 True)) reg
+  base <- meshExtrude (ExtrudeSpec 1.1 2 True) reg
   barR <- regionFromPath FillNonZero flatSpec (rectCmds (-2.3, -0.28) (2.3, 0.28))
-  bar0 <- meshRegion (Just (ExtrudeSpec 0.55 1 True)) barR
+  bar0 <- meshExtrude (ExtrudeSpec 0.55 1 True) barR
   bar  <- meshTransform (matTrans (0.0, 0.0, 0.30)) bar0
   let bSpec = BoolSpec SolverAuto 32.0
   fused <- meshBool bSpec BoolUnion base bar
@@ -324,7 +324,7 @@ panel5Bool3D = do
 
 panel6FieldSolid :: Region2 -> Draw Box2D
 panel6FieldSolid regFinal = do
-  solid <- meshRegion (Just (ExtrudeSpec 0.65 2 True)) regFinal
+  solid <- meshExtrude (ExtrudeSpec 0.65 2 True) regFinal
   shadow <- meshProject (0.0, 0.0, 1.0, 0.35) (Just (0.25, 0.30, -1.0)) solid
   banner <- titleBanner "6. Field + Glyph 3D & Shadow"
   let sil = SilhouetteSpec (Just (strokeSolid (rgb 0.10 0.14 0.22) 0.55)) Nothing

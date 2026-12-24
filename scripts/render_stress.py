@@ -134,8 +134,9 @@ def render(binary, folder, case, daemon, env, timeout, row):
     for line in messages.splitlines():
         if line.startswith("profile "):
             for pair in line.split()[1:]:
-                key, value = pair.split("=")
-                metrics[key] += int(value)
+                key, value = pair.split("=", 1)
+                if value.lstrip("-").isdigit():
+                    metrics[key] += int(value)
     row["metrics"] = metrics
     check_file(out)
     for name in case.extras:

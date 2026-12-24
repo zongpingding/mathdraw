@@ -304,9 +304,9 @@ reliefScene = do
         , camFar             = Nothing
         }
   panelReg <- regionFromPath FillNonZero (AssetFlattenSpec 10) panelCmds
-  wall <- meshRegion (Just (ExtrudeSpec depth 1 True)) panelReg
+  wall <- meshExtrude (ExtrudeSpec depth 1 True) panelReg
   lettersReg <- regionFromAsset 1.0 asset
-  letters <- meshRegion (Just (ExtrudeSpec 0.18 1 True)) lettersReg
+  letters <- meshExtrude (ExtrudeSpec 0.18 1 True) lettersReg
   let scene = mempty
         { sceneMeshes =
             [ MeshNode wall    (matTranslate (0.0, 0.0, -depth))  (face (rgb 0.99 0.77 0.79)) noSil

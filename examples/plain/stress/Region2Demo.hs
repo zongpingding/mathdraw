@@ -223,7 +223,7 @@ panel3WrapRegion = do
 panel4NestedExtrude :: Draw Box2D
 panel4NestedExtrude = do
   reg <- buildNested4
-  solid <- meshRegion (Just (defaultExtrude { extrudeHeight = 0.85, extrudeVSegs = 2 })) reg
+  solid <- meshExtrude (defaultExtrude { extrudeHeight = 0.85, extrudeVSegs = 2 }) reg
   banner <- titleBanner "4. Island-in-Hole 3D Extrude"
   let mat = defaultMaterial |> withBaseColor (rgb 0.30 0.62 0.76) |> withShading Gouraud
       sil = silSolid (strokeSolid (rgb 0.10 0.14 0.20) 0.55)
@@ -240,9 +240,9 @@ panel5Bool3D = do
   rH1  <- regionRect (-1.2, -1.2) (1.2, 1.2)
   rIsl <- regionRect (-0.65, -0.65) (0.65, 0.65)
   reg  <- regionBool RegionDifference rOut rH1 >>= \ring -> regionBool RegionUnion ring rIsl
-  base <- meshRegion (Just (defaultExtrude { extrudeHeight = 1.1, extrudeVSegs = 2 })) reg
+  base <- meshExtrude (defaultExtrude { extrudeHeight = 1.1, extrudeVSegs = 2 }) reg
   barR <- regionRect (-2.3, -0.28) (2.3, 0.28)
-  bar0 <- meshRegion (Just (defaultExtrude { extrudeHeight = 0.55, extrudeVSegs = 1 })) barR
+  bar0 <- meshExtrude (defaultExtrude { extrudeHeight = 0.55, extrudeVSegs = 1 }) barR
   bar  <- meshTransform (matTranslate (0.0, 0.0, 0.30)) bar0
   fused <- meshBool defaultBool BoolUnion base bar
   drill <- meshCylinder (defaultCylinder { cylRadius = 0.32, cylZMin = -0.4, cylZMax = 1.6, cylUSegs = 28 })
@@ -259,7 +259,7 @@ panel5Bool3D = do
 -- Panel 6: Scalar field + glyph stencil 3D solid & projected shadow
 panel6FieldSolid :: Region2 -> Draw Box2D
 panel6FieldSolid regFinal = do
-  solid <- meshRegion (Just (defaultExtrude { extrudeHeight = 0.65, extrudeVSegs = 2 })) regFinal
+  solid <- meshExtrude (defaultExtrude { extrudeHeight = 0.65, extrudeVSegs = 2 }) regFinal
   shadow <- meshProject (0.0, 0.0, 1.0, 0.35) (Just (0.25, 0.30, -1.0)) solid
   banner <- titleBanner "6. Field + Glyph 3D & Shadow"
   let solidMat = defaultMaterial |> withBaseColor (rgb 0.38 0.56 0.84) |> withShading Gouraud

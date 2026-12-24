@@ -3,7 +3,7 @@ use std::f64::consts::PI;
 
 use glam::{DMat4, DVec2, DVec3};
 
-use crate::geometry::edge::EdgeTable;
+use crate::geometry::edge::{EdgeConstraint, EdgeKey, EdgeReconstruction, EdgeRecord, EdgeRole, EdgeTable};
 use crate::geometry::rotation;
 use crate::geometry::topology::TopologyMap;
 use crate::mesh::{MeshVertex, ParamSurfaceGrid, TriMesh3D};
@@ -344,6 +344,186 @@ pub fn build_revolve(profile_rz: &[(f64, f64)], angle_range: (f64, f64), u_segs:
     build_revolve_with(profile_rz, angle_range, u_segs, crate::types::RevolveSpec::default())
 }
 
+fn validate_capped_revolve_profile(ring: &[(f64, f64)]) -> Result<(Vec<usize>, f64), String> {
+    if ring.len() < 3 {
+        return Err("revolve end caps require at least 3 distinct profile vertices".into());
+    }
+    let mut lo = DVec2::splat(f64::INFINITY);
+    let mut hi = -lo;
+    let raw: Vec<[f64; 2]> = ring
+        .iter()
+        .map(|&(r, z)| {
+            let p = DVec2::new(r, z);
+            lo = lo.min(p);
+            hi = hi.max(p);
+            [r, z]
+        })
+        .collect();
+    let eps = (hi - lo).length() * WorldTolerance::REL_POSITION_EPS;
+    let _ = crate::primitives::region::validate_ring(&raw, false, eps)?;
+    let n = ring.len();
+    let mut axis_runs = 0usize;
+    let mut on_axis_count = 0usize;
+    for i in 0..n {
+        let on_cur = ring[i].0 <= WorldTolerance::SCALE_FLOOR;
+        let on_prev = ring[(i + n - 1) % n].0 <= WorldTolerance::SCALE_FLOOR;
+        if on_cur {
+            on_axis_count += 1;
+            if !on_prev {
+                axis_runs += 1;
+            }
+        }
+    }
+    if on_axis_count == n || axis_runs > 1 {
+        return Err("non-manifold or degenerate axis contact in capped revolution profile".into());
+    }
+    let mut flat = Vec::with_capacity(n * 2);
+    let mut area2 = 0.0_f64;
+    for i in 0..n {
+        let (r0, z0) = ring[i];
+        let (r1, z1) = ring[(i + 1) % n];
+        area2 += r0 * z1 - r1 * z0;
+        flat.extend([r0, z0]);
+    }
+    if !area2.is_finite() || area2.abs() <= eps * eps {
+        return Err("degenerate zero-area profile for capped revolution".into());
+    }
+    let ids = earcutr::earcut(&flat, &[], 2).map_err(|_| "could not triangulate revolution end cap")?;
+    if ids.is_empty() {
+        return Err("empty revolution end cap triangulation".into());
+    }
+    Ok((ids, area2))
+}
+
+fn unify_revolve_axis_topology(mesh: &mut TriMesh3D, prof: &[(f64, f64)], u_count: usize) {
+    let has_axis = prof.iter().any(|&(r, _)| r <= WorldTolerance::SCALE_FLOOR);
+    if !has_axis {
+        return;
+    }
+    let mut topo_vec = match &mesh.topology {
+        TopologyMap::Indexed(v) => v.clone(),
+        TopologyMap::Identity => (0..mesh.vertices.len() as u32).collect(),
+    };
+    let last = prof.len() - 1;
+    for (iv, &(r, _)) in prof.iter().enumerate() {
+        if r <= WorldTolerance::SCALE_FLOOR {
+            let src_row = if iv == last && prof[0].0 <= WorldTolerance::SCALE_FLOOR { 0 } else { iv };
+            let pole_id = topo_vec[src_row * u_count];
+            for iu in 0..u_count {
+                topo_vec[iv * u_count + iu] = pole_id;
+            }
+        }
+    }
+    mesh.topology = TopologyMap::compact(topo_vec);
+}
+
+fn append_revolve_end_cap(
+    mesh: &mut TriMesh3D,
+    ring: &[(f64, f64)],
+    cap_ids: &[usize],
+    u_count: usize,
+    iu: usize,
+    angle: f64,
+    dir_sign: f64,
+) {
+    let (su, cu) = angle.sin_cos();
+    let normal = DVec3::new(-su, cu, 0.0) * dir_sign;
+    let side_support = mesh.surfaces[0].support_id;
+    let cap_surf_idx = mesh.surfaces.len() as u32;
+    let cap_surf = SurfaceInstance::plane(normal, 0.0);
+    let cap_support = cap_surf.support_id;
+    mesh.surfaces.push(cap_surf);
+
+    let m = ring.len();
+    let mut topo_vec = match &mesh.topology {
+        TopologyMap::Indexed(v) => v.clone(),
+        TopologyMap::Identity => (0..mesh.vertices.len() as u32).collect(),
+    };
+    let mut ring_topo = Vec::with_capacity(m);
+    let base = mesh.vertices.len();
+    for (iv, &(r, z)) in ring.iter().enumerate() {
+        let tid = mesh.topology_id(iv * u_count + iu);
+        ring_topo.push(tid);
+        topo_vec.push(tid);
+        mesh.vertices.push(MeshVertex { pos: DVec3::new(r * cu, r * su, z), normal, uv: DVec2::new(r, z) });
+    }
+    for &[a, b, c] in cap_ids.as_chunks::<3>().0 {
+        let (pa, pb, pc) = (mesh.vertices[base + a].pos, mesh.vertices[base + b].pos, mesh.vertices[base + c].pos);
+        let mut face = [base + a, base + b, base + c];
+        if (pb - pa).cross(pc - pa).dot(normal) < 0.0 {
+            face.swap(1, 2);
+        }
+        mesh.indices.push(face);
+    }
+    mesh.topology = TopologyMap::Indexed(topo_vec);
+    if let Some(fs) = mesh.face_sources.as_mut() {
+        fs.resize(mesh.indices.len(), FaceSource { surface: cap_surf_idx, flipped: false });
+    }
+    if let Some(ge) = mesh.grid_edges.as_mut() {
+        ge.resize(mesh.indices.len(), 0);
+    }
+    let table = mesh.edges.get_or_insert_with(EdgeTable::new);
+    let supports = [side_support, cap_support];
+    for iv in 0..m {
+        let (r0, r1) = (ring[iv].0, ring[(iv + 1) % m].0);
+        if r0 <= WorldTolerance::SCALE_FLOOR && r1 <= WorldTolerance::SCALE_FLOOR {
+            continue;
+        }
+        table.insert(
+            EdgeKey::new(ring_topo[iv], ring_topo[(iv + 1) % m]),
+            EdgeRecord {
+                role: EdgeRole::Intersection,
+                constraint: EdgeConstraint::SurfacePair { supports, interface_id: None },
+                reconstruction: EdgeReconstruction::Locked("revolve_end_cap"),
+            },
+        );
+    }
+}
+
+fn sample_revolve_grid(
+    prof: &[(f64, f64)],
+    eff_range: (f64, f64),
+    us: usize,
+    closed_v: bool,
+) -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
+    let u_count = us + 1;
+    let v_count = prof.len();
+    let mut points = Vec::with_capacity(u_count * v_count);
+    let mut normals = Vec::with_capacity(u_count * v_count);
+    for iv in 0..v_count {
+        let (r, z) = prof[iv];
+        let i_prev = if iv == 0 {
+            if closed_v {
+                v_count - 2
+            } else {
+                0
+            }
+        } else {
+            iv - 1
+        };
+        let i_next = if iv + 1 >= v_count {
+            if closed_v {
+                1
+            } else {
+                v_count - 1
+            }
+        } else {
+            iv + 1
+        };
+        let dr = prof[i_next].0 - prof[i_prev].0;
+        let dz = prof[i_next].1 - prof[i_prev].1;
+        let len = (dr * dr + dz * dz).sqrt().max(WorldTolerance::PROFILE_TANGENT_LEN_MIN);
+        let (nr, nz) = (dz / len, -dr / len);
+        for iu in 0..u_count {
+            let u = eff_range.0 + (eff_range.1 - eff_range.0) * (iu as f64) / (us as f64);
+            let (su, cu) = u.sin_cos();
+            points.push([r * cu, r * su, z]);
+            normals.push([nr * cu, nr * su, nz]);
+        }
+    }
+    (points, normals)
+}
+
 /// Revolves a 2D (r, z) profile curve around the Z axis with explicit closure options.
 pub fn build_revolve_with(
     profile_rz: &[(f64, f64)],
@@ -369,6 +549,13 @@ pub fn build_revolve_with(
     {
         return Err("invalid angle or revolution profile".into());
     }
+    let want_caps = opts.cap_ends && !is_full;
+    if want_caps && raw_span.abs() >= 2.0 * PI - angular::FULL_TURN_SNAP_RAD {
+        return Err("cannot cap a multi-turn revolution; clamp to a full turn or keep span under 2*pi".into());
+    }
+    if want_caps && !opts.closed_v {
+        return Err("revolve end caps require a closed profile (closed_v = true)".into());
+    }
     let closed_v = opts.closed_v && profile_rz.len() >= 3;
     let mut prof: Vec<(f64, f64)> = profile_rz.to_vec();
     if closed_v {
@@ -379,48 +566,22 @@ pub fn build_revolve_with(
         }
     }
     prof.dedup();
-    if prof.len() < 2
-        || prof.windows(2).any(|w| w[0].0 == 0. && w[1].0 == 0.)
-        || prof[1..prof.len() - 1].iter().any(|p| p.0 == 0.)
-    {
-        return Err("degenerate or non-manifold revolution at the axis".into());
-    }
-    let v_count = prof.len();
-    let mut points = Vec::with_capacity(u_count * v_count);
-    let mut normals = Vec::with_capacity(u_count * v_count);
-
-    for iv in 0..v_count {
-        let (r, z) = prof[iv];
-        let i_prev = if iv == 0 {
-            if closed_v {
-                v_count - 2
-            } else {
-                0
-            }
-        } else {
-            iv - 1
-        };
-        let i_next = if iv + 1 >= v_count {
-            if closed_v {
-                1
-            } else {
-                v_count - 1
-            }
-        } else {
-            iv + 1
-        };
-        let dr = prof[i_next].0 - prof[i_prev].0;
-        let dz = prof[i_next].1 - prof[i_prev].1;
-        let len = (dr * dr + dz * dz).sqrt().max(WorldTolerance::PROFILE_TANGENT_LEN_MIN);
-        let nr = dz / len;
-        let nz = -dr / len;
-        for iu in 0..u_count {
-            let u = eff_range.0 + (eff_range.1 - eff_range.0) * (iu as f64) / (us as f64);
-            let (su, cu) = u.sin_cos();
-            points.push([r * cu, r * su, z]);
-            normals.push([nr * cu, nr * su, nz]);
+    let cap_plan = if want_caps {
+        if prof.len() < 4 {
+            return Err("revolve end caps require at least 3 distinct profile vertices".into());
         }
-    }
+        Some(validate_capped_revolve_profile(&prof[..prof.len() - 1])?)
+    } else {
+        if prof.len() < 2
+            || prof.windows(2).any(|w| w[0].0 == 0. && w[1].0 == 0.)
+            || prof[1..prof.len() - 1].iter().any(|p| p.0 == 0.)
+        {
+            return Err("degenerate or non-manifold revolution at the axis".into());
+        }
+        None
+    };
+    let v_count = prof.len();
+    let (points, normals) = sample_revolve_grid(&prof, eff_range, us, closed_v);
 
     let mut mesh = TriMesh3D::from_param_grid(ParamSurfaceGrid {
         u_count,
@@ -439,6 +600,14 @@ pub fn build_revolve_with(
     }
     if raw_span < 0. {
         reverse_grid(&mut mesh);
+    }
+    if let Some((cap_ids, area2)) = cap_plan {
+        let span_sign = if raw_span < 0.0 { -1.0 } else { 1.0 };
+        let area_sign = if area2 < 0.0 { -1.0 } else { 1.0 };
+        unify_revolve_axis_topology(&mut mesh, &prof, u_count);
+        let ring = &prof[..prof.len() - 1];
+        append_revolve_end_cap(&mut mesh, ring, &cap_ids, u_count, 0, eff_range.0, -span_sign * area_sign);
+        append_revolve_end_cap(&mut mesh, ring, &cap_ids, u_count, us, eff_range.1, span_sign * area_sign);
     }
     Ok(mesh)
 }
@@ -562,7 +731,7 @@ mod tests {
             let a = TAU * (i as f64) / (n as f64);
             prof.push((2.0 + 0.5 * a.cos(), 0.5 * a.sin()));
         }
-        let opts = crate::types::RevolveSpec { clamp_full_turn: true, closed_v: true };
+        let opts = crate::types::RevolveSpec { clamp_full_turn: true, closed_v: true, cap_ends: false };
         let mesh = build_revolve_with(&prof, (0.0, TAU * 1.5), 24, opts).unwrap();
         // With clamp_full_turn, u wraps cleanly and closed_v welds seam normals.
         let n0 = mesh.vertices[0].normal;
@@ -615,7 +784,7 @@ mod tests {
         assert!(rev.primary_chart().is_ok());
 
         let ext = crate::ProfileRegion { outer: vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]], holes: vec![] }
-            .mesh(Some(crate::ExtrudeSpec { height: 1.2, v_segs: 2, capped: true }))
+            .mesh_extrude(crate::ExtrudeSpec { height: 1.2, v_segs: 2, capped: true })
             .unwrap();
         assert!(!ext.indices.is_empty());
     }

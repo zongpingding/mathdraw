@@ -11,7 +11,7 @@ import MathDraw.Plain
 -- MathDraw.Plain:
 --   - Left panel:  2D Cross-Section via Overlay2DLayer + Path2DItem + StampedAsset2D
 --   - Right panel: True 3D solids (meshCylinder Fixed Support, meshCylinder Steel Post,
---                  meshRegion Signboard), exact dimetric2 orthographic CameraSpec,
+--                  meshExtrude Signboard), exact dimetric2 orthographic CameraSpec,
 --                  ConeMarker3D arrows (axes, loads, dimensions, 36 distributed load arrows),
 --                  uniform natural-height LaTeX assetFormula labels.
 -- =========================================================================
@@ -152,7 +152,7 @@ buildRightPanel engineering external = do
     }
 
   signReg <- regionRect (-0.25, -0.25) (4.0, 0.25)
-  signRaw <- meshRegion (Just defaultExtrude) signReg
+  signRaw <- meshExtrude defaultExtrude signReg
 
   let edgeSil = silSolid (strokeSolid (rgb 0.08 0.08 0.10) 0.55)
 

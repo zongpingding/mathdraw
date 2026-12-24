@@ -8,7 +8,7 @@ MathDraw 面向数学与工程出版。Haskell2010 EDSL 负责采样、组合与
 
 ```mermaid
 flowchart LR
-    H["Haskell EDSL · 严格采样与排版"] <-->|"Unix Socket · MessagePack (Protocol v10)"| D["mathdraw-daemon · 会话与缓存"]
+    H["Haskell EDSL · 严格采样与排版"] <-->|"Unix Socket · MessagePack (Protocol v11)"| D["mathdraw-daemon · 会话与缓存"]
     D <-->|"受管子进程"| G["mathdraw-cas-worker · Giac"]
     D <-->|"JSON Lines v2"| C["可选外部 CAS"]
     D --> F["按需调用的 LaTeX 或 Typst"]
@@ -30,7 +30,7 @@ flowchart LR
 
 数值闭包在 Haskell 中严格采样，所有重算子在 `Draw` 中立即发送请求并返回不可变句柄（`Mesh3D`、`Asset2D`、`Wrapped3D`、`Box2D`）、数值或结构化错误。派生缓存键由操作类型、输入内容哈希和参数哈希组成。
 
-`runMathDraw` 管理 Unix 套接字，连接开始时校验 Core RPC v10。`withScope` 成功退出后可以把明确选取的资源交给直接父作用域，未交接的局部引用失效。面板、网格和素材共用规则，daemon 区分对外资源引用与缓存数据身份。默认 512 MiB 的 LRU 由 `--max-cache-mb` 配置。缓存命中可生成新的有效引用，同一数据留在缓存也不会恢复已过期的引用。协议及 Haskell 签名见[原语参考](PRIMITIVES.zh-CN.md)。
+`runMathDraw` 管理 Unix 套接字，连接开始时校验 Core RPC v11。`withScope` 成功退出后可以把明确选取的资源交给直接父作用域，未交接的局部引用失效。面板、网格和素材共用规则，daemon 区分对外资源引用与缓存数据身份。默认 512 MiB 的 LRU 由 `--max-cache-mb` 配置。缓存命中可生成新的有效引用，同一数据留在缓存也不会恢复已过期的引用。协议及 Haskell 签名见[原语参考](PRIMITIVES.zh-CN.md)。
 
 每个 Core RPC 请求帧最多 256 MiB，读取端先检查长度再分配。协议、发行清单、CLI 和 Haskell 库配套更新。外部 CAS 独立使用 JSON Lines v2（详见 [CAS_ADAPTER.md](CAS_ADAPTER.md)）。
 
@@ -179,6 +179,10 @@ HTML 播放器按当前缩放和设备像素比重新采样矢量三角形。连
 
 PDF 直接导出与 `transformBox` 的 `TriKeepRaw` 路径共用 `scene::facet_layers`。半透明 `PerFacet` 的原始三角形不带裙边。从近到远统计每个位置在该面之前的覆盖次数，再从远到近绘制。前景下方的折叠不会切开连续的前景渐变。层内三角形内部互不重叠，使用共享的 Type 4 着色流，按该层轮廓裁剪裙边并施加一次透明度。相邻面共享边不会叠色，前后面重叠处按原画序逐层混色。高重叠场景会增加矢量片段和导出耗时。
 
+> **万神殿内核重构进度（Stage A–H 已完成，Core RPC v11 / CAS v2）**：
+> - **Stage B–E（可见性与 PDF 导出内核）**：PDF Type 4 网格着色流已升级为全程 `f64` 固定 `/Decode` 基准与默认 24 位编码，`draw_panel_meshes` 仅在无非空 `paint` 插槽、描边、轮廓与半透明屏障阻断时合并相邻不透明覆盖域，`clip_contour.rs` 引入 `TriColorGrid`；共享投影面池（`scene/order/face_pool.rs`）与局部求解器（`scene/order/face_resolve.rs`）收敛为单一生产 `BvhIndex`（移除旧 `GridIndex`、`SpatialKind` 与 `MATHDRAW_SPATIAL` 开关），统一处理穿插面局部切分、波次 DAG 输出、选择性 FAS 裁剪 + 薄条校验 + 原子回滚局部完整差集与 1D 显式网格边遮挡裁剪。
+> - **Stage F–G（Core RPC 11 破坏性升级与 SVG 无损压缩）**：`meshRegion :: Region2 -> Draw Mesh3D`（纯平面，`RegisterRegion`，严格拒绝废弃 `extrusion` 字段）与 `meshExtrude :: ExtrudeSpec -> Region2 -> Draw Mesh3D`（三维拉伸，`RegisterExtrude`）分离；`RevolveSpec` 新增 `cap_ends` / `revolveCapEnds`（默认 `False`，支持非整圆闭截面水密封口，缓存键隔离）；CAS 协议保持 v2 并新增 `scripts/check_hygiene.py` 一致性校验。SVG 导出（`mathdraw-export/src/svg/mod.rs`）启用紧凑坐标格式化、`<g>` 级 bevel 样式提升与无 bevel 连续同色不透明子路径合并，在 `rsvg-convert` 1×/2× 严格 0 像素差下将万神殿 SVG 原始体积压缩 39%–43%（gzip -6 压缩 10%–11%）。
+
 ### 自动取景分层决策（`measureScene` 与 `Plain.fitView`）
 
 自动取景容易让人纠结是否应直接放进微核，因为 `Mesh3D` 是守护进程侧的不透明句柄，Haskell 侧无法直接遍历其内部顶点。按 TeX 的分层原则，取景可以拆成**零策略的几何测量**（类比 TeX 的 `\wd`/`\ht`/`\dp`）与**可定制的排版取景策略**两部分。我们在立项前对两种实现路线做了同场景实测对照（目标四边留白 `12.0 pt`，视口 `90 × 65 mm`，200 DPI PNG 像素扫描）：
@@ -197,7 +201,7 @@ PDF 直接导出与 `transformBox` 的 `TriKeepRaw` 路径共用 `scene::facet_l
 
 为解决旧 `ProfileRegion { outer, holes }` 仅能表达单个非空连通外环 + 若干严格内含孔、无法表达空集/多孤岛/孔中岛且不支持集合布尔的限制，同时避免在核心中引入采样策略或外部 Haskell 依赖，二维区域能力按以下边界分层：
 
-- **不透明正则化句柄 `Region2`（纳入 `DaemonCache` 与 `withScope`）**：Core 新增 7 个正交原语（`regionFromPath`、`regionFromAsset`、`regionFromField`、`regionBool`、`regionComponents`、`regionSign`、`regionSignedDistance`），并统一 `meshRegion :: Maybe ExtrudeSpec -> Region2 -> Draw Mesh3D`、移除特化原语 `meshExtrudeAsset`（由 `regionFromAsset` + `meshRegion` 正交组合替代，使公式/文字/SVG 在拉伸前也可先参与二维布尔或热图遮罩）。
+- **不透明正则化句柄 `Region2`（纳入 `DaemonCache` 与 `withScope`）**：Core 新增 7 个正交原语（`regionFromPath`、`regionFromAsset`、`regionFromField`、`regionBool`、`regionComponents`、`regionSign`、`regionSignedDistance`），并在 Core RPC v11 中明确拆分为平面原语 `meshRegion :: Region2 -> Draw Mesh3D` 与三维拉伸原语 `meshExtrude :: ExtrudeSpec -> Region2 -> Draw Mesh3D`（由 `regionFromAsset` 分别与二者正交组合，替代旧特化原语 `meshExtrudeAsset` 与 `Maybe ExtrudeSpec` 入口）。
 - **路径单一入口与局部原点去中心化**：Core 仅保留 `regionFromPath`（支持 `MoveTo`/`LineTo`/`CubicTo`/`QuadTo`/`ArcTo`/`ClosePath`，未闭合子路径按 PDF/SVG 规则隐式闭合，曲线按自适应弦高展平为折线）；`regionFromRings` 退为 `MathDraw.Plain` 的纯函数包装。`region_bool` 与 `region_from_path` 在调用 `i_overlay` 前先平移到包围盒中心、输出后再加回，消除大坐标平移（如 `(1e6, -1e6)`）造成的定点量化精度损失。
 - **标量场等值区方案 B 实测对比（纯 Haskell Marching Squares vs. Haskell `doubleLE` 打包 + Rust Core Marching Squares）**：针对测试场 `f(x, y) = (x^2 + y^2 - 1.1)^2 + 0.18 cos(5x) sin(5y) - 0.55 <= 0`（窗口 `[-2, 2]^2`，GHC `-O1 -XHaskell2010` 仅依赖 `base` + `bytestring` 对比 Rust `--release`），在四档分辨率下的真实端到端对比如下：
 
@@ -258,6 +262,9 @@ PDF 直接导出与 `transformBox` 的 `TriKeepRaw` 路径共用 `scene::facet_l
 | 近相切双球 SSI 交线绕两圈或纯数值后备误判小环。 | `ssi.rs` 预测-校正联合限制投影改变量与切向转角，按起始切向法平面判闭；48 组复测中 24 组正则交圆全部单支闭合无折返，假环清零。 |
 | 半透明 `PerFacet` 重叠区出现细碎黑弧或背面混色丢失。 | `scene::facet_layers` 改为从相机侧统计覆盖次数并按原画序从远到近合成，层内共享 Type 4 流并裁剪抗锯齿裙边；144 dpi 下直接 PDF 与 `TriKeepRaw` 像素差归零。 |
 | 跨会话动画误取消、乱序冲刷状态污染与 `transformBox` 描边失真。 | 限制 `finishAnim`/`abortAnim` 仅由创建会话执行，乱序冲刷失败原子回滚；`transformBox` 默认完整保真路径方向、虚线相位与透明层序，0/非法色带参数报 `INVALID_ARG`。 |
+| 跨 Mesh 穿插/循环 SCC 旧路径遇首对穿插即回退整簇 `split_component` 布尔差集，导致万神殿未拆分鼓壁 `order_ms` 达 70 s、外景达 31.9 s；以及 `i_overlay` 固定点量化导致选择性 FAS 验证误报薄条。 | Stage C–E：新增 `scene/order/face_pool.rs`（共享面池、唯一关系图，Stage E 收敛为单一生产 `BvhIndex`）与 `scene/order/face_resolve.rs`（局部穿插切分与增量更新、波次 DAG 输出、贪心 FAS 排序 + 选择性裁剪 + `CONTOUR_SNAP_PT` 薄条校验 + 原子回滚 `local_full_difference` + 1D 显式网格边遮挡裁剪）。回归见 `bvh_matches_bruteforce_exactly`、`d_selective_fas_and_atomic_local_full_difference_on_three_cycle`、`d_penetration_split_invariant_under_unrelated_faces` 与 `d_unrelated_distant_faces_do_not_increase_crossing_splits`。Stage E 5× 冷 / 2× 热 Release 实测：`15-pantheon-exterior` 冷态中位 `1.293 s` / 热态 `0.083 s`（`sum_order = 263.0 ms`, `peak_rss = 61.5 MiB`）；`16-pantheon-cutaway` 冷态中位 `1.048 s` / 热态 `0.067 s`（`sum_order = 123.8 ms`, `peak_rss = 48.8 MiB`）；`16-pantheon-unsplit` 冷态中位 `0.849 s` / 热态 `0.062 s`（`sum_order = 102.1 ms`, `peak_rss = 42.7 MiB`，较 74.08 s 提速 87×）。 |
+| SVG 大场景输出逐三角形重复样式与长坐标文本导致万神殿外景 SVG 达 10.47 MB；合并带 bevel 描边三角形时共享顶点抗锯齿出现 `max_diff=52` 像素偏移。 | Stage G：`svg/mod.rs::emit_svg_tris` 引入紧凑坐标 `push_f2`、`<g>` 级 bevel 样式提升，并限定仅在 `bevel_pt == 0.0` 时合并连续同色不透明三角形（保留 bevel 独立路径、`PerFacet` 独立混合与 `mesh_edge` 直接 `<path>` 属性）。单测见 `svg_lossless_compression_respects_bevel_and_translucent_semantics`；`rsvg-convert` 1×/2× 严格 0 像素差（`max=0, px=0`），万神殿外景/半剖/未拆分 SVG 原始体积分别降至 `5.99 / 4.17 / 3.71 MB`（`-42.8% / -39.2% / -39.3%`），gzip -6 降 `10.0%–11.3%`。 |
+| 连续不透明批次独立裁剪引发跨缝漏底与 PDF Type 4 16 位 `f32` `/Decode` 漂移；裙边取色 $O(N_{\text{ring}} \cdot N_{\text{tris}})$ 线性扫描。 | Stage B：`mesh_shading.rs` 改为 `f64` 固定可写出 `/Decode` 基准与默认 24 位编码，`pdf/mod.rs` 合并相邻合成等价不透明覆盖域，`clip_contour.rs` 引入 `TriColorGrid`；`pdf_shading_b.rs` 生产回读（含错配负例）与三引擎（Poppler 22.12 / MuPDF 1.21.1 / GS 10.00）36 组黑白底多 DPI 像素差归零，`06` Type 4 由 36 降至 1（PDF -13.5%），`16-pantheon-cutaway` 由 260 降至 128（PDF -16.2%）。 |
 | 光滑锥面出现黑顶或假折痕。零半径环退化或常规共享法向导致尖点法向失真。 | 使用单点三角扇和单侧极限法向，边分类区分周期缝与真实折边。锥尖、倒锥、微截顶、方锥及点接触见 [boundaries.rs](../crates/mathdraw-core/tests/boundaries.rs) 和 `revolution-edges-demo`。 |
 | 开边或圆柱底缘产生自遮挡虚线。单一偏置可能将硬折边推入物体。 | 光滑边、折边和开边分开偏置。见 `cylinder_bottom_rim_closes_with_smooth_silhouette`。 |
 | 箱壁撕裂或内部曲线画序翻转。单一深度值无法表达局部覆盖。 | 平面对比和循环局部切分，回归含透明平板和不透明立方体。运行 `boundary_demo` 和 `luadraw-sugar-box-demo`。 |
@@ -406,7 +413,7 @@ python3 scripts/package_release.py
 python3 scripts/tests/test_release.py
 ```
 
-发布验收脚本需要 Python 的 `msgpack` 包，用于连接临时安装的 daemon，执行 Core RPC 10 握手、建球、作用域与 SSI 请求。首发打包目标为 Linux x86-64。输出位于 `target/dist/`，包含运行时归档、Haskell 库源码归档和 SHA-256 清单。运行时包只分发生产程序、文档、最小 Cabal 模板、CAS 适配器示范及许可和清单。Giac、GHC、Cabal 和所选排版工具由目标环境提供。
+发布验收脚本需要 Python 的 `msgpack` 包，用于连接临时安装的 daemon，执行 Core RPC 11 握手、建球、区域平面/拉伸、旋转封口缓存隔离、作用域与 SSI 请求。首发打包目标为 Linux x86-64。输出位于 `target/dist/`，包含运行时归档、Haskell 库源码归档和 SHA-256 清单。运行时包只分发生产程序、文档、最小 Cabal 模板、CAS 适配器示范及许可和清单。Giac、GHC、Cabal 和所选排版工具由目标环境提供。
 
 安装器校验清单并写入版本化目录。`<prefix>/libexec/mathdraw/<version>/` 存放配套程序，`<prefix>/share/mathdraw/<version>/` 存放模板、库、文档和适配器。通过离线自检后切换 `bin/mathdraw`。升级用同一前缀，`python3 install.py --activate <version>` 可重新校验并切换版本，`--uninstall <version>` 校验后删除所属文件，改动过的文件会阻止卸载。切换后重启服务。
 
@@ -427,4 +434,4 @@ Haskell 的 `MathDraw.Core` 原语已冻结。实体切分在提交结果前执�
 - **显式拓扑与边语义**：`TriMesh3D` 携带 `TopologyMap`（`Identity | Indexed`）与稀疏确定性 `EdgeTable`（`EdgeRole`、`EdgeConstraint`、`EdgeReconstruction`、`ViewEdgeOrigin`）。Manifold、LightCut 与视锥裁剪统一写入边语义与视图裁剪标记（`ViewEdgeOrigin::ViewClip`）；`visibility/silhouette.rs`、`scene/mesh.rs` 与 `geometry/rotation.rs` 直接消费拓扑和边表，仅对 `EdgeReconstruction::Verified` 的光滑交线子链执行 Bézier 拟合，`Locked` / `Discrete` 边严格保直。
 - **切分两半的共享界面与边界验证**：平面切分（Manifold 与 LightCut）只创建一份数学平面支撑（`support_id`），正负两半通过 `FaceSource.flipped` 记录相反定向；`boundary.rs` 对 Manifold 使用 27 邻桶双向唯一配对与反向片边界核对，对 LightCut 使用源边事件与有向截边检查。两条路径均检查双侧位移预算、一环法向、局部接触并原子回滚。Manifold 原始界面回滚后逐面检查双向覆盖，LightCut 在回投后共用一次封盖三角化；隐式切刀显式分类人工 AABB 闭合面并拒绝 `ARTIFICIAL_CLOSURE_INTERSECTION`。
 - **仿射变换、保留域与编译后的数值求值**：`AffinePlacement` 全链路可失败原子校验；`RetainedDomain` 取代布尔标记并显式拒绝 `UnresolvedTrim`；生产热路径统一使用编译态 `NumericFunction` + 可复用 `NumericWorkspace` 与尺度鲁棒 `normalize_implicit_eval`；`GridSurface` 明确双线性偏导契约。参数网格与平面求交只在参数可唯一恢复且局部横截成立时提交，移动限制在唯一来源单元内。已满足残差门槛的网格边界点逐个复核相邻单元及周期接缝，可原位提交。
-- **共享资源记账、作用域清理与协议版本**：`DaemonCache` 对网格共享定义按 `Arc` 分配身份跨条目去重，预留惰性格点索引预算，编译程序容量计入共享字节；Haskell `withScope` 以 `mask` + `onException` 保证异常安全与正常清理失败可见；CLI `--version`、安装 `manifest.json`、守护进程握手与 Haskell 客户端统一对齐 `Core RPC 10, CAS 2`。
+- **共享资源记账、作用域清理与协议版本**：`DaemonCache` 对网格共享定义按 `Arc` 分配身份跨条目去重，预留惰性格点索引预算，编译程序容量计入共享字节；Haskell `withScope` 以 `mask` + `onException` 保证异常安全与正常清理失败可见；CLI `--version`、安装 `manifest.json`、守护进程握手与 Haskell 客户端统一对齐 `Core RPC 11, CAS 2`（由 `scripts/check_hygiene.py` 同时校验 Core RPC 与 CAS 协议版本一致性）。

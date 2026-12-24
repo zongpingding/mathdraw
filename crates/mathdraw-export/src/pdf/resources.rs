@@ -3,7 +3,7 @@ use flate2::Compression;
 use pdf_writer::{Filter, Name, Pdf, Rect, Ref};
 use std::collections::{BTreeMap, HashMap};
 
-use super::mesh_shading::MeshShadingStream;
+use super::mesh_shading::{CoordBits, MeshShadingStream};
 use std::io::Write;
 
 struct FormXObjEntry {
@@ -45,6 +45,8 @@ pub(super) struct PdfRenderCtx {
     images: Vec<ImageXObjEntry>,
     shadings: Vec<ShadingEntry>,
     pub(super) anti_seam_bevel_pt: f32,
+    pub(super) coord_bits: CoordBits,
+    pub(super) direct_opaque_l0: bool,
 }
 
 impl PdfRenderCtx {
@@ -60,7 +62,13 @@ impl PdfRenderCtx {
             images: Vec::new(),
             shadings: Vec::new(),
             anti_seam_bevel_pt: 0.18,
+            coord_bits: CoordBits::DEFAULT,
+            direct_opaque_l0: false,
         }
+    }
+
+    pub(super) fn shading_count(&self) -> usize {
+        self.shadings.len()
     }
 
     pub(super) fn alloc_ref(&mut self) -> Ref {
@@ -301,11 +309,11 @@ fn write_mesh_shading(pdf: &mut Pdf, shading_ref: Ref, data: &MeshShadingStream)
     stream.filter(Filter::FlateDecode);
     stream.pair(Name(b"ShadingType"), 4i32);
     stream.pair(Name(b"ColorSpace"), Name(b"DeviceRGB"));
-    stream.pair(Name(b"BitsPerCoordinate"), 16i32);
+    stream.pair(Name(b"BitsPerCoordinate"), data.bits_per_coord as i32);
     stream.pair(Name(b"BitsPerComponent"), 8i32);
     stream.pair(Name(b"BitsPerFlag"), 8i32);
 
-    let [xmin, xmax, ymin, ymax] = data.bounds;
+    let [xmin, xmax, ymin, ymax] = data.decode_f32;
     let decode_vals = [xmin, xmax, ymin, ymax, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0];
     let mut decode = stream.insert(Name(b"Decode")).array();
     for v in decode_vals {

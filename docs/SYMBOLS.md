@@ -22,6 +22,8 @@ For everyday drawing, import `MathDraw.Plain`. It re-exports Core and defines th
 | `hcatSep` | `Double -> [Box2D] -> Box2D` | 按指定间距横排布局盒。Lay out boxes horizontally with a gap in bp. |
 | `meshNode` | `Mesh3D -> MaterialSpec -> SilhouetteSpec -> Scene3D` | 生成含单个网格节点的场景。Build a scene containing one mesh node. |
 | `noSilhouette` | `SilhouetteSpec` | 同时关闭可见和隐藏轮廓。Disable both visible and hidden outlines. |
+| `defaultRevolve` | `RevolveSpec` | 默认旋转选项（`revolveClampFull = True`, `revolveClosedV = False`, `revolveCapEnds = False`）。Default revolve options. |
+| `extrudeAsset` | `ExtrudeSpec -> Double -> Asset2D -> Draw Mesh3D` | 组合 `regionFromAsset` 与 `meshExtrude` 拉伸矢量资产。Extrude a vector asset via `regionFromAsset` and `meshExtrude`. |
 
 `StrokeStyle`、`LineJoin`、`LineCap` 由 Core 定义，Plain 重新导出。Plain 的 `strokeSolid` 默认使用 `JoinRound`、`CapRound` 和上限 4。Core defines the pen records and enums. Plain re-exports them and supplies the defaults. [中文用法](PLAIN.zh-CN.md#25-画笔轮廓与场景节点构造器) · [English](PLAIN.md#25-strokes-silhouettes--scene-node-builders)
 

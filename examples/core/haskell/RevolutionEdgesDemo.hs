@@ -77,7 +77,7 @@ panel label obj grid zoom = do
 row :: Int -> Draw Box2D
 row n = do
   solid <- meshCone (ConeSpec (0.0, 0.0, 0.0) 1.0 0.0 2.0 n 3 True 1.0e-4)
-  wall <- meshRevolve (RevolveSpec True False) [(1.0, 0.0), (0.0, 2.0)] (-pi, pi) n
+  wall <- meshRevolve (RevolveSpec True False False) [(1.0, 0.0), (0.0, 2.0)] (-pi, pi) n
   let suffix = "  /  " ++ show n
   a <- panel ("Cone" ++ suffix) solid False 1.5
   b <- panel ("Revolve" ++ suffix) wall False 1.5
@@ -90,12 +90,12 @@ construction = do
   let n = 8 :: Int
       ring = sampleCurve (\t -> (cos t, sin t, constD 0.0)) (0.0, 2.0 * pi) n
       square = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
-  spun <- meshRevolve (RevolveSpec True False) [(1.0, 0.0), (0.0, 2.0)] (0.0, 2.0 * pi) n
+  spun <- meshRevolve (RevolveSpec True False False) [(1.0, 0.0), (0.0, 2.0)] (0.0, 2.0 * pi) n
   lofted <- meshLoft (LoftSpec n 1 True False) [curvePoints ring, [(0.0, 0.0, 2.0)]]
   swept <- meshSweep (SweepSpec True Nothing 1.0e-4) (OpenProfile [(-1.0, -2.0), (0.0, 0.0)]) ring
   sqReg <- regionFromPath FillNonZero (AssetFlattenSpec 10)
     (case square of { [] -> []; (p:ps) -> MoveTo p : map LineTo ps ++ [ClosePath] })
-  prism <- meshRegion (Just (ExtrudeSpec 2.0 1 True)) sqReg
+  prism <- meshExtrude (ExtrudeSpec 2.0 1 True) sqReg
   a <- panel "Revolve" spun False 1.5
   b <- panel "Loft to point" lofted False 1.5
   c <- panel "Circular sweep" swept False 1.5

@@ -53,7 +53,7 @@ runMathDraw sockPath action = withSession sockPath (\sess -> runInSession sess a
 
 requireProtocol :: Draw ()
 requireProtocol = Draw $ \conn -> do
-  let request = MpMap [("op", MpStr "RequireProtocol"), ("version", MpUInt 10)]
+  let request = MpMap [("op", MpStr "RequireProtocol"), ("version", MpUInt 11)]
   result <- unDraw (rpcDraw request (const (Right ()))) conn
   pure $ case result of
     Left (DrawError "DECODE_ERROR" _) ->

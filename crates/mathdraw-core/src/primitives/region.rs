@@ -36,7 +36,7 @@ impl crate::Asset2D {
     /// Extrude filled contours in normalized asset coordinates, retaining islands.
     pub fn extrude(&self, height: f64, spec: ExtrudeSpec) -> Result<TriMesh3D, String> {
         if matches!(self, Self::Text(_)) {
-            return crate::mesh_from_region(&crate::region_from_asset(height, self)?, Some(spec));
+            return crate::mesh_extrude(&crate::region_from_asset(height, self)?, spec);
         }
         let Self::Vector { width_pt, height_pt, shapes } = self else {
             return Err("raster assets have no vector contours".into());
@@ -51,7 +51,7 @@ impl crate::Asset2D {
         let ring = |points: &Vec<[f64; 2]>| points.iter().map(|[x, y]| [x * width, y * height]).collect();
         for shape in shapes.iter().filter(|s| s.fill.is_some()) {
             let region = ProfileRegion { outer: ring(&shape.exterior), holes: shape.holes.iter().map(ring).collect() };
-            let part = region.mesh(Some(spec))?;
+            let part = region.mesh_extrude(spec)?;
             let base = mesh.vertices.len();
             check_size(base + part.vertices.len())?;
             let part_tcount = part.topology.topo_count(part.vertices.len()) as u32;
@@ -90,7 +90,7 @@ fn contains(r: &[V], p: V) -> bool {
         == 1
 }
 
-fn ring(raw: &[[f64; 2]], hole: bool, eps: f64) -> Result<Vec<V>, String> {
+pub(crate) fn validate_ring(raw: &[[f64; 2]], hole: bool, eps: f64) -> Result<Vec<V>, String> {
     let mut r: Vec<_> = raw.iter().copied().map(V::from_array).collect();
     r.dedup_by(|a, b| a.distance(*b) <= eps);
     if r.len() > 1 && r[0].distance(*r.last().unwrap()) <= eps {
@@ -132,9 +132,9 @@ impl ProfileRegion {
             hi = hi.max(p);
         }
         let eps = (hi - lo).length() * WorldTolerance::REL_POSITION_EPS;
-        let mut rings = vec![ring(&self.outer, false, eps)?];
+        let mut rings = vec![validate_ring(&self.outer, false, eps)?];
         for raw in &self.holes {
-            let h = ring(raw, true, eps)?;
+            let h = validate_ring(raw, true, eps)?;
             for (i, r) in rings.iter().enumerate() {
                 let touches = edges(r).any(|a| edges(&h).any(|b| overlaps(a, b, eps)));
                 if touches || contains(r, h[0]) != (i == 0) || (i > 0 && contains(&h, r[0])) {
@@ -146,31 +146,7 @@ impl ProfileRegion {
         Ok(rings)
     }
 
-    pub fn mesh(&self, extrusion: Option<ExtrudeSpec>) -> Result<TriMesh3D, String> {
-        let rings = self.rings()?;
-        let mut mesh = TriMesh3D::new();
-        let mut topo = Vec::new();
-        let mut ring_bases = Vec::with_capacity(rings.len());
-        if let Some(spec) = extrusion {
-            if !spec.height.is_finite() || spec.height < WorldTolerance::EXTRUDE_HEIGHT_MIN || spec.v_segs == 0 {
-                return Err("expected positive extrusion height and subdivisions".into());
-            }
-            let count: usize = rings.iter().map(Vec::len).sum();
-            let n =
-                spec.v_segs.checked_add(1).and_then(|n| n.checked_mul(2 * count)).ok_or("extrusion size overflow")?;
-            check_size(n.saturating_add(if spec.capped { 2 * count } else { 0 }))?;
-            mesh.vertices.try_reserve(n).map_err(|_| "extrusion too large")?;
-            let mut next_topo = 0u32;
-            for r in &rings {
-                ring_bases.push(next_topo);
-                walls(&mut mesh, &mut topo, r, spec, next_topo);
-                next_topo += ((spec.v_segs + 1) * r.len()) as u32;
-            }
-            if !spec.capped {
-                mesh.topology = TopologyMap::Indexed(topo);
-                return Ok(mesh);
-            }
-        }
+    fn triangulate_rings(rings: &[Vec<V>]) -> Result<Vec<usize>, String> {
         let mut flat = Vec::new();
         let mut holes = Vec::new();
         for (i, r) in rings.iter().enumerate() {
@@ -183,33 +159,84 @@ impl ProfileRegion {
         if ids.is_empty() {
             return Err("empty profile triangulation".into());
         }
-        let mut cap = |mesh: &mut TriMesh3D, z, normal: P, layer: usize| {
-            let base = mesh.vertices.len();
-            mesh.vertices.extend(rings.iter().flatten().map(|&uv| MeshVertex { pos: uv.extend(z), uv, normal }));
-            if extrusion.is_some() {
-                for (ri, r) in rings.iter().enumerate() {
-                    let rbase = ring_bases[ri] + (layer * r.len()) as u32;
-                    for i in 0..r.len() {
-                        topo.push(rbase + i as u32);
-                    }
-                }
-            }
-            for &[a, b, c] in ids.as_chunks::<3>().0 {
-                let mut face = [base + a, base + b, base + c];
-                if normal.z < 0. {
-                    face.swap(1, 2);
-                }
-                mesh.indices.push(face);
-            }
-        };
-        if let Some(spec) = extrusion {
-            cap(&mut mesh, 0., P::NEG_Z, 0);
-            cap(&mut mesh, spec.height, P::Z, spec.v_segs);
-            mesh.topology = TopologyMap::Indexed(topo);
-        } else {
-            cap(&mut mesh, 0., P::Z, 0);
-        }
+        Ok(ids)
+    }
+
+    /// Triangulates this profile region into a planar mesh on `z = 0` facing `+Z`.
+    pub fn mesh_planar(&self) -> Result<TriMesh3D, String> {
+        let rings = self.rings()?;
+        let count: usize = rings.iter().map(Vec::len).sum();
+        check_size(count)?;
+        let ids = Self::triangulate_rings(&rings)?;
+        let mut mesh = TriMesh3D::new();
+        append_cap_layer(&mut mesh, None, &rings, &ids, 0.0, P::Z, 0);
         Ok(mesh)
+    }
+
+    /// Extrudes this profile region vertically along `+Z` according to `spec`.
+    pub fn mesh_extrude(&self, spec: ExtrudeSpec) -> Result<TriMesh3D, String> {
+        if !spec.height.is_finite() || spec.height < WorldTolerance::EXTRUDE_HEIGHT_MIN || spec.v_segs == 0 {
+            return Err("expected positive extrusion height and subdivisions".into());
+        }
+        let rings = self.rings()?;
+        let count: usize = rings.iter().map(Vec::len).sum();
+        let wall_verts = spec
+            .v_segs
+            .checked_add(1)
+            .and_then(|rows| count.checked_mul(2).and_then(|c2| rows.checked_mul(c2)))
+            .ok_or("extrusion size overflow")?;
+        let cap_verts = if spec.capped { count.checked_mul(2).ok_or("extrusion size overflow")? } else { 0 };
+        let total_verts = wall_verts.checked_add(cap_verts).ok_or("extrusion size overflow")?;
+        check_size(total_verts)?;
+        let mut mesh = TriMesh3D::new();
+        mesh.vertices.try_reserve(total_verts).map_err(|_| "extrusion too large")?;
+        let mut topo = Vec::with_capacity(total_verts);
+        let mut ring_bases = Vec::with_capacity(rings.len());
+        let mut next_topo = 0u32;
+        for r in &rings {
+            ring_bases.push(next_topo);
+            walls(&mut mesh, &mut topo, r, spec, next_topo);
+            let step = (spec.v_segs + 1)
+                .checked_mul(r.len())
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or("extrusion topology overflow")?;
+            next_topo = next_topo.checked_add(step).ok_or("extrusion topology overflow")?;
+        }
+        if spec.capped {
+            let ids = Self::triangulate_rings(&rings)?;
+            append_cap_layer(&mut mesh, Some((&mut topo, &ring_bases)), &rings, &ids, 0.0, P::NEG_Z, 0);
+            append_cap_layer(&mut mesh, Some((&mut topo, &ring_bases)), &rings, &ids, spec.height, P::Z, spec.v_segs);
+        }
+        mesh.topology = TopologyMap::Indexed(topo);
+        Ok(mesh)
+    }
+}
+
+fn append_cap_layer(
+    mesh: &mut TriMesh3D,
+    topo_info: Option<(&mut Vec<u32>, &[u32])>,
+    rings: &[Vec<V>],
+    ids: &[usize],
+    z: f64,
+    normal: P,
+    layer: usize,
+) {
+    let base = mesh.vertices.len();
+    mesh.vertices.extend(rings.iter().flatten().map(|&uv| MeshVertex { pos: uv.extend(z), uv, normal }));
+    if let Some((topo, ring_bases)) = topo_info {
+        for (ri, r) in rings.iter().enumerate() {
+            let rbase = ring_bases[ri] + (layer * r.len()) as u32;
+            for i in 0..r.len() {
+                topo.push(rbase + i as u32);
+            }
+        }
+    }
+    for &[a, b, c] in ids.as_chunks::<3>().0 {
+        let mut face = [base + a, base + b, base + c];
+        if normal.z < 0.0 {
+            face.swap(1, 2);
+        }
+        mesh.indices.push(face);
     }
 }
 
@@ -266,7 +293,7 @@ mod tests {
     fn region_area_and_volume_survive_reversed_winding() {
         let mut region = ProfileRegion { outer: square(2.), holes: vec![square(1.)] };
         region.outer.reverse();
-        let face = region.mesh(None).unwrap();
+        let face = region.mesh_planar().unwrap();
         let area: f64 = face
             .indices
             .iter()
@@ -276,7 +303,7 @@ mod tests {
             })
             .sum();
         assert_eq!(area, 12.);
-        let solid = region.mesh(Some(ExtrudeSpec { height: 2., v_segs: 3, capped: true })).unwrap();
+        let solid = region.mesh_extrude(ExtrudeSpec { height: 2., v_segs: 3, capped: true }).unwrap();
         assert!(crate::is_watertight_mesh(&solid));
         let volume: f64 = solid
             .indices
@@ -288,7 +315,7 @@ mod tests {
             .sum();
         assert!((volume - 24.).abs() < 1e-10);
         assert!(!crate::is_watertight_mesh(
-            &region.mesh(Some(ExtrudeSpec { capped: false, ..Default::default() })).unwrap()
+            &region.mesh_extrude(ExtrudeSpec { capped: false, ..Default::default() }).unwrap()
         ));
     }
 
@@ -300,7 +327,7 @@ mod tests {
             vec![square(1.), square(0.2)],
             vec![vec![[-1., -1.], [1., 1.], [1., -1.], [-1., 1.]]],
         ] {
-            assert!(ProfileRegion { outer: square(2.), holes }.mesh(None).is_err());
+            assert!(ProfileRegion { outer: square(2.), holes }.mesh_planar().is_err());
         }
     }
 }

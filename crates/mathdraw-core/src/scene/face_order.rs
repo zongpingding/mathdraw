@@ -21,15 +21,29 @@ pub(super) fn try_face_order_scc(
     group: &[usize],
     slots: &mut [Option<ProjectedMesh2D>],
     indexes: &[Index],
+    prof: &mut Option<profile::VisibilityProfile>,
 ) -> Option<Vec<ProjectedMesh2D>> {
-    let dag = build_face_dag(group, slots, indexes);
+    if group.iter().all(|&i| slots[i].as_ref().is_some_and(can_split_sheets)) {
+        if let Some(ordered) = super::face_resolve::resolve_scc_via_face_pool(group, slots, prof) {
+            return Some(ordered);
+        }
+    }
+    let dag = build_face_dag(group, slots, indexes, prof);
     if let Some((plans, order)) = dag.as_ref().and_then(|dag| try_strict_scopes(group, slots, dag)) {
         return Some(emit_ordered_groups(group, slots, plans, order, true));
+    }
+    if dag.is_some() {
+        if let Some(pr) = prof.as_mut() {
+            pr.set_fallback("strict_scope_fail");
+        }
     }
     // An opaque cycle can be resolved by subtracting its hidden parts.
     // Keep continuous sheets intact instead of cutting at DAG batch boundaries.
     if group.iter().all(|&i| slots[i].as_ref().is_some_and(|m| m.material.base_color.a >= 1.)) {
-        return Some(split_component(group, slots, indexes));
+        if let Some(pr) = prof.as_mut() {
+            pr.set_fallback("opaque_split");
+        }
+        return Some(split_component(group, slots, indexes, prof));
     }
     let dag = dag?;
     if group.iter().all(|&i| slots[i].as_ref().is_some_and(can_split_sheets)) {
@@ -39,7 +53,55 @@ pub(super) fn try_face_order_scc(
     None
 }
 
-fn build_face_dag(group: &[usize], slots: &[Option<ProjectedMesh2D>], indexes: &[Index]) -> Option<FaceDag> {
+fn note_candidate_limit(prof: &mut Option<profile::VisibilityProfile>, checked: usize) {
+    if let Some(pr) = prof.as_mut() {
+        pr.candidate_pairs += checked;
+        pr.set_fallback("candidate_limit");
+    }
+}
+
+fn record_face_pair(
+    faces: &[Face],
+    pair: (usize, usize),
+    poly: &mut Vec<DVec3>,
+    adj: &mut [Vec<usize>],
+    prof: &mut Option<profile::VisibilityProfile>,
+    checked: usize,
+) -> bool {
+    let (i, j) = pair;
+    let (a, b) = (&faces[i], &faces[j]);
+    let Some(delta) = a.overlap(b, poly) else { return true };
+    let eps = WorldTolerance::depth_order_eps(a.z.abs().max_element().max(b.z.abs().max_element()));
+    let behind = poly.iter().any(|w| w.dot(delta) > eps);
+    let ahead = poly.iter().any(|w| w.dot(delta) < -eps);
+    if let Some(pr) = prof.as_mut() {
+        pr.true_overlap_pairs += 1;
+    }
+    if behind && ahead {
+        if let Some(pr) = prof.as_mut() {
+            pr.candidate_pairs += checked;
+            pr.unique_exact_pairs += checked;
+            pr.penetrating_pairs += 1;
+            pr.set_fallback("penetrating");
+        }
+        return false;
+    }
+    if behind {
+        adj[i].push(j);
+    } else if ahead {
+        adj[j].push(i);
+    } else if let Some(pr) = prof.as_mut() {
+        pr.coplanar_pairs += 1;
+    }
+    true
+}
+
+fn build_face_dag(
+    group: &[usize],
+    slots: &[Option<ProjectedMesh2D>],
+    indexes: &[Index],
+    prof: &mut Option<profile::VisibilityProfile>,
+) -> Option<FaceDag> {
     let mut faces = Vec::new();
     let mut offsets = Vec::with_capacity(group.len());
     let mut front_counts = Vec::with_capacity(group.len());
@@ -60,24 +122,27 @@ fn build_face_dag(group: &[usize], slots: &[Option<ProjectedMesh2D>], indexes: &
         for &j in ids.iter().filter(|&&j| j > i) {
             checked += 1;
             if checked > MAX_FACE_CANDIDATE_PAIRS {
+                note_candidate_limit(prof, checked);
                 return None;
             }
-            let b = &index.faces[j];
-            let Some(delta) = a.overlap(b, &mut poly) else { continue };
-            let eps = WorldTolerance::depth_order_eps(a.z.abs().max_element().max(b.z.abs().max_element()));
-            let behind = poly.iter().any(|w| w.dot(delta) > eps);
-            let ahead = poly.iter().any(|w| w.dot(delta) < -eps);
-            if behind && ahead {
+            if !record_face_pair(&index.faces, (i, j), &mut poly, &mut adj, prof, checked) {
                 return None;
-            }
-            if behind {
-                adj[i].push(j);
-            } else if ahead {
-                adj[j].push(i);
             }
         }
     }
-    if tarjan_scc(n, &adj).iter().any(|c| c.len() > 1) {
+    if let Some(pr) = prof.as_mut() {
+        pr.candidate_pairs += checked;
+        pr.unique_exact_pairs += checked;
+    }
+    let sccs = tarjan_scc(n, &adj);
+    let cyc: Vec<_> = sccs.iter().filter(|c| c.len() > 1).collect();
+    if !cyc.is_empty() {
+        if let Some(pr) = prof.as_mut() {
+            pr.face_scc_count += cyc.len();
+            pr.max_face_scc_tris = pr.max_face_scc_tris.max(cyc.iter().map(|c| c.len()).max().unwrap_or(0));
+            pr.cycle_faces += cyc.iter().map(|c| c.len()).sum::<usize>();
+            pr.set_fallback("face_cycle");
+        }
         return None;
     }
     Some(FaceDag { adj, offsets, front_counts })

@@ -1,8 +1,8 @@
-# MathDraw 核心原语参考（Core / Protocol v10）
+# MathDraw 核心原语参考（Core / Protocol v11）
 
 > English version: [`PRIMITIVES.md`](PRIMITIVES.md)
 
-`MathDraw.Core` 是一个类 TeX 风格的不可约纯矢量三维数学绘图微核，通过 Unix Domain Socket 上的 MessagePack RPC（Protocol v10）与 `mathdraw-daemon` 通信。
+`MathDraw.Core` 是一个类 TeX 风格的不可约纯矢量三维数学绘图微核，通过 Unix Domain Socket 上的 MessagePack RPC（Protocol v11）与 `mathdraw-daemon` 通信。
 
 ## 1. 架构与模块接口
 
@@ -93,7 +93,7 @@ wrappedResource  :: Wrapped3D -> ResourceRef
 preparedResource :: PreparedScene -> ResourceRef
 ```
 
-- `runMathDraw` 连接 Unix 套接字并执行 Protocol v10 握手。会话退出时尝试发送 `EndSession` 并关闭连接。连接失败等 I/O 异常可以由调用方捕获。
+- `runMathDraw` 连接 Unix 套接字并执行 Protocol v11 握手。会话退出时尝试发送 `EndSession` 并关闭连接。连接失败等 I/O 异常可以由调用方捕获。
 - `withScope` 创建词法资源作用域。`ReleaseAll` 释放本层引用。`TransferToParent` 从成功结果中选取资源引用，原子交接给直接父作用域。无效或过期引用返回 `INVALID_HANDLE`，对应数据即使仍在 LRU 中也一样。
 - `boxResources` 从排版树提取面板引用。例如 `withScope (TransferToParent boxResources) buildFigure` 将排版盒交给外层导出。`meshResource`、`regionResource`、`assetResource`、`pdfDocResource`、`glyphRunResource`（见 2.5 节）、`wrappedResource` 和 `preparedResource` 是纯引用访问器。
 - `drawError`：在本地以结构化 `DrawError` 短路终止 `Draw` 计算。
@@ -110,13 +110,16 @@ meshParamSurface :: ParamGridSpec -> Draw Mesh3D
 meshPolyhedron   :: [Pt3] -> [[Int]] -> Draw Mesh3D
 meshRevolve      :: RevolveSpec -> [(Double, Double)] -> (Double, Double) -> Int -> Draw Mesh3D
 meshLoft         :: LoftSpec -> [[Pt3]] -> Draw Mesh3D
-meshRegion       :: Maybe ExtrudeSpec -> Region2 -> Draw Mesh3D
+meshRegion       :: Region2 -> Draw Mesh3D
+meshExtrude      :: ExtrudeSpec -> Region2 -> Draw Mesh3D
 meshSweep        :: SweepSpec -> Profile2D -> Curve3D -> Draw Mesh3D
 meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 ```
 
 - `meshPolyhedron vertices faces`：面顶点索引采用 **0 起始**（`0 .. length vertices - 1`），面绕序采用右手定则下的**逆时针（CCW）朝外**约定。
-- `meshRegion Nothing region` 构建单层平面薄片（非水密，无 UV `ChartDomain`）；`meshRegion (Just spec) region` 沿 `+Z` 方向拉伸 `extrudeHeight` 形成实体。
+- `meshRegion region` 构建单层平面薄片（非水密，无 UV `ChartDomain`，空区域返回合法空网格）；`meshExtrude spec region` 沿 `+Z` 方向拉伸 `extrudeHeight`（世界单位，空区域亦校验非法拉伸参数，`extrudeCapped = True` 时水密）。
+- `meshRevolve opts profileRz angleRange uSegs` 绕 Z 轴旋转 `(r, z)` 轮廓；`revolveCapEnds = True`（默认 `False`）对合法闭合简单正面积截面的非整圆旋转生成两端封口（整圆不加重复盖；开放、自交、零面积或未钳制多圈封口明确报错）。
+- **Core RPC v11 迁移示例**：`meshRegion Nothing r` 改为 `meshRegion r`，`meshRegion (Just spec) r` 改为 `meshExtrude spec r`，位置构造 `RevolveSpec clamp closedV` 改为 `RevolveSpec clamp closedV False`（或基于 `defaultRevolve` 更新字段）。
 - `meshParamSurface` 每次请求都传送点阵和法向数组。服务端可按内容复用已注册的网格。可以在同一会话中复用返回的网格句柄，省去反复传送数组。
 
 #### 能力矩阵
@@ -130,7 +133,8 @@ meshImport       :: MeshImportSpec -> FilePath -> Draw Mesh3D
 | `meshLoft` | 是 | 是 | 当 `loftClosedU = True` 且首末截面均收为极点时 |
 | `meshSweep` | 是 | 是 | 当使用 `ClosedProfile` 且封盖或脊线封闭时 |
 | `meshPolyhedron` | 否 | 否 | 当为封闭外法向流形时 |
-| `meshRegion` | 否 | 否 | 当使用 `Just spec` 且 `extrudeCapped = True` 时 |
+| `meshRegion` | 否 | 否 | 否（平面薄片） |
+| `meshExtrude` | 否 | 否 | 当 `extrudeCapped = True` 时 |
 | `meshImport` | 否 | 否 | 当输入 OBJ/STL 为封闭水密网格时 |
 
 ### 2.3 网格变换、属性与空间算子
@@ -318,10 +322,10 @@ regionSignedDistance :: Region2 -> [Pt2] -> Draw [Double]
 - `Region2` 为守护进程托管的不透明正则化二维点集句柄（数学 Y-up：外环 CCW、孔洞 CW，支持空集、多孤岛、孔中岛），自动纳入 `withScope` 词法释放与内容哈希缓存。
 - `regionFromPath` 为 Core 唯一路径构造入口，支持曲线自适应展平、未闭合子路径隐式闭合与 `FillNonZero`/`FillEvenOdd` 正则化；`regionFromAsset` 将矢量资产提取为 `Region2`；`regionFromField` 从行主序小端 `f64` 标量场提取 `f(x, y) <= level` 子水平集；`regionBool` 执行并/交/差/异或；`regionComponents`、`regionSign` 与 `regionSignedDistance` 提供分量读取、批量点内外/边界符号分类与基于 2D BVH 的精确带符号欧氏距离查询。
 
-## 3. 守护进程 Protocol v10（`RpcRequest`）
+## 3. 守护进程 Protocol v11（`RpcRequest`）
 
-- **会话与作用域**：`RequireProtocol`（`version: 10`）、`BeginScope`、`EndScope`（`transfer`）、`EndSession`
-- **三维网格构造**：`RegisterPrimitive`（`Cylinder` / `Sphere` / `Cone`）、`RegisterParamSurface`、`RegisterPolyhedron`、`RegisterRevolve`、`RegisterLoft`、`RegisterRegion`、`Sweep`、`ImportMesh3D`、`BuildInstancedMesh`、`MeshFromField3D`、`MeshFromImplicit`
+- **会话与作用域**：`RequireProtocol`（`version: 11`）、`BeginScope`、`EndScope`（`transfer`）、`EndSession`
+- **三维网格构造**：`RegisterPrimitive`（`Cylinder` / `Sphere` / `Cone`）、`RegisterParamSurface`、`RegisterPolyhedron`、`RegisterRevolve`、`RegisterLoft`、`RegisterRegion`、`RegisterExtrude`、`Sweep`、`ImportMesh3D`、`BuildInstancedMesh`、`MeshFromField3D`、`MeshFromImplicit`
 - **二维正则化区域**：`RegionFromPath`、`RegionFromAsset`、`RegionFromField`、`RegionBool`、`RegionComponents`、`RegionSign`、`RegionSignedDistance`
 - **三维网格算子与查询**：`TransformMesh`、`UpdateMeshVertices`、`MeshSignedDistance3D`（`query.kind = Points` 对应 `meshSignedDistance3D`，`Grid` 对应 `meshSignedField3D`）、`SetVertexColors`、`Split`、`BoolOp`、`ProjectMesh`、`IntersectSurfaces`、`IntersectCurveSurface`、`BoundingBox`、`ProjectPoint`、`MeasureScene`
 - **二维资源**：`ImportAsset`、`ImportPdfDoc`、`ExtractPdfPage`、`FormulaAsset`、`ShapeText`、`BuildPositionedGlyphRun`、`GetGlyphRunItems`、`BuildGlyphRunAsset`、`GetGlyphOutline`、`GetRunOutlines`、`BuildPath2D`、`ParseSvgPath`、`BuildPixelAsset`
@@ -374,7 +378,7 @@ data FieldBoundaryMode = FieldOpen | FieldCapBox
 data SdfSignMode       = SdfWindingNumber | SdfPseudonormal
 data Profile2D      = ClosedProfile [Pt2] | OpenProfile [Pt2]
 data SweepSpec      = SweepSpec { sweepCap :: Bool, sweepClosed :: Maybe Bool, sweepClosureEps :: Double }
-data RevolveSpec    = RevolveSpec { revolveClampFull :: Bool, revolveClosedV :: Bool }
+data RevolveSpec    = RevolveSpec { revolveClampFull :: Bool, revolveClosedV :: Bool, revolveCapEnds :: Bool }
 data GeometrySolver = SolverAuto | SolverLightCut | SolverManifold
 data BoolOp         = BoolUnion | BoolIntersect | BoolDifference
 data BoolSpec       = BoolSpec { boolSolver :: GeometrySolver, boolCreaseAngleDeg :: Double }
@@ -442,7 +446,7 @@ data TuningSpec = TuningSpec
 
 #### 描边与版本迁移
 
-声明见 [Core/Types.hs](../haskell/src/MathDraw/Core/Types.hs) 的 `StrokeStyle`、`LineJoin`、`LineCap`、`AssetFlattenSpec` 和 [Core/Encode.hs](../haskell/src/MathDraw/Core/Encode.hs) 的 `encStroke`。Core RPC v10 要求 `line_join`（Miter、Round、Bevel）、`line_cap`（Butt、Round、Square）和 `miter_limit`。CLI、客户端和 daemon 需配套升级。CAS 仍为 v2。
+声明见 [Core/Types.hs](../haskell/src/MathDraw/Core/Types.hs) 的 `StrokeStyle`、`LineJoin`、`LineCap`、`AssetFlattenSpec` 和 [Core/Encode.hs](../haskell/src/MathDraw/Core/Encode.hs) 的 `encStroke`。Core RPC v11 要求 `line_join`（Miter、Round、Bevel）、`line_cap`（Butt、Round、Square）和 `miter_limit`。CLI、客户端和 daemon 需配套升级。CAS 仍为 v2。
 
 - 旧的三参数画笔按 `StrokeStyle c w ds JoinRound CapRound 4` 迁移。例子 `StrokeStyle (Color 0 0 0 1) 1.35 [] JoinMiter CapButt 20` 选择尖角和平帽。Core 构造器要求写齐所有字段。
 - 线宽与虚线以 pt 计，须有限、非负且能用后端单精度表示。空列表为实线，非空周期必须为正且有限。奇数项按两遍循环。直接绘制时零宽为发丝线，路径资产的零宽描边不产生墨迹。

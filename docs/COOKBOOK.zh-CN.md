@@ -91,8 +91,8 @@ glyph    <- assetText (defaultTextSpec { textSizePt = 32.0 }) black "M"
 regGlyph <- regionFromAsset 0.55 glyph
 regFinal <- regionBool RegionDifference regField regGlyph
 comps    <- regionComponents regFinal
--- 二维用 clipByRegion 裁剪 assetPixels 热图并用 paintRegion 描边，三维直接 meshRegion 拉伸：
-solid    <- meshRegion (Just (defaultExtrude { extrudeHeight = 0.65 })) regFinal
+-- 二维用 clipByRegion 裁剪 assetPixels 热图并用 paintRegion 描边，三维直接 meshExtrude 拉伸：
+solid    <- meshExtrude (defaultExtrude { extrudeHeight = 0.65 }) regFinal
 ```
 
 ### 文字和出版

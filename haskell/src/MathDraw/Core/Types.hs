@@ -305,6 +305,7 @@ data SweepSpec = SweepSpec
 data RevolveSpec = RevolveSpec
   { revolveClampFull :: Bool
   , revolveClosedV   :: Bool
+  , revolveCapEnds   :: Bool
   } deriving (Show, Eq)
 
 data SsiSpec = SsiSpec

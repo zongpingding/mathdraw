@@ -140,7 +140,8 @@ fn dispatch_locked(req: RpcRequest, shared: &DaemonShared, pins: &mut HashSet<Ge
         | RegionComponents { .. }
         | RegionSign { .. }
         | RegionSignedDistance { .. }
-        | RegisterRegion { .. }) => dispatch_region2(req, &mut cache, pins),
+        | RegisterRegion(_)
+        | RegisterExtrude(_)) => dispatch_region2(req, &mut cache, pins),
 
         req @ (Split { .. }
         | BoolOp { .. }
@@ -263,7 +264,8 @@ fn dispatch_region2(req: RpcRequest, cache: &mut DaemonCache, pins: &mut HashSet
         RegionComponents { region } => region2::components(region, cache),
         RegionSign { region, points } => region2::sign(region, &points, cache),
         RegionSignedDistance { region, points } => region2::signed_distance(region, &points, cache),
-        RegisterRegion { region, extrusion } => region2::register_region_mesh(region, extrusion, cache, pins),
+        RegisterRegion(req) => region2::register_region_mesh(req.region, cache, pins),
+        RegisterExtrude(req) => region2::register_extrude_mesh(req.region, req.extrusion, cache, pins),
         _ => unreachable!(),
     }
 }

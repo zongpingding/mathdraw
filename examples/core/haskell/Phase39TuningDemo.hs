@@ -140,7 +140,7 @@ buildRevolveGlossPanel = do
           in (1.35 + 0.45 * cos a, 0.45 * sin a)
         | i <- [0 .. n]
         ]
-      revOpts = RevolveSpec True True
+      revOpts = RevolveSpec True True False
   -- Intentionally pass 3*pi (> 2*pi) to exercise automatic full-turn clamping & periodic V-seam.
   torus <- meshRevolve revOpts torusProf (0.0, 3.0 * pi) 48
   innerRing <- meshCone (ConeSpec (0.0, 0.0, -0.55) 0.52 0.0 1.10 36 8 True 1.0e-5)

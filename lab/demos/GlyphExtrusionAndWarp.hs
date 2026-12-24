@@ -11,7 +11,7 @@ study = do
   reg <- C.regionFromAsset 2 b
   ps <- C.regionComponents reg
   check (length (rings ps)==3) "Missing counter"
-  extruded <- C.meshRegion (Just (C.ExtrudeSpec 0.26 1 True)) reg
+  extruded <- C.meshExtrude (C.ExtrudeSpec 0.26 1 True) reg
   cylinderMesh <- C.meshCylinder (C.CylinderSpec (0,0,0) 1.05 (-1.6) 1.6 96 4 True)
   let material col = matteMaterial col
       render view mesh col wraps =

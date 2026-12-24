@@ -307,11 +307,13 @@ impl Default for AssetFlattenSpec {
 pub struct RevolveSpec {
     pub clamp_full_turn: bool,
     pub closed_v: bool,
+    #[serde(default)]
+    pub cap_ends: bool,
 }
 
 impl Default for RevolveSpec {
     fn default() -> Self {
-        Self { clamp_full_turn: true, closed_v: false }
+        Self { clamp_full_turn: true, closed_v: false, cap_ends: false }
     }
 }
 

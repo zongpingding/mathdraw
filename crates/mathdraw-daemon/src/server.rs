@@ -380,19 +380,46 @@ mod tests {
     }
 
     #[test]
-    fn require_protocol_v10_accepts_and_v9_rejects() {
+    fn require_protocol_v11_accepts_and_v10_rejects() {
         let shared = test_shared(DaemonCacheConfig::default());
         let mut pins = PinStack::new();
         let mut anim = AnimOwnership::default();
 
         assert!(matches!(
-            dispatch_scoped(RpcRequest::RequireProtocol { version: 9 }, &shared, &mut pins, &mut anim),
+            dispatch_scoped(RpcRequest::RequireProtocol { version: 10 }, &shared, &mut pins, &mut anim),
             RpcResponse::Err { error } if error.code == "PROTOCOL_MISMATCH"
         ));
         assert!(matches!(
-            dispatch_scoped(RpcRequest::RequireProtocol { version: 10 }, &shared, &mut pins, &mut anim),
+            dispatch_scoped(RpcRequest::RequireProtocol { version: 11 }, &shared, &mut pins, &mut anim),
             RpcResponse::Ok
         ));
+    }
+
+    #[test]
+    fn register_revolve_cache_isolates_cap_ends() {
+        let shared = test_shared(DaemonCacheConfig::default());
+        let mut pins = PinStack::new();
+        let mut anim = AnimOwnership::default();
+        let prof = vec![[1.0, 0.0], [2.0, 0.0], [2.0, 1.0], [1.0, 1.0], [1.0, 0.0]];
+        let open = RpcRequest::RegisterRevolve {
+            profile_rz: prof.clone(),
+            angle_range: (0.0, std::f64::consts::PI),
+            u_segs: 12,
+            opts: mathdraw_core::RevolveSpec { clamp_full_turn: true, closed_v: true, cap_ends: false },
+        };
+        let capped = RpcRequest::RegisterRevolve {
+            profile_rz: prof,
+            angle_range: (0.0, std::f64::consts::PI),
+            u_segs: 12,
+            opts: mathdraw_core::RevolveSpec { clamp_full_turn: true, closed_v: true, cap_ends: true },
+        };
+        let RpcResponse::Handle { handle: h_open } = dispatch_scoped(open, &shared, &mut pins, &mut anim) else {
+            panic!("expected open revolve handle");
+        };
+        let RpcResponse::Handle { handle: h_cap } = dispatch_scoped(capped, &shared, &mut pins, &mut anim) else {
+            panic!("expected capped revolve handle");
+        };
+        assert_ne!(h_open, h_cap, "cap_ends must participate in RegisterRevolve cache key");
     }
 
     #[test]

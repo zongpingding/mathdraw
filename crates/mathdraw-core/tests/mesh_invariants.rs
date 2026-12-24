@@ -70,14 +70,14 @@ fn closed_generators() -> Vec<(&'static str, TriMesh3D)> {
         &[(0.0, -0.6), (0.6, -0.2), (0.5, 0.4), (0.0, 0.8)],
         (0.0, 2.0 * PI),
         24,
-        RevolveSpec { clamp_full_turn: true, closed_v: false },
+        RevolveSpec { clamp_full_turn: true, closed_v: false, cap_ends: false },
     )
     .expect("revolve");
     let region = ProfileRegion {
         outer: vec![[-0.6, -0.6], [0.6, -0.6], [0.6, 0.6], [-0.6, 0.6]],
         holes: vec![vec![[-0.2, -0.2], [0.2, -0.2], [0.2, 0.2], [-0.2, 0.2]]],
     }
-    .mesh(Some(ExtrudeSpec { height: 1.0, v_segs: 2, capped: true }))
+    .mesh_extrude(ExtrudeSpec { height: 1.0, v_segs: 2, capped: true })
     .expect("extrude")
     .translate(DVec3::new(0.0, 0.0, -0.5))
     .unwrap();

@@ -203,7 +203,7 @@ defaultSsi        :: SsiSpec
 | `defaultLoft` | `LoftSpec` | `loftUSegs = 32`、`loftVSubdivs = 1`、`loftClosedU = True`、`loftSmoothV = True` |
 | `defaultExtrude` | `ExtrudeSpec` | `extrudeHeight = 1.0`、`extrudeVSegs = 1`、`extrudeCapped = True` |
 | `defaultSweep` | `SweepSpec` | `sweepCap = True`、`sweepClosed = Nothing`、`sweepClosureEps = 1.0e-4` |
-| `defaultRevolve` | `RevolveSpec` | `revolveClampFull = True`、`revolveClosedV = False` |
+| `defaultRevolve` | `RevolveSpec` | `revolveClampFull = True`、`revolveClosedV = False`、`revolveCapEnds = False` |
 | `defaultSplit` | `SplitSpec` | `splitSolver = SolverAuto`、`splitCreaseAngleDeg = 32.0` |
 | `defaultPlaneCut` | `PlaneCutSpec` | `planeCutCap = True`、`planeCutEps = 1.0e-8` |
 | `defaultImplicitCut` | `ImplicitCutSpec` | `implicitCutEdgeLength = Nothing`、`implicitCutLevel = 0.0`、`implicitCutTolerance = Nothing` |
@@ -357,7 +357,7 @@ extrudeAsset       :: ExtrudeSpec -> Double -> Asset2D -> Draw Mesh3D
 
 - `regionFromRings` 以 3 行纯函数包装 `Core.regionFromPath`；`regionRect`、`regionDisk`、`regionHalfPlane` 构造常用二维基础区域。
 - `regionFromScalarFn` 通过 `Data.ByteString.Builder.doubleLE` 打包标量场并调用 `Core.regionFromField`。
-- `paintRegion` 与 `clipByRegion` 将 `regionComponents` 转为二维填色/描边层或带孔/多孤岛光栅热图裁剪遮罩；`extrudeAsset` 等价于 `regionFromAsset h asset >>= meshRegion (Just spec)`。
+- `paintRegion` 与 `clipByRegion` 将 `regionComponents` 转为二维填色/描边层或带孔/多孤岛光栅热图裁剪遮罩；`extrudeAsset` 等价于 `regionFromAsset h asset >>= meshExtrude spec`。
 
 ### 2.11 显示列表变换与动画预设
 

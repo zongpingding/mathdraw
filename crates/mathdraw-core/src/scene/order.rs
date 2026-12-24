@@ -6,6 +6,10 @@ use std::collections::{BTreeMap, HashSet};
 
 #[path = "face_order.rs"]
 mod face_order;
+#[path = "face_pool.rs"]
+mod face_pool;
+#[path = "face_resolve.rs"]
+mod face_resolve;
 
 #[derive(Clone, Copy)]
 struct Face {
@@ -224,6 +228,7 @@ fn split_face(
     f: &Face,
     others: &[(&Index, bool)],
     solid: bool,
+    prof: &mut Option<profile::VisibilityProfile>,
 ) {
     let mut layers = Vec::new();
     for &(tree, opaque) in others {
@@ -237,6 +242,10 @@ fn split_face(
         if layers.is_empty() {
             layers.push((0, vec![f.p.map(|p| p.to_array()).to_vec()]));
         }
+        if let Some(pr) = prof.as_mut() {
+            pr.occlusion_diff_calls += layers.len();
+            pr.occlusion_diff_verts += cover.iter().map(Vec::len).sum::<usize>();
+        }
         layers = split_layers(layers, &cover, opaque);
         if layers.is_empty() {
             return;
@@ -246,8 +255,16 @@ fn split_face(
         dst.entry(0).or_default().push(tri);
         return;
     }
+    if let Some(pr) = prof.as_mut() {
+        pr.split_orig_faces += 1;
+    }
     for (rank, r) in layers {
-        append_region(dst.entry(rank).or_default(), &tri, f, r);
+        let bucket = dst.entry(rank).or_default();
+        let before = bucket.len();
+        append_region(bucket, &tri, f, r);
+        if let Some(pr) = prof.as_mut() {
+            pr.fragments += bucket.len().saturating_sub(before);
+        }
     }
 }
 
@@ -308,7 +325,13 @@ fn fragment_edges(edges: &[ProjectedEdge2D], tris: &[ProjectedTri2D]) -> Vec<Pro
 
 // Split only a mutually dependent component. Opaque blockers remove covered
 // fragments. Translucent fragments are grouped by the number of nearer sheets.
-fn split_component(group: &[usize], slots: &mut [Option<ProjectedMesh2D>], indexes: &[Index]) -> Vec<ProjectedMesh2D> {
+fn split_component(
+    group: &[usize],
+    slots: &mut [Option<ProjectedMesh2D>],
+    indexes: &[Index],
+    prof: &mut Option<profile::VisibilityProfile>,
+) -> Vec<ProjectedMesh2D> {
+    let sc_t = profile::start_timer(prof);
     let solid: Vec<_> = slots.iter().map(|m| m.as_ref().is_some_and(|m| m.material.base_color.a >= 1.0)).collect();
     let mut layers = Vec::new();
     for &i in group {
@@ -317,7 +340,7 @@ fn split_component(group: &[usize], slots: &mut [Option<ProjectedMesh2D>], index
         let mut buckets = BTreeMap::new();
         let tris = mesh.front_tris.drain(..).chain(mesh.back_tris.drain(..));
         for (tri, face) in tris.zip(&indexes[i].faces) {
-            split_face(&mut buckets, tri, face, &others, solid[i]);
+            split_face(&mut buckets, tri, face, &others, solid[i], prof);
         }
         buckets.entry(0).or_default();
         for (rank, tris) in buckets {
@@ -333,6 +356,9 @@ fn split_component(group: &[usize], slots: &mut [Option<ProjectedMesh2D>], index
         }
     }
     layers.sort_by_key(|x| (x.0, x.1));
+    if let Some(pr) = prof.as_mut() {
+        pr.split_component_us += sc_t.map_or(0, |t| t.elapsed().as_micros());
+    }
     layers.into_iter().map(|x| x.2).collect()
 }
 
@@ -594,11 +620,17 @@ fn separated(i: usize, j: usize, planes: &[Option<(DVec3, DVec3)>], raw: &[&Scen
     planes[i].and_then(|(p, n)| classify_mesh_vs_plane(&raw[j].mesh, p, n)).map(|r| !r)
 }
 
-pub(super) fn order(projected: Vec<ProjectedMesh2D>, raw: &[&SceneMesh], cam: &CameraSpec) -> Vec<ProjectedMesh2D> {
+pub(super) fn order(
+    projected: Vec<ProjectedMesh2D>,
+    raw: &[&SceneMesh],
+    cam: &CameraSpec,
+    prof: &mut Option<profile::VisibilityProfile>,
+) -> Vec<ProjectedMesh2D> {
     let n = projected.len();
     if n < 2 {
         return projected;
     }
+    let idx_t = profile::start_timer(prof);
     let mut indexes = Vec::new();
     let mut slots = Vec::new();
     for m in projected {
@@ -606,6 +638,12 @@ pub(super) fn order(projected: Vec<ProjectedMesh2D>, raw: &[&SceneMesh], cam: &C
         indexes.push(Index::new(faces));
         slots.push(Some(m));
     }
+    if let Some(pr) = prof.as_mut() {
+        pr.index_us += idx_t.map_or(0, |t| t.elapsed().as_micros());
+        let face_mem: usize = indexes.iter().map(|idx| idx.faces.len() * std::mem::size_of::<Face>()).sum();
+        pr.note_temp_mem(face_mem);
+    }
+    let graph_t = profile::start_timer(prof);
     let planes: Vec<_> = raw.iter().map(|m| detect_mesh_plane(&m.mesh, cam)).collect();
     let mut adj = vec![Vec::new(); n];
     for i in 0..n {
@@ -627,13 +665,26 @@ pub(super) fn order(projected: Vec<ProjectedMesh2D>, raw: &[&SceneMesh], cam: &C
             }
         }
     }
+    if let Some(pr) = prof.as_mut() {
+        pr.graph_us += graph_t.map_or(0, |t| t.elapsed().as_micros());
+    }
+    let res_t = profile::start_timer(prof);
     let mut result = Vec::new();
     for group in tarjan_scc(n, &adj).into_iter().rev() {
         if group.len() == 1 {
             result.push(slots[group[0]].take().unwrap());
-        } else {
-            result.extend(resolve_scc(&group, &mut slots, &indexes));
+            continue;
         }
+        if let Some(pr) = prof.as_mut() {
+            pr.mesh_scc_count += 1;
+            pr.max_mesh_scc_meshes = pr.max_mesh_scc_meshes.max(group.len());
+            let tris: usize = group.iter().map(|&i| indexes[i].faces.len()).sum();
+            pr.max_mesh_scc_tris = pr.max_mesh_scc_tris.max(tris);
+        }
+        result.extend(resolve_scc(&group, &mut slots, &indexes, prof));
+    }
+    if let Some(pr) = prof.as_mut() {
+        pr.resolve_us += res_t.map_or(0, |t| t.elapsed().as_micros());
     }
     result
 }
@@ -770,6 +821,7 @@ fn resolve_scc_depth_layers(
     group: &[usize],
     slots: &mut [Option<ProjectedMesh2D>],
     indexes: &[Index],
+    prof: &mut Option<profile::VisibilityProfile>,
 ) -> Vec<ProjectedMesh2D> {
     let mut split_meshes = Vec::with_capacity(group.len() * 2);
     for &i in group {
@@ -781,7 +833,7 @@ fn resolve_scc_depth_layers(
         for (&i, mesh) in group.iter().zip(split_meshes) {
             slots[i] = Some(mesh);
         }
-        return split_component(group, slots, indexes);
+        return split_component(group, slots, indexes, prof);
     }
     let (mut sub_slots, sub_indexes, sub_adj) = build_mesh_graph(split_meshes);
     let mut out = Vec::new();
@@ -789,7 +841,7 @@ fn resolve_scc_depth_layers(
         if sub.len() == 1 {
             out.push(sub_slots[sub[0]].take().unwrap());
         } else {
-            out.extend(split_component(&sub, &mut sub_slots, &sub_indexes));
+            out.extend(split_component(&sub, &mut sub_slots, &sub_indexes, prof));
         }
     }
     out
@@ -798,8 +850,13 @@ fn resolve_scc_depth_layers(
 // Before invoking per-triangle 2D boolean splitting on a cyclic component,
 // decompose double-sided shells into separate back/front sheets and then
 // peel strictly-behind triangles from remaining cyclic shells.
-fn resolve_scc(group: &[usize], slots: &mut [Option<ProjectedMesh2D>], indexes: &[Index]) -> Vec<ProjectedMesh2D> {
-    if let Some(ordered) = face_order::try_face_order_scc(group, slots, indexes) {
+fn resolve_scc(
+    group: &[usize],
+    slots: &mut [Option<ProjectedMesh2D>],
+    indexes: &[Index],
+    prof: &mut Option<profile::VisibilityProfile>,
+) -> Vec<ProjectedMesh2D> {
+    if let Some(ordered) = face_order::try_face_order_scc(group, slots, indexes, prof) {
         return ordered;
     }
     let mut split_meshes = Vec::with_capacity(group.len() * 2);
@@ -810,7 +867,7 @@ fn resolve_scc(group: &[usize], slots: &mut [Option<ProjectedMesh2D>], indexes: 
         for (&i, mesh) in group.iter().zip(split_meshes) {
             slots[i] = Some(mesh);
         }
-        return resolve_scc_depth_layers(group, slots, indexes);
+        return resolve_scc_depth_layers(group, slots, indexes, prof);
     }
     let (mut sub_slots, sub_indexes, sub_adj) = build_mesh_graph(split_meshes);
     let mut out = Vec::new();
@@ -818,7 +875,7 @@ fn resolve_scc(group: &[usize], slots: &mut [Option<ProjectedMesh2D>], indexes: 
         if sub.len() == 1 {
             out.push(sub_slots[sub[0]].take().unwrap());
         } else {
-            out.extend(resolve_scc_depth_layers(&sub, &mut sub_slots, &sub_indexes));
+            out.extend(resolve_scc_depth_layers(&sub, &mut sub_slots, &sub_indexes, prof));
         }
     }
     out

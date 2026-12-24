@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>圆弧边缘 · 三引擎对照</title>
+<style>
+body{font:16px/1.6 system-ui,sans-serif;margin:3vw auto;padding:0 3vw;max-width:1160px;background:#f5f6f8;color:#19283a}
+h1{font-size:clamp(22px,3vw,32px);margin:0}p{margin:.5em 0;color:#435469}
+header{position:sticky;top:0;background:#f5f6f8;padding:.6em 0;z-index:1}
+select{font:inherit;padding:3px 7px;margin-right:1em;border:1px solid #a4afbf;border-radius:5px}
+section{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1vw}
+figure{margin:0;overflow:hidden;border:1px solid #d0d7df;border-radius:6px;background:white}
+figcaption{padding:4px 10px;font-size:clamp(10px,1.4vw,15px);text-align:center}
+canvas{width:100%;display:block;image-rendering:pixelated}
+h2{font-size:17px;margin:1.2em 0 .4em}a{color:#13538b;text-decoration:none}
+</style>
+<h1>同一段圆弧，三种渲染器</h1>
+<p>216 dpi 原始 PNG 局部，按最近邻显示。点击行标题打开 PDF，点击局部图查看原始 PNG。白色在圆外，黑色对应实线或路径填充。</p>
+<header>
+<label>取样宽度 <select id="size"><option>192</option><option selected>96</option><option>48</option></select></label>
+<label>位置 <select id="angle"><option value="45">右上</option><option value="80">顶部附近</option><option value="165">左侧附近</option><option value="300">右下</option></select></label>
+</header>
+<main></main>
+<script>
+const main=document.querySelector('main'), widthBox=document.querySelector('#size'), arc=document.querySelector('#angle');
+const samples=[['direct','直接着色'],['clipped','裁剪加裙边'],['path','普通路径对照'],['direct-stroke','直接着色加描边'],['clipped-stroke','裁剪加裙边及描边']];
+const renderers=['Poppler','MuPDF','Ghostscript'];
+const plots=[];
+function draw(){
+ const w=Number(widthBox.value),a=Number(arc.value)*Math.PI/180;
+ const x=Math.round(250.197*3+276*Math.cos(a)),y=Math.round((250-123.333)*3-276*Math.sin(a));
+ for(const [img,canvas] of plots){
+  if(!img.naturalWidth) continue;
+  canvas.width=w; canvas.height=w/2;
+  canvas.getContext('2d').drawImage(img,x-w/2,y-w/4,w,w/2,0,0,w,w/2);
+ }
+}
+for(const [id,title] of samples){
+ const section=document.createElement('section');
+ main.insertAdjacentHTML('beforeend','<h2><a href="evidence/pdf/'+id+'.pdf">'+title+' ↗</a></h2>');
+ main.append(section);
+ for(const engine of renderers){
+  const f=document.createElement('figure'),img=new Image();
+  const src='evidence/png/'+id+'-'+engine.toLowerCase()+'.png';
+  f.innerHTML='<figcaption>'+engine+'</figcaption><a href="'+src+'" aria-label="'+title+' '+engine+'"><canvas></canvas></a>';
+  section.append(f); plots.push([img,f.querySelector('canvas')]); img.onload=draw; img.src=src;
+ }
+}
+widthBox.onchange=arc.onchange=draw;
+</script></html>

@@ -132,50 +132,130 @@ fn ring_outward_sign(ring: &[DVec2], tris: &[ProjectedTri2D]) -> f64 {
     }
 }
 
-fn sample_color_from_tris(q: DVec2, tris: &[ProjectedTri2D]) -> ColorRgba {
-    let mut best_dist2 = f64::INFINITY;
-    let mut best_col = ColorRgba::new(0.5, 0.5, 0.5, 1.0);
+struct TriColorGrid {
+    side: usize,
+    lo: DVec2,
+    scale: DVec2,
+    bins: Vec<Vec<usize>>,
+}
 
-    for tri in tris {
-        for k in 0..3 {
-            let d2 = tri.p[k].distance_squared(q);
-            if d2 < best_dist2 {
-                best_dist2 = d2;
-                best_col = tri.vertex_colors[k];
+impl TriColorGrid {
+    fn new(tris: &[ProjectedTri2D]) -> Self {
+        let mut lo = DVec2::splat(f64::INFINITY);
+        let mut hi = DVec2::splat(f64::NEG_INFINITY);
+        for t in tris {
+            for &p in &t.p {
+                lo = lo.min(p);
+                hi = hi.max(p);
             }
-            if best_dist2 < ScreenTolerancePt::SAMPLE_SNAP_SQ_PT2 {
+        }
+        let side = ((tris.len() as f64).sqrt().ceil() as usize).clamp(1, 64);
+        let span = (hi - lo).max(DVec2::splat(ScreenTolerancePt::GRID_SPAN_MIN_PT));
+        let scale = DVec2::splat(side as f64) / span;
+        let mut bins = vec![Vec::new(); side * side];
+        for (idx, t) in tris.iter().enumerate() {
+            let tlo = t.p[0].min(t.p[1]).min(t.p[2]);
+            let thi = t.p[0].max(t.p[1]).max(t.p[2]);
+            let (a, b) = (Self::cell(tlo, lo, scale, side), Self::cell(thi, lo, scale, side));
+            for y in a.1..=b.1 {
+                for x in a.0..=b.0 {
+                    bins[y * side + x].push(idx);
+                }
+            }
+        }
+        Self { side, lo, scale, bins }
+    }
+
+    fn cell(p: DVec2, lo: DVec2, scale: DVec2, side: usize) -> (usize, usize) {
+        let c = ((p - lo) * scale).clamp(DVec2::ZERO, DVec2::splat((side - 1) as f64));
+        (c.x as usize, c.y as usize)
+    }
+
+    fn scan_row(
+        &self,
+        y: usize,
+        xs: std::ops::RangeInclusive<usize>,
+        q: DVec2,
+        tris: &[ProjectedTri2D],
+        best_dist2: &mut f64,
+        best_col: &mut ColorRgba,
+    ) -> bool {
+        for x in xs {
+            for &idx in &self.bins[y * self.side + x] {
+                if update_nearest_tri_color(q, &tris[idx], best_dist2, best_col) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn sample(&self, q: DVec2, tris: &[ProjectedTri2D]) -> ColorRgba {
+        let (cx, cy) = Self::cell(q, self.lo, self.scale, self.side);
+        let x0 = cx.saturating_sub(1);
+        let x1 = (cx + 1).min(self.side - 1);
+        let y0 = cy.saturating_sub(1);
+        let y1 = (cy + 1).min(self.side - 1);
+        let mut best_dist2 = f64::INFINITY;
+        let mut best_col = ColorRgba::new(0.5, 0.5, 0.5, 1.0);
+        for y in y0..=y1 {
+            if self.scan_row(y, x0..=x1, q, tris, &mut best_dist2, &mut best_col) {
                 return best_col;
             }
         }
-        for k in 0..3 {
-            let a = tri.p[k];
-            let b = tri.p[(k + 1) % 3];
-            let ab = b - a;
-            let ab2 = ab.length_squared();
-            if ab2 < ScreenTolerancePt::SEG_LEN_SQ_MIN_PT2 {
-                continue;
-            }
-            let t = ((q - a).dot(ab) / ab2).clamp(0.0, 1.0);
-            let proj = a + ab * t;
-            let d2 = proj.distance_squared(q);
-            if d2 < best_dist2 {
-                best_dist2 = d2;
-                let ca = tri.vertex_colors[k];
-                let cb = tri.vertex_colors[(k + 1) % 3];
-                let tf = t as f32;
-                best_col = ColorRgba::new(
-                    ca.r + (cb.r - ca.r) * tf,
-                    ca.g + (cb.g - ca.g) * tf,
-                    ca.b + (cb.b - ca.b) * tf,
-                    ca.a + (cb.a - ca.a) * tf,
-                );
+        if best_dist2.is_finite() {
+            return best_col;
+        }
+        for tri in tris {
+            if update_nearest_tri_color(q, tri, &mut best_dist2, &mut best_col) {
+                return best_col;
             }
         }
+        best_col
     }
-    best_col
 }
 
-fn build_ring_bleed_skirt(ring: &[DVec2], orig_tris: &[ProjectedTri2D], out: &mut Vec<ProjectedTri2D>) {
+fn update_nearest_tri_color(q: DVec2, tri: &ProjectedTri2D, best_dist2: &mut f64, best_col: &mut ColorRgba) -> bool {
+    for k in 0..3 {
+        let d2 = tri.p[k].distance_squared(q);
+        if d2 < *best_dist2 {
+            *best_dist2 = d2;
+            *best_col = tri.vertex_colors[k];
+        }
+        if *best_dist2 < ScreenTolerancePt::SAMPLE_SNAP_SQ_PT2 {
+            return true;
+        }
+    }
+    for k in 0..3 {
+        let a = tri.p[k];
+        let b = tri.p[(k + 1) % 3];
+        let ab = b - a;
+        let ab2 = ab.length_squared();
+        if ab2 < ScreenTolerancePt::SEG_LEN_SQ_MIN_PT2 {
+            continue;
+        }
+        let t = ((q - a).dot(ab) / ab2).clamp(0.0, 1.0);
+        let d2 = (a + ab * t).distance_squared(q);
+        if d2 < *best_dist2 {
+            *best_dist2 = d2;
+            let (ca, cb, tf) = (tri.vertex_colors[k], tri.vertex_colors[(k + 1) % 3], t as f32);
+            *best_col = ColorRgba::new(
+                ca.r + (cb.r - ca.r) * tf,
+                ca.g + (cb.g - ca.g) * tf,
+                ca.b + (cb.b - ca.b) * tf,
+                ca.a + (cb.a - ca.a) * tf,
+            );
+        }
+    }
+    false
+}
+
+fn build_ring_bleed_skirt(
+    ring: &[DVec2],
+    orig_tris: &[ProjectedTri2D],
+    grid: &TriColorGrid,
+    out: &mut Vec<ProjectedTri2D>,
+) {
     let n = ring.len();
     if n < 3 {
         return;
@@ -193,7 +273,7 @@ fn build_ring_bleed_skirt(ring: &[DVec2], orig_tris: &[ProjectedTri2D], out: &mu
     let mut colors = Vec::with_capacity(n);
     let mut outer_pts = Vec::with_capacity(n);
     for i in 0..n {
-        colors.push(sample_color_from_tris(ring[i], orig_tris));
+        colors.push(grid.sample(ring[i], orig_tris));
         let n_prev = edge_normals[(i + n - 1) % n];
         let n_next = edge_normals[i];
         let sum = n_prev + n_next;
@@ -268,9 +348,10 @@ pub fn build_smooth_clip_and_skirt(tris: &mut Vec<ProjectedTri2D>) -> Vec<ClipCo
     }
 
     let mut clip_contours = Vec::with_capacity(clean_rings.len());
+    let color_grid = TriColorGrid::new(tris);
     let mut skirt_tris = Vec::new();
     for ring in clean_rings {
-        build_ring_bleed_skirt(&ring, tris, &mut skirt_tris);
+        build_ring_bleed_skirt(&ring, tris, &color_grid, &mut skirt_tris);
         clip_contours.push(ClipContour2D { points: ring });
     }
 

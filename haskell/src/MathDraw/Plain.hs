@@ -430,7 +430,7 @@ defaultSweep :: SweepSpec
 defaultSweep = SweepSpec True Nothing Tol.sweepClosureDefault
 
 defaultRevolve :: RevolveSpec
-defaultRevolve = RevolveSpec True False
+defaultRevolve = RevolveSpec True False False
 
 defaultSplit :: SplitSpec
 defaultSplit = SplitSpec SolverAuto 32.0
@@ -821,7 +821,7 @@ animSpecCompact fps = MdvaSpec
   }
 
 extrudeAsset :: ExtrudeSpec -> Double -> Asset2D -> Draw Mesh3D
-extrudeAsset spec h asset = regionFromAsset h asset >>= meshRegion (Just spec)
+extrudeAsset spec h asset = regionFromAsset h asset >>= meshExtrude spec
 
 -- ---------------------------------------------------------------------------
 -- 2D box layout combinators

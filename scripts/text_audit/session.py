@@ -10,7 +10,8 @@ import subprocess
 
 import msgpack
 
-CORE_RPC_VERSION = 10
+CORE_RPC_VERSION = 11
+CAS_PROTOCOL_VERSION = 2
 
 
 class Session:

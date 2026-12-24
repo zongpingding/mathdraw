@@ -44,17 +44,37 @@ def list_source_files() -> list[str]:
     return found
 
 
-def core_rpc_errors() -> list[str]:
+def core_rpc_errors(root: Path = ROOT) -> list[str]:
     patterns = {
         "crates/mathdraw-daemon/src/lib.rs": r"pub const CORE_RPC_VERSION: u32 = (\d+);",
         "haskell/src/MathDraw/Core/Session.hs": r'"RequireProtocol".*?"version", MpUInt (\d+)',
         "scripts/text_audit/session.py": r"^CORE_RPC_VERSION = (\d+)$",
     }
-    versions = {path: re.findall(pattern, (ROOT / path).read_text(), re.MULTILINE)
+    versions = {path: re.findall(pattern, (root / path).read_text(encoding="utf-8"), re.MULTILINE)
                 for path, pattern in patterns.items()}
     if any(len(v) != 1 for v in versions.values()) or len({v[0] for v in versions.values()}) != 1:
         return [f"Missing or inconsistent Core RPC versions: {versions}"]
     return []
+
+
+def cas_protocol_errors(root: Path = ROOT) -> list[str]:
+    patterns = {
+        "crates/mathdraw-cas-worker/src/protocol.rs": r"pub const VERSION: u8 = (\d+);",
+        "scripts/text_audit/session.py": r"^CAS_PROTOCOL_VERSION = (\d+)$",
+        "docs/CAS_ADAPTER.md": r"CAS (\d+)\)",
+    }
+    versions = {path: re.findall(pattern, (root / path).read_text(encoding="utf-8"), re.MULTILINE)
+                for path, pattern in patterns.items()}
+    errs = []
+    if any(len(v) != 1 for v in versions.values()) or len({v[0] for v in versions.values()}) != 1:
+        errs.append(f"Missing or inconsistent CAS protocol versions: {versions}")
+    cli_src = (root / "crates/mathdraw-daemon/src/bin/mathdraw/main.rs").read_text(encoding="utf-8")
+    if "const CAS_PROTOCOL_VERSION: u8 = mathdraw_cas_worker::VERSION;" not in cli_src:
+        errs.append("CLI main.rs does not bind CAS_PROTOCOL_VERSION to mathdraw_cas_worker::VERSION")
+    rel_src = (root / "scripts/tests/test_release.py").read_text(encoding="utf-8")
+    if 'parsed_manifest["cas"] == CAS_PROTOCOL_VERSION' not in rel_src:
+        errs.append("scripts/tests/test_release.py does not assert CAS_PROTOCOL_VERSION")
+    return errs
 
 
 def shared_tolerance_errors() -> list[str]:
@@ -111,6 +131,7 @@ def main() -> int:
         return 1
     errors.extend(shared_tolerance_errors())
     errors.extend(core_rpc_errors())
+    errors.extend(cas_protocol_errors())
     if re.search(r"L\d+", (ROOT / "docs/PRIMITIVES.md").read_text(encoding="utf-8")):
         errors.append("Line-number reference in PRIMITIVES.md")
     result = subprocess.run(

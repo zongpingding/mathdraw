@@ -537,6 +537,19 @@ pub enum SdfQuery3D {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegisterRegionReq {
+    pub region: GeomHandle,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegisterExtrudeReq {
+    pub region: GeomHandle,
+    pub extrusion: mathdraw_core::ExtrudeSpec,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op")]
 pub enum RpcRequest {
     RequireProtocol {
@@ -711,10 +724,8 @@ pub enum RpcRequest {
         region: GeomHandle,
         points: Vec<[f64; 2]>,
     },
-    RegisterRegion {
-        region: GeomHandle,
-        extrusion: Option<mathdraw_core::ExtrudeSpec>,
-    },
+    RegisterRegion(RegisterRegionReq),
+    RegisterExtrude(RegisterExtrudeReq),
     BuildInstancedMesh {
         target: GeomInput,
         instances: Vec<([f64; 16], Option<[f32; 3]>)>,
@@ -1070,6 +1081,7 @@ mod tests {
         let rev: RevolveSpec = rmp_serde::from_slice(&empty_buf).expect("default revolve");
         assert!(rev.clamp_full_turn);
         assert!(!rev.closed_v);
+        assert!(!rev.cap_ends);
 
         #[derive(Serialize)]
         struct LegacyMat {
@@ -1092,5 +1104,63 @@ mod tests {
         let mat: MaterialSpec = rmp_serde::from_slice(&mat_buf).expect("legacy material");
         assert!((mat.shininess - 24.0).abs() < 1e-5);
         assert!((mat.crease_angle_deg - 32.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn v11_register_region_rejects_legacy_extrusion_and_extrude_requires_spec() {
+        #[derive(Serialize)]
+        struct LegacyNil {
+            op: &'static str,
+            region: u64,
+            extrusion: Option<mathdraw_core::ExtrudeSpec>,
+        }
+        let nil_buf = rmp_serde::to_vec_named(&LegacyNil { op: "RegisterRegion", region: 1, extrusion: None }).unwrap();
+        assert!(
+            rmp_serde::from_slice::<RpcRequest>(&nil_buf).is_err(),
+            "RegisterRegion with legacy extrusion: nil must be rejected"
+        );
+        let some_buf = rmp_serde::to_vec_named(&LegacyNil {
+            op: "RegisterRegion",
+            region: 1,
+            extrusion: Some(mathdraw_core::ExtrudeSpec::default()),
+        })
+        .unwrap();
+        assert!(
+            rmp_serde::from_slice::<RpcRequest>(&some_buf).is_err(),
+            "RegisterRegion with legacy extrusion payload must be rejected"
+        );
+
+        #[derive(Serialize)]
+        struct CleanRegion {
+            op: &'static str,
+            region: u64,
+        }
+        let ok_reg = rmp_serde::to_vec_named(&CleanRegion { op: "RegisterRegion", region: 7 }).unwrap();
+        assert!(
+            matches!(rmp_serde::from_slice::<RpcRequest>(&ok_reg), Ok(RpcRequest::RegisterRegion(req)) if req.region == mathdraw_core::GeomHandle(7))
+        );
+
+        let missing_ext = rmp_serde::to_vec_named(&CleanRegion { op: "RegisterExtrude", region: 7 }).unwrap();
+        assert!(
+            rmp_serde::from_slice::<RpcRequest>(&missing_ext).is_err(),
+            "RegisterExtrude without required extrusion field must be rejected"
+        );
+
+        #[derive(Serialize)]
+        struct CleanExtrude {
+            op: &'static str,
+            region: u64,
+            extrusion: mathdraw_core::ExtrudeSpec,
+        }
+        let ok_ext = rmp_serde::to_vec_named(&CleanExtrude {
+            op: "RegisterExtrude",
+            region: 7,
+            extrusion: mathdraw_core::ExtrudeSpec { height: 2.0, v_segs: 3, capped: true },
+        })
+        .unwrap();
+        assert!(matches!(
+            rmp_serde::from_slice::<RpcRequest>(&ok_ext),
+            Ok(RpcRequest::RegisterExtrude(req)) if req.region == mathdraw_core::GeomHandle(7) && req.extrusion.v_segs == 3 && req.extrusion.capped
+        ));
     }
 }

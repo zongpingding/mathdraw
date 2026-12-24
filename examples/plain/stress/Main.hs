@@ -23,6 +23,8 @@ import qualified StrokeExtremesDemo
 import qualified DodecaNetDemo
 import qualified Region2Demo
 import qualified ChainedBoolDemo
+import qualified PantheonStage1Demo
+import qualified PantheonStage2Demo
 
 data Profile = Smoke | Full | Selected
   deriving (Show)
@@ -126,6 +128,9 @@ catalog =
   , figureCase 14 "14-seams" StrokeExtremesDemo.seams
   , figureCase 14 "14-torture" StrokeExtremesDemo.torture
   , figureCase 14 "14-spikes" StrokeExtremesDemo.spikes
+  , makeCase 15 ["15-pantheon-exterior"] [Full, Selected] (panel PantheonStage1Demo.buildScene)
+  , makeCase 16 ["16-pantheon-cutaway"] [Full, Selected] (panel PantheonStage2Demo.buildScene)
+  , makeCase 16 ["16-pantheon-unsplit"] [Selected] (panel PantheonStage2Demo.buildUnsplitScene)
   ]
 
 extraCase :: [String] -> Maybe Case

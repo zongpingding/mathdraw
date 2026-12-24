@@ -3,6 +3,7 @@ pub(crate) mod clip;
 pub(crate) mod decal;
 mod mesh;
 pub(crate) mod order;
+mod profile;
 mod stroke;
 
 use mesh::{classify_mesh_vs_plane, detect_mesh_plane, project_mesh_2d};
@@ -101,6 +102,10 @@ pub struct ProjectedTri2D {
 }
 
 impl ProjectedTri2D {
+    pub fn is_skirt(&self) -> bool {
+        self.source_face == u32::MAX
+    }
+
     /// Builds a 2D overlay triangle directly from screen-space coordinates and vertex colors.
     pub fn from_display(p: [DVec2; 3], vertex_colors: [ColorRgba; 3]) -> Self {
         Self {
@@ -323,6 +328,16 @@ impl Scene3D {
         all: &[&SceneMesh],
         vp: (f64, f64),
     ) -> Vec<ProjectedMesh2D> {
+        self.project_meshes_profiled(options, all, vp, &mut None)
+    }
+
+    fn project_meshes_profiled(
+        &self,
+        options: RenderSpec,
+        all: &[&SceneMesh],
+        vp: (f64, f64),
+        prof: &mut Option<profile::VisibilityProfile>,
+    ) -> Vec<ProjectedMesh2D> {
         let mut lap = profiler();
         let needs_sil = all.iter().any(|m| m.silhouette_stroke.is_some() || m.hidden_silhouette_stroke.is_some());
         let bvhs: Vec<_> = all
@@ -330,7 +345,7 @@ impl Scene3D {
             .map(|s| needs_sil.then(|| crate::VisibilityContext::build(&[&s.mesh], self.camera, vp, self.tuning)))
             .collect();
         lap("outline_index");
-        let meshes = all
+        let meshes: Vec<ProjectedMesh2D> = all
             .iter()
             .enumerate()
             .map(|(i, sm)| {
@@ -350,7 +365,10 @@ impl Scene3D {
             })
             .collect();
         lap("projection_outlines");
-        let result = order::order(meshes, all, &self.camera);
+        if let Some(pr) = prof.as_mut() {
+            pr.raw_projected_tris = meshes.iter().map(|m| m.front_tris.len() + m.back_tris.len()).sum();
+        }
+        let result = order::order(meshes, all, &self.camera, prof);
         lap("order");
         result
     }
@@ -384,7 +402,8 @@ impl Scene3D {
         let all_meshes: Vec<_> = clipped.iter().map(|sm| sm.as_ref()).collect();
         let occluders: Vec<_> =
             all_meshes.iter().filter(|sm| sm.material.base_color.a > 0.).map(|sm| &sm.mesh).collect();
-        let mut meshes = self.project_meshes(options, &all_meshes, viewport_pt);
+        let mut vis_prof = profile::VisibilityProfile::from_env();
+        let mut meshes = self.project_meshes_profiled(options, &all_meshes, viewport_pt, &mut vis_prof);
         let mut lap = profiler();
         let vis_ctx = crate::VisibilityContext::for_scene(self, &occluders, viewport_pt);
         lap("curve_index");
@@ -403,15 +422,22 @@ impl Scene3D {
         lap("decal");
         stroke::render(&mut panel, &self.curves, &meshes, &vis_ctx, &cover, options.curve_visibility, translucent)?;
         lap("hlr");
+        let fin_t = profile::start_timer(&vis_prof);
         meshes.iter_mut().for_each(order::finish);
+        if let Some(pr) = vis_prof.as_mut() {
+            pr.finish_us = fin_t.map_or(0, |t| t.elapsed().as_micros());
+            pr.clip_contours = meshes.iter().map(|m| m.front_clip_contours.len() + m.back_clip_contours.len()).sum();
+            pr.skirts = pr.clip_contours;
+        }
         self.project_all_labels_and_markers(&mut panel, &vis_ctx, &cover);
         lap("finish");
-        if std::env::var_os("MATHDRAW_PROFILE").is_some() {
+        if let Some(pr) = vis_prof.as_ref() {
             let vertices: usize = all_meshes.iter().map(|s| s.mesh.vertices.len()).sum();
             let faces: usize = all_meshes.iter().map(|s| s.mesh.indices.len()).sum();
             let projected: usize = meshes.iter().map(|s| s.front_tris.len() + s.back_tris.len()).sum();
             let runs: usize = panel.curves.iter().map(|c| c.segments.len()).sum();
             eprintln!("profile vertices={vertices} faces={faces} projected={projected} runs={runs}");
+            pr.emit(projected);
         }
         panel.background = options.background;
         panel.meshes = meshes;

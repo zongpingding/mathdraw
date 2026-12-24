@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use mathdraw_core::{
-    mesh_from_region, region_bool, region_from_asset, region_from_field, region_from_path, region_sign,
+    mesh_extrude, mesh_from_region, region_bool, region_from_asset, region_from_field, region_from_path, region_sign,
     region_signed_distance, AssetFlattenSpec, ExtrudeSpec, Field2Spec, FillRule, GeomHandle, PathCmd, Region2Data,
     RegionOp,
 };
@@ -156,7 +156,6 @@ pub(super) fn signed_distance(region: GeomHandle, points: &[[f64; 2]], cache: &m
 
 pub(super) fn register_region_mesh(
     region: GeomHandle,
-    extrusion: Option<ExtrudeSpec>,
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
@@ -166,10 +165,32 @@ pub(super) fn register_region_mesh(
     cache_mesh_with_key(
         "RegisterRegion",
         vec![hr],
+        0,
+        |c| {
+            let r = c.peek_region2(region).ok_or("missing Region2")?;
+            mesh_from_region(r)
+        },
+        cache,
+        pins,
+    )
+}
+
+pub(super) fn register_extrude_mesh(
+    region: GeomHandle,
+    extrusion: ExtrudeSpec,
+    cache: &mut DaemonCache,
+    pins: &mut HashSet<GeomHandle>,
+) -> RpcResponse {
+    let Some(hr) = cache.content_hash_of(region).filter(|_| cache.get_region2(region).is_some()) else {
+        return RpcResponse::Err { error: EngineError::new("INVALID_HANDLE", "unknown Region2 handle") };
+    };
+    cache_mesh_with_key(
+        "RegisterExtrude",
+        vec![hr],
         hash_serde(&extrusion),
         |c| {
             let r = c.peek_region2(region).ok_or("missing Region2")?;
-            mesh_from_region(r, extrusion)
+            mesh_extrude(r, extrusion)
         },
         cache,
         pins,
@@ -234,12 +255,30 @@ mod tests {
         };
         assert_eq!(classes, vec![2, 0, 2, 1, 0]);
 
-        let RpcResponse::Handle { handle: h_mesh } =
-            register_region_mesh(h_nested, Some(ExtrudeSpec::default()), &mut cache, &mut pins)
-        else {
-            panic!("expected mesh handle");
+        let RpcResponse::Handle { handle: h_planar } = register_region_mesh(h_nested, &mut cache, &mut pins) else {
+            panic!("expected planar mesh handle");
         };
+        let RpcResponse::Handle { handle: h_planar_hit } = register_region_mesh(h_nested, &mut cache, &mut pins) else {
+            panic!("expected cached planar mesh handle");
+        };
+        assert_eq!(h_planar, h_planar_hit);
+
+        let RpcResponse::Handle { handle: h_mesh } =
+            register_extrude_mesh(h_nested, ExtrudeSpec::default(), &mut cache, &mut pins)
+        else {
+            panic!("expected extruded mesh handle");
+        };
+        assert_ne!(h_planar, h_mesh, "RegisterRegion and RegisterExtrude must not collide in cache");
         let mesh = cache.get_mesh(h_mesh).expect("extruded mesh cached");
         assert!(mathdraw_core::is_watertight_mesh(mesh));
+
+        assert!(matches!(
+            register_region_mesh(GeomHandle(999_999), &mut cache, &mut pins),
+            RpcResponse::Err { error } if error.code == "INVALID_HANDLE"
+        ));
+        assert!(matches!(
+            register_extrude_mesh(GeomHandle(999_999), ExtrudeSpec::default(), &mut cache, &mut pins),
+            RpcResponse::Err { error } if error.code == "INVALID_HANDLE"
+        ));
     }
 }

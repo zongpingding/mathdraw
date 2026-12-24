@@ -2,6 +2,7 @@ pub mod boolean;
 pub(crate) mod boundary;
 mod contact;
 mod coverage;
+pub mod extrude;
 pub(crate) mod intersection;
 pub mod lightcut;
 pub mod project;

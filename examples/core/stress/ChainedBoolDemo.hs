@@ -144,7 +144,7 @@ buildStarBore = do
         []     -> []
         (p:ps) -> MoveTo p : map LineTo ps ++ [ClosePath]
   reg <- regionFromPath FillEvenOdd (AssetFlattenSpec 10) cmds
-  raw <- meshRegion (Just (ExtrudeSpec 4.8 4 True)) reg
+  raw <- meshExtrude (ExtrudeSpec 4.8 4 True) reg
   let xf = mulMat4 (translateMat4 (-0.08, -0.18, -0.18))
             (mulMat4 (rotZMat4 26.0) (mulMat4 (rotXMat4 64.0) (translateMat4 (0.0, 0.0, -2.4))))
   meshTransform xf raw

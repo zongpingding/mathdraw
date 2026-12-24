@@ -8,8 +8,8 @@ use i_overlay::core::overlay_rule::OverlayRule as IoOverlayRule;
 use i_overlay::float::overlay::FloatOverlay;
 use serde::{Deserialize, Serialize};
 
-use crate::geometry::tolerance::{region2 as tol, WorldTolerance};
-use crate::{Asset2D, AssetFlattenSpec, ExtrudeSpec, MeshVertex, PathCmd, ProfileRegion, TriMesh3D};
+use crate::geometry::tolerance::region2 as tol;
+use crate::{Asset2D, AssetFlattenSpec, MeshVertex, PathCmd, ProfileRegion, TriMesh3D};
 
 /// Winding rule for interpreting raw 2D paths into a regularized region.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -869,7 +869,7 @@ pub fn region_signed_distance(region: &Region2Data, points: &[[f64; 2]]) -> Vec<
         .collect()
 }
 
-fn check_mesh_budget(vertices: usize) -> Result<(), String> {
+pub(crate) fn check_mesh_budget(vertices: usize) -> Result<(), String> {
     const MAX_BYTES: usize = 256 * 1024 * 1024;
     let stride = std::mem::size_of::<MeshVertex>() + 2 * std::mem::size_of::<[usize; 3]>();
     if vertices > MAX_BYTES / stride {
@@ -878,26 +878,22 @@ fn check_mesh_budget(vertices: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// Triangulates or extrudes every component of a `Region2Data` into a unified `TriMesh3D`.
+/// Triangulates every component of a `Region2Data` into a planar `TriMesh3D` on `z = 0`.
 /// An empty `Region2Data` returns a valid empty `TriMesh3D`.
-pub fn mesh_from_region(region: &Region2Data, extrusion: Option<ExtrudeSpec>) -> Result<TriMesh3D, String> {
-    if let Some(spec) = extrusion {
-        if !spec.height.is_finite() || spec.height < WorldTolerance::EXTRUDE_HEIGHT_MIN || spec.v_segs == 0 {
-            return Err("expected positive extrusion height and subdivisions".into());
-        }
-    }
+pub fn mesh_from_region(region: &Region2Data) -> Result<TriMesh3D, String> {
     let mut mesh = TriMesh3D::new();
     let mut topo = Vec::new();
     let mut next_topo = 0u32;
     for comp in &region.components {
-        let part = comp.mesh(extrusion)?;
+        let part = comp.mesh_planar()?;
         let base = mesh.vertices.len();
-        check_mesh_budget(base + part.vertices.len())?;
+        let total = base.checked_add(part.vertices.len()).ok_or("region vertex count overflow")?;
+        check_mesh_budget(total)?;
         let part_tcount = part.topology.topo_count(part.vertices.len()) as u32;
         for vi in 0..part.vertices.len() {
             topo.push(part.topology_id(vi) + next_topo);
         }
-        next_topo += part_tcount;
+        next_topo = next_topo.checked_add(part_tcount).ok_or("region topology count overflow")?;
         mesh.vertices.extend(part.vertices);
         mesh.indices.extend(part.indices.into_iter().map(|f| f.map(|i| i + base)));
     }

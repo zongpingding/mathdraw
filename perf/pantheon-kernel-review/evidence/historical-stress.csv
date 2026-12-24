@@ -1,0 +1,10 @@
+run,case,view,scc_count,max_scc_meshes,max_scc_tris,auto_split_hits,strict_scope_hits,greedy_sheet_hits,split_component_us,order_us,finish_us,projected
+20261224-040822-7rscy6do,16-pantheon-cutaway-0,1,2,9,2116,2,0,1,860509,908984,36631,15520
+20261224-040822-7rscy6do,16-pantheon-cutaway-0,2,3,3,1664,2,0,2,1270,68466,49902,15641
+20261224-040822-7rscy6do,16-pantheon-cutaway-0,3,3,9,3168,2,0,2,203466,265692,35710,14432
+20261224-050942-g_mbwamd,15-pantheon-exterior-0,1,1,2,822,0,0,1,0,68856,93307,20164
+20261224-050942-g_mbwamd,15-pantheon-exterior-0,2,1,2,822,0,0,1,0,107119,94478,20156
+20261224-050942-g_mbwamd,15-pantheon-exterior-0,3,1,2,822,0,0,1,0,57854,94580,20248
+20261224-050942-g_mbwamd,16-pantheon-cutaway-0,1,2,9,2116,0,0,1,1123843,1161262,36483,14562
+20261224-050942-g_mbwamd,16-pantheon-cutaway-0,2,3,3,1664,0,0,2,538,49531,40055,14751
+20261224-050942-g_mbwamd,16-pantheon-cutaway-0,3,3,9,3168,0,0,2,118702,169697,34540,13816

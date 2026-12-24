@@ -7,6 +7,7 @@ module MathDraw.Core.Ops
   , meshRevolve
   , meshLoft
   , meshRegion
+  , meshExtrude
   , meshSweep
   , regionFromPath
   , regionFromAsset
@@ -150,6 +151,7 @@ meshRevolve opts profRz (a0, a1) uSegs
             , ("opts", MpMap
                 [ ("clamp_full_turn", MpBool (revolveClampFull opts))
                 , ("closed_v", MpBool (revolveClosedV opts))
+                , ("cap_ends", MpBool (revolveCapEnds opts))
                 ])
             ]
       in rpcDraw req parseMeshHandle
@@ -168,14 +170,22 @@ meshLoft (LoftSpec uSegs vSubdivs closedU smoothV) sections
             ]
       in rpcDraw req parseMeshHandle
 
-meshRegion :: Maybe ExtrudeSpec -> Region2 -> Draw Mesh3D
-meshRegion solid (Region2 h)
-  | maybe False (\e -> extrudeVSegs e < 1) solid = invalidSegments
+meshRegion :: Region2 -> Draw Mesh3D
+meshRegion (Region2 h) =
+  let req = MpMap
+        [ ("op", MpStr "RegisterRegion")
+        , ("region", MpUInt h)
+        ]
+  in rpcDraw req parseMeshHandle
+
+meshExtrude :: ExtrudeSpec -> Region2 -> Draw Mesh3D
+meshExtrude spec (Region2 h)
+  | extrudeVSegs spec < 1 = invalidSegments
   | otherwise =
       let req = MpMap
-            [ ("op", MpStr "RegisterRegion")
+            [ ("op", MpStr "RegisterExtrude")
             , ("region", MpUInt h)
-            , ("extrusion", encMaybe encExtrude solid)
+            , ("extrusion", encExtrude spec)
             ]
       in rpcDraw req parseMeshHandle
 

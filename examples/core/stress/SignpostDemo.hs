@@ -13,7 +13,7 @@ import MathDraw.Core.Tuning (TuningSpec (..))
 -- Pure MathDraw.Core v3:
 --   - Left panel:  2D Cross-Section via Overlay2DLayer + Path2DItem + StampedAsset2D
 --   - Right panel: True 3D solids (meshCylinder Fixed Support, meshCylinder Steel Post,
---                  meshRegion Signboard), exact dimetric2 orthographic CameraSpec,
+--                  meshExtrude Signboard), exact dimetric2 orthographic CameraSpec,
 --                  ConeMarker3D arrows (axes, loads, dimensions, 36 distributed load arrows),
 --                  uniform natural-height LaTeX assetFormula labels.
 -- =========================================================================
@@ -221,7 +221,7 @@ buildRightPanel engineering external = do
 
   signReg <- regionFromPath FillNonZero (AssetFlattenSpec 10)
     [MoveTo (-0.25, -0.25), LineTo (4.0, -0.25), LineTo (4.0, 0.25), LineTo (-0.25, 0.25), ClosePath]
-  signRaw <- meshRegion (Just (ExtrudeSpec 1.0 1 True)) signReg
+  signRaw <- meshExtrude (ExtrudeSpec 1.0 1 True) signReg
 
   let edgeSil = SilhouetteSpec (Just (strokeSolid (rgb 0.08 0.08 0.10) 0.55)) Nothing
 

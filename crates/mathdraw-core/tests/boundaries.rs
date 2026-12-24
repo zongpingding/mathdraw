@@ -318,7 +318,7 @@ fn same_open_cone_from_four_constructors() {
 fn constant_section_extrusion_is_a_prism_and_keeps_corners() {
     let profile = [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)];
     let m = ProfileRegion { outer: profile.map(|(x, y)| [x, y]).to_vec(), holes: vec![] }
-        .mesh(Some(ExtrudeSpec { height: 2., ..Default::default() }))
+        .mesh_extrude(ExtrudeSpec { height: 2., ..Default::default() })
         .unwrap();
     assert!(m.vertices.iter().all(|v| v.pos.truncate().length_squared() == 2.));
     assert!(is_watertight_mesh(&m));
