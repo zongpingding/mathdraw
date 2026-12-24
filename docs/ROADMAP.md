@@ -75,7 +75,7 @@ Core 支持 `prepareScene`、持久网格节点 ID、`measurePreparedFrame` 和 
 - **结构化错误匹配**：基于 `DrawError String String` 提供 `DrawErrorKind` 与模式匹配助手（如 `isInvalidHandle`、`matchDrawError`），避免上层业务手写字符串比对。
 - **值域校验构造器（Smart Constructors）**：对 `Color`（分量钳位到 `[0, 1]`）与 `Mat4`（保证 16 元有限值与仿射约束）提供安全构造入口，同时保持 `Core` 层数据构造子完全透明。
 - **具名语义封装**：为参数易混淆的组合助手（如 `MathDraw.Plain.extrudeAsset` 中区分 2D 资源缩放高度 `assetWorldHeight` 与 Z 向拉伸深度 `extrudeHeight`）提供高可读性具名接口。
-- **高阶绘图组件**：三维坐标系与刻度、自动标注避让、出版级配色主题与多子图编号排版。
+- **高阶绘图组件**：三维坐标系与刻度、自动标注避让、出版级配色主题与多子图编号排版（二维两层出版主题 `MathDraw.Lab.Theme`、二维尺规作图库 `MathDraw.Lab.Euclid` 与声明式几何约束求解/定理猜想发现引擎 `MathDraw.Lab.GeometricScene` 已在 `lab/` 完成原型与样例验证，见 `lab/demos/ThemeShowcase.hs`、`lab/demos/EuclidShowcase.hs`、`lab/demos/AdvancedEuclid.hs` 与 `lab/demos/GeometricSceneShowcase.hs`）。
 
 ## 5. 几何内核的性能方向
 

@@ -336,6 +336,10 @@ def review_jobs():
         ("16_orbit_triptych", LAB_ROOT / "demos" / "OrbitMotion.hs", "figure"),
         ("16b_orbit_storyboard", LAB_ROOT / "demos" / "OrbitMotion.hs", "storyboard"),
         ("17_transform_comparison", LAB_ROOT / "demos" / "TransformComparison.hs", "figure"),
+        ("18_theme_showcase", LAB_ROOT / "demos" / "ThemeShowcase.hs", "figure"),
+        ("19_euclid_showcase", LAB_ROOT / "demos" / "EuclidShowcase.hs", "figure"),
+        ("20_advanced_euclid", LAB_ROOT / "demos" / "AdvancedEuclid.hs", "figure"),
+        ("21_geometric_scene", LAB_ROOT / "demos" / "GeometricSceneShowcase.hs", "figure"),
         ("style_01_paper", LAB_ROOT / "demos" / "StyleReplications.hs", "gauss01Paper"),
         ("style_07_textbook", LAB_ROOT / "demos" / "StyleReplications.hs", "work07Textbook"),
     ]

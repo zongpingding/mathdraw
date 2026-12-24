@@ -64,6 +64,19 @@ python3 lab/scripts/check_lab.py --bench   # Compile, shared-split, watch, and 3
 - `lab/evidence/api.tsv` — symbol-level usage & classification table
 - `lab/evidence/decisions.md` — final Group 6 architectural decisions, 6 deletion experiments, and 3 `MathDraw.Plain` comparisons
 
+## Publication Themes & Synthetic Euclidean Geometry
+
+- **`MathDraw.Lab.Theme`**: Two-layer visual styling separating global figure grammar (`FigureTheme`: TikZ stroke ladder, palette, `TypoTeXMath` / `TypoSans`, arrow tips) from composable 2D coordinate shells (`PlotChrome` merged via `<>`). Ships three orthogonal presets: `themeTextbook` (open origin axes, `stealth` arrows, transparent tick numerals, direct LaTeX curve labels), `themeMonograph` (print-first monochrome ink + automatic dash hierarchy), and `themeScientific` (boxed frame, sans-serif, grid, legend).
+- **`MathDraw.Lab.Euclid`**: Dedicated 2D synthetic Euclidean geometry DSL over `FigureTheme` (triangle centers, line/circle intersections, cubic Bezier circles/semicircles, `OverlayGroup` in/out circle clipping, right-angle & segment marks, directional LaTeX labels).
+- **`MathDraw.Lab.GeometricScene`**: Pure-Haskell declarative 2D geometric constraint solver & automated conjecture finder inspired by Wolfram `GeometricScene` (forward-mode dual numbers, multi-start Levenberg-Marquardt, `RandomInstance`, `GeometricSolveValues`, `GeometricTest`, `FindGeometricConjectures`, `UnconstrainedParameters`, and `GeometricStep`).
+
+```bash
+lab/scripts/mathdraw-lab lab/demos/ThemeShowcase.hs -o lab/out/theme_showcase.pdf
+lab/scripts/mathdraw-lab lab/demos/EuclidShowcase.hs -o lab/out/euclid_showcase.pdf
+lab/scripts/mathdraw-lab lab/demos/AdvancedEuclid.hs -o lab/out/advanced_euclid.pdf
+lab/scripts/mathdraw-lab lab/demos/GeometricSceneShowcase.hs -o lab/out/geometric_scene_showcase.pdf
+```
+
 ## Text studies
 
 [Typography and region layout](evidence/text-studies.md) provides two runnable demos and six individual checks. [Formula backends](evidence/formula-backends.md) compares LaTeX, Typst and an optional live rtex session. The Lab uses public Core operations and its own Cabal project.

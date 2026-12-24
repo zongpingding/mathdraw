@@ -388,12 +388,167 @@ v3y (_, b, _) = b
 v3z :: (a, b, c) -> c
 v3z (_, _, c) = c
 
+runThemeTests :: IO ()
+runThemeTests = do
+  let tbChrome = resolvePlotChrome (ptChrome themeTextbook) emptyChrome
+      tbGrid   = resolvePlotChrome (ptChrome themeTextbook) (gridMajor <> arrowsBoth)
+      mgChrome = resolvePlotChrome (ptChrome themeMonograph) emptyChrome
+      scChrome = resolvePlotChrome (ptChrome themeScientific) emptyChrome
+  assertEq "themeTextbook defaults to open origin axes" AxesOriginCross (rpcAxisLayout tbChrome)
+  assertEq "themeTextbook defaults to transparent tick bg" TickBgTransparent (rpcTickBackground tbChrome)
+  assertEq "themeTextbook defaults to grid off" GridNone (rpcGrid tbChrome)
+  assertEq "PlotChrome override enables grid and both arrows" (GridMajor, ArrowsBoth) (rpcGrid tbGrid, rpcArrows tbGrid)
+  assertEq "themeMonograph uses LaTeX arrow tips" TipLatex (ftArrowTip (ptFigure themeMonograph))
+  assertEq "themeMonograph defaults to transparent tick bg" TickBgTransparent (rpcTickBackground mgChrome)
+  assertEq "themeScientific defaults to boxed axes" AxesBoxed (rpcAxisLayout scChrome)
+  assertEq "themeMonograph primary curve is solid" [] (figureMonographDash 0)
+  assertTrue "themeMonograph secondary curve is dashed" (not (null (figureMonographDash 1)))
+
+runEuclidTests :: IO ()
+runEuclidTests = do
+  let a = (0.0, 0.0)
+      b = (6.0, 0.0)
+      c = (0.8, 4.0)
+      o = circumcenter a b c
+      g = centroid a b c
+      n = eulerCenter a b c
+      h = orthocenter a b c
+      rCircum = dist2 o a
+      (eCen, rNine) = ninePointCircle a b c
+      (ja, jb, jc) = excenters a b c
+      (_, rEa) = excircle a b c
+      (_, rEb) = excircle b c a
+      (_, rEc) = excircle c a b
+      sp = spiekerCenter a b c
+      k  = lemoinePoint a b c
+      q  = interLL k o n sp
+  assertTrue "nine-point radius equals R/2" (abs (rNine - 0.5 * rCircum) < 1.0e-11)
+  assertTrue "nine-point center equals midpoint(O, H)" (dist2 eCen (midpoint2 o h) < 1.0e-11)
+  assertTrue "Euler line O-G-H satisfies OG = OH/3" (dist2 g (lerp2 (1.0 / 3.0) o h) < 1.0e-11)
+  assertTrue "Apollonius center Q has equal tangent reach to all 3 excircles"
+    (let da = dist2 q ja + rEa
+         db = dist2 q jb + rEb
+         dc = dist2 q jc + rEc
+     in abs (da - db) < 1.0e-9 && abs (db - dc) < 1.0e-9)
+  let pInv = invertPoint (0.0, 0.0) 2.0 (4.0, 0.0)
+      pBack = invertPoint (0.0, 0.0) 2.0 pInv
+  assertTrue "circle inversion maps (4,0) to (1,0) across r=2" (dist2 pInv (1.0, 0.0) < 1.0e-12)
+  assertTrue "circle inversion is an involution" (dist2 pBack (4.0, 0.0) < 1.0e-12)
+  case poincareGeodesic (0.4, 0.1) (-0.2, 0.5) of
+    Left _ -> assertTrue "non-collinear Poincare geodesic should be a circle" False
+    Right (gc, gr) ->
+      let d2 = dist2 gc (0.0, 0.0) ^ (2 :: Int)
+      in assertTrue "Poincare geodesic circle is orthogonal to unit disk" (abs (d2 - gr * gr - 1.0) < 1.0e-11)
+
+runGeometricSceneTests :: IO ()
+runGeometricSceneTests = do
+  let (vA, s1) = addFixedPoint (0.0, 0.0) emptyScene
+      (vB, s2) = addFixedPoint (5.6, 0.0) s1
+      (vC, s3) = addFixedPoint (1.5, 4.1) s2
+      (c1, s4) = addFreeCircle (1.2, 0.9) 0.7 s3
+      (c2, s5) = addFreeCircle (3.6, 0.8) 0.7 s4
+      (c3, s6) = addFreeCircle (1.8, 2.5) 0.7 s5
+      malfattiSpec = addConstraints
+        [ CTangentLineSigned c1 vA vB 1.0, CTangentLineSigned c1 vC vA 1.0
+        , CTangentLineSigned c2 vA vB 1.0, CTangentLineSigned c2 vB vC 1.0
+        , CTangentLineSigned c3 vB vC 1.0, CTangentLineSigned c3 vC vA 1.0
+        , CTangentExt c1 c2, CTangentExt c2 c3, CTangentExt c3 c1
+        , CPositiveRadius c1 0.1, CPositiveRadius c2 0.1, CPositiveRadius c3 0.1
+        ] s6
+  case solveScene defaultSolveConfig malfattiSpec of
+    Left err -> assertTrue ("Malfatti solve failed: " ++ err) False
+    Right sol -> do
+      assertTrue "Malfatti residual < 1e-10" (srMaxResidual sol < 1.0e-10)
+      let (o1, r1) = solvedCircle sol c1
+          (o2, r2) = solvedCircle sol c2
+          (o3, r3) = solvedCircle sol c3
+      assertTrue "Malfatti c1-c2 externally tangent" (abs (dist2 o1 o2 - (r1 + r2)) < 1.0e-9)
+      assertTrue "Malfatti c2-c3 externally tangent" (abs (dist2 o2 o3 - (r2 + r3)) < 1.0e-9)
+      assertTrue "Malfatti c3-c1 externally tangent" (abs (dist2 o3 o1 - (r3 + r1)) < 1.0e-9)
+
+  let (cOut, t1) = addFixedCircle (0.0, 0.0) 1.0 emptyScene
+      (cIn,  t2) = addFreeCircle (0.28, 0.0) 0.30 t1
+      addRing i sc =
+        let ang = 2.0 * pi * fromIntegral (i :: Int) / 6.0
+        in addFreeCircle (0.65 * cos ang, 0.65 * sin ang) 0.28 sc
+      (k0, t3) = addRing 0 t2
+      (k1, t4) = addRing 1 t3
+      (k2, t5) = addRing 2 t4
+      (k3, t6) = addRing 3 t5
+      (k4, t7) = addRing 4 t6
+      (k5, t8) = addRing 5 t7
+      ring = [k0, k1, k2, k3, k4, k5]
+      steinerSpec = addConstraints
+        ( [CFixCircleCenter cIn (0.28, 0.0), CPositiveRadius cIn 0.08]
+          ++ [CTangentInt cOut k | k <- ring]
+          ++ [CTangentExt cIn  k | k <- ring]
+          ++ [CTangentExt a b | (a, b) <- zip ring (drop 1 ring ++ [k0])]
+          ++ [CPositiveRadius k 0.05 | k <- ring]
+        ) t8
+  case solveScene defaultSolveConfig steinerSpec of
+    Left err -> assertTrue ("Steiner 6-chain solve failed: " ++ err) False
+    Right sol -> do
+      assertTrue "Steiner 6-chain residual < 1e-10" (srMaxResidual sol < 1.0e-10)
+      let (_, rIn) = solvedCircle sol cIn
+      assertTrue "Steiner inner radius is positive and < 0.72" (rIn > 0.1 && rIn < 0.72)
+
+  -- Wolfram-style RandomInstance, GeometricSolveValues, GeometricTest, FindGeometricConjectures
+  let (scVar, (vA', vB', vC', vD'), (m1, m2, m3, m4)) = sceneVarignon
+      varSols = randomInstances 11 4 defaultSolveConfig scVar
+      varConjs = findGeometricConjectures 11 4 scVar
+      areaQuad a b c d = ExprAdd (ExprArea a b c) (ExprArea a c d)
+      ratioExpr = ExprDiv (areaQuad m1 m2 m3 m4) (areaQuad vA' vB' vC' vD')
+  assertTrue "Varignon RandomInstance produces 4 valid instances" (length varSols == 4)
+  assertTrue "Varignon GeometricSolveValues area ratio == 0.5 across all instances"
+    (all (\sol -> abs (geometricSolveValue sol ratioExpr - 0.5) < 1.0e-9) varSols)
+  assertTrue "Varignon GeometricTest confirms convex quad"
+    (toPassed (geometricTest 1.0e-6 varSols (PredConvex [vA', vB', vC', vD'])))
+  assertTrue "FindGeometricConjectures discovers M1M2 || M3M4"
+    (any (\c -> conjKind c == ConjParallel "M1" "M2" "M3" "M4") varConjs)
+  assertTrue "FindGeometricConjectures discovers |M1M2| = |M3M4|"
+    (any (\c -> conjKind c == ConjEqualDist "M1" "M2" "M3" "M4") varConjs)
+
+  let (scEuler, _, _) = sceneEulerLine
+      eulerConjs = findGeometricConjectures 5 4 scEuler
+  assertTrue "Euler scene has 3 GeometricSteps" (length (sceneSteps scEuler) == 3)
+  assertTrue "FindGeometricConjectures discovers Euler line Collinear(O, G, H)"
+    (any (\c -> conjKind c == ConjCollinear "O" "G" "H") eulerConjs)
+
+  let (scSimson, _, _, _, _) = sceneSimsonLine
+      simsonConjs = findGeometricConjectures 7 4 scSimson
+  assertTrue "FindGeometricConjectures discovers Simson line Collinear(D, E, F)"
+    (any (\c -> conjKind c == ConjCollinear "D" "E" "F") simsonConjs)
+
+  -- Inscribed angle + concyclic + region membership test
+  let (qA, u1) = addFixedPointNamed "A" (1.0, 0.0) emptyScene
+      (qB, u2) = addFixedPointNamed "B" (0.0, 1.0) u1
+      (qC, u3) = addFixedPointNamed "C" (-1.0, 0.0) u2
+      (qD, u4) = addFreePointNamed  "D" (0.2, -0.8) u3
+      (qM, u5) = addFreePointNamed  "M" (0.1, 0.2) u4
+      scConc = addConstraints
+        [ CConcyclic qA qB qC qD
+        , CAngleVal qA qD qC (pi / 2.0)
+        , CDistEq qA qD 1.2
+        , CInTriangle qM qA qB qC 0.1
+        ] u5
+  case solveScene defaultSolveConfig scConc of
+    Left err -> assertTrue ("Concyclic/Angle/InTriangle solve failed: " ++ err) False
+    Right sol -> do
+      assertTrue "Concyclic + AngleVal + InTriangle residual < 1e-9" (srMaxResidual sol < 1.0e-9)
+      assertTrue "GeometricTest confirms Concyclic(A,B,C,D)"
+        (toPassed (geometricTest 1.0e-6 [sol] (PredConcyclic qA qB qC qD)))
+      assertTrue "GeometricTest confirms InTriangle(M,A,B,C)"
+        (toPassed (geometricTest 1.0e-6 [sol] (PredInTriangle qM qA qB qC)))
+
 main :: IO ()
 main = do
   runPurePlotTests
   runPureMat4Tests
   runGroup3PureTests
   runGroup4PureTests
+  runThemeTests
+  runEuclidTests
+  runGeometricSceneTests
   sock <- daemonSocketFromEnv
   runLiveDaemonTests sock
   putStrLn "ALL LABSPEC TESTS PASSED."
