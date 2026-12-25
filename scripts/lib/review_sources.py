@@ -92,6 +92,11 @@ def _build_source_maps():
             (15, "PantheonStage1Demo"),
             (16, "PantheonStage2Demo"),
             (17, "GridOccludersDemo"),
+            (18, "CylinderGeodesicsDemo"),
+            (19, "BorromeanSeifertDemo"),
+            (20, "GyroidHeatExchangerDemo"),
+            (21, "SixHundredCellDemo"),
+            (22, "GothicRoseWindowDemo"),
         ]:
             stress_map.setdefault(num, f"stress.{mod}.hs")
 

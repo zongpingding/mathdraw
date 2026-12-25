@@ -26,6 +26,11 @@ import qualified ChainedBoolDemo
 import qualified PantheonStage1Demo
 import qualified PantheonStage2Demo
 import qualified GridOccludersDemo
+import qualified CylinderGeodesicsDemo
+import qualified BorromeanSeifertDemo
+import qualified GyroidHeatExchangerDemo
+import qualified SixHundredCellDemo
+import qualified GothicRoseWindowDemo
 
 data Profile = Smoke | Full | Selected
   deriving (Show)
@@ -133,6 +138,11 @@ catalog =
   , makeCase 16 ["16-pantheon-cutaway"] [Full, Selected] (panel PantheonStage2Demo.buildScene)
   , makeCase 16 ["16-pantheon-unsplit"] [Selected] (panel PantheonStage2Demo.buildUnsplitScene)
   , makeCase 17 ["17-grid-occluders"] [Full, Selected] (panel GridOccludersDemo.buildScene)
+  , makeCase 18 ["18-cylinder-geodesics"] [Full, Selected] (panel CylinderGeodesicsDemo.buildScene)
+  , makeCase 19 ["19-borromean-seifert"] [Full, Selected] (panel BorromeanSeifertDemo.buildScene)
+  , makeCase 20 ["20-gyroid-heat-exchanger"] [Full, Selected] (panel GyroidHeatExchangerDemo.buildScene)
+  , makeCase 21 ["21-six-hundred-cell"] [Full, Selected] (panel SixHundredCellDemo.buildScene)
+  , makeCase 22 ["22-gothic-rose-window"] [Full, Selected] (panel GothicRoseWindowDemo.buildScene)
   ]
 
 extraCase :: [String] -> Maybe Case
