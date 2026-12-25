@@ -6,6 +6,13 @@ use std::collections::HashSet;
 
 use super::scene::{build_scene_from_ref, resolve_camera, resolve_overlay_layer, scene_inputs};
 
+fn validate_viewport(viewport_pt: [f64; 2]) -> Result<(), crate::protocol::EngineError> {
+    if !viewport_pt[0].is_finite() || !viewport_pt[1].is_finite() || viewport_pt[0] <= 0.0 || viewport_pt[1] <= 0.0 {
+        return Err(crate::protocol::EngineError::new("INVALID_VIEWPORT", "expected positive finite viewport"));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub(super) fn render_2d(
     viewport_pt: [f64; 2],
@@ -14,6 +21,9 @@ pub(super) fn render_2d(
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
+    if let Err(error) = validate_viewport(viewport_pt) {
+        return RpcResponse::Err { error };
+    }
     let options = view_ref.render;
     if options.fog.is_some_and(|f| !f.valid()) {
         return RpcResponse::Err {
@@ -57,6 +67,9 @@ pub(super) fn render_2d(
 }
 
 pub(super) fn project_point(camera: CameraRef, viewport_pt: [f64; 2], point: [f64; 3]) -> RpcResponse {
+    if let Err(error) = validate_viewport(viewport_pt) {
+        return RpcResponse::Err { error };
+    }
     let cam = resolve_camera(&camera);
     let pt = cam.project_point(DVec3::from_array(point), (viewport_pt[0], viewport_pt[1])).map(|(p2, _)| [p2.x, p2.y]);
     RpcResponse::ProjectedPt { point: pt }
@@ -171,10 +184,8 @@ pub(super) fn measure_scene(
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
-    if !viewport_pt[0].is_finite() || !viewport_pt[1].is_finite() || viewport_pt[0] <= 0.0 || viewport_pt[1] <= 0.0 {
-        return RpcResponse::Err {
-            error: crate::protocol::EngineError::new("INVALID_VIEWPORT", "expected positive finite viewport"),
-        };
+    if let Err(error) = validate_viewport(viewport_pt) {
+        return RpcResponse::Err { error };
     }
     let inputs = match scene_inputs(scene_ref, cache, pins) {
         Ok(v) => v,
@@ -221,6 +232,9 @@ pub(super) fn render_2d_overlay(
     cache: &mut DaemonCache,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
+    if let Err(error) = validate_viewport(viewport_pt) {
+        return RpcResponse::Err { error };
+    }
     let mut handles = Vec::new();
     super::scene::collect_overlay_asset_handles(layer_ref, &mut handles);
     if handles.iter().any(|&h| cache.asset_ref(h).is_none()) {
@@ -266,6 +280,9 @@ pub(super) fn render_2d_concurrent(
     cache: &std::sync::Mutex<DaemonCache>,
     pins: &mut HashSet<GeomHandle>,
 ) -> RpcResponse {
+    if let Err(error) = validate_viewport(viewport_pt) {
+        return RpcResponse::Err { error };
+    }
     let options = view_ref.render;
     if options.fog.is_some_and(|f| !f.valid()) {
         return RpcResponse::Err {
@@ -419,6 +436,19 @@ mod tests {
     use super::*;
     use crate::dispatch::raster::build_pixel_asset;
     use crate::protocol::{OverlayNodeRef, PixelAssetRequest, StampedAssetRef};
+
+    #[test]
+    fn rejects_non_positive_or_non_finite_viewport() {
+        let mut cache = DaemonCache::new(Default::default());
+        let mut pins = HashSet::new();
+        let layer = Overlay2DLayerRef::default();
+        for vp in [[0.0, 100.0], [100.0, -5.0], [f64::NAN, 100.0]] {
+            let RpcResponse::Err { error } = render_2d_overlay(vp, &layer, &mut cache, &mut pins) else {
+                panic!("expected INVALID_VIEWPORT for {vp:?}");
+            };
+            assert_eq!(error.code, "INVALID_VIEWPORT");
+        }
+    }
 
     #[test]
     fn overlay_renders_stamped_pixel_asset() {

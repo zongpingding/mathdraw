@@ -10,6 +10,15 @@ use std::collections::HashSet;
 fn build_primitive_mesh(spec: &PrimitiveSpec) -> Result<TriMesh3D, EngineError> {
     match spec {
         PrimitiveSpec::Cylinder { center, radius, z_min, z_max, u_segs, v_segs, capped } => {
+            if !center.iter().all(|v| v.is_finite())
+                || !radius.is_finite()
+                || *radius <= 0.0
+                || !z_min.is_finite()
+                || !z_max.is_finite()
+                || z_max <= z_min
+            {
+                return Err(EngineError::new("SOLIDS_ERROR", "invalid cylinder dimensions"));
+            }
             Ok(TriMesh3D::cylinder(CylinderSpec {
                 center: DVec3::from_array(*center),
                 radius: *radius,
@@ -20,12 +29,17 @@ fn build_primitive_mesh(spec: &PrimitiveSpec) -> Result<TriMesh3D, EngineError> 
                 capped: *capped,
             }))
         }
-        PrimitiveSpec::Sphere { center, radius, u_segs, v_segs } => Ok(TriMesh3D::sphere(SphereSpec {
-            center: DVec3::from_array(*center),
-            radius: *radius,
-            u_segs: *u_segs,
-            v_segs: *v_segs,
-        })),
+        PrimitiveSpec::Sphere { center, radius, u_segs, v_segs } => {
+            if !center.iter().all(|v| v.is_finite()) || !radius.is_finite() || *radius <= 0.0 {
+                return Err(EngineError::new("SOLIDS_ERROR", "invalid sphere center or radius"));
+            }
+            Ok(TriMesh3D::sphere(SphereSpec {
+                center: DVec3::from_array(*center),
+                radius: *radius,
+                u_segs: *u_segs,
+                v_segs: *v_segs,
+            }))
+        }
         PrimitiveSpec::Cone { center, r_bottom, r_top, height, u_segs, v_segs, capped, apex_eps_ratio } => {
             let cone_spec = ConeSpec {
                 center: DVec3::from_array(*center),
@@ -403,5 +417,23 @@ mod tests {
         let spec = PrimitiveSpec::Sphere { center: [0.; 3], radius: 1., u_segs: 6, v_segs: 3 };
         let resp = set_vertex_colors(&GeomInput::Inline(spec), &[[1.0, 0.0, 0.0]], &mut cache, &mut pins);
         assert!(matches!(resp, RpcResponse::Err { error } if error.code == "VERTEX_COLOR_LENGTH_MISMATCH"));
+    }
+
+    #[test]
+    fn rejects_degenerate_sphere_and_cylinder_primitives() {
+        let bad_sphere_zero = PrimitiveSpec::Sphere { center: [0.0; 3], radius: 0.0, u_segs: 16, v_segs: 8 };
+        let bad_sphere_nan = PrimitiveSpec::Sphere { center: [0.0; 3], radius: f64::NAN, u_segs: 16, v_segs: 8 };
+        let bad_cyl_z = PrimitiveSpec::Cylinder {
+            center: [0.0; 3],
+            radius: 1.0,
+            z_min: 1.0,
+            z_max: 1.0,
+            u_segs: 16,
+            v_segs: 4,
+            capped: true,
+        };
+        assert_eq!(build_primitive_mesh(&bad_sphere_zero).unwrap_err().code, "SOLIDS_ERROR");
+        assert_eq!(build_primitive_mesh(&bad_sphere_nan).unwrap_err().code, "SOLIDS_ERROR");
+        assert_eq!(build_primitive_mesh(&bad_cyl_z).unwrap_err().code, "SOLIDS_ERROR");
     }
 }

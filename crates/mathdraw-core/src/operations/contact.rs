@@ -55,13 +55,13 @@ fn overlap(a: Face, b: Face, p: &[DVec3]) -> bool {
         0 => intersects(x, y),
         1 => {
             // With a common point, an illegal intersection must reach an opposite edge.
-            let i = shared.iter().position(|s| *s).unwrap();
-            let j = b.iter().position(|v| *v == a[i]).unwrap();
+            let Some(i) = shared.iter().position(|s| *s) else { return true };
+            let Some(j) = b.iter().position(|v| *v == a[i]) else { return true };
             intersects(opposite(x, i), y) || intersects(x, opposite(y, j))
         }
         2 => {
-            let i = shared.iter().position(|s| !*s).unwrap();
-            let j = b.iter().position(|v| !a.contains(v)).unwrap();
+            let Some(i) = shared.iter().position(|s| !*s) else { return true };
+            let Some(j) = b.iter().position(|v| !a.contains(v)) else { return true };
             let origin = x[(i + 1) % 3];
             let edge = x[(i + 2) % 3] - origin;
             let nx = edge.cross(x[i] - origin);
@@ -122,4 +122,11 @@ fn rejects_thin_sheet_crossing_and_adjacent_overlap() {
     assert!(overlap([0, 1, 2], [1, 0, 3], &q));
     q[3].y = -0.2;
     assert!(!overlap([0, 1, 2], [1, 0, 3], &q));
+}
+
+#[test]
+fn degenerate_duplicate_vertex_face_does_not_panic() {
+    let p = [DVec3::ZERO, DVec3::X, DVec3::Y];
+    assert!(overlap([0, 1, 2], [0, 0, 1], &p));
+    assert!(overlap([0, 0, 1], [0, 1, 2], &p));
 }

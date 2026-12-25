@@ -236,8 +236,12 @@ pub(super) fn intersect_surfaces(
         Ok(pair) => pair,
         Err(msg) => return RpcResponse::Err { error: EngineError::new("SSI_ERROR", msg) },
     };
-    let eq1 = mathdraw_cas_worker::protocol::canonical(&expr[0]).unwrap();
-    let eq2 = mathdraw_cas_worker::protocol::canonical(&expr[1]).unwrap();
+    let (eq1, eq2) = match mathdraw_cas_worker::protocol::canonical(&expr[0])
+        .and_then(|a| mathdraw_cas_worker::protocol::canonical(&expr[1]).map(|b| (a, b)))
+    {
+        Ok(pair) => pair,
+        Err(msg) => return RpcResponse::Err { error: EngineError::new("SSI_ERROR", msg) },
+    };
     let inputs = hash_serde(&(
         &eq1,
         &eq2,
