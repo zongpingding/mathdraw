@@ -336,10 +336,14 @@ rectPath x y w h mFill mStroke =
 
 circlePath2D :: C.Pt2 -> Double -> [C.PathCmd]
 circlePath2D (cx, cy) r =
-  let n = 16 :: Int
-      pts = [(cx + r * cos (2.0 * pi * fromIntegral i / fromIntegral n),
-              cy + r * sin (2.0 * pi * fromIntegral i / fromIntegral n)) | i <- [0 .. n - 1]]
-  in polylineToPathCmds pts ++ [C.ClosePath]
+  let k = 0.5522847498307936 * r
+  in [ C.MoveTo (cx + r, cy)
+     , C.CubicTo (cx + r, cy + k) (cx + k, cy + r) (cx, cy + r)
+     , C.CubicTo (cx - k, cy + r) (cx - r, cy + k) (cx - r, cy)
+     , C.CubicTo (cx - r, cy - k) (cx - k, cy - r) (cx, cy - r)
+     , C.CubicTo (cx + k, cy - r) (cx + r, cy - k) (cx + r, cy)
+     , C.ClosePath
+     ]
 
 colorbarItems :: PlotRect -> (Double, Double) -> [C.Path2DItem]
 colorbarItems rect _ =

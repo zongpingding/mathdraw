@@ -1,7 +1,6 @@
 -- Work 02: Explicit module mode with multiple curves, legend, and secondary target.
 module QuickPlot2D
   ( figure
-  , envelope
   ) where
 
 import MathDraw.Lab
@@ -30,16 +29,3 @@ figure =
     |> withViewport 308.0 218.0
     |> render2d
 
-envelope :: Figure
-envelope =
-  plotWith (strokeOf crimsonRed 1.45) (Just "+env") envPos (-3.5, 3.5)
-    |> addCurve (strokeOf forestGreen 1.45) (Just "-env") envNeg (-3.5, 3.5)
-    |> withXRange (-3.5, 3.5)
-    |> withYRange (-1.15, 1.15)
-    |> withAxes
-    |> withGrid
-    |> withLegend
-    |> withTitle "Gaussian Envelope"
-    |> withLabels "x" "y"
-    |> withViewport 288.0 208.0
-    |> render2d

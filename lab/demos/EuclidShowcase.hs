@@ -179,27 +179,23 @@ rosetteClip =
       ptN = midpoint2 ptA ptD
       ptO = midpoint2 ptB ptC
       ptP = midpoint2 ptC ptD
-      r   = 3.0
 
       tealFill = rgba 0.14 0.56 0.56 0.22
       tealEdge = rgba 0.16 0.56 0.56 0.85
       arcGray  = rgba 0.55 0.58 0.60 0.85
       fineW    = ssThin ss * 0.90
 
-      items =
-        [ euClipCircleOut ptM r [euClipCircleOut ptP r [euFillPolygon tealFill [ptM, ptN, ptP, ptO]]]
-        , euClipCircleOut ptN r [euClipCircleOut ptO r [euFillPolygon tealFill [ptM, ptN, ptP, ptO]]]
-        , euClipCircleIn  ptP r [euClipCircleIn  ptN r [euFillPolygon tealFill [ptN, ptP, ptD]]]
-        , euClipCircleIn  ptO r [euClipCircleIn  ptP r [euFillPolygon tealFill [ptP, ptC, ptO]]]
-        , euClipCircleIn  ptM r [euClipCircleIn  ptO r [euFillPolygon tealFill [ptO, ptB, ptM]]]
-        , euClipCircleIn  ptN r [euClipCircleIn  ptM r [euFillPolygon tealFill [ptA, ptM, ptN]]]
-        , euSemicircle arcGray fineW ptM ptB
+      semis =
+        [ euSemicircle arcGray fineW ptM ptB
         , euSemicircle arcGray fineW ptN ptA
         , euSemicircle arcGray fineW ptO ptC
         , euSemicircle arcGray fineW ptP ptD
-        , euPolygon tealEdge fineW [ptA, ptB, ptC, ptD]
+        ]
+      squares =
+        [ euPolygon tealEdge fineW [ptA, ptB, ptC, ptD]
         , euPolygon tealEdge fineW [ptM, ptN, ptP, ptO]
         ]
+      items = euFillEvenOdd tealFill (squares ++ semis) : semis ++ squares
   in renderEuclid (euclidScene fig (0.0, 6.0, 0.0, 6.0) (C.Viewport 220.0 220.0) items)
 
 -- ============================================================================

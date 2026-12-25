@@ -111,15 +111,21 @@ class ReviewDocument:
         root = {"/Type": "/Outlines"}
         root_id = self.put(root)
         groups = []
+        total_kids = 0
         for name, batch in groupby(rows, key=lambda row: row[2]):
             group = list(batch)
             parent = item(name, group[0][0])
-            children = [item(path.stem, start) for start, _, _, path in group]
+            dedup = []
+            for start, _, _, _, bookmark in group:
+                if not dedup or dedup[-1][0] != bookmark:
+                    dedup.append((bookmark, start))
+            children = [item(bm, start) for bm, start in dedup]
+            total_kids += len(children)
             ref = self.put(parent)
             parent.update(link(ref, [(self.put(c), c) for c in children]))
             groups.append((ref, parent))
         root.update(link(root_id, groups))
-        root["/Count"] += len(rows)
+        root["/Count"] += total_kids
         catalog = self.objects["trailer"]["value"]["/Root"]
         self.put({**self.get(catalog), "/Outlines": root_id, "/PageMode": "/UseOutlines"}, catalog)
 
@@ -141,7 +147,14 @@ def prepare_review(source: Path, dest: Path, rows, width):
     subprocess.run(["qpdf", "--check", dest], check=True)
     outlines = json.loads(subprocess.check_output(["qpdf", "--json=2", "--json-key=outlines", dest]))["outlines"]
     targets = [(g["title"], c["title"], c["destpageposfrom1"]) for g in outlines for c in g["kids"]]
-    if targets != [(group, path.stem, start) for start, _, group, path in rows]:
+    expected = []
+    for name, batch in groupby(rows, key=lambda row: row[2]):
+        last_bm = None
+        for start, _, group, _, bookmark in batch:
+            if bookmark != last_bm:
+                expected.append((group, bookmark, start))
+                last_bm = bookmark
+    if targets != expected:
         raise ValueError("Review bookmarks do not match source pages")
     if width is not None:
         result = ReviewDocument(dest)

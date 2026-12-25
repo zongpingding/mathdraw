@@ -37,7 +37,7 @@ rightAngleMark :: Frame2D -> C.Pt2 -> C.Pt2 -> C.Pt2 -> Double -> C.Path2DItem
 rightAngleMark fr v p1 p2 reqSize =
   let d1 = vecSub p1 v
       d2 = vecSub p2 v
-      sz = min reqSize (0.35 * min (vecLen d1) (vecLen d2))
+      sz = min reqSize (0.26 * min (vecLen d1) (vecLen d2))
       u1 = vecScale sz (vecUnit d1)
       u2 = vecScale sz (vecUnit d2)
       q1 = toScreen fr (vecAdd v u1)
@@ -49,7 +49,7 @@ angleArcMark :: Frame2D -> C.Pt2 -> C.Pt2 -> C.Pt2 -> Double -> C.Color -> C.Pat
 angleArcMark fr v p1 p2 reqRad col =
   let d1 = vecSub p1 v
       d2 = vecSub p2 v
-      rad = min reqRad (0.32 * min (vecLen d1) (vecLen d2))
+      rad = min reqRad (0.24 * min (vecLen d1) (vecLen d2))
       a1 = atan2 (snd d1) (fst d1)
       a2 = atan2 (snd d2) (fst d2)
       diff = wrapPi (a2 - a1)
@@ -111,10 +111,10 @@ trianglePanel title (vw, vh) fr (a, b, c) (offAB, offAC) (lblAB, lblAC, lblHyp) 
       tri = C.Path2DItem
             [C.MoveTo sA, C.LineTo sB, C.LineTo sC, C.ClosePath]
             (Just (rgba 0.16 0.42 0.68 0.10)) C.FillNonZero
-            (Just ((strokeOf inkBlack 1.35) { C.strokeLineJoin = C.JoinMiter, C.strokeMiterLimit = 20 }))
-      rtMark = rightAngleMark fr a b c 0.42
-      arcB = angleArcMark fr b a c 0.55 forestGreen
-      arcC = angleArcMark fr c a b 0.50 warmAmber
+            (Just ((strokeOf inkBlack 1.35) { C.strokeLineJoin = C.JoinMiter, C.strokeMiterLimit = 3.0 }))
+      rtMark = rightAngleMark fr a b c 0.25
+      arcB = angleArcMark fr b a c 0.34 forestGreen
+      arcC = angleArcMark fr c a b 0.30 warmAmber
       dims = dimensionLine fr a b offAB ++ dimensionLine fr a c offAC
       midPt p q = (0.5 * (fst p + fst q), 0.5 * (snd p + snd q))
       dimAnchor p q off =

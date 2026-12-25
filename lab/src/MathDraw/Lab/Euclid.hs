@@ -42,6 +42,7 @@ module MathDraw.Lab.Euclid
   , euDashed
   , euPolygon
   , euFillPolygon
+  , euFillEvenOdd
   , euCircle
   , euFillCircle
   , euPoincarePoly
@@ -285,6 +286,7 @@ data EuclidItem
   | EuCircle C.Pt2 Double (Maybe C.Color) (Maybe C.StrokeStyle)
   | EuSemicircle C.Pt2 C.Pt2 C.StrokeStyle
   | EuClipped C.Pt2 Double Bool [EuclidItem]  -- center, radius, isOut, children
+  | EuFillEvenOdd C.Color [EuclidItem]        -- compound even-odd fill
   | EuPoint C.Pt2 Double C.Color Bool         -- center, radiusPt, color, hollow
   | EuRightAngle C.Pt2 C.Pt2 C.Pt2 Double C.StrokeStyle
   | EuSegmentMark C.Pt2 C.Pt2 Double C.StrokeStyle
@@ -315,6 +317,9 @@ euPolygon col w pts = EuPolygon pts Nothing (Just (strokeOf col w))
 
 euFillPolygon :: C.Color -> [C.Pt2] -> EuclidItem
 euFillPolygon col pts = EuPolygon pts (Just col) Nothing
+
+euFillEvenOdd :: C.Color -> [EuclidItem] -> EuclidItem
+euFillEvenOdd = EuFillEvenOdd
 
 euCircle :: C.Color -> Double -> C.Pt2 -> Double -> EuclidItem
 euCircle col w c r = EuCircle c r Nothing (Just (strokeOf col w))
@@ -477,6 +482,13 @@ emitItem vw vh uScale toScr item = case item of
     pure $ C.OverlayPath $ C.Path2DItem (circleCmds (toScr c) (r * uScale)) mFill C.FillNonZero mSt
   EuSemicircle c s st ->
     pure $ C.OverlayPath $ C.Path2DItem (semicircleCmds (toScr c) (toScr s)) Nothing C.FillNonZero (Just st)
+  EuFillEvenOdd col kids ->
+    let toSubpath kid = case kid of
+          EuPolygon pts _ _ -> polygonCmds (map toScr pts)
+          EuCircle c r _ _ -> circleCmds (toScr c) (r * uScale)
+          EuSemicircle c stPt _ -> semicircleCmds (toScr c) (toScr stPt) ++ [C.ClosePath]
+          _ -> []
+    in pure $ C.OverlayPath $ C.Path2DItem (concatMap toSubpath kids) (Just col) C.FillEvenOdd Nothing
   EuClipped c r isOut children -> do
     childNodes <- mapM (emitItem vw vh uScale toScr) children
     let circ = circleCmds (toScr c) (r * uScale)

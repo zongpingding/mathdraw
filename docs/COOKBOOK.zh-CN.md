@@ -100,3 +100,11 @@ solid    <- meshExtrude (defaultExtrude { extrudeHeight = 0.65 }) regFinal
 `MathDraw.Plain` 中的 `assetText (defaultTextSpec { textSizePt = 12 }) black "AV"` 只向外层交接资产。相同文字需要度量、轮廓或多种颜色时，直接复用 `shapeText` 的结果。按自然尺寸贴印时，将墨迹框左下角偏移加到基线。默认字号 10 bp，采用标准字偶距和连字，缺字会报错。空格会改变前进量。多行按基线分开排版，见[多行布局测试](../haskell/test/TextSpec.hs)。
 
 `pdf "plot.pdf" panel` 采用首选嵌入模式，丢弃成功报告。需要核对嵌入和映射时，用 `report <- shipoutPdf "plot.pdf" (PdfSpec PdfRequireEmbedded Nothing) panel`。详见[原语手册](PRIMITIVES.zh-CN.md#单段文字与-pdf-策略)。
+
+## 7. 三维光滑曲面、等高线分带与图例球体调优
+
+使用 `meshParamSurface` 配合水平面 `meshSplit` 绘制分带三维函数曲面时，有三个细节能直接避开常见视觉瑕疵（参见 [SurfacePlot3DDemo.hs](../examples/plain/haskell/SurfacePlot3DDemo.hs)）：
+
+- **光滑曲面关闭硬折痕**：`defaultMaterial` 默认 `matCreaseAngleDeg = 42.0`（面向多面体）。对于光滑解析曲面的陡峰或鞍点，相邻 UV 面片夹角可能超过 42° 而被误判为粗黑折痕；应显式设置 `matCreaseAngleDeg = 180.0`，并配合 `withBackColor (Just col)` 使背面与正面色带一致。
+- **分带切片后的轮廓线偏置**：`meshSplit` 将曲面切分为多个等高线子网格后，峰顶/谷底小块子网格的包围盒变小，容易引发光滑轮廓线自遮挡断裂；在 `ViewSpec` 中设置 `withTuning (Just (defaultTuning { tunSilSmoothNormBias = 0.012, tunSilSmoothViewBias = 0.004 }))` 即可消除。
+- **边框线上 3D 图例球的透视截断**：在竖直边框 `(x, y, z)` 上居中放置高光 3D 球体时，若相机俯角 $\theta > 0$，竖直边框从球体下轮廓后方穿出的实际高度是 $z_c - R\sec\theta$ 而非 $z_c - R$。将每段边框上端点按 `zc - sphereR * secTheta - 0.008` 截断（并让背景板网格线避开该重合边框），可彻底消除球体下方因 HLR `W*` 遮挡裁剪产生的细台阶。

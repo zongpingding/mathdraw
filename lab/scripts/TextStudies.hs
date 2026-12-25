@@ -5,15 +5,10 @@ import qualified MathDraw.Core as C
 import MathDraw.Lab.Runner (daemonSocketFromEnv)
 import System.Environment (getArgs)
 import System.Exit (die)
-import qualified TypographyDemo
+import qualified BidiParagraphDemo
 import qualified PositionedProof
 import qualified RegionTypesettingDemo
-import qualified TextOnPath
-import qualified TextInRegion
-import qualified GlyphPacking
-import qualified Parshape
-import qualified TypographyEffects
-import qualified GlyphExtrusionAndWarp
+import qualified TypographyDemo
 
 main :: IO ()
 main = do
@@ -21,10 +16,10 @@ main = do
   socket <- daemonSocketFromEnv
   let demo fig = do box <- fig
                     pure (box,"combined")
-      studies = [("TextOnPath",TextOnPath.study),("TextInRegion",TextInRegion.study)
-                ,("GlyphPacking",GlyphPacking.study),("Parshape",Parshape.study)
-                ,("TypographyEffects",TypographyEffects.study),("GlyphExtrusionAndWarp",GlyphExtrusionAndWarp.study)
-                ,("TypographyDemo",demo TypographyDemo.figure),("RegionTypesettingDemo",demo RegionTypesettingDemo.figure)]
+      studies = [ ("TypographyDemo",demo TypographyDemo.figure)
+                , ("RegionTypesettingDemo",demo RegionTypesettingDemo.figure)
+                , ("BidiParagraphDemo",BidiParagraphDemo.study)
+                ]
   resProof <- C.runMathDraw socket $ C.withScope C.ReleaseAll $ do
     box <- PositionedProof.figure
     C.shipoutSvg (dir ++ "/positioned.svg") box

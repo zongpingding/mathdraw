@@ -44,9 +44,9 @@ def inspect_input(path: Path, work: Path, number: int):
 def build_index_rows(inputs, work: Path):
     rows, paths = [], []
     start = 1
-    for category, path in inputs:
+    for category, path, bookmark in inputs:
         count, source = inspect_input(path, work, start)
-        rows.append((start, count, category, path))
+        rows.append((start, count, category, path, bookmark))
         paths.append(source)
         start += count
     return rows, paths
@@ -83,11 +83,11 @@ def merge(inputs, output: Path, width, backend: str) -> None:
         prepare_review(raw, book, rows, width)
         with index.open("w", encoding="utf-8", newline="") as stream:
             writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
-            writer.writerow(["page", "count", "group", "source"])
-            for start, count, category, path in rows:
+            writer.writerow(["page", "count", "group", "bookmark", "source"])
+            for start, count, category, path, bookmark in rows:
                 rel = path.relative_to(ROOT) if ROOT in path.parents else path
-                writer.writerow([start, count, category, rel])
-                print(f"{start:4d}  {count:3d}  {category:20s}  {rel}")
+                writer.writerow([start, count, category, bookmark, rel])
+                print(f"{start:4d}  {count:3d}  {category:20s}  {bookmark:34s}  {rel}")
         book.replace(output)
         index.replace(output.with_suffix(".index.tsv"))
     print(f"Merged {len(rows)} PDFs ({sum(row[1] for row in rows)} pages) -> {output}")

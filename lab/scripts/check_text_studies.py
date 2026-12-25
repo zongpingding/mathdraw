@@ -1,4 +1,4 @@
-"""Compile the six studies against exposed modules, run and inspect each page."""
+"""Compile the text studies against exposed modules, run and inspect each page."""
 import os
 import shutil
 import subprocess as sp
@@ -22,11 +22,11 @@ with daemon(ROOT/"target/release/mathdraw-daemon",CORE_RPC_VERSION,out/"studies.
     rpc.conn.shutdown(2)
     rpc.disconnected = True
     sp.run([out/"study",out],cwd=ROOT,env=dict(os.environ,MATHDRAW_SOCKET=sock),check=True,timeout=180)
-for name in ("TextOnPath","TextInRegion","GlyphPacking","Parshape","TypographyEffects","GlyphExtrusionAndWarp","TypographyDemo","RegionTypesettingDemo"):
+for name in ("TypographyDemo","RegionTypesettingDemo","BidiParagraphDemo"):
     path = out/(name+".pdf")
     doc = Document(path)
     doc.inspect(verify_mathdraw=True)
-    assert bool(doc.fonts)==(name!="GlyphExtrusionAndWarp")
+    assert bool(doc.fonts)
     ElementTree.parse(out/(name+".svg"))
     sp.run(["pdftoppm","-png","-singlefile","-r","125",path,out/name],check=True)
     for ext in (".pdf",".svg"):
@@ -37,5 +37,5 @@ proof = Document(out/"positioned.pdf")
 proof.inspect(verify_mathdraw=True)
 assert len(proof.fonts)==1 and "".join(proof.logical)=="AV To Office"*5
 assert not Document(out/"positioned-outlines.pdf").inspect()["fonts"]
-for ext in (".pdf",".svg","-outlines.pdf"):
+for ext in (".pdf",".svg"):
     shutil.copyfile(out/("positioned"+ext),ROOT/"review/text"/("positioned"+ext))

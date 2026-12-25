@@ -245,8 +245,8 @@ buildVillarceau = do
         , CurveNode (segment3d (0.0, -(rMaj + rMin), 0.0) (0.0, -(rMaj + rMin), 1.0)) dimStroke Nothing False Nothing []
         , CurveNode (segment3d (0.0, rMin, 0.0) (0.0, rMin, 1.0)) dimStroke Nothing False Nothing []
         , CurveNode (segment3d (0.0, rMaj + rMin, 0.0) (0.0, rMaj + rMin, 1.0)) dimStroke Nothing False Nothing []
-        , CurveNode (segment3d (0.0, -rMin, 1.0) (0.0, -(rMaj + rMin), 1.0)) dimStroke Nothing False Nothing [dimArrowStart, dimArrowEnd]
-        , CurveNode (segment3d (0.0, rMin, 1.0) (0.0, rMaj + rMin, 1.0)) dimStroke Nothing False Nothing [dimArrowStart, dimArrowEnd]
+        , CurveNode (segment3d (0.0, -(rMin + 0.125), 1.0) (0.0, -(rMaj + rMin - 0.125), 1.0)) dimStroke Nothing False Nothing [dimArrowStart, dimArrowEnd]
+        , CurveNode (segment3d (0.0, rMin + 0.125, 1.0) (0.0, rMaj + rMin - 0.125, 1.0)) dimStroke Nothing False Nothing [dimArrowStart, dimArrowEnd]
         ]
 
       -- 8. Dots at Origin, -r*vecJ, r*vecJ

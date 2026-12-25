@@ -164,8 +164,8 @@ buildVillarceau = do
         , seg3d dimStroke Nothing (0.0, -(rMaj + rMin), 0.0) (0.0, -(rMaj + rMin), 1.0)
         , seg3d dimStroke Nothing (0.0, rMin, 0.0) (0.0, rMin, 1.0)
         , seg3d dimStroke Nothing (0.0, rMaj + rMin, 0.0) (0.0, rMaj + rMin, 1.0)
-        , segWithMarkers dimStroke Nothing [dimArrowStart, dimArrowEnd] (0.0, -rMin, 1.0) (0.0, -(rMaj + rMin), 1.0)
-        , segWithMarkers dimStroke Nothing [dimArrowStart, dimArrowEnd] (0.0, rMin, 1.0) (0.0, rMaj + rMin, 1.0)
+        , segWithMarkers dimStroke Nothing [dimArrowStart, dimArrowEnd] (0.0, -(rMin + 0.125), 1.0) (0.0, -(rMaj + rMin - 0.125), 1.0)
+        , segWithMarkers dimStroke Nothing [dimArrowStart, dimArrowEnd] (0.0, rMin + 0.125, 1.0) (0.0, rMaj + rMin - 0.125, 1.0)
         ]
 
       -- 8. Dots at Origin, -r*vecJ, r*vecJ

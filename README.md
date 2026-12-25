@@ -41,6 +41,7 @@ python3 -B scripts/render_showcase.py
 - **`MathDraw.Core`**（搭配 `MathDraw.Core.Tuning`、`MathDraw.Core.Dual`）：不可约微核层，提供 `Draw` 原语与纯二维盒排版（Core RPC 11），零默认参数、零语法糖。详参 [PRIMITIVES.zh-CN.md](docs/PRIMITIVES.zh-CN.md)。
 - **几何描边**可分别指定折角、端帽和斜接上限。比较锐角、虚线和短线的效果见[极限描边示例](examples/plain/stress/StrokeExtremesDemo.hs)，从仓库根目录运行 `python3 -B scripts/render_stress.py --figure 14`。参见[原语手册](docs/PRIMITIVES.zh-CN.md#描边几何)。
 - **`MathDraw.Plain`**：直接构建在 `MathDraw.Core` 之上的单文件日常格式库（类比 `plain.tex`），自动重导出 `Core` / `Tuning` / `Dual`，提供与 Rust 内核对齐的 `default*` 默认记录、管道符 `(|>)`、`with*` 记录修改器、三维向量/平面/矩阵代数、解析采样和二维盒排版组合子。详参 [PLAIN.zh-CN.md](docs/PLAIN.zh-CN.md)。
+- **`lab/`（`MathDraw.Lab.*`）**：高阶领域扩展与实验层（二维出版主题、尺规作图、声明式几何约束求解与吴方法证明、排版研究等）。`MathDraw.Core`（RPC v11）与 `MathDraw.Plain` 为稳定基线，`lab/` 保持更灵活的迭代节奏。详参 [lab/API_REFERENCE.md](lab/API_REFERENCE.md)。
 
 ## 最小示例
 
@@ -133,6 +134,7 @@ cabal run --offline exe:mathdraw-example
 
 感谢以下开源项目及其贡献者。
 
+- **Luadraw**：MathDraw 中的许多三维几何、曲面与空间作图示例复刻自 [luadraw](https://github.com/pfradin/luadraw) 手册，谨向 Patrick Fradin 及 luadraw 社区致谢。
 - 三维实体布尔运算与切分使用 Manifold 的 Rust 移植。[Manifold](https://github.com/elalish/manifold) · [manifold-rust](https://github.com/larsbrubaker/manifold-rust)
 - 二维区域布尔运算与裁剪使用 iOverlay，多边形三角剖分使用 earcutr。[iOverlay（`i_overlay`）](https://github.com/iShape-Rust/iOverlay) · [earcutr](https://github.com/frewsxcv/earcutr)
 - 三维空间查询与消隐中的射线测试使用 Parry，PDF 文件写出使用 pdf-writer。[Parry](https://github.com/dimforge/parry) · [pdf-writer](https://github.com/typst/pdf-writer)

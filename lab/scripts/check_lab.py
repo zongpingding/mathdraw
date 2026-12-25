@@ -293,7 +293,6 @@ def run_smoke():
         jobs = [
             ("01_multi_panel_gaussian", LAB_ROOT / "demos" / "MultiPanelGaussian.hs", "figure"),
             ("02_quick_plot_2d", LAB_ROOT / "demos" / "QuickPlot2D.hs", "figure"),
-            ("02b_envelope", LAB_ROOT / "demos" / "QuickPlot2D.hs", "envelope"),
             ("03_discontinuous_plot", LAB_ROOT / "demos" / "DiscontinuousPlot.hs", "figure"),
             ("04_helix_section_3d", LAB_ROOT / "demos" / "HelixSection3D.hs", "figure"),
         ]
@@ -318,7 +317,6 @@ def review_jobs():
     return [
         ("01_multi_panel_gaussian", LAB_ROOT / "demos" / "MultiPanelGaussian.hs", "figure"),
         ("02_quick_plot_2d", LAB_ROOT / "demos" / "QuickPlot2D.hs", "figure"),
-        ("02b_envelope", LAB_ROOT / "demos" / "QuickPlot2D.hs", "envelope"),
         ("03_discontinuous_plot", LAB_ROOT / "demos" / "DiscontinuousPlot.hs", "figure"),
         ("04_helix_section_3d", LAB_ROOT / "demos" / "HelixSection3D.hs", "figure"),
         ("05_oblique_section", LAB_ROOT / "demos" / "ObliqueSection.hs", "figure"),

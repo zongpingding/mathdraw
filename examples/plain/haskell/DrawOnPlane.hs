@@ -192,7 +192,8 @@ captionSpec = (far, near)
     near = concat
       [ numbers topFace topLetters topLetters axisInk (-0.42) 0.46
       , numbers frontFace upright upright axisInk (-0.52) (-0.53)
-      , numbers rightFace rightULetters rightVLetters axisInk 0.49 (-0.53)
+      , [ c | c <- init (numbers rightFace rightVLetters rightVLetters axisInk 0.54 (-0.53)) ]
+        ++ [at rightFace (uAxis rightFace + 0.46, 0.54) rightVLetters 13 axisInk "10"]
       , [at frontFace (4.53,0.38) upright 15 axisInk "𝑥", at frontFace (0.43,4.48) upright 15 axisInk "𝑦"]
       , curveLabel topFace (1.99,2.86) topLetters redInk
       , curveLabel frontFace (2.08,2.56) upright redInk

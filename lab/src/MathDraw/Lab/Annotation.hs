@@ -154,9 +154,13 @@ renderPlacedLabels placed = (concatMap mkLeader placed, map mkStamp placed)
 
 circleDot :: C.Pt2 -> Double -> C.Color -> C.Path2DItem
 circleDot (cx, cy) r col =
-  let pts = [let a = 2.0 * pi * fromIntegral i / 12.0 in (cx + r * cos a, cy + r * sin a)
-            | i <- [0 :: Int .. 11]]
-      cmds = case pts of
-        [] -> []
-        (p : ps) -> C.MoveTo p : map C.LineTo ps ++ [C.ClosePath]
+  let k = 0.5522847498307936 * r
+      cmds =
+        [ C.MoveTo (cx + r, cy)
+        , C.CubicTo (cx + r, cy + k) (cx + k, cy + r) (cx, cy + r)
+        , C.CubicTo (cx - k, cy + r) (cx - r, cy + k) (cx - r, cy)
+        , C.CubicTo (cx - r, cy - k) (cx - k, cy - r) (cx, cy - r)
+        , C.CubicTo (cx + k, cy - r) (cx + r, cy - k) (cx + r, cy)
+        , C.ClosePath
+        ]
   in C.Path2DItem cmds (Just col) C.FillNonZero Nothing

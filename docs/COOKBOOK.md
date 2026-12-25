@@ -100,3 +100,11 @@ solid    <- meshExtrude (defaultExtrude { extrudeHeight = 0.65 }) regFinal
 In `MathDraw.Plain`, `assetText (defaultTextSpec { textSizePt = 12 }) black "AV"` transfers only the asset to its parent. Reuse a `shapeText` result for measurement, curves or multiple colors. At natural size, add the lower-left ink offset to the baseline when stamping. The default is 10 bp with standard kerning and ligatures. Missing glyphs fail explicitly. Spaces contribute to advance. Place separate lines on explicit baselines as in the [multiline example](../haskell/test/TextSpec.hs).
 
 `pdf "plot.pdf" panel` prefers embedding and discards the success report. For auditing, use `report <- shipoutPdf "plot.pdf" (PdfSpec PdfRequireEmbedded Nothing) panel`. See [text runs and PDF policy](PRIMITIVES.md#text-runs-and-pdf-policy).
+
+## 7. Smooth 3D Surfaces, Contour Banding & Legend Spheres
+
+When plotting analytical 3D surfaces (`meshParamSurface` + `meshSplit` along horizontal contour planes), three small tuning details prevent common visual artifacts (see [SurfacePlot3DDemo.hs](../examples/plain/haskell/SurfacePlot3DDemo.hs)):
+
+- **Disable hard creases on smooth surfaces**: `defaultMaterial` sets `matCreaseAngleDeg = 42.0`, which is meant for polyhedra. On steep peaks or saddles of a smooth parametric surface, adjacent UV faces can exceed 42° and render as thick crease lines. Set `matCreaseAngleDeg = 180.0` (and `withBackColor (Just col)` so undersides match the band color instead of mixing into dark shading).
+- **Prevent silhouette breaks on small sliced caps**: Slicing a surface into thin contour bands shrinks each sub-mesh's bounding box, which can cause convex silhouette self-occlusion on peaks or troughs. Pass `withTuning (Just (defaultTuning { tunSilSmoothNormBias = 0.012, tunSilSmoothViewBias = 0.004 }))` to `ViewSpec`.
+- **Perspective-aware clipping for 3D spheres on box edges**: When placing glossy 3D legend spheres centered on a vertical box edge `(x, y, z)`, a camera looking downward at elevation $\theta > 0$ sees the vertical edge emerge from behind each sphere's lower silhouette at $z_c - R\sec\theta$ rather than $z_c - R$. Truncating the edge segment at `zc - sphereR * secTheta - 0.008` (and omitting any overlapping back-wall grid line at that boundary) avoids HLR `W*` occlusion clip notches below each sphere.

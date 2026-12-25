@@ -553,10 +553,15 @@ buildMarkerItem :: PlotBounds -> PlotRect -> MarkerSpec2D -> C.Path2DItem
 buildMarkerItem b r m =
   let (cx, cy) = dataToScreen b r (mkPoint m)
       rad = mkRadius m
-      pts = [let ang = 2.0 * pi * fromIntegral i / 16.0
-             in (cx + rad * cos ang, cy + rad * sin ang)
-            | i <- [0 :: Int .. 15]]
-      cmds = polylineToPathCmds pts ++ [C.ClosePath]
+      k = 0.5522847498307936 * rad
+      cmds =
+        [ C.MoveTo (cx + rad, cy)
+        , C.CubicTo (cx + rad, cy + k) (cx + k, cy + rad) (cx, cy + rad)
+        , C.CubicTo (cx - k, cy + rad) (cx - rad, cy + k) (cx - rad, cy)
+        , C.CubicTo (cx - rad, cy - k) (cx - k, cy - rad) (cx, cy - rad)
+        , C.CubicTo (cx + k, cy - rad) (cx + rad, cy - k) (cx + rad, cy)
+        , C.ClosePath
+        ]
   in C.Path2DItem cmds (Just (mkColor m)) C.FillNonZero (Just (strokeOf paperWhite 0.7))
 
 buildLegendItems :: Plot2D -> PlotRect -> ([C.Path2DItem], [(Double, Double, String)], [Rect2D])

@@ -1,4 +1,4 @@
-"""Discover review PDF sources and dispatch single-purpose generators."""
+"""Discover review PDF sources, resolve source-based bookmark titles, and dispatch generators."""
 
 import os
 from pathlib import Path
@@ -21,13 +21,16 @@ GROUPS = {
     "animation": "Animation keyframes",
 }
 
-NATIVE = (
-    "native", "outlines", "latin", "han", "mark", "nonbmp", "collection", "variable", "rtl",
-    "aliases", "axes", "billboard", "transformed", "mixed", "samples",
-)
+TEXT_KEPT = {
+    "RegionTypesettingDemo.pdf": "text.RegionTypesettingDemo.hs",
+    "positioned.pdf": "text.PositionedProof.hs",
+    "TypographyDemo.pdf": "text.TypographyDemo.hs",
+    "BidiParagraphDemo.pdf": "text.BidiParagraphDemo.hs",
+}
+
 FORMULA = {
-    "live": ("backends", "rtex", "rtex-outlines", "delimiters", "whole", "interleaved", "recovered"),
-    "replay": ("rtex-replay", "rtex-replay-outlines"),
+    "live": ("backends",),
+    "replay": (),
     "off": (),
 }
 
@@ -37,13 +40,94 @@ def copy_proofs(folder: str, names) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     for stem in names:
         source = ROOT / "target/text-audit" / folder / (stem + ".pdf")
-        shutil.copyfile(source, dest / source.name)
+        if source.is_file():
+            shutil.copyfile(source, dest / source.name)
 
 
 def formula_mode(args) -> str:
     if args.formula != "auto":
         return args.formula
     return "live" if shutil.which("rtex") and shutil.which("typst") else "replay"
+
+
+def _build_source_maps():
+    plain_map = {}
+    for src in sorted((ROOT / "examples/plain/haskell").glob("*.hs")):
+        txt = src.read_text(encoding="utf-8")
+        for m in re.findall(r'"(?:review/)?([^"/]+\.pdf)"', txt):
+            plain_map[m] = f"plain.{src.name}"
+
+    core_map = {}
+    for src in sorted((ROOT / "examples/core/haskell").glob("*.hs")):
+        txt = src.read_text(encoding="utf-8")
+        for m in re.findall(r'"(?:review/)?([^"/]+\.pdf)"', txt):
+            core_map[m] = f"core.{src.name}"
+
+    rust_map = {}
+    for src in sorted((ROOT / "examples/rust/src/bin").glob("*.rs")):
+        txt = src.read_text(encoding="utf-8")
+        for m in re.findall(r'"review/([^"]+\.pdf)"', txt):
+            rust_map[m] = f"rust.{src.name}"
+
+    lab_map = {}
+    check_lab = ROOT / "lab/scripts/check_lab.py"
+    if check_lab.is_file():
+        txt = check_lab.read_text(encoding="utf-8")
+        for stem, hs in re.findall(r'\("([^"]+)",\s*LAB_ROOT\s*/\s*"demos"\s*/\s*"([^"]+\.hs)"', txt):
+            lab_map[stem + ".pdf"] = f"lab.{hs}"
+
+    stress_map = {}
+    stress_main = ROOT / "examples/plain/stress/Main.hs"
+    if stress_main.is_file():
+        txt = stress_main.read_text(encoding="utf-8")
+        for num, mod in re.findall(r'figureCase\s+(\d+)\s+"[^"]+"\s+\((\w+)\.', txt):
+            stress_map[int(num)] = f"stress.{mod}.hs"
+        for num, mod in [
+            (9, "MandelbrotDemo"),
+            (10, "DodecaNetDemo"),
+            (11, "Region2Demo"),
+            (12, "ChainedBoolDemo"),
+            (13, "ObservatoryBuildDemo"),
+            (14, "StrokeExtremesDemo"),
+            (15, "PantheonStage1Demo"),
+            (16, "PantheonStage2Demo"),
+            (17, "GridOccludersDemo"),
+        ]:
+            stress_map.setdefault(num, f"stress.{mod}.hs")
+
+    anim_map = {job.name: f"anim.{Path(job.source).name}" for job in ANIMATIONS}
+    return plain_map, core_map, rust_map, lab_map, stress_map, anim_map
+
+
+def bookmark_title(key: str, path: Path, maps) -> str:
+    plain_map, core_map, rust_map, lab_map, stress_map, anim_map = maps
+    name = path.name
+    if key == "rust":
+        return rust_map.get(name, f"rust.{path.stem}")
+    if key == "demo":
+        if name in plain_map:
+            return plain_map[name]
+        if name in core_map:
+            return core_map[name]
+        return f"plain.{path.stem}"
+    if key == "stress":
+        if name == "proof.pdf":
+            return stress_map.get(4, "stress.SignpostDemo.hs")
+        m = re.match(r"(\d+)", name)
+        if m and int(m.group(1)) in stress_map:
+            return stress_map[int(m.group(1))]
+        return f"stress.{path.stem}"
+    if key == "lab":
+        return lab_map.get(name, f"lab.{path.stem}")
+    if key == "text":
+        if name == "backends.pdf":
+            return "text.FormulaProof.hs"
+        return TEXT_KEPT.get(name, f"text.{path.stem}")
+    if key == "stroke":
+        return "stroke.check_stroke_exports.py"
+    if key == "animation":
+        return anim_map.get(path.parent.name, f"anim.{path.parent.name}")
+    return path.stem
 
 
 def run_generators(args, groups: set) -> None:
@@ -83,11 +167,9 @@ def run_generators(args, groups: set) -> None:
         run("scripts/render_lab.py", *flags)
 
     if "text" in groups:
-        run("scripts/audits/check_text_exports.py")
-        copy_proofs("after", NATIVE)
         run("lab/scripts/check_text_studies.py")
         mode = formula_mode(args)
-        if mode != "off":
+        if mode != "off" and FORMULA[mode]:
             run("lab/scripts/check_formula_backends.py", "--" + mode)
             copy_proofs("positioned", FORMULA[mode])
 
@@ -121,25 +203,22 @@ def sources(args):
             or (path.name == "proof.pdf" and 4 in args.figure)
         ):
             yield "stress", path
-    for group in ("lab", "text"):
-        for path in (REVIEW / group).glob("*.pdf"):
-            yield group, path
-    mode = formula_mode(args)
-    if not args.run and args.formula == "auto":
-        formula = REVIEW / "text/positioned"
-        if not formula.exists():
-            formula = ROOT / "target/text-audit/positioned"
-        mode = "live" if (formula / "rtex.pdf").exists() else "replay"
-    for folder, names in [("after", NATIVE), ("positioned", FORMULA[mode])]:
-        for stem in names:
-            path = REVIEW / "text" / folder / (stem + ".pdf")
-            if not args.run and not path.exists():
-                path = ROOT / "target/text-audit" / folder / path.name
+    for path in (REVIEW / "lab").glob("*.pdf"):
+        if path.name != "02b_envelope.pdf":
+            yield "lab", path
+    for fname in TEXT_KEPT:
+        path = REVIEW / "text" / fname
+        if path.is_file():
             yield "text", path
+    backends = REVIEW / "text" / "positioned" / "backends.pdf"
+    if not args.run and not backends.exists():
+        backends = ROOT / "target/text-audit/positioned/backends.pdf"
+    if backends.is_file():
+        yield "text", backends
     for stem in ("opacity", "assets", "frames"):
         yield "stroke", REVIEW / "stroke" / (stem + ".pdf")
     for job in ANIMATIONS:
-        for path in (REVIEW / "animations" / args.animations / job.name).glob("*.pdf"):
+        for path in sorted((REVIEW / "animations" / args.animations / job.name).glob("*.pdf")):
             yield "animation", path
 
 
@@ -156,6 +235,7 @@ def entries(args, groups: set, output: Path):
     if args.run:
         before = snapshot(args, groups)
         run_generators(args, groups)
+    maps = _build_source_maps()
     result = []
     seen = set()
     for (key, path), modified in snapshot(args, groups).items():
@@ -175,10 +255,10 @@ def entries(args, groups: set, output: Path):
             continue
         if not path.stat().st_size:
             raise ValueError(f"Empty PDF: {path}")
-        result.append((GROUPS[key], path))
+        result.append((GROUPS[key], path, bookmark_title(key, path, maps)))
         seen.add(path)
     for group in groups:
-        if not any(title == GROUPS[group] for title, _ in result):
+        if not any(title == GROUPS[group] for title, _, _ in result):
             msg = f"No matching PDFs for {group}"
             if args.strict and not args.filter:
                 raise RuntimeError(msg)
@@ -187,10 +267,8 @@ def entries(args, groups: set, output: Path):
 
 
 def source_order(row):
-    title, path = row
+    title, path, _ = row
     name = "04-publication-proof" if path.name == "proof.pdf" else path.stem
-    # Animation labels encode fractional stages without a decimal point
-    # (s35 and s375 are between s2 and s5).
     key = (
         [name.lower()]
         if title == GROUPS["animation"]

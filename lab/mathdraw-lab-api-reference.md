@@ -116,7 +116,7 @@ import MathDraw.Lab
 ### 主题化作图原语与自动标签避让
 
 * **场景构建与渲染**：`euclidScene th bounds viewport items` + `renderEuclid`。
-* **图形原语**：`euSegment`、`euDashed`、`euPolygon`、`euFillPolygon`、`euCircle`、`euFillCircle`、`euSemicircle`、`euLineInCircle`、`euPoincarePoly`。
+* **图形原语**：`euSegment`、`euDashed`、`euPolygon`、`euFillPolygon`、`euFillEvenOdd`、`euCircle`、`euFillCircle`、`euSemicircle`、`euLineInCircle`、`euPoincarePoly`。
 * **圆内外裁切**：`euClipCircleIn`、`euClipCircleOut`（基于 `OverlayGroup` 精确裁切子图元）。
 * **记号与点**：`euPoint`、`euHollowPoint`、`euRightAngle`、`euSegmentMark`。
 * **标签排版**：
