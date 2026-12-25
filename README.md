@@ -4,6 +4,13 @@ MathDraw 是一套基于 Rust 几何与渲染引擎和 Haskell2010 前端（零 
 
 [快速入门](docs/QUICKSTART.zh-CN.md)（[English](docs/QUICKSTART.md)） · [典型配方](docs/COOKBOOK.zh-CN.md)（[English](docs/COOKBOOK.md)） · [符号速查](docs/SYMBOLS.md) · [生成带书签的示例合册](docs/ARCHITECTURE.md#原语压测与合册审阅) · [核心原语](docs/PRIMITIVES.zh-CN.md)（[English](docs/PRIMITIVES.md)） · [Plain 格式库](docs/PLAIN.zh-CN.md)（[English](docs/PLAIN.md)） · [接入外部 CAS](docs/CAS_ADAPTER.md) · [架构与开发](docs/ARCHITECTURE.md) · [后续规划](docs/ROADMAP.md) · [许可证](LICENSE)
 
+
+``` txt
+I just wanted to plot z = xy.
+
+Things escalated.
+```
+
 ## 代表作画廊（Gallery）
 
 <table>
