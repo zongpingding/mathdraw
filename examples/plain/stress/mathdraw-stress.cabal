@@ -1,7 +1,7 @@
 cabal-version: 2.4
 name: mathdraw-stress
 version: 0.1.0.0
-license: MIT
+license: GPL-3.0-or-later
 build-type: Simple
 
 executable mathdraw-stress

@@ -31,7 +31,8 @@ def archive(folder, dest, name):
 def licenses(share, packages):
     license_dir = share / "licenses"
     shutil.copytree(ROOT / "packaging/licenses", license_dir)
-    records = ["MathDraw Rust: MIT OR Apache-2.0", "MathDraw Haskell: MIT",
+    shutil.copy2(ROOT / "LICENSE", license_dir / "GPL-3.0-or-later.txt")
+    records = ["MathDraw: GPL-3.0-or-later",
                "Liberation Sans 1.07.4: https://github.com/liberationfonts/liberation-1.7-fonts"]
     for pkg in packages:
         if not pkg["source"]:
@@ -50,9 +51,9 @@ def library(share):
     output = share / "haskell"
     shutil.copytree(source / "src", output / "src")
     spec = (source / "mathdraw.cabal").read_text().split("\ntest-suite ", 1)[0]
-    spec = spec.replace("license:            MIT", "license:            MIT\nlicense-file:       LICENSE")
+    spec = spec.replace("license:            GPL-3.0-or-later", "license:            GPL-3.0-or-later\nlicense-file:       LICENSE")
     (output / "mathdraw.cabal").write_text(spec)
-    shutil.copy2(ROOT / "packaging/licenses/MIT.txt", output / "LICENSE")
+    shutil.copy2(ROOT / "LICENSE", output / "LICENSE")
     return re.search(r"(?m)^version:\s+([\d.]+)", spec).group(1)
 
 
@@ -85,8 +86,9 @@ def stage(folder, meta, version):
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     readme = re.sub(r"\]\(((?:review|examples|lab)/[^\s)]+)\)", lambda m: f"]({source_url(m[1])})", readme)
     (share / "README.md").write_text(readme, encoding="utf-8")
-    animations = Path("assets/animations")
-    shutil.copytree(ROOT / animations, share / animations)
+    for asset_dir in (Path("assets/animations"), Path("assets/gallery")):
+        if (ROOT / asset_dir).is_dir():
+            shutil.copytree(ROOT / asset_dir, share / asset_dir)
     shutil.copy2(ROOT / "examples/cas/cas_adapter.py", share)
     docs(share)
     for filename in ("mathdraw", "mathdraw-daemon", "mathdraw-cas-worker"):

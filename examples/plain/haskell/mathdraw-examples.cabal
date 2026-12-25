@@ -2,7 +2,7 @@ cabal-version:      2.4
 name:               mathdraw-examples
 version:            0.1.0.0
 synopsis:           MathDraw drawing and regression examples
-license:            MIT
+license:            GPL-3.0-or-later
 build-type:         Simple
 
 executable viviani-m0b

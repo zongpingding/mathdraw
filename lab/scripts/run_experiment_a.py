@@ -53,7 +53,7 @@ def build_experiment_a() -> Path:
             "ghc", "--make", "-O0", "-Wall", "-Werror",
             "-package-db", str(db_dir / "package.db"),
             "-package", "mathdraw-lab-0.1.0.0",
-            "-package", "mathdraw-0.3.0.0",
+            "-package", "mathdraw-0.1.0.0",
             "-i" + str(LAB_ROOT / "sandbox"),
             "-odir", str(build_dir),
             "-hidir", str(build_dir),

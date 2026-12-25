@@ -113,7 +113,7 @@ def run_labspec(sock_path: Path) -> int:
             [
                 "ghc", "--make", "-O0", "-Wall", "-Werror",
                 "-package-db", str(db_dir / "package.db"),
-                "-package", "mathdraw-0.3.0.0",
+                "-package", "mathdraw-0.1.0.0",
                 "-i" + str(LAB_ROOT / "src"),
                 "-i" + str(LAB_ROOT / "test"),
                 "-odir", str(test_dir),
@@ -385,7 +385,7 @@ def run_all():
                 cmd = [
                     "ghc", "--make", "-no-link", "-O0", "-Wall", "-Werror",
                     "-package-db", str(db_dir / "package.db"),
-                    "-package", "mathdraw-0.3.0.0",
+                    "-package", "mathdraw-0.1.0.0",
                     "-package", "mathdraw-lab-0.1.0.0",
                     "-i" + str(LAB_ROOT / "sandbox"),
                     "-odir", str(build_dir),

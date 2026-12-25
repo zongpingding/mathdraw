@@ -87,7 +87,7 @@ def compile_runner() -> Path:
             "ghc", "--make", "-O0", "-Wall", "-Werror",
             "-package-db", str(db_dir / "package.db"),
             "-package", "mathdraw-lab-0.1.0.0",
-            "-package", "mathdraw-0.3.0.0",
+            "-package", "mathdraw-0.1.0.0",
             "-package", "directory",
             "-i" + str(LAB_ROOT / "demos"),
             "-odir", str(build_dir),

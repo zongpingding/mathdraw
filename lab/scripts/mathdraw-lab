@@ -115,14 +115,14 @@ def ensure_ghc_pkg_db(repo_root: Path, lab_root: Path) -> Path:
     db_dir.mkdir(parents=True, exist_ok=True)
     subprocess.run(["ghc-pkg", "init", str(db_dir / "package.db")], check=True, stdout=subprocess.DEVNULL)
 
-    # 1. Build and register mathdraw-0.3.0.0
+    # 1. Build and register mathdraw-0.1.0.0
     md_build = db_dir / "mathdraw_build"
     md_build.mkdir(parents=True, exist_ok=True)
     md_hs = sorted(str(p) for p in core_src.rglob("*.hs"))
     subprocess.run(
         [
             "ghc", "--make", "-no-link", "-O0",
-            "-this-unit-id", "mathdraw-0.3.0.0",
+            "-this-unit-id", "mathdraw-0.1.0.0",
             "-i" + str(core_src),
             "-odir", str(md_build),
             "-hidir", str(md_build),
@@ -132,14 +132,14 @@ def ensure_ghc_pkg_db(repo_root: Path, lab_root: Path) -> Path:
         stdout=subprocess.DEVNULL,
     )
     md_objs = sorted(str(p) for p in md_build.rglob("*.o"))
-    subprocess.run(["ar", "rcs", str(md_build / "libHSmathdraw-0.3.0.0.a"), *md_objs], check=True)
+    subprocess.run(["ar", "rcs", str(md_build / "libHSmathdraw-0.1.0.0.a"), *md_objs], check=True)
 
     sys_deps = ["base", "bytestring", "directory", "network"]
     dep_ids = [resolve_sys_pkg_id(p) for p in sys_deps]
     md_conf = f"""name: mathdraw
-version: 0.3.0.0
-id: mathdraw-0.3.0.0
-key: mathdraw-0.3.0.0
+version: 0.1.0.0
+id: mathdraw-0.1.0.0
+key: mathdraw-0.1.0.0
 exposed: True
 exposed-modules:
     MathDraw.Core
@@ -160,7 +160,7 @@ hidden-modules:
     MathDraw.Wire.MsgPack
 import-dirs: {md_build}
 library-dirs: {md_build}
-hs-libraries: HSmathdraw-0.3.0.0
+hs-libraries: HSmathdraw-0.1.0.0
 depends: {", ".join(dep_ids)}
 """
     md_conf_path = db_dir / "mathdraw.conf"
@@ -180,7 +180,7 @@ depends: {", ".join(dep_ids)}
             "ghc", "--make", "-no-link", "-O0", "-Wall", "-Werror",
             "-this-unit-id", "mathdraw-lab-0.1.0.0",
             "-package-db", str(db_dir / "package.db"),
-            "-package", "mathdraw-0.3.0.0",
+            "-package", "mathdraw-0.1.0.0",
             "-i" + str(lab_src),
             "-odir", str(lab_build),
             "-hidir", str(lab_build),
@@ -192,7 +192,7 @@ depends: {", ".join(dep_ids)}
     lab_objs = sorted(str(p) for p in lab_build.rglob("*.o"))
     subprocess.run(["ar", "rcs", str(lab_build / "libHSmathdraw-lab-0.1.0.0.a"), *lab_objs], check=True)
 
-    lab_dep_ids = [resolve_sys_pkg_id("base"), resolve_sys_pkg_id("process"), "mathdraw-0.3.0.0"]
+    lab_dep_ids = [resolve_sys_pkg_id("base"), resolve_sys_pkg_id("process"), "mathdraw-0.1.0.0"]
     lab_conf = f"""name: mathdraw-lab
 version: 0.1.0.0
 id: mathdraw-lab-0.1.0.0
@@ -391,7 +391,7 @@ main = do
             "ghc", "--make", opt_flag,
             "-package-db", str(db_dir / "package.db"),
             "-package", "mathdraw-lab-0.1.0.0",
-            "-package", "mathdraw-0.3.0.0",
+            "-package", "mathdraw-0.1.0.0",
             "-main-is", "MathDrawDriver.main",
             "-i" + str(src_path.parent),
             "-i" + str(cache_dir),
