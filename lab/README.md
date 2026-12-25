@@ -77,6 +77,7 @@ lab/scripts/mathdraw-lab lab/demos/EuclidShowcase.hs -o lab/out/euclid_showcase.
 lab/scripts/mathdraw-lab lab/demos/AdvancedEuclid.hs -o lab/out/advanced_euclid.pdf
 lab/scripts/mathdraw-lab lab/demos/GeometricSceneShowcase.hs -o lab/out/geometric_scene_showcase.pdf
 lab/scripts/mathdraw-lab lab/demos/AutoLabelShowcase.hs -o lab/out/auto_label_showcase.pdf
+lab/scripts/mathdraw-lab lab/demos/CoaxialPencilsShowcase.hs -o lab/out/coaxial_pencils_showcase.pdf
 ```
 
 ## Text studies

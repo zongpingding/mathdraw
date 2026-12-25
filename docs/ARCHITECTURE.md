@@ -26,6 +26,8 @@ flowchart LR
 
 核心维持少量正交原语（详见[原语与协议清单](PRIMITIVES.zh-CN.md)），上层领域组合与语法糖留给纯 Haskell 扩展库。成熟库承担通用工作，包括 Parry 空间查询、Manifold 实体布尔、`i_overlay` 二维裁剪、`earcutr` 三角化、`usvg` 和 `hayro-svg` 导入、`ttf-parser` 字形轮廓与 `pdf-writer` 编码。微核规模以职责边界和源码规范约束。
 
+> **位图与视频导出边界声明**：MathDraw 的核心定位是矢量出版图形（PDF/SVG）与矢量动画（MDVA v1.1）。**MathDraw 不会专门改进或增加位图（视频）导出接口与性能**；仓库中涉及逐帧位图或外部视频编码的压力示例仅作为 MathDraw 能力边界的探索产物保留。
+
 ### 即时 RPC 与会话
 
 数值闭包在 Haskell 中严格采样，所有重算子在 `Draw` 中立即发送请求并返回不可变句柄（`Mesh3D`、`Asset2D`、`Wrapped3D`、`Box2D`）、数值或结构化错误。派生缓存键由操作类型、输入内容哈希和参数哈希组成。
@@ -293,6 +295,10 @@ PDF 直接导出与 `transformBox` 的 `TriKeepRaw` 路径共用 `scene::facet_l
 - **统一内核重构后实测基线（Release `mathdraw-daemon` + `ghc -O1`，含 PDF + SVG 双导出）**：
   - `LuadrawSphericalRegionsShellDemo`（厚度球壳，5 次布尔共 `131.4 ms`）：冷执行 **`465.0 ms`** / 热执行 **`114.3 ms`**（热态 `render_us = 0.05 ms`），`projected = 37,908`（`order_us = 124.7 ms`、`finish_us = 48.5 ms`），PDF + SVG 导出 `20.6 + 41.6 ms`；
   - `LuadrawSphericalRegionsZeroThickDemo`（零厚贴布）：冷执行 **`565.2 ms`** / 热执行 **`565.1 ms`**（daemon 侧仅 `~33 ms`，其余 `~530 ms` 为 Haskell 端四片球面三角网纯 CPU 构造）。
+- **30 fps × 10 s（300 帧）曼德博罗深度放大动画边界压测（2 核 CPU，实测对比）**：
+  - **MathDraw 原生管线**（`mandelbrot-mdva-stress`，`examples/core/stress/MandelbrotMdvaStressAnim.hs`，`assetPixels` + `exportAnimHtmlParWith` + `PolicyPreserveAssets` + 预缓存 LaTeX HUD，480×300 × 300 帧）：总耗时 **`176.93 s`**（`589.75 ms/帧`，`1.70 fps`），产出 `.mdva` **`88.60 MB`** / 单文件离线 `.html` **`97 MB`**。其中 300 帧矢量 HUD 与公式流压缩后仅 **`1.68 MB`**，而 300 张高熵分形位图在 MDVA 中逐帧无损 PNG 编码占掉 **`98.1%`** 体积与主要耗时。
+  - **纯 Haskell `-O2 -threaded` 直出 RGB24 管道给 `ffmpeg`**（`mandelbrot-ffmpeg-stress`，`examples/core/stress/MandelbrotFfmpegStressAnim.hs`，640×400 × 300 帧，H.264 CRF 18）：像素数提升 **1.78×** 的前提下总耗时降至 **`83.62 s`**（`278.73 ms/帧`，`3.59 fps`），输出 `.mp4` **`15 MB`**。
+  - **结论与边界定位**：MDVA v1.1 的优势在纯矢量帧（数千条路径与公式帧可压缩至数 MB 级离线播放）；高熵全帧像素流与视频编码天然属于外部编码器（如 `ffmpeg`）的职责范畴。两例均已接入 `scripts/render_animations.py`（可通过 `--profile sample --filter mandelbrot` 快速验证）。**MathDraw 不会专门改进/增加位图（视频）接口或性能，它们只是 MathDraw 探索边界的产物。**
 
 ## 开发与发布
 

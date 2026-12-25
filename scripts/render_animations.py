@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and render standalone MDVA vector animation demos into review/animations/."""
+"""Build and render standalone MDVA vector animation and stress demos into review/animations/."""
 
 import argparse
 import os
@@ -42,15 +42,15 @@ def main() -> int:
     release_dir = cargo_target / "release"
     summary: List[Tuple[str, str, float]] = []
 
-    if not args.skip_rust_build and (hs_jobs or rust_jobs):
-        if hs_jobs:
-            dt = run_cmd(
-                ["cargo", "build", "--release", "--locked", "-p", "mathdraw-daemon"],
-                repo_root,
-                env,
-                "cargo build daemon",
-            )
-            summary.append(("cargo-build-daemon", "PASS", dt))
+    needs_daemon = any(job.kind == "mdva" for job in hs_jobs)
+    if not args.skip_rust_build and needs_daemon:
+        dt = run_cmd(
+            ["cargo", "build", "--release", "--locked", "-p", "mathdraw-daemon"],
+            repo_root,
+            env,
+            "cargo build daemon",
+        )
+        summary.append(("cargo-build-daemon", "PASS", dt))
 
     for job in rust_jobs:
         target = Path(job.source).parent.name
@@ -71,16 +71,29 @@ def main() -> int:
             raise RuntimeError("cabal is not available")
         if use_cabal:
             run_cmd(["cabal", "build", "--offline", "lib:mathdraw-lab"], repo_root / "lab", env, "lab build")
-        with managed_daemon(repo_root, release_dir, env, args.socket) as session:
-            for job in hs_jobs:
-                binary = build_haskell_animation(repo_root, job, env, run_cmd, not use_cabal)
-                profile_args = ["sample"] if args.profile == "sample" else list(job.full_args)
-                cmd = [binary, *profile_args, "+RTS", "-N2", "-RTS"]
-                runtime = dict(session, MATHDRAW_BIN=str(release_dir / "mathdraw"))
-                dt = render_animation(
-                    repo_root, job, args.profile, cmd, runtime, run_cmd, check_file, args.verify_player
-                )
-                summary.append((job.name, "PASS", dt))
+        mdva_jobs = [job for job in hs_jobs if job.kind == "mdva"]
+        mp4_jobs = [job for job in hs_jobs if job.kind == "mp4"]
+        if mdva_jobs:
+            with managed_daemon(repo_root, release_dir, env, args.socket) as session:
+                for job in mdva_jobs:
+                    binary = build_haskell_animation(repo_root, job, env, run_cmd, not use_cabal)
+                    profile_args = ["sample"] if args.profile == "sample" else list(job.full_args)
+                    cmd = [binary, *profile_args, "+RTS", "-N2", "-RTS"]
+                    runtime = dict(session, MATHDRAW_BIN=str(release_dir / "mathdraw"))
+                    dt = render_animation(
+                        repo_root, job, args.profile, cmd, runtime, run_cmd, check_file, args.verify_player
+                    )
+                    summary.append((job.name, "PASS", dt))
+        for job in mp4_jobs:
+            if shutil.which("ffmpeg") is None:
+                raise RuntimeError(f"{job.name} requires ffmpeg in PATH")
+            binary = build_haskell_animation(repo_root, job, env, run_cmd, not use_cabal)
+            profile_args = ["sample"] if args.profile == "sample" else list(job.full_args)
+            cmd = [binary, *profile_args, "+RTS", "-N2", "-RTS"]
+            dt = render_animation(
+                repo_root, job, args.profile, cmd, env, run_cmd, check_file, args.verify_player
+            )
+            summary.append((job.name, "PASS", dt))
 
     print("\n=== Animation Render Summary ===")
     total_s = sum(dt for _, _, dt in summary)
