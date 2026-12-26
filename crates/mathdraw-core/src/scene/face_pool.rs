@@ -63,7 +63,7 @@ struct BvhNode {
     count: usize,
 }
 
-/// 2D screen-AABB BVH spatial index over a subset of `PoolFace` indices.
+/// Screen-space BVH for ordered triangle queries and projected face subsets.
 pub(super) struct BvhIndex {
     nodes: Vec<BvhNode>,
     order: Vec<usize>,
@@ -72,28 +72,28 @@ pub(super) struct BvhIndex {
 impl BvhIndex {
     const LEAF_CAP: usize = 8;
 
-    pub(super) fn build(pool: &FacePool, active: &[usize]) -> Self {
-        let mut bvh = Self { nodes: Vec::new(), order: active.to_vec() };
+    pub(super) fn build<'a>(order: Vec<usize>, face: impl Fn(usize) -> &'a Face) -> Self {
+        let mut bvh = Self { nodes: Vec::new(), order };
         if !bvh.order.is_empty() {
-            bvh.nodes.reserve(bvh.order.len() * 2);
+            bvh.nodes.reserve(2 * bvh.order.len().div_ceil(Self::LEAF_CAP).next_power_of_two());
             let n = bvh.order.len();
-            bvh.build_node(pool, 0, n);
+            bvh.build_node(&face, 0, n);
         }
         bvh
     }
 
-    fn bounds(&self, pool: &FacePool, start: usize, end: usize) -> (DVec2, DVec2) {
+    fn bounds<'a>(&self, face: &impl Fn(usize) -> &'a Face, start: usize, end: usize) -> (DVec2, DVec2) {
         let mut lo = DVec2::splat(f64::INFINITY);
         let mut hi = -DVec2::splat(f64::INFINITY);
         for &id in &self.order[start..end] {
-            lo = lo.min(pool.faces[id].face.lo);
-            hi = hi.max(pool.faces[id].face.hi);
+            lo = lo.min(face(id).lo);
+            hi = hi.max(face(id).hi);
         }
         (lo, hi)
     }
 
-    fn build_node(&mut self, pool: &FacePool, start: usize, end: usize) -> usize {
-        let (lo, hi) = self.bounds(pool, start, end);
+    fn build_node<'a>(&mut self, face: &impl Fn(usize) -> &'a Face, start: usize, end: usize) -> usize {
+        let (lo, hi) = self.bounds(face, start, end);
         let idx = self.nodes.len();
         let count = end - start;
         if count <= Self::LEAF_CAP {
@@ -103,21 +103,21 @@ impl BvhIndex {
         let axis_x = (hi.x - lo.x) >= (hi.y - lo.y);
         let mid = start + count / 2;
         self.order[start..end].select_nth_unstable_by(mid - start, |&a, &b| {
-            let ca = pool.faces[a].face.lo + pool.faces[a].face.hi;
-            let cb = pool.faces[b].face.lo + pool.faces[b].face.hi;
+            let ca = face(a).lo + face(a).hi;
+            let cb = face(b).lo + face(b).hi;
             let va = if axis_x { ca.x } else { ca.y };
             let vb = if axis_x { cb.x } else { cb.y };
             va.total_cmp(&vb).then_with(|| a.cmp(&b))
         });
         self.nodes.push(BvhNode { lo, hi, left: 0, right: 0, start: 0, count: 0 });
-        let left = self.build_node(pool, start, mid);
-        let right = self.build_node(pool, mid, end);
+        let left = self.build_node(face, start, mid);
+        let right = self.build_node(face, mid, end);
         self.nodes[idx].left = left;
         self.nodes[idx].right = right;
         idx
     }
 
-    pub(super) fn query_face(&self, f: &Face, out: &mut Vec<usize>) {
+    pub(super) fn query(&self, lo: DVec2, hi: DVec2, out: &mut Vec<usize>) {
         out.clear();
         if self.nodes.is_empty() {
             return;
@@ -128,7 +128,7 @@ impl BvhIndex {
         while sp > 0 {
             sp -= 1;
             let node = &self.nodes[stack[sp]];
-            if f.lo.cmpge(node.hi).any() || node.lo.cmpge(f.hi).any() {
+            if lo.cmpgt(node.hi).any() || node.lo.cmpgt(hi).any() {
                 continue;
             }
             if node.count > 0 {
@@ -239,13 +239,13 @@ pub(super) fn build_face_graph(
 ) -> FaceGraph {
     let n = pool.faces.len();
     let mut graph = FaceGraph { adj: vec![Vec::new(); n], penetrating: Vec::new(), hit_limit: false };
-    let bvh = BvhIndex::build(pool, active);
+    let bvh = BvhIndex::build(active.to_vec(), |i| &pool.faces[i].face);
     let mut ids = Vec::new();
     let mut poly = Vec::new();
     let mut checked = 0usize;
     for &i in active {
         let fi = &pool.faces[i].face;
-        bvh.query_face(fi, &mut ids);
+        bvh.query(fi.lo, fi.hi, &mut ids);
         for &j in ids.iter().filter(|&&j| j > i) {
             checked += 1;
             if checked > MAX_LOCAL_POOL_PAIRS {

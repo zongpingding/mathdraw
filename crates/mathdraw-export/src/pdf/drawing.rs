@@ -1,5 +1,5 @@
 use glam::DVec2;
-use mathdraw_core::clip_contour::ClipContour2D;
+use mathdraw_core::clip_contour::{gouraud_layers, ClipContour2D, GouraudLayer};
 use mathdraw_core::scene::{ProjectedEdge2D, ProjectedMesh2D, ProjectedTri2D};
 use mathdraw_core::{
     ColorRgba, LineCap, LineJoin, ProjectedRaster2D, ScreenTolerancePt, ShadingMode, StrokeStyle, TransparencyMode,
@@ -278,63 +278,78 @@ pub(super) struct PdfPanelFrame {
     pub vp: (f32, f32),
 }
 
-pub(super) fn emit_gouraud_sheet(
-    page_content: &mut Content,
+fn draw_gouraud_layer(
+    content: &mut Content,
+    layer: GouraudLayer,
+    offset: (f32, f32),
+    ctx: &mut PdfRenderCtx,
+    mut form: Option<&mut Vec<(String, Ref)>>,
+) {
+    let (ox, oy) = offset;
+    content.save_state();
+    for (index, mesh) in std::iter::once(layer.base).chain(layer.regions).enumerate() {
+        // The base clip bounds every subsequent colour region. Sibling
+        // regions have independent clips, never cumulative intersections.
+        if index != 0 {
+            content.save_state();
+        }
+        emit_clip_contours_pdf(content, &mesh.clip, ox, oy);
+        let data = encode_gouraud_stream_bits(&mesh.tris, ox as f64, oy as f64, ctx.coord_bits);
+        let sh = ctx.register_shading(data, form.is_none());
+        content.shading(Name(sh.0.as_bytes()));
+        if let Some(refs) = form.as_deref_mut() {
+            refs.push(sh);
+        }
+        if index != 0 {
+            content.restore_state();
+        }
+    }
+    content.restore_state();
+}
+
+pub(super) fn emit_gouraud(
+    content: &mut Content,
     tris: &[ProjectedTri2D],
-    clip_contours: &[ClipContour2D],
     alpha: f32,
+    mode: TransparencyMode,
     frame: PdfPanelFrame,
     ctx: &mut PdfRenderCtx,
 ) {
     let PdfPanelFrame { ox, oy, vp } = frame;
-    let is_opaque = alpha >= 1.0;
     let gs = ctx.gs_name_for(alpha);
-    if is_opaque {
+    content.save_state();
+    content.set_parameters(Name(gs.as_bytes()));
+    if ctx.direct_opaque_l0 && alpha >= 1. {
+        // Unclipped encoder reference for the PDF quantisation audit.
         let data = encode_gouraud_stream_bits(tris, ox as f64, oy as f64, ctx.coord_bits);
-        let (sh_name, _) = ctx.register_shading(data, true);
-        page_content.save_state();
-        page_content.set_parameters(Name(gs.as_bytes()));
-        emit_clip_contours_pdf(page_content, clip_contours, ox, oy);
-        page_content.shading(Name(sh_name.as_bytes()));
-        page_content.restore_state();
+        let (name, _) = ctx.register_shading(data, true);
+        content.shading(Name(name.as_bytes()));
+        content.restore_state();
         return;
     }
-
-    let data = encode_gouraud_stream_bits(tris, 0.0, 0.0, ctx.coord_bits);
-    let (sh_name, sh_ref) = ctx.register_shading(data, false);
-    let mut x_content = Content::new();
-    emit_clip_contours_pdf(&mut x_content, clip_contours, 0.0, 0.0);
-    x_content.shading(Name(sh_name.as_bytes()));
-    let bbox = Rect::new(0.0, 0.0, vp.0, vp.1);
-    let x_name = ctx.register_xobject(bbox, x_content.finish(), vec![(sh_name, sh_ref)]);
-
-    page_content.save_state();
-    page_content.set_parameters(Name(gs.as_bytes()));
-    page_content.transform([1.0, 0.0, 0.0, 1.0, ox, oy]);
-    page_content.x_object(Name(x_name.as_bytes()));
-    page_content.restore_state();
-}
-
-/// A Type 4 shading applies opacity once. Only share it between facets whose
-/// interiors do not overlap, and clip any bleed to the layer's true outline.
-pub(super) fn emit_facet_layers(
-    content: &mut Content,
-    tris: &[ProjectedTri2D],
-    alpha: f32,
-    frame: PdfPanelFrame,
-    ctx: &mut PdfRenderCtx,
-) {
-    for mut sheet in mathdraw_core::scene::facet_layers(tris) {
-        let clip = mathdraw_core::clip_contour::build_smooth_clip_and_skirt(&mut sheet);
-        emit_gouraud_sheet(content, &sheet, &clip, alpha, frame, ctx);
+    let per_facet = mode == TransparencyMode::PerFacet && alpha < 1.;
+    if alpha < 1. {
+        content.transform([1., 0., 0., 1., ox, oy]);
     }
+    for layer in gouraud_layers(tris, per_facet) {
+        if alpha >= 1. {
+            draw_gouraud_layer(content, layer, (ox, oy), ctx, None);
+            continue;
+        }
+        // Apply opacity to the complete surface, including the base, once.
+        let mut form = Content::new();
+        let mut refs = Vec::new();
+        draw_gouraud_layer(&mut form, layer, (0., 0.), ctx, Some(&mut refs));
+        let name = ctx.register_xobject(Rect::new(0., 0., vp.0, vp.1), form.finish(), refs);
+        content.x_object(Name(name.as_bytes()));
+    }
+    content.restore_state();
 }
 
 pub(super) fn emit_sheet_tris(
     page_content: &mut Content,
     mesh: &ProjectedMesh2D,
     tris: &[ProjectedTri2D],
-    clip_contours: &[ClipContour2D],
     frame: PdfPanelFrame,
     ctx: &mut PdfRenderCtx,
 ) {
@@ -344,12 +359,8 @@ pub(super) fn emit_sheet_tris(
     let PdfPanelFrame { ox, oy, vp } = frame;
     let mat = &mesh.material;
     let alpha = mat.base_color.a;
-    if mat.transparency == TransparencyMode::PerFacet && alpha < 1.0 {
-        emit_facet_layers(page_content, tris, alpha, frame, ctx);
-        return;
-    }
-    if mat.shading == ShadingMode::Gouraud {
-        emit_gouraud_sheet(page_content, tris, clip_contours, alpha, frame, ctx);
+    if mat.shading == ShadingMode::Gouraud || (mat.transparency == TransparencyMode::PerFacet && alpha < 1.0) {
+        emit_gouraud(page_content, tris, alpha, mat.transparency, frame, ctx);
         return;
     }
 
@@ -415,17 +426,14 @@ pub(super) fn draw_colored_curve_segment(
 pub(super) fn whole_object(mesh: &ProjectedMesh2D, vp: (f32, f32), ctx: &mut PdfRenderCtx) -> String {
     let mut content = Content::new();
     let mut refs = Vec::new();
-    for (tris, clip) in [(&mesh.back_tris, &mesh.back_clip_contours), (&mesh.front_tris, &mesh.front_clip_contours)] {
+    for tris in [&mesh.back_tris, &mesh.front_tris] {
         if tris.is_empty() {
             continue;
         }
         if mesh.material.shading == ShadingMode::Gouraud {
-            let sh = ctx.register_shading(encode_gouraud_stream_bits(tris, 0.0, 0.0, ctx.coord_bits), false);
-            content.save_state();
-            emit_clip_contours_pdf(&mut content, clip, 0., 0.);
-            content.shading(Name(sh.0.as_bytes()));
-            content.restore_state();
-            refs.push(sh);
+            for layer in gouraud_layers(tris, false) {
+                draw_gouraud_layer(&mut content, layer, (0., 0.), ctx, Some(&mut refs));
+            }
         } else {
             let underpaint = ctx.anti_seam_bevel_pt > 0.0;
             let bevel = if mesh.material.mesh_edge.is_none() { ctx.anti_seam_bevel_pt } else { 0.0 };

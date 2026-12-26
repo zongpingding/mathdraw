@@ -2,6 +2,34 @@ use glam::DVec3 as P;
 use mathdraw_core::*;
 use mathdraw_export::{write_vector_pdf, write_vector_svg, ViewportPanel};
 
+fn page_ops(pdf: &[u8]) -> String {
+    use std::io::Read;
+    let start = pdf.windows(8).rposition(|s| s == b"\nstream\n").unwrap() + 8;
+    let mut content = String::new();
+    flate2::read::ZlibDecoder::new(&pdf[start..]).read_to_string(&mut content).unwrap();
+    content
+}
+
+fn check_sphere_opacity(ops: &str) {
+    let half = format!("/GS{0}_{0} gs", 0.5_f32.to_bits());
+    let mut states = Vec::new();
+    let mut half_alpha = false;
+    let mut draws = Vec::new();
+    for cmd in ops.lines() {
+        match cmd {
+            "q" => states.push(half_alpha),
+            "Q" => half_alpha = states.pop().unwrap(),
+            _ if cmd.ends_with(" gs") => half_alpha = cmd == half,
+            _ if cmd.ends_with(" Do") => {
+                assert!(half_alpha, "sphere covering painted with wrong opacity: {ops}");
+                draws.push(cmd);
+            }
+            _ => assert!(!cmd.ends_with(" sh"), "unisolated shading: {ops}"),
+        }
+    }
+    assert_eq!(draws, ["/XO0 Do", "/XO1 Do"], "{ops}");
+}
+
 fn test_sphere_scene() -> Scene3D {
     let mesh = TriMesh3D::sphere(SphereSpec { center: P::ZERO, radius: 1.0, u_segs: 12, v_segs: 8 });
     let material = MaterialSpec {
@@ -46,7 +74,16 @@ fn translucent_sphere_keeps_both_coverings_in_direct_and_raw_pdf() {
             let ps = [ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene }];
             let (bytes, _) = write_vector_pdf(200., 200., &ps, mathdraw_export::PdfTextMode::PdfOutlines).unwrap();
             let data = String::from_utf8_lossy(&bytes);
-            assert_eq!(data.matches("/ShadingType 4").count(), 2);
+            // Each side contributes its opacity once, even when a side has multiple colour regions.
+            assert_eq!(data.matches("/S /Transparency").count(), 2);
+            assert_eq!(data.matches("/I true").count(), 2);
+            check_sphere_opacity(&page_ops(&bytes));
+            let count = data.matches("/ShadingType 4").count();
+            if shading == ShadingMode::Gouraud {
+                assert_eq!(count, 2);
+            } else {
+                assert!(count > 2, "flat colours need separate clips on each side");
+            }
         }
     }
 }
@@ -301,7 +338,6 @@ fn glb_contains_exact_cone_geometry_without_camera_baking() {
 
 #[test]
 fn hidden_dash_phase_survives_glass_layer_changes_and_color_samples() {
-    use std::io::Read;
     let mut s = test_sphere_scene();
     let pane = |w: f64, z: f64| {
         build_polyhedron(
@@ -334,9 +370,7 @@ fn hidden_dash_phase_survives_glass_layer_changes_and_color_samples() {
         let ps = [ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene: &panel }];
         let svg = write_vector_svg(200., 200., &ps);
         let pdf = write_vector_pdf(200., 200., &ps, mathdraw_export::PdfTextMode::PdfOutlines).expect("PDF export").0;
-        let start = pdf.windows(8).rposition(|s| s == b"\nstream\n").unwrap() + 8;
-        let mut content = String::new();
-        flate2::read::ZlibDecoder::new(&pdf[start..]).read_to_string(&mut content).unwrap();
+        let content = page_ops(&pdf);
         for phase in ["6.5", "3.5"] {
             assert!(content.contains(&format!("[4 3] {phase} d")));
             assert!(svg.contains(&format!(r#"stroke-dashoffset="{phase}""#)));
@@ -560,4 +594,23 @@ fn unified_overlay_tree_transparency_group_evenodd_and_tribatch_across_pdf_svg_m
     assert!(sink.ops.iter().any(|op| matches!(op, RecordedOp::PushClip(DisplayFillRule::EvenOdd, _))));
     assert!(sink.ops.iter().any(|op| matches!(op, RecordedOp::PathFill(DisplayFillRule::EvenOdd, _, _))));
     assert!(sink.ops.iter().any(|op| matches!(op, RecordedOp::TriBatch(ts) if ts.len() == 1)));
+}
+
+#[test]
+fn crossing_glass_keeps_the_underlying_colour_on_both_sides() {
+    let mut scene = crossing(1.);
+    scene.meshes[1].material.base_color.a = 0.44;
+    for mesh in &mut scene.meshes {
+        mesh.material.shading = ShadingMode::Gouraud;
+    }
+    for _ in 0..2 {
+        let panel = scene.render_2d(VP).unwrap();
+        let left = colors_at(&panel, 75.);
+        let right = colors_at(&panel, 125.);
+        assert_eq!(left.len(), 2, "glass in front must blend once over the red plane");
+        assert_eq!(right.len(), 2, "glass must continue behind the antialiased red edge");
+        assert!(left[0].r > 0.99 && left[1].b > 0.99);
+        assert!(right[0].b > 0.99 && right[1].r > 0.99);
+        scene.meshes.reverse();
+    }
 }

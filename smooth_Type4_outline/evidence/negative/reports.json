@@ -1,0 +1,1304 @@
+{
+  "before": {
+    "mupdf": "1.28.7",
+    "files": {
+      "cylinder": {
+        "bytes": 667453,
+        "streams": 5,
+        "images": 0,
+        "pass": true
+      },
+      "chmutov": {
+        "bytes": 1650888,
+        "streams": 3,
+        "images": 0,
+        "pass": true
+      },
+      "stress": {
+        "bytes": 239322,
+        "streams": 7,
+        "images": 0,
+        "pass": true
+      }
+    },
+    "crops": {
+      "tubes": {
+        "crop": [
+          16,
+          154,
+          105,
+          67,
+          43
+        ],
+        "max": 172,
+        "mean": 0.735462,
+        "over_16": 10759,
+        "highlight_green": [
+          249,
+          171
+        ],
+        "pass": false
+      },
+      "joints": {
+        "crop": [
+          15,
+          164,
+          124,
+          21,
+          62
+        ],
+        "max": 166,
+        "mean": 0.801608,
+        "over_16": 3565,
+        "pass": false
+      },
+      "sphere": {
+        "crop": [
+          12,
+          162,
+          102,
+          22,
+          20
+        ],
+        "max": 155,
+        "mean": 0.458507,
+        "over_16": 511,
+        "pass": false
+      },
+      "middle": {
+        "crop": [
+          11,
+          275,
+          62,
+          84,
+          52
+        ],
+        "max": 165,
+        "mean": 0.136541,
+        "over_16": 991,
+        "pass": false
+      },
+      "middle_rim": {
+        "crop": [
+          65,
+          297,
+          80,
+          13,
+          11
+        ],
+        "max": 150,
+        "mean": 0.187504,
+        "over_16": 1278,
+        "pass": false
+      },
+      "middle_corner": {
+        "crop": [
+          65,
+          297,
+          87,
+          8,
+          7
+        ],
+        "max": 99,
+        "mean": 0.086145,
+        "over_16": 250,
+        "pass": false
+      },
+      "right": {
+        "crop": [
+          12,
+          514,
+          72,
+          46,
+          32
+        ],
+        "max": 150,
+        "mean": 0.1636,
+        "over_16": 530,
+        "pass": false
+      },
+      "right_top": {
+        "crop": [
+          40,
+          542,
+          78,
+          9,
+          5
+        ],
+        "max": 71,
+        "mean": 0.238403,
+        "over_16": 319,
+        "pass": false
+      },
+      "right_edge": {
+        "crop": [
+          45,
+          539,
+          85,
+          5,
+          9
+        ],
+        "max": 152,
+        "mean": 0.390123,
+        "over_16": 403,
+        "pass": false
+      },
+      "cap": {
+        "crop": [
+          24,
+          357,
+          260,
+          12,
+          20
+        ],
+        "max": 200,
+        "mean": 0.1915,
+        "over_16": 419,
+        "pass": false
+      },
+      "contact": {
+        "crop": [
+          40,
+          308,
+          312,
+          15,
+          14
+        ],
+        "max": 179,
+        "mean": 0.23983,
+        "over_16": 742,
+        "pass": false
+      },
+      "cones": {
+        "crop": [
+          8,
+          284,
+          245,
+          145,
+          110
+        ],
+        "max": 176,
+        "mean": 0.126881,
+        "over_16": 1917,
+        "pass": false
+      }
+    },
+    "edges": {}
+  },
+  "provisional_after": {
+    "mupdf": "1.28.7",
+    "files": {
+      "cylinder": {
+        "bytes": 1850991,
+        "streams": 35,
+        "images": 0,
+        "pass": true
+      },
+      "chmutov": {
+        "bytes": 1252428,
+        "streams": 40,
+        "images": 0,
+        "pass": true
+      },
+      "stress": {
+        "bytes": 243808,
+        "streams": 11,
+        "images": 0,
+        "pass": true
+      }
+    },
+    "crops": {
+      "tubes": {
+        "crop": [
+          16,
+          154,
+          105,
+          67,
+          43
+        ],
+        "max": 172,
+        "mean": 0.329431,
+        "over_16": 3887,
+        "highlight_green": [
+          250,
+          171
+        ],
+        "pass": false
+      },
+      "joints": {
+        "crop": [
+          15,
+          164,
+          124,
+          21,
+          62
+        ],
+        "max": 166,
+        "mean": 0.396286,
+        "over_16": 1524,
+        "pass": false
+      },
+      "sphere": {
+        "crop": [
+          12,
+          162,
+          102,
+          22,
+          20
+        ],
+        "max": 145,
+        "mean": 0.19727,
+        "over_16": 139,
+        "pass": false
+      },
+      "middle": {
+        "crop": [
+          11,
+          275,
+          62,
+          84,
+          52
+        ],
+        "max": 123,
+        "mean": 0.039124,
+        "over_16": 189,
+        "pass": false
+      },
+      "middle_rim": {
+        "crop": [
+          65,
+          297,
+          80,
+          13,
+          11
+        ],
+        "max": 103,
+        "mean": 0.079424,
+        "over_16": 462,
+        "pass": false
+      },
+      "middle_corner": {
+        "crop": [
+          65,
+          297,
+          87,
+          8,
+          7
+        ],
+        "max": 25,
+        "mean": 0.042959,
+        "over_16": 31,
+        "pass": false
+      },
+      "right": {
+        "crop": [
+          12,
+          514,
+          72,
+          46,
+          32
+        ],
+        "max": 138,
+        "mean": 0.057966,
+        "over_16": 120,
+        "pass": false
+      },
+      "right_top": {
+        "crop": [
+          40,
+          542,
+          78,
+          9,
+          5
+        ],
+        "max": 64,
+        "mean": 0.09075,
+        "over_16": 43,
+        "pass": false
+      },
+      "right_edge": {
+        "crop": [
+          45,
+          539,
+          85,
+          5,
+          9
+        ],
+        "max": 139,
+        "mean": 0.189059,
+        "over_16": 191,
+        "pass": false
+      },
+      "cap": {
+        "crop": [
+          24,
+          357,
+          260,
+          12,
+          20
+        ],
+        "max": 143,
+        "mean": 0.213383,
+        "over_16": 540,
+        "pass": false
+      },
+      "contact": {
+        "crop": [
+          40,
+          308,
+          312,
+          15,
+          14
+        ],
+        "max": 19,
+        "mean": 0.04403,
+        "over_16": 1,
+        "pass": false
+      },
+      "cones": {
+        "crop": [
+          8,
+          284,
+          245,
+          145,
+          110
+        ],
+        "max": 177,
+        "mean": 0.068987,
+        "over_16": 1022,
+        "pass": false
+      }
+    },
+    "edges": {}
+  },
+  "v21": {
+    "mupdf": "1.28.7",
+    "files": {
+      "cylinder": {
+        "bytes": 5247301,
+        "streams": 62,
+        "images": 0,
+        "pass": true
+      },
+      "chmutov": {
+        "bytes": 3199776,
+        "streams": 70,
+        "images": 0,
+        "pass": true
+      },
+      "stress": {
+        "bytes": 363389,
+        "streams": 15,
+        "images": 0,
+        "pass": true
+      }
+    },
+    "crops": {
+      "tubes": {
+        "crop": [
+          16,
+          154,
+          105,
+          67,
+          43
+        ],
+        "max": 166,
+        "mean": 0.269002,
+        "over_16": 3256,
+        "highlight_green": [
+          250,
+          171
+        ],
+        "pass": false
+      },
+      "joints": {
+        "crop": [
+          15,
+          164,
+          124,
+          21,
+          62
+        ],
+        "max": 166,
+        "mean": 0.318017,
+        "over_16": 1163,
+        "pass": false
+      },
+      "sphere": {
+        "crop": [
+          12,
+          162,
+          102,
+          22,
+          20
+        ],
+        "max": 134,
+        "mean": 0.148674,
+        "over_16": 106,
+        "pass": false
+      },
+      "middle": {
+        "crop": [
+          11,
+          275,
+          62,
+          84,
+          52
+        ],
+        "max": 87,
+        "mean": 0.04266,
+        "over_16": 320,
+        "pass": false
+      },
+      "middle_rim": {
+        "crop": [
+          65,
+          297,
+          80,
+          13,
+          11
+        ],
+        "max": 99,
+        "mean": 0.084813,
+        "over_16": 663,
+        "pass": false
+      },
+      "middle_corner": {
+        "crop": [
+          65,
+          297,
+          87,
+          8,
+          7
+        ],
+        "max": 59,
+        "mean": 0.061416,
+        "over_16": 196,
+        "pass": false
+      },
+      "right": {
+        "crop": [
+          12,
+          514,
+          72,
+          46,
+          32
+        ],
+        "max": 39,
+        "mean": 0.054235,
+        "over_16": 170,
+        "pass": false
+      },
+      "right_top": {
+        "crop": [
+          40,
+          542,
+          78,
+          9,
+          5
+        ],
+        "max": 35,
+        "mean": 0.084903,
+        "over_16": 35,
+        "pass": false
+      },
+      "right_edge": {
+        "crop": [
+          45,
+          539,
+          85,
+          5,
+          9
+        ],
+        "max": 149,
+        "mean": 0.129251,
+        "over_16": 190,
+        "pass": false
+      },
+      "cap": {
+        "crop": [
+          24,
+          357,
+          260,
+          12,
+          20
+        ],
+        "max": 200,
+        "mean": 0.117115,
+        "over_16": 235,
+        "pass": false
+      },
+      "contact": {
+        "crop": [
+          40,
+          308,
+          312,
+          15,
+          14
+        ],
+        "max": 174,
+        "mean": 0.05247,
+        "over_16": 54,
+        "pass": false
+      },
+      "cones": {
+        "crop": [
+          8,
+          284,
+          245,
+          145,
+          110
+        ],
+        "max": 151,
+        "mean": 0.039254,
+        "over_16": 461,
+        "pass": false
+      }
+    },
+    "edges": {}
+  },
+  "v25": {
+    "mupdf": "1.28.7",
+    "files": {
+      "cylinder": {
+        "bytes": 1542839,
+        "streams": 35,
+        "images": 0,
+        "pass": true
+      },
+      "chmutov": {
+        "bytes": 949839,
+        "streams": 40,
+        "images": 0,
+        "pass": true
+      },
+      "stress": {
+        "bytes": 231619,
+        "streams": 10,
+        "images": 0,
+        "pass": true
+      }
+    },
+    "crops": {
+      "tubes": {
+        "crop": [
+          16,
+          154,
+          105,
+          67,
+          43
+        ],
+        "max": 137,
+        "mean": 0.128425,
+        "over_16": 674,
+        "highlight_green": [
+          250,
+          170
+        ],
+        "pass": false
+      },
+      "joints": {
+        "crop": [
+          15,
+          164,
+          124,
+          21,
+          62
+        ],
+        "max": 146,
+        "mean": 0.218225,
+        "over_16": 641,
+        "pass": false
+      },
+      "sphere": {
+        "crop": [
+          12,
+          162,
+          102,
+          22,
+          20
+        ],
+        "max": 72,
+        "mean": 0.087989,
+        "over_16": 40,
+        "pass": false
+      },
+      "middle": {
+        "crop": [
+          11,
+          275,
+          62,
+          84,
+          52
+        ],
+        "max": 35,
+        "mean": 0.023963,
+        "over_16": 28,
+        "pass": false
+      },
+      "middle_rim": {
+        "crop": [
+          65,
+          297,
+          80,
+          13,
+          11
+        ],
+        "max": 99,
+        "mean": 0.049542,
+        "over_16": 10,
+        "pass": false
+      },
+      "middle_corner": {
+        "crop": [
+          65,
+          297,
+          87,
+          8,
+          7
+        ],
+        "max": 27,
+        "mean": 0.04049,
+        "over_16": 14,
+        "pass": false
+      },
+      "right": {
+        "crop": [
+          12,
+          514,
+          72,
+          46,
+          32
+        ],
+        "max": 37,
+        "mean": 0.028542,
+        "over_16": 17,
+        "pass": false
+      },
+      "right_top": {
+        "crop": [
+          40,
+          542,
+          78,
+          9,
+          5
+        ],
+        "max": 4,
+        "mean": 0.052861,
+        "over_16": 0,
+        "pass": true
+      },
+      "right_edge": {
+        "crop": [
+          45,
+          539,
+          85,
+          5,
+          9
+        ],
+        "max": 149,
+        "mean": 0.073405,
+        "over_16": 4,
+        "pass": false
+      },
+      "cap": {
+        "crop": [
+          24,
+          357,
+          260,
+          12,
+          20
+        ],
+        "max": 200,
+        "mean": 0.169184,
+        "over_16": 399,
+        "pass": false
+      },
+      "contact": {
+        "crop": [
+          40,
+          308,
+          312,
+          15,
+          14
+        ],
+        "max": 175,
+        "mean": 0.066667,
+        "over_16": 92,
+        "pass": false
+      },
+      "cones": {
+        "crop": [
+          8,
+          284,
+          245,
+          145,
+          110
+        ],
+        "max": 174,
+        "mean": 0.070262,
+        "over_16": 1077,
+        "pass": false
+      }
+    },
+    "edges": {}
+  },
+  "v26": {
+    "mupdf": "1.28.7",
+    "files": {
+      "cylinder": {
+        "bytes": 3089533,
+        "streams": 28,
+        "images": 0,
+        "pass": true
+      },
+      "chmutov": {
+        "bytes": 2118012,
+        "streams": 40,
+        "images": 0,
+        "pass": true
+      },
+      "stress": {
+        "bytes": 371545,
+        "streams": 10,
+        "images": 0,
+        "pass": true
+      }
+    },
+    "crops": {
+      "tubes": {
+        "crop": [
+          16,
+          154,
+          105,
+          67,
+          43
+        ],
+        "max": 109,
+        "mean": 0.081447,
+        "over_16": 302,
+        "highlight_green": [
+          155,
+          121
+        ],
+        "pass": false
+      },
+      "joints": {
+        "crop": [
+          15,
+          164,
+          124,
+          21,
+          62
+        ],
+        "max": 58,
+        "mean": 0.104373,
+        "over_16": 152,
+        "pass": false
+      },
+      "sphere": {
+        "crop": [
+          12,
+          162,
+          102,
+          22,
+          20
+        ],
+        "max": 32,
+        "mean": 0.073722,
+        "over_16": 17,
+        "pass": false
+      },
+      "middle": {
+        "crop": [
+          11,
+          275,
+          62,
+          84,
+          52
+        ],
+        "max": 35,
+        "mean": 0.021251,
+        "over_16": 16,
+        "pass": false
+      },
+      "middle_rim": {
+        "crop": [
+          65,
+          297,
+          80,
+          13,
+          11
+        ],
+        "max": 99,
+        "mean": 0.048642,
+        "over_16": 10,
+        "pass": false
+      },
+      "middle_corner": {
+        "crop": [
+          65,
+          297,
+          87,
+          8,
+          7
+        ],
+        "max": 12,
+        "mean": 0.032388,
+        "over_16": 0,
+        "pass": true
+      },
+      "right": {
+        "crop": [
+          12,
+          514,
+          72,
+          46,
+          32
+        ],
+        "max": 37,
+        "mean": 0.026042,
+        "over_16": 8,
+        "pass": false
+      },
+      "right_top": {
+        "crop": [
+          40,
+          542,
+          78,
+          9,
+          5
+        ],
+        "max": 5,
+        "mean": 0.052833,
+        "over_16": 0,
+        "pass": true
+      },
+      "right_edge": {
+        "crop": [
+          45,
+          539,
+          85,
+          5,
+          9
+        ],
+        "max": 149,
+        "mean": 0.067567,
+        "over_16": 4,
+        "pass": false
+      },
+      "cap": {
+        "crop": [
+          24,
+          357,
+          260,
+          12,
+          20
+        ],
+        "max": 200,
+        "mean": 0.116385,
+        "over_16": 235,
+        "pass": false
+      },
+      "contact": {
+        "crop": [
+          40,
+          308,
+          312,
+          15,
+          14
+        ],
+        "max": 174,
+        "mean": 0.046324,
+        "over_16": 9,
+        "pass": false
+      },
+      "cones": {
+        "crop": [
+          8,
+          284,
+          245,
+          145,
+          110
+        ],
+        "max": 151,
+        "mean": 0.036519,
+        "over_16": 366,
+        "pass": false
+      }
+    },
+    "edges": {}
+  },
+  "t54": {
+    "mupdf": "1.28.7",
+    "files": {
+      "cylinder": {
+        "bytes": 9520185,
+        "streams": 39,
+        "images": 0,
+        "pass": true
+      },
+      "chmutov": {
+        "bytes": 5505301,
+        "streams": 55,
+        "images": 0,
+        "pass": true
+      },
+      "stress": {
+        "bytes": 764414,
+        "streams": 14,
+        "images": 0,
+        "pass": true
+      }
+    },
+    "crops": {
+      "tubes": {
+        "crop": [
+          16,
+          154,
+          105,
+          67,
+          43
+        ],
+        "max": 58,
+        "mean": 0.040755,
+        "over_16": 190,
+        "highlight_green": [
+          250,
+          171
+        ],
+        "pass": false
+      },
+      "joints": {
+        "crop": [
+          15,
+          164,
+          124,
+          21,
+          62
+        ],
+        "max": 47,
+        "mean": 0.045871,
+        "over_16": 88,
+        "pass": false
+      },
+      "sphere": {
+        "crop": [
+          12,
+          162,
+          102,
+          22,
+          20
+        ],
+        "max": 58,
+        "mean": 0.063463,
+        "over_16": 53,
+        "pass": false
+      },
+      "middle": {
+        "crop": [
+          11,
+          275,
+          62,
+          84,
+          52
+        ],
+        "max": 48,
+        "mean": 0.020625,
+        "over_16": 135,
+        "pass": false
+      },
+      "middle_rim": {
+        "crop": [
+          65,
+          297,
+          80,
+          13,
+          11
+        ],
+        "max": 67,
+        "mean": 0.016242,
+        "over_16": 217,
+        "pass": false
+      },
+      "middle_corner": {
+        "crop": [
+          65,
+          297,
+          87,
+          8,
+          7
+        ],
+        "max": 43,
+        "mean": 0.017511,
+        "over_16": 40,
+        "pass": false
+      },
+      "right": {
+        "crop": [
+          12,
+          514,
+          72,
+          46,
+          32
+        ],
+        "max": 148,
+        "mean": 0.043709,
+        "over_16": 113,
+        "pass": false
+      },
+      "right_top": {
+        "crop": [
+          40,
+          542,
+          78,
+          9,
+          5
+        ],
+        "max": 91,
+        "mean": 0.094,
+        "over_16": 125,
+        "pass": false
+      },
+      "right_edge": {
+        "crop": [
+          45,
+          539,
+          85,
+          5,
+          9
+        ],
+        "max": 148,
+        "mean": 0.078222,
+        "over_16": 95,
+        "pass": false
+      },
+      "cap": {
+        "crop": [
+          24,
+          357,
+          260,
+          12,
+          20
+        ],
+        "max": 31,
+        "mean": 0.011473,
+        "over_16": 11,
+        "pass": false
+      },
+      "contact": {
+        "crop": [
+          40,
+          308,
+          312,
+          15,
+          14
+        ],
+        "max": 49,
+        "mean": 0.005437,
+        "over_16": 18,
+        "pass": false
+      },
+      "cones": {
+        "crop": [
+          8,
+          284,
+          245,
+          145,
+          110
+        ],
+        "max": 98,
+        "mean": 0.012417,
+        "over_16": 94,
+        "pass": false
+      }
+    },
+    "edges": {}
+  },
+  "t56": {
+    "mupdf": "1.28.7",
+    "files": {
+      "cylinder": {
+        "bytes": 7526229,
+        "streams": 42,
+        "images": 0,
+        "pass": true
+      },
+      "chmutov": {
+        "bytes": 4905423,
+        "streams": 58,
+        "images": 0,
+        "pass": true
+      },
+      "stress": {
+        "bytes": 637015,
+        "streams": 15,
+        "images": 0,
+        "pass": true
+      }
+    },
+    "crops": {
+      "tubes": {
+        "crop": [
+          16,
+          154,
+          105,
+          67,
+          43
+        ],
+        "max": 51,
+        "mean": 0.037534,
+        "over_16": 180,
+        "highlight_green": [
+          250,
+          171
+        ],
+        "pass": false
+      },
+      "joints": {
+        "crop": [
+          15,
+          164,
+          124,
+          21,
+          62
+        ],
+        "max": 42,
+        "mean": 0.043434,
+        "over_16": 90,
+        "pass": false
+      },
+      "sphere": {
+        "crop": [
+          12,
+          162,
+          102,
+          22,
+          20
+        ],
+        "max": 30,
+        "mean": 0.050063,
+        "over_16": 13,
+        "pass": false
+      },
+      "middle": {
+        "crop": [
+          11,
+          275,
+          62,
+          84,
+          52
+        ],
+        "max": 54,
+        "mean": 0.02106,
+        "over_16": 116,
+        "pass": false
+      },
+      "middle_rim": {
+        "crop": [
+          65,
+          297,
+          80,
+          13,
+          11
+        ],
+        "max": 41,
+        "mean": 0.016293,
+        "over_16": 204,
+        "pass": false
+      },
+      "middle_corner": {
+        "crop": [
+          65,
+          297,
+          87,
+          8,
+          7
+        ],
+        "max": 43,
+        "mean": 0.018014,
+        "over_16": 34,
+        "pass": false
+      },
+      "right": {
+        "crop": [
+          12,
+          514,
+          72,
+          46,
+          32
+        ],
+        "max": 145,
+        "mean": 0.054546,
+        "over_16": 161,
+        "pass": false
+      },
+      "right_top": {
+        "crop": [
+          40,
+          542,
+          78,
+          9,
+          5
+        ],
+        "max": 95,
+        "mean": 0.124875,
+        "over_16": 146,
+        "pass": false
+      },
+      "right_edge": {
+        "crop": [
+          45,
+          539,
+          85,
+          5,
+          9
+        ],
+        "max": 146,
+        "mean": 0.195786,
+        "over_16": 292,
+        "pass": false
+      },
+      "cap": {
+        "crop": [
+          24,
+          357,
+          260,
+          12,
+          20
+        ],
+        "max": 19,
+        "mean": 0.012254,
+        "over_16": 4,
+        "pass": false
+      },
+      "contact": {
+        "crop": [
+          40,
+          308,
+          312,
+          15,
+          14
+        ],
+        "max": 10,
+        "mean": 0.001333,
+        "over_16": 0,
+        "pass": true
+      },
+      "cones": {
+        "crop": [
+          8,
+          284,
+          245,
+          145,
+          110
+        ],
+        "max": 98,
+        "mean": 0.008554,
+        "over_16": 67,
+        "pass": false
+      }
+    },
+    "edges": {}
+  }
+}

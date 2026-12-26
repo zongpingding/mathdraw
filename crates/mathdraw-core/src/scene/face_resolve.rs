@@ -15,12 +15,20 @@ use std::collections::HashMap;
 const MAX_PENETRATION_ROUNDS: usize = 4;
 const MAX_LOCAL_CYCLE_FRAGS: usize = 20_000;
 
-fn collect_split_deltas(graph: &FaceGraph) -> Vec<(usize, Vec<DVec3>)> {
+fn collect_split_deltas(pool: &FacePool, graph: &FaceGraph) -> Vec<(usize, Vec<DVec3>)> {
     let mut map: HashMap<usize, Vec<DVec3>> = HashMap::new();
+    // The two depth deltas describe the same intersection. Cut one
+    // participant consistently across a mesh, keeping glass continuous
+    // where an opaque surface passes through it.
+    let target = |i: usize| {
+        let f = &pool.faces[i];
+        (f.tri.color.a >= 1.0, std::cmp::Reverse(f.mesh_local), f.orig_id)
+    };
     for p in &graph.penetrating {
-        map.entry(p.a).or_default().push(p.delta_a);
-        if p.delta_b != DVec3::ZERO {
+        if p.delta_b != DVec3::ZERO && target(p.b) > target(p.a) {
             map.entry(p.b).or_default().push(p.delta_b);
+        } else {
+            map.entry(p.a).or_default().push(p.delta_a);
         }
     }
     let mut list: Vec<_> = map.into_iter().collect();
@@ -179,7 +187,7 @@ pub(super) fn resolve_penetrations(
         if graph.penetrating.is_empty() {
             break;
         }
-        let splits = collect_split_deltas(graph);
+        let splits = collect_split_deltas(pool, graph);
         let (slot_of, nbrs) = collect_parent_neighbors(pool.faces.len(), &splits, graph);
         let ranges = split_penetrating_once(pool, &splits, prof);
         any_split = true;
@@ -757,84 +765,31 @@ fn coalesce_batches(
     defer_opaque_run_edges(out)
 }
 
-fn drain_dag_bucket(
-    b: usize,
-    pool: &FacePool,
-    active: &[usize],
-    d_adj: &[Vec<usize>],
-    in_deg: &mut [usize],
-    queues: (&mut [Vec<usize>], &mut [Vec<usize>]),
-    seq: &mut Vec<PoolFace>,
-) {
-    let (ready, next_ready) = queues;
-    while let Some(du) = ready[b].pop() {
-        seq.push(pool.faces[active[du]].clone());
-        for &dv in &d_adj[du] {
-            in_deg[dv] -= 1;
-            if in_deg[dv] == 0 {
-                let f = &pool.faces[active[dv]];
-                next_ready[f.mesh_local * 2 + usize::from(f.is_front)].push(dv);
-            }
+// Tarjan emits sinks first. A face may move next to a disjoint peer, but
+// never past a nearer overlapping face. Keep an alpha composite together
+// instead of interleaving glass with every opaque wave behind it.
+fn ordered_components(pool: &FacePool, graph: &FaceGraph, translucent: &[bool]) -> Option<Vec<Vec<usize>>> {
+    let (active, components) = dense_tarjan_sccs(pool, graph);
+    let mut ranks = vec![(0usize, 0usize); pool.faces.len()];
+    let mut waves = Vec::with_capacity(components.len());
+    for mut ids in components {
+        for id in &mut ids {
+            *id = active[*id];
         }
+        if ids.len() > 1 && ids.iter().any(|&id| translucent[pool.faces[id].mesh_local]) {
+            return None;
+        }
+        let first = &pool.faces[ids[0]];
+        let alpha = translucent[first.mesh_local];
+        let (sheet, depth) = ids.iter().flat_map(|&i| &graph.adj[i]).map(|&j| ranks[j]).max().unwrap_or_default();
+        let next = if alpha { (sheet + 1, 0) } else { (sheet, depth + 1) };
+        for &i in &ids {
+            ranks[i] = next;
+        }
+        waves.push(((sheet, alpha, if alpha { 0 } else { depth }, first.mesh_local, first.is_front), ids));
     }
-}
-
-fn greedy_dag_sequence(
-    pool: &FacePool,
-    active: &[usize],
-    graph: &FaceGraph,
-    num_meshes: usize,
-) -> Option<Vec<PoolFace>> {
-    let m = active.len();
-    let mut dense_of = vec![usize::MAX; pool.faces.len()];
-    for (d, &id) in active.iter().enumerate() {
-        dense_of[id] = d;
-    }
-    let mut in_deg = vec![0usize; m];
-    let mut d_adj = vec![Vec::new(); m];
-    for (du, &u) in active.iter().enumerate() {
-        for &v in &graph.adj[u] {
-            let dv = dense_of[v];
-            if dv != usize::MAX {
-                d_adj[du].push(dv);
-                in_deg[dv] += 1;
-            }
-        }
-    }
-    let mut ready = vec![Vec::new(); num_meshes * 2];
-    let mut next_ready = vec![Vec::new(); num_meshes * 2];
-    for (du, &deg) in in_deg.iter().enumerate() {
-        if deg == 0 {
-            let f = &pool.faces[active[du]];
-            ready[f.mesh_local * 2 + usize::from(f.is_front)].push(du);
-        }
-    }
-    let mut seq = Vec::with_capacity(m);
-    loop {
-        while let Some(b) = pick_largest_bucket(&ready) {
-            drain_dag_bucket(b, pool, active, &d_adj, &mut in_deg, (&mut ready, &mut next_ready), &mut seq);
-        }
-        if next_ready.iter().all(Vec::is_empty) {
-            break;
-        }
-        std::mem::swap(&mut ready, &mut next_ready);
-    }
-    (seq.len() == m).then_some(seq)
-}
-
-fn pick_largest_bucket(ready: &[Vec<usize>]) -> Option<usize> {
-    let mut best: Option<(bool, usize, usize)> = None;
-    for (b, q) in ready.iter().enumerate() {
-        if q.is_empty() {
-            continue;
-        }
-        let is_front = (b & 1) == 1;
-        let cand = (!is_front, q.len(), usize::MAX - b);
-        if best.is_none_or(|cur| cand > cur) {
-            best = Some(cand);
-        }
-    }
-    best.map(|(_, _, inv_b)| usize::MAX - inv_b)
+    waves.sort_by_key(|(key, _)| std::cmp::Reverse(*key));
+    Some(waves.into_iter().map(|(_, ids)| ids).collect())
 }
 
 pub(super) fn resolve_scc_via_face_pool(
@@ -842,8 +797,10 @@ pub(super) fn resolve_scc_via_face_pool(
     slots: &mut [Option<ProjectedMesh2D>],
     prof: &mut Option<profile::VisibilityProfile>,
 ) -> Option<Vec<ProjectedMesh2D>> {
-    let all_opaque = group.iter().all(|&i| slots[i].as_ref().is_some_and(|m| m.material.base_color.a >= 1.0));
-    if !all_opaque {
+    let splittable = |mesh: &ProjectedMesh2D| {
+        mesh.material.base_color.a >= 1.0 || mesh.material.transparency == crate::TransparencyMode::PerFacet
+    };
+    if !group.iter().all(|&i| slots[i].as_ref().is_some_and(splittable)) {
         return None;
     }
     let mut pool = FacePool::from_scc(group, slots)?;
@@ -857,30 +814,24 @@ pub(super) fn resolve_scc_via_face_pool(
         graph.adj[p.a].push(p.b);
         graph.adj[p.b].push(p.a);
     }
-    let (active, sccs) = dense_tarjan_sccs(&pool, &graph);
-    let has_cycle = sccs.iter().any(|c| c.len() > 1);
-    if !has_cycle && graph.penetrating.is_empty() {
-        let seq = greedy_dag_sequence(&pool, &active, &graph, group.len())?;
-        return Some(coalesce_batches(group, slots, seq));
-    }
-    if !all_opaque {
+    let translucent: Vec<_> = group.iter().map(|&i| slots[i].as_ref().unwrap().material.base_color.a < 1.).collect();
+    let Some(components) = ordered_components(&pool, &graph, &translucent) else {
         if let Some(pr) = prof.as_mut() {
             pr.set_fallback("translucent_cycle");
         }
         return None;
-    }
-    let mut seq = Vec::with_capacity(active.len());
-    for comp in sccs.into_iter().rev() {
-        if comp.len() == 1 {
-            seq.push(pool.faces[active[comp[0]]].clone());
+    };
+    let mut seq = Vec::with_capacity(active0.len());
+    for ids in components {
+        if ids.len() == 1 {
+            seq.push(pool.faces[ids[0]].clone());
             continue;
         }
         if let Some(pr) = prof.as_mut() {
             pr.face_scc_count += 1;
-            pr.max_face_scc_tris = pr.max_face_scc_tris.max(comp.len());
-            pr.cycle_faces += comp.len();
+            pr.max_face_scc_tris = pr.max_face_scc_tris.max(ids.len());
+            pr.cycle_faces += ids.len();
         }
-        let ids: Vec<usize> = comp.into_iter().map(|d| active[d]).collect();
         seq.extend(resolve_opaque_cycle(&pool, &ids, &graph, prof)?);
     }
     Some(coalesce_batches(group, slots, seq))
@@ -1011,7 +962,8 @@ mod tests {
 
         let p0 = build_and_split(0);
         let p100 = build_and_split(100);
-        assert_eq!(p0.split_orig_faces, 2);
+        assert_eq!(p0.split_orig_faces, 1);
+        assert_eq!(p0.fragments, 2);
         assert_eq!(p0.split_orig_faces, p100.split_orig_faces);
         assert_eq!(p0.fragments, p100.fragments);
         assert_eq!(p0.occlusion_diff_calls, 0);

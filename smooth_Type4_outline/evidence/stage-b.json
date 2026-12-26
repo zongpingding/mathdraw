@@ -1,0 +1,407 @@
+{
+  "quad_seam": [
+    {
+      "bg": "white",
+      "engine": "poppler",
+      "dpi": 144,
+      "aa": true,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "white",
+      "engine": "poppler",
+      "dpi": 144,
+      "aa": false,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "white",
+      "engine": "poppler",
+      "dpi": 288,
+      "aa": true,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "white",
+      "engine": "poppler",
+      "dpi": 288,
+      "aa": false,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "white",
+      "engine": "poppler",
+      "dpi": 864,
+      "aa": true,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "white",
+      "engine": "poppler",
+      "dpi": 864,
+      "aa": false,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "white",
+      "engine": "mupdf",
+      "dpi": 144,
+      "aa": true,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "white",
+      "engine": "mupdf",
+      "dpi": 144,
+      "aa": false,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "white",
+      "engine": "mupdf",
+      "dpi": 288,
+      "aa": true,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "white",
+      "engine": "mupdf",
+      "dpi": 288,
+      "aa": false,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "white",
+      "engine": "mupdf",
+      "dpi": 864,
+      "aa": true,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "white",
+      "engine": "mupdf",
+      "dpi": 864,
+      "aa": false,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "white",
+      "engine": "ghostscript",
+      "dpi": 144,
+      "aa": true,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "white",
+      "engine": "ghostscript",
+      "dpi": 144,
+      "aa": false,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "white",
+      "engine": "ghostscript",
+      "dpi": 288,
+      "aa": true,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "white",
+      "engine": "ghostscript",
+      "dpi": 288,
+      "aa": false,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "white",
+      "engine": "ghostscript",
+      "dpi": 864,
+      "aa": true,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "white",
+      "engine": "ghostscript",
+      "dpi": 864,
+      "aa": false,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "black",
+      "engine": "poppler",
+      "dpi": 144,
+      "aa": true,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "black",
+      "engine": "poppler",
+      "dpi": 144,
+      "aa": false,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "black",
+      "engine": "poppler",
+      "dpi": 288,
+      "aa": true,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "black",
+      "engine": "poppler",
+      "dpi": 288,
+      "aa": false,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "black",
+      "engine": "poppler",
+      "dpi": 864,
+      "aa": true,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "black",
+      "engine": "poppler",
+      "dpi": 864,
+      "aa": false,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "black",
+      "engine": "mupdf",
+      "dpi": 144,
+      "aa": true,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "black",
+      "engine": "mupdf",
+      "dpi": 144,
+      "aa": false,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "black",
+      "engine": "mupdf",
+      "dpi": 288,
+      "aa": true,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "black",
+      "engine": "mupdf",
+      "dpi": 288,
+      "aa": false,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "black",
+      "engine": "mupdf",
+      "dpi": 864,
+      "aa": true,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "black",
+      "engine": "mupdf",
+      "dpi": 864,
+      "aa": false,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "black",
+      "engine": "ghostscript",
+      "dpi": 144,
+      "aa": true,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "black",
+      "engine": "ghostscript",
+      "dpi": 144,
+      "aa": false,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "black",
+      "engine": "ghostscript",
+      "dpi": 288,
+      "aa": true,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "black",
+      "engine": "ghostscript",
+      "dpi": 288,
+      "aa": false,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "black",
+      "engine": "ghostscript",
+      "dpi": 864,
+      "aa": true,
+      "max_diff": 0,
+      "diff_pixels": 0
+    },
+    {
+      "bg": "black",
+      "engine": "ghostscript",
+      "dpi": 864,
+      "aa": false,
+      "max_diff": 0,
+      "diff_pixels": 0
+    }
+  ],
+  "overlap_order": [
+    {
+      "engine": "poppler",
+      "aa": true,
+      "center_ab": [
+        31,
+        64,
+        230
+      ],
+      "center_ba": [
+        230,
+        31,
+        31
+      ],
+      "pass": true
+    },
+    {
+      "engine": "poppler",
+      "aa": false,
+      "center_ab": [
+        31,
+        64,
+        230
+      ],
+      "center_ba": [
+        230,
+        31,
+        31
+      ],
+      "pass": true
+    },
+    {
+      "engine": "mupdf",
+      "aa": true,
+      "center_ab": [
+        31,
+        64,
+        230
+      ],
+      "center_ba": [
+        230,
+        31,
+        31
+      ],
+      "pass": true
+    },
+    {
+      "engine": "mupdf",
+      "aa": false,
+      "center_ab": [
+        31,
+        64,
+        230
+      ],
+      "center_ba": [
+        230,
+        31,
+        31
+      ],
+      "pass": true
+    },
+    {
+      "engine": "ghostscript",
+      "aa": true,
+      "center_ab": [
+        31,
+        64,
+        230
+      ],
+      "center_ba": [
+        230,
+        31,
+        31
+      ],
+      "pass": true
+    },
+    {
+      "engine": "ghostscript",
+      "aa": false,
+      "center_ab": [
+        31,
+        64,
+        230
+      ],
+      "center_ba": [
+        230,
+        31,
+        31
+      ],
+      "pass": true
+    }
+  ],
+  "disc_outline": [
+    {
+      "engine": "poppler",
+      "clipped_partial_px": 4796,
+      "l0_partial_px": 4796
+    },
+    {
+      "engine": "mupdf",
+      "clipped_partial_px": 7500,
+      "l0_partial_px": 4796
+    },
+    {
+      "engine": "ghostscript",
+      "clipped_partial_px": 4796,
+      "l0_partial_px": 4796
+    }
+  ],
+  "bit_depth_sizes": {
+    "disc_bits16.pdf": 6477,
+    "disc_clipped.pdf": 7742,
+    "disc_bits32.pdf": 8079,
+    "disc_l0.pdf": 1537
+  }
+}

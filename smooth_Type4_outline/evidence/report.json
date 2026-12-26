@@ -1,0 +1,328 @@
+{
+  "mupdf": "1.28.7",
+  "files": {
+    "cylinder": {
+      "bytes": 10515593,
+      "streams": 17,
+      "images": 0,
+      "pass": true
+    },
+    "chmutov": {
+      "bytes": 8149542,
+      "streams": 18,
+      "images": 0,
+      "pass": true
+    },
+    "stress": {
+      "bytes": 1382031,
+      "streams": 23,
+      "images": 0,
+      "pass": true
+    }
+  },
+  "crops": {
+    "tubes": {
+      "crop": [
+        16,
+        154,
+        105,
+        67,
+        43
+      ],
+      "max": 15,
+      "mean": 0.002226,
+      "over_16": 0,
+      "highlight_green": [
+        250,
+        171
+      ],
+      "pass": true
+    },
+    "joints": {
+      "crop": [
+        15,
+        164,
+        124,
+        21,
+        62
+      ],
+      "max": 10,
+      "mean": 0.001116,
+      "over_16": 0,
+      "pass": true
+    },
+    "sphere": {
+      "crop": [
+        12,
+        162,
+        102,
+        22,
+        20
+      ],
+      "max": 6,
+      "mean": 0.001357,
+      "over_16": 0,
+      "pass": true
+    },
+    "middle": {
+      "crop": [
+        11,
+        275,
+        62,
+        84,
+        52
+      ],
+      "max": 0,
+      "mean": 0.0,
+      "over_16": 0,
+      "pass": true
+    },
+    "middle_rim": {
+      "crop": [
+        65,
+        297,
+        80,
+        13,
+        11
+      ],
+      "max": 0,
+      "mean": 0.0,
+      "over_16": 0,
+      "pass": true
+    },
+    "middle_corner": {
+      "crop": [
+        65,
+        297,
+        87,
+        8,
+        7
+      ],
+      "max": 0,
+      "mean": 0.0,
+      "over_16": 0,
+      "pass": true
+    },
+    "right": {
+      "crop": [
+        12,
+        514,
+        72,
+        46,
+        32
+      ],
+      "max": 0,
+      "mean": 0.0,
+      "over_16": 0,
+      "pass": true
+    },
+    "right_top": {
+      "crop": [
+        40,
+        542,
+        78,
+        9,
+        5
+      ],
+      "max": 0,
+      "mean": 0.0,
+      "over_16": 0,
+      "pass": true
+    },
+    "right_edge": {
+      "crop": [
+        45,
+        539,
+        85,
+        5,
+        9
+      ],
+      "max": 0,
+      "mean": 0.0,
+      "over_16": 0,
+      "pass": true
+    },
+    "cap": {
+      "crop": [
+        24,
+        357,
+        260,
+        12,
+        20
+      ],
+      "max": 5,
+      "mean": 0.042802,
+      "over_16": 0,
+      "pass": true
+    },
+    "contact": {
+      "crop": [
+        40,
+        308,
+        312,
+        15,
+        14
+      ],
+      "max": 1,
+      "mean": 3.6e-05,
+      "over_16": 0,
+      "pass": true
+    },
+    "cones": {
+      "crop": [
+        8,
+        284,
+        245,
+        145,
+        110
+      ],
+      "max": 43,
+      "mean": 0.005767,
+      "over_16": 26,
+      "pass": true
+    }
+  },
+  "edges": {
+    "cylinder": {
+      "crop": [
+        16,
+        175,
+        115,
+        36,
+        32
+      ],
+      "samples": 9321,
+      "before": 16.248,
+      "candidate": 5.68,
+      "pass": true
+    },
+    "chmutov": {
+      "crop": [
+        11,
+        296,
+        80,
+        48,
+        25
+      ],
+      "samples": 1017,
+      "before": 33.796,
+      "candidate": 6.088,
+      "pass": true
+    },
+    "stress": {
+      "crop": [
+        5,
+        284,
+        245,
+        145,
+        110
+      ],
+      "samples": 6462,
+      "before": 9.003,
+      "candidate": 4.636,
+      "pass": true
+    }
+  },
+  "silhouettes": {
+    "sphere_cone": {
+      "crop": [
+        4,
+        40,
+        50,
+        155,
+        138
+      ],
+      "before": {
+        "partial": 2581,
+        "total": 2604,
+        "ratio": 0.99117
+      },
+      "candidate": {
+        "partial": 2581,
+        "total": 2605,
+        "ratio": 0.99079
+      },
+      "no_aa": {
+        "partial": 2,
+        "total": 2678,
+        "ratio": 0.00075
+      },
+      "pass": true
+    },
+    "torus": {
+      "crop": [
+        4,
+        274,
+        59,
+        160,
+        110
+      ],
+      "before": {
+        "partial": 2159,
+        "total": 2294,
+        "ratio": 0.94115
+      },
+      "candidate": {
+        "partial": 2158,
+        "total": 2294,
+        "ratio": 0.94071
+      },
+      "no_aa": {
+        "partial": 0,
+        "total": 2372,
+        "ratio": 0.0
+      },
+      "pass": true
+    },
+    "cube_saddle": {
+      "crop": [
+        4,
+        14,
+        250,
+        185,
+        116
+      ],
+      "before": {
+        "partial": 2139,
+        "total": 2185,
+        "ratio": 0.97895
+      },
+      "candidate": {
+        "partial": 2137,
+        "total": 2185,
+        "ratio": 0.97803
+      },
+      "no_aa": {
+        "partial": 17,
+        "total": 2296,
+        "ratio": 0.0074
+      },
+      "pass": true
+    },
+    "cones": {
+      "crop": [
+        5,
+        284,
+        245,
+        145,
+        110
+      ],
+      "before": {
+        "partial": 4270,
+        "total": 4381,
+        "ratio": 0.97466
+      },
+      "candidate": {
+        "partial": 4277,
+        "total": 4383,
+        "ratio": 0.97582
+      },
+      "no_aa": {
+        "partial": 28,
+        "total": 4524,
+        "ratio": 0.00619
+      },
+      "pass": true
+    }
+  }
+}

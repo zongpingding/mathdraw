@@ -147,7 +147,7 @@ SurfaceGeometry (不可变数学定义: Plane / Sphere / Frustum / Implicit / Sa
 ### 曲线可见性与局部画序
 
 1. 相机先统一近平面和远平面裁剪。曲线、折痕、开边及光滑轮廓共享屏幕投影边与三维穿透事件。有限线段只遍历一次候选 BVH，过滤共面与相切命中，再按参数排序去重。轮廓只对自身使用支撑面偏置。段中点向相机微移后用 BVH 判定遮挡，可避免误裁前景线与贴面抖动。透视投影需将屏幕参数换回三维参数。曲线和屏幕标记可共用 `VisibilityContext` 的相机、视口与遮挡数据。对于仍保留采样点和原三角形对的参数网格，若命中所在格的双线性插值面包含待测点，再检查视线是否在格内有第二个前向交点。只有能排除真实遮挡时才跳过该格的三角化自交，继续检查其他命中。
-2. 面片按局部深度和空间平面比较构建 Newell 依赖关系，用 Tarjan 找出循环遮挡簇并局部切分。全局质心排序无法解决空间不接触却投影交错的面。正交比较线性视深，透视比较倒深度。切分产生的临时边与原有几何边分别处理。循环遮挡簇优先验证整片画序。全不透明的簇若无法整片排序，按实际遮挡范围扣除隐藏部分，避免在可见曲面上形成独立裁剪的批次边界。
+2. 面片按局部深度和空间平面比较构建 Newell 依赖关系，用 Tarjan 找出循环遮挡簇。正交比较线性视深，透视比较倒深度。可拆的不透明面和 `PerFacet` 面共用投影面池。每对穿插面沿深度相等线切一侧，透明与不透明相交时优先切不透明侧，使玻璃在交界处保有连续覆盖。按依赖顺序排布透明层和层间不透明面，局部不透明循环按实际遮挡范围扣除隐藏部分。需要保留整组透明度的簇继续遵守片集与物体分组。临时切分边不生成网格线。
 3. 在空间关系上判断填充 alpha。零 alpha 的填充不遮挡，半透明透射，不透明完全遮挡。曲线默认 `HiddenLine`，外部轮廓默认 `OpaqueOnly`，同宿主仍做自身遮挡。默认虚线样式只控制隐藏段画法。曲线显式启用 `engineeringLines` 后，另将不透明遮挡区间用隐藏样式叠绘。屏幕标记可按锚点测深，悬浮标签置顶。曲线笔画评估其宽度、端帽及前景轮廓。实体锥形标记单独比较遮挡深度，避免消隐偏置使线段穿过小锥体。屏幕箭头按矢量轮廓计算端点退让距离，沿投影弧长定位后换回原曲线参数，保留深度和顶点色插值。
 4. 渲染层输出有序局部内容、裁剪域和分组。一个大图元可以在不同局部分别位于前景和背景。半透明前景后的内容按实际深度合成。PDF、SVG 和遮挡计算共用局部顺序，每个已排序网格或切分片的背面和正面相邻，先背后正。若把所有背面集中在全场景的底层，前景墙的背面会被远处正面盖住。
 
@@ -163,7 +163,7 @@ SurfaceGeometry (不可变数学定义: Plane / Sphere / Frustum / Implicit / Sa
 
 ### PDF 和 SVG 合成
 
-面片着色和材质独立于几何关系。光照按面片的几何朝向确定受光侧，顶点法线决定光强，避免同一面内法线穿过视平面时翻转明暗。光滑轮廓可提取视向与法向点积的零等值线，拟合时在尖角断开。PDF Gouraud 共享 Type 4 着色流，对精确多边形外环和孔洞做偶奇裁剪，流底部微裙边填补抗锯齿边界。SVG 消费相同的有序内容，使用自己的裁剪和分组。GLB 导出三维网格，出版用的透明分层和物理 pt 样式属于二维输出。
+面片着色和材质独立于几何关系。光照按面片的几何朝向确定受光侧，顶点法线决定光强，避免同一面内法线穿过视平面时翻转明暗。光滑轮廓可提取视向与法向点积的零等值线，拟合时在尖角断开。PDF Gouraud 在每个可见层内按共边两侧的颜色连续性组织 Type 4 流。外轮廓、孔洞、内部遮挡边和颜色突变的共边均由多边形裁剪控制。SVG 消费相同的有序内容，使用自己的裁剪和分组。GLB 导出三维网格，出版用的透明分层和物理 pt 样式属于二维输出。
 
 MDVA v1.1 的三角形批次按颜色选择编码。逐面常量色使用 `0x10`，每面一个 RGBA8。存在不同顶点色时使用 `0x11`，在文件头 `req_caps` 置位 `CAP_GOURAUD`（位 0），每个索引顶点对应一个 RGBA8。两者均按 R、G、B、A 分平面存储。后者以编码后的坐标和颜色共同去重，允许同一位置保留不同颜色。Rust 和 JS 读取器拒绝未知能力位及缺少能力声明的逐顶点批次。
 
@@ -179,10 +179,12 @@ HTML 播放器按当前缩放和设备像素比重新采样矢量三角形。连
 
 `Faceted` 下显式网格线去重；不透明内容或透明组内部始终保留零外扩的 Type 4 平铺底衬（避免 `ParameterGrid` 对角线与局部遮挡切分边透出背景），外扩防白缝描边则仅在无网格线时启用。`PerFacet` 逐片混合，`PerSheetGroup` 默认按片集隔离再施加透明度，`WholeObjectGroup` 将同一物体整组合成后再施加透明度。贴花透明组独立于材质分组。可见性计算排除抗锯齿补边与裙边。
 
-PDF 直接导出与 `transformBox` 的 `TriKeepRaw` 路径共用 `scene::facet_layers`。半透明 `PerFacet` 的原始三角形不带裙边。从近到远统计每个位置在该面之前的覆盖次数，再从远到近绘制。前景下方的折叠不会切开连续的前景渐变。层内三角形内部互不重叠，使用共享的 Type 4 着色流，按该层轮廓裁剪裙边并施加一次透明度。相邻面共享边不会叠色，前后面重叠处按原画序逐层混色。高重叠场景会增加矢量片段和导出耗时。
+PDF 直接导出与 `transformBox` 的 `TriKeepRaw` 共用 `clip_contour::gouraud_layers`。投影场景只保存真实三角形。按画序从近到远做覆盖计算，不透明层保留可见部分，半透明 `PerFacet` 按每个位置的前方覆盖次数分层，再从远到近绘制。切分点沿用源三角形的重心插值。每个实际透明层在隔离的 Form 内画完，再施加一次透明度。Type 4 流数与透明层数分别统计。
+
+每层只比较共边实际重合区间两端的线性 RGB。分量相差达到一个 8 位色阶的邻面必须分属不同裁剪区，连续面优先合并。无冲突时整层共用一个 Type 4 流。存在冲突时，先在整层覆盖域内画一份连续底色，再将各区的着色分别用 `W* n` 裁剪。各区独立保存和恢复图形状态，共享外层裁剪。每条边的两个端点由同一条源边插值。补色带从外到内分档绘制，分区自身的三角形最后绘制，避免邻近边的延伸色覆盖真实高光。详见[方案与回归样本](../smooth_Type4_outline/README.md)。
 
 > **核心可见性与矢量导出架构（Core RPC v11 / CAS v2）**：
-> - **可见性与 PDF 导出内核**：PDF Type 4 网格着色流采用全程 `f64` 固定 `/Decode` 基准与默认 24 位编码；`draw_panel_meshes` 在无非空 `paint` 插槽、网格边、轮廓或半透明屏障阻断时合并相邻不透明覆盖域，`clip_contour.rs` 使用 `TriColorGrid` 按最前景画家序为裙边取色；共享投影面池（`scene/order/face_pool.rs`）与局部求解器（`scene/order/face_resolve.rs`）基于单一生产 `BvhIndex`，统一处理穿插面局部切分、波次 DAG 输出、选择性 FAS 裁剪、薄条校验、原子回滚局部完整差集与 1D 显式网格边遮挡裁剪。
+> - **可见性与 PDF 导出内核**使用 `f64` 计算坐标，默认 24 位 Type 4 编码。`draw_panel_meshes` 在不跨越绘制屏障的前提下合并相邻不透明面，交给 `visibility/shading_regions.rs` 与 `visibility/clip_contour.rs` 分区并构建裁剪。共享投影面池（`scene/face_pool.rs`）和局部求解器（`scene/face_resolve.rs`）使用同一 `BvhIndex` 处理穿插、局部循环、薄条校验与显式网格边裁剪。
 > - **Core RPC 原语与 SVG 压缩**：平面区域网格 `meshRegion :: Region2 -> Draw Mesh3D`（`RegisterRegion`）与三维拉伸 `meshExtrude :: ExtrudeSpec -> Region2 -> Draw Mesh3D`（`RegisterExtrude`）保持正交；`RevolveSpec` 提供 `cap_ends` / `revolveCapEnds`（默认 `False`，支持非整圆闭截面水密封口，缓存键隔离）；CAS 协议采用 v2，并由 `scripts/check_hygiene.py` 校验协议与代码卫生。SVG 导出（`mathdraw-export/src/svg/mod.rs`）跳过 PDF 专用裙边，合批连续不透明片、同色三角形与同样式 `mesh_edge`，并采用基于整型百分之一 pt 的零漂移相对坐标编码（`m`/`l`/`z`）。
 
 ### 自动取景分层决策（`measureScene` 与 `Plain.fitView`）
@@ -255,13 +257,19 @@ PDF 直接导出与 `transformBox` 的 `TriKeepRaw` 路径共用 `scene::facet_l
 - 密集循环和自交透明壳仍可能增加切分片段。不同透明模式会改变闭合体前后壁的合成效果。检查分层行为时应保留半透明和全不透明两类场景。
 - 每条无向边恰与两面关联只是局部条件。水密性仍需关注朝向、顶点邻域和自交。布尔后的多来源网格没有统一参数域，焊接可能合并不连续的角点属性。
 - 参数面折叠、重叠或极点会造成 UV 反查多解。贴面导入受 `Asset2D` 的表达范围约束，复杂滤镜、蒙版、嵌套透明组可能简化。屏幕标记的锚点测深不覆盖整个标记面积。
-- **PDF 阅读器对 Type 4 内部三角形边界的抗锯齿差异（已知限制，暂不拆分不透明流）**：MuPDF（`fz_paint_shade`）与 Chrome PDFium 仅对矢量裁切路径（`W* n`）与描边（`S`）执行抗锯齿，不对单个 `/ShadingType 4` 流内部的三角形边界抗锯齿（Adobe Acrobat 则自带内部抗锯齿）。为保证多物体与切分面严格零白缝，连续不透明面片保持合并为单一 Type 4 流；同时，对于封闭不透明高亏格曲面（如不透明双环面），内孔近端边缘与透过内孔可见的远端内壁均朝向相机、同属 `front_tris`，因此仅拆分 `back_tris`/`front_tris` 无法消除其内孔锯齿，而在内核按地平线切分 `front_tris` 深度子片会在尖点处引入高白缝回归风险与额外计算开销。当前保留单流合批设计；需要锐利内孔/小球边缘抗锯齿的场景建议在材质或示例侧启用细轮廓描边，或对规则节点改用纯矢量 `Marker3D`。
+- **PDF Type 4 的轮廓精度**取决于输入三角网格、阅读器的矢量裁剪抗锯齿及缩放倍率。颜色连续的共边保留合批，颜色突变处允许分流并共享底色。分区不会把低面数网格拟合成曲面，也不会恢复输入中缺失的几何。极细特征仍受几何容差、坐标量化和设备采样限制。遮挡密集或颜色跳变多的场景会增加片段、PDF 体积和导出耗时。
 - PDF/SVG 以出版用矢量着色为目标。物理 PBR 和光追由使用 GLB 的下游处理。不同阅读器及缩放设置会影响边缘抗锯齿。SVG 发丝线以 `non-scaling-stroke` 处理视口变换，并按屏幕分辨率分档补偿 CSS 像素与设备像素之间的比例。打印和不支持媒体查询的查看器使用原始 SVG 笔宽。
 
 ## 回归与性能记录
 
 | 现象与原因 | 修复和复现入口 |
 | --- | --- |
+| 圆管浅斜交界和 Chmutov 中图孔缘在同一流内呈台阶。同为正面的近缘与远壁被合成了一个外轮廓。 | `coverage_layers` 先解析可见片段，`shading_regions` 分开颜色跳变的共边。回归 `occluding_front_faces_have_a_separate_antialiased_clip` 覆盖单网格和跨网格。维护者另确认 `BlenderUvSphereDemo` 的 UV 格点黑球轮廓平滑。 |
+| 圆管穿过玻璃时，交界两侧同时切开导致竖管出现缝隙，v21 的接头仍有台阶，v25 接口处出现裂口。 | `collect_split_deltas` 保持玻璃连续，分区共享原覆盖域底色。回归 `crossing_glass_keeps_the_underlying_colour_on_both_sides` 交换输入顺序，另检查 [joints](../smooth_Type4_outline/evidence/joints.png) 与 [tubes](../smooth_Type4_outline/evidence/tubes.png)。 |
+| Chmutov 孔缘有短灰线，右图右孔顶部及侧缘也会出现细线。相邻轮廓的延伸颜色可能覆盖对侧。 | `bleed` 在所有轮廓上按距离由宽到窄绘制，各区内部由真实面片覆盖。回归 `narrow_opening_preserves_both_nearby_rim_colours` 和 `verify.py` 的 `middle_rim`、`middle_corner`、`right_top`、`right_edge`。 |
+| v26 圆管高光内部出现两个暗点。简化共线顶点会丢失渐变转折，补色也可能盖住真实高光。 | `outline` 保留共线分段，`pad` 先铺边色再绘真实渐变。回归 `straight_rim_keeps_a_highlight_between_two_dark_ends` 和 `verify.py` 中两处高光采样。 |
+| Core `Type4ClipStressDemo` 第四图的锥底与侧壁只共边，没有投影面积重叠，按重叠拆分仍有锯齿。 | 检查共线边的重合区间及两端色差。回归 `creases_split_even_without_area_overlap_in_meshes_and_raw_overlays` 覆盖网格和原始三角形叠层，并保留锥底与邻锥接触处的像素检查。 |
+| t54 球体轮廓外侧出现间断的深色弧线。仅共享一个顶点的不同曲面会互相借色。 | `edge_colors` 对整条轮廓段选择同一源边。回归 `grazing_contact_does_not_transfer_colour_across_a_vertex` 与 [sphere](../smooth_Type4_outline/evidence/sphere.png)。[MuPDF 对照报告](../smooth_Type4_outline/evidence/report.json) 与[三引擎接缝报告](../smooth_Type4_outline/evidence/stage-b.json)保留检验数据。 |
 | 半透明环面（`PerSheetGroup`）环绕圆锥时正面出现多边形白缝（`Phase39TuningDemo` Panel 1）：`greedy_sheet_batches` 提前排空不阻塞圆锥的正面侧翼而滞留正面中心，导致同一正面被拆为多个独立裁切透明组。 | `scene/face_order.rs` 在 `greedy_sheet_batches` 引入 $O(V+E)$ 跨桶后缀延迟调度（`compute_blocks_other` + 双队列排空 + 同桶相邻合批），保持非阻塞正面侧翼与中心在单一连续片内。单测见 `greedy_sheet_batches_keeps_non_blocking_front_flanks_united_with_front_center`；MuPDF 400 dpi 验收白缝清零。 |
 | Type 4 渐变极掠射圆锥底缘出现深色锯齿黑边（`Type4ClipStressDemo` Panel 4）：`TriColorGrid::scan_row` 按画家序正序遍历并在首个近点短路，使共享底缘顶点采样到暗色背向底盖颜色填充 `0.5 pt` 外扩裙边。 | `visibility/clip_contour.rs` 将 `TriColorGrid` 改为逆序遍历并在 snap 阈值内优先选取最大索引（最前景画家序）三角形。单测见 `bleed_skirt_samples_frontmost_triangle_at_shared_rim_vertex`；MuPDF 400 dpi 验收黑边清零。 |
 | 3D 圆锥箭头侧面轮廓在锥尖附近出现约 `2 pt` 断口（`SignpostDemo` / `04-default` 的 `F_{z1}`、`w_z`、`b_2`），以及示例内 `x_1`/`z_1`/`F_{z1}`/`b_2` 箭头三维穿模埋入招牌或钢柱导致轮廓遮挡与底缘咬口。 | `visibility/silhouette.rs::extend_crease_chain` 在连接点法线反向（$\mathbf{n}_1\cdot\mathbf{n}_2 \le 0$）处立即断链，避免跨锥尖插值翻转法线触发自遮挡；同步修正 `examples/{plain,core}/stress/SignpostDemo.hs` 中 `yf = -0.305`、`fz1Arrow`（`y = -0.30`）与 `dimB2`（`y = -0.255`）的三维净空。单测见 `cone_marker_horizon_has_no_near_apex_gap`；MuPDF 1600 dpi 全箭头验收清零。 |

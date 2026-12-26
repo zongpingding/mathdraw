@@ -33,7 +33,6 @@ use self::resources::{compress_zlib, write_page_resources, write_pdf_indirect_ob
 struct OpaqueSheet<'a> {
     mesh: &'a mathdraw_core::scene::ProjectedMesh2D,
     tris: &'a [mathdraw_core::scene::ProjectedTri2D],
-    clip: &'a [mathdraw_core::clip_contour::ClipContour2D],
 }
 
 #[derive(Default)]
@@ -66,20 +65,18 @@ fn collect_real_opaque_tris(sheets: &[OpaqueSheet<'_>]) -> Vec<mathdraw_core::sc
 }
 
 fn flush_opaque_run(run: &mut OpaqueRun<'_>, content: &mut Content, frame: PdfPanelFrame, ctx: &mut PdfRenderCtx) {
-    if run.sheets.len() == 1 && !ctx.direct_opaque_l0 {
+    if run.sheets.len() == 1
+        && !ctx.direct_opaque_l0
+        && run.sheets[0].mesh.material.shading != mathdraw_core::ShadingMode::Gouraud
+    {
         let s = &run.sheets[0];
-        emit_sheet_tris(content, s.mesh, s.tris, s.clip, frame, ctx);
+        emit_sheet_tris(content, s.mesh, s.tris, frame, ctx);
         run.sheets.clear();
     } else if !run.sheets.is_empty() {
-        let mut merged = collect_real_opaque_tris(&run.sheets);
+        let merged = collect_real_opaque_tris(&run.sheets);
         run.sheets.clear();
         if !merged.is_empty() {
-            let clip = if ctx.direct_opaque_l0 {
-                Vec::new()
-            } else {
-                mathdraw_core::clip_contour::build_smooth_clip_and_skirt(&mut merged)
-            };
-            drawing::emit_gouraud_sheet(content, &merged, &clip, 1.0, frame, ctx);
+            drawing::emit_gouraud(content, &merged, 1., TransparencyMode::PerFacet, frame, ctx);
         }
     }
     for (beziers, style) in run.sils.drain(..) {
@@ -92,7 +89,6 @@ fn push_or_emit_sheet<'a>(
     content: &mut Content,
     mesh: &'a mathdraw_core::scene::ProjectedMesh2D,
     tris: &'a [mathdraw_core::scene::ProjectedTri2D],
-    clip: &'a [mathdraw_core::clip_contour::ClipContour2D],
     frame: PdfPanelFrame,
     ctx: &mut PdfRenderCtx,
 ) {
@@ -100,11 +96,11 @@ fn push_or_emit_sheet<'a>(
         return;
     }
     if mesh.material.base_color.a >= 1.0 {
-        run.sheets.push(OpaqueSheet { mesh, tris, clip });
+        run.sheets.push(OpaqueSheet { mesh, tris });
         return;
     }
     flush_opaque_run(run, content, frame, ctx);
-    emit_sheet_tris(content, mesh, tris, clip, frame, ctx);
+    emit_sheet_tris(content, mesh, tris, frame, ctx);
 }
 
 fn draw_panel_meshes(
@@ -124,7 +120,7 @@ fn draw_panel_meshes(
             paint(content, scene, 2 * i, ox, oy, vp, ctx);
         }
         if !whole {
-            push_or_emit_sheet(&mut run, content, mesh, &mesh.back_tris, &mesh.back_clip_contours, frame, ctx);
+            push_or_emit_sheet(&mut run, content, mesh, &mesh.back_tris, frame, ctx);
             if let Some(style) = mesh.material.mesh_edge.as_ref().filter(|_| !mesh.back_mesh_edges.is_empty()) {
                 flush_opaque_run(&mut run, content, frame, ctx);
                 draw_edges_stream(content, &mesh.back_mesh_edges, style.style(), ox, oy, ctx);
@@ -152,7 +148,7 @@ fn draw_panel_meshes(
                 content.restore_state();
             }
         } else {
-            push_or_emit_sheet(&mut run, content, mesh, &mesh.front_tris, &mesh.front_clip_contours, frame, ctx);
+            push_or_emit_sheet(&mut run, content, mesh, &mesh.front_tris, frame, ctx);
         }
         if let Some(style) = mesh.material.mesh_edge.as_ref().filter(|_| !mesh.front_mesh_edges.is_empty()) {
             flush_opaque_run(&mut run, content, frame, ctx);

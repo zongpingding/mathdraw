@@ -23,10 +23,8 @@ pub(super) fn try_face_order_scc(
     indexes: &[Index],
     prof: &mut Option<profile::VisibilityProfile>,
 ) -> Option<Vec<ProjectedMesh2D>> {
-    if group.iter().all(|&i| slots[i].as_ref().is_some_and(can_split_sheets)) {
-        if let Some(ordered) = super::face_resolve::resolve_scc_via_face_pool(group, slots, prof) {
-            return Some(ordered);
-        }
+    if let Some(ordered) = super::face_resolve::resolve_scc_via_face_pool(group, slots, prof) {
+        return Some(ordered);
     }
     let dag = build_face_dag(group, slots, indexes, prof);
     if let Some((plans, order)) = dag.as_ref().and_then(|dag| try_strict_scopes(group, slots, dag)) {

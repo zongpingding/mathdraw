@@ -116,8 +116,6 @@ impl WorldTolerance {
 pub(crate) mod angular {
     pub(crate) const PLANAR_NORMAL_COS_MIN: f64 = 0.9999;
     pub(crate) const MARKER_ANTIPARALLEL_COS: f64 = -0.9999;
-    pub(crate) const CONTOUR_STRAIGHT_COS: f64 = 0.999994;
-    pub(crate) const CONTOUR_MITER_COS_MIN: f64 = 0.45;
     pub(crate) const CREASE_TANGENT_COS_MIN: f64 = 0.5;
     pub(crate) const CREASE_NORMAL_COS: f64 = 0.90;
     pub(crate) const PARALLEL_DOT_EPS: f64 = 1e-9;
@@ -133,7 +131,6 @@ pub(crate) mod angular {
     pub(crate) const DIRECTION_LEN_MIN: f64 = 1e-12;
     pub(crate) const REVOLVE_SPAN_MIN_RAD: f64 = 1e-12;
     pub(crate) const RMF_REFLECTION_LEN_SQ_MIN: f64 = 1e-12;
-    pub(crate) const MITER_BISECTOR_LEN_MIN: f64 = 1e-6;
     pub(crate) const SIL_DOT_DELTA_MIN: f64 = 1e-12;
 }
 
@@ -147,7 +144,6 @@ pub(crate) mod parametric {
     pub(crate) const UV_SEAM_EPS: f64 = 1e-6;
     pub(crate) const NEWTON_STEP_SQ_EPS: f64 = 1e-24;
     pub(crate) const BARY_EPS: f64 = 1e-9;
-    pub(crate) const BARY_LOOSE_EPS: f64 = 1e-4;
     pub(crate) const WRAP_DEDUP_SQ_EPS: f64 = 1e-14;
     pub(crate) const WRAP_MIN_SUBDIV: f64 = 1e-3;
     pub(crate) const CHART_SPAN_MIN: f64 = 1e-14;
@@ -199,20 +195,14 @@ pub struct ScreenTolerancePt;
 impl ScreenTolerancePt {
     /// Bound explicitly expanded colored intervals per panel. Native dashes stay compact.
     pub const MAX_COLOR_DASH_INTERVALS: usize = 2_000_000;
-    pub(crate) const CONTOUR_DEDUP_PT: f64 = 0.03;
-    pub(crate) const CONTOUR_DOUBLE_AREA_MIN_PT2: f64 = 0.05;
-    pub(crate) const CONTOUR_PROBE_RATIO: f64 = 0.05;
-    pub(crate) const CONTOUR_PROBE_MIN_PT: f64 = 0.02;
-    pub(crate) const CONTOUR_PROBE_MAX_PT: f64 = 0.25;
+    /// Halve the support width from 0.5 pt down to 1/32 pt.
+    pub(crate) const GOURAUD_BLEED_BANDS: usize = 5;
     pub(crate) const GOURAUD_BLEED_PT: f64 = 0.50;
     pub(crate) const CONTOUR_SNAP_PT: f64 = 1e-5;
     pub(crate) const SPIKE_PRUNE_PT: f64 = 1e-4;
     pub(crate) const OVERLAP_AREA_PT2: f64 = 1e-10;
-    pub(crate) const TRI_AREA_MIN_PT2: f64 = 1e-8;
-    pub(crate) const GRID_SPAN_MIN_PT: f64 = 1e-8;
     pub(crate) const SIMPLIFY_KEEP_END_PT: f64 = 1e-3;
     pub(crate) const EDGE_LEN_MIN_PT: f64 = 1e-6;
-    pub(crate) const SAMPLE_SNAP_SQ_PT2: f64 = 1e-4;
     pub(crate) const SEG_LEN_SQ_MIN_PT2: f64 = 1e-10;
     pub const PDF_RASTER_MIN_PT: f32 = 1e-4;
     pub const PDF_SHADING_MIN_PT: f32 = 1e-3;
@@ -221,8 +211,6 @@ impl ScreenTolerancePt {
     pub(crate) const ARC_LENGTH_MIN_PT: f64 = 1e-9;
     pub(crate) const ARC_DENOMINATOR_MIN_PT4: f64 = 1e-12;
     pub(crate) const WRAPPED_DOUBLE_AREA_MIN_PT2: f64 = 1e-10;
-    pub(crate) const CONTAINMENT_DET_MIN_PT2: f64 = 1e-10;
-    pub(crate) const NORMALIZE_LEN_MIN_PT: f64 = 1e-9;
     pub(crate) const INTERSECTION_DET_MIN_PT2: f64 = 1e-10;
     pub(crate) const NEWELL_SEPARATION_PT: f64 = 1e-4;
     pub(crate) const CREASE_FIT_ERR_PT: f64 = 0.1;
@@ -232,6 +220,8 @@ impl ScreenTolerancePt {
 }
 
 pub(crate) mod seam {
+    /// One component step in the 8-bit RGB shading stream.
+    pub(crate) const GOURAUD_RGB_STEP: f32 = 1.0 / 255.0;
     pub const DISPLACEMENT_RATIO: f64 = 0.08;
     pub(crate) const COLOR_SEAM_EPS: f32 = 1e-4;
     /// Minimum squared area ratio relative to max 1-ring triangle area below which a facet is treated as a sliver.

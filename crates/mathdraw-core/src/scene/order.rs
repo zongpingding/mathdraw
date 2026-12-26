@@ -73,12 +73,10 @@ impl Face {
     }
 }
 
-struct Index {
-    side: usize,
+pub(crate) struct Index {
     faces: Vec<Face>,
-    bins: Vec<Vec<usize>>,
+    tree: face_pool::BvhIndex,
     lo: DVec2,
-    scale: DVec2,
     hi: DVec2,
 }
 
@@ -86,41 +84,25 @@ impl Index {
     fn new(faces: Vec<Face>) -> Self {
         let lo = faces.iter().fold(DVec2::splat(f64::INFINITY), |a, f| a.min(f.lo));
         let hi = faces.iter().fold(-DVec2::splat(f64::INFINITY), |a, f| a.max(f.hi));
-        let side = ((faces.len() as f64).sqrt().ceil() as usize).clamp(1, 32);
-        let mut tree = Self {
-            side,
-            lo,
-            hi,
-            scale: side as f64 / (hi - lo).max(DVec2::splat(ScreenTolerancePt::GRID_SPAN_MIN_PT)),
-            faces,
-            bins: vec![Vec::new(); side * side],
-        };
-        for (i, f) in tree.faces.iter().enumerate() {
-            for bin in tree.bins_for(f) {
-                tree.bins[bin].push(i);
-            }
-        }
-        tree
-    }
-
-    fn bins_for(&self, f: &Face) -> impl Iterator<Item = usize> {
-        let side = self.side;
-        let cell =
-            |p: DVec2| ((p - self.lo) * self.scale).clamp(DVec2::ZERO, DVec2::splat((side - 1) as f64)).as_uvec2();
-        let (a, b) = (cell(f.lo), cell(f.hi));
-        (a.y..=b.y).flat_map(move |y| (a.x..=b.x).map(move |x| y as usize * side + x as usize))
+        let ids: Vec<_> = (0..faces.len()).collect();
+        let tree = face_pool::BvhIndex::build(ids, |i| &faces[i]);
+        Self { faces, tree, lo, hi }
     }
 
     fn candidates(&self, f: &Face, ids: &mut Vec<usize>) {
-        ids.clear();
-        if f.lo.cmpgt(self.hi).any() || self.lo.cmpgt(f.hi).any() {
-            return;
-        }
-        for bin in self.bins_for(f) {
-            ids.extend_from_slice(&self.bins[bin]);
-        }
-        ids.sort_unstable();
-        ids.dedup();
+        self.tree.query(f.lo, f.hi, ids);
+    }
+
+    pub(crate) fn projected(tris: &[ProjectedTri2D]) -> Self {
+        Self::new(tris.iter().map(|t| Face::new(t.p, DVec3::ZERO)).collect())
+    }
+
+    // Include touching edges and rounding introduced by polygon clipping.
+    pub(crate) fn touching(&self, lo: DVec2, hi: DVec2, ids: &mut Vec<usize>) {
+        let pad = DVec2::splat(ScreenTolerancePt::CONTOUR_SNAP_PT);
+        let (lo, hi) = (lo - pad, hi + pad);
+        self.tree.query(lo, hi, ids);
+        ids.retain(|&id| !self.faces[id].lo.cmpgt(hi).any() && !lo.cmpgt(self.faces[id].hi).any());
     }
 
     fn relation(&self, b: &Self) -> (bool, bool) {
@@ -465,10 +447,9 @@ fn split_penetrating_tris(tris: &mut Vec<ProjectedTri2D>) {
         let fi = &index.faces[i];
         let eps = WorldTolerance::depth_order_eps(fi.z.abs().max_element());
         index.candidates(fi, &mut ids);
-        for &j in &ids {
-            if j == i {
-                continue;
-            }
+        // Splitting one participant suffices to order both halves against
+        // the intact triangle and leaves a continuous surface under the cut.
+        for &j in ids.iter().take_while(|&&j| j < i) {
             let Some(delta) = fi.overlap(&index.faces[j], &mut poly) else { continue };
             let behind = poly.iter().any(|w| w.dot(delta) > eps);
             let ahead = poly.iter().any(|w| w.dot(delta) < -eps);
@@ -538,7 +519,8 @@ fn sort_tris_overlap(tris: &mut Vec<ProjectedTri2D>) {
 fn overlap_masks(
     index: &Index,
     i: usize,
-    ranks: &[usize],
+    ranks: &[Option<usize>],
+    opaque: bool,
     candidates: &mut Vec<usize>,
 ) -> (usize, usize, BTreeMap<usize, Region>) {
     let mut rank = 0;
@@ -548,22 +530,28 @@ fn overlap_masks(
     let mut masks = BTreeMap::<usize, Region>::new();
     index.candidates(face, candidates);
     for &j in candidates.iter().take_while(|&&j| j < i) {
+        let Some(other_rank) = ranks[j] else { continue };
         let other = &index.faces[j];
         if face.overlap(other, &mut polygon).is_none() {
             continue;
         }
-        rank = rank.max(ranks[j] + 1);
+        rank = rank.max(other_rank + 1);
         // A convex blocker containing all three vertices covers the whole
         // triangle. Preserve its coordinates and avoid unnecessary overlays.
         if face.p.iter().all(|&q| other.bary(q).min_element() >= 0.) {
             covered += 1;
+            if opaque {
+                break;
+            }
             continue;
         }
         let mut ring = other.p.map(|p| p.to_array());
         if other.area < 0. {
             ring.swap(1, 2);
         }
-        masks.entry(ranks[j]).or_default().push(ring.to_vec());
+        // One union suffices for opaque coverage. Alpha must count
+        // every overlapping facet, including ones behind another facet.
+        masks.entry(if opaque { 0 } else { other_rank }).or_default().push(ring.to_vec());
     }
     (rank, covered, masks)
 }
@@ -571,6 +559,10 @@ fn overlap_masks(
 // A single facet can be the first layer at one point and the third at
 // another. Split at the change in coverage, never at an arbitrary batch edge.
 pub(super) fn facet_layers(tris: &[ProjectedTri2D]) -> Vec<Vec<ProjectedTri2D>> {
+    coverage_layers(tris, false)
+}
+
+pub(crate) fn coverage_layers(tris: &[ProjectedTri2D], opaque: bool) -> Vec<Vec<ProjectedTri2D>> {
     // Count from the eye. Hidden folds may start and end under a continuous
     // foreground facet. They must not cut that facet into separate alpha groups.
     let index = Index::new(tris.iter().rev().map(|tri| Face::new(tri.p, DVec3::ZERO)).collect());
@@ -579,18 +571,29 @@ pub(super) fn facet_layers(tris: &[ProjectedTri2D]) -> Vec<Vec<ProjectedTri2D>> 
     let mut candidates = Vec::new();
     for (i, face) in index.faces.iter().enumerate() {
         let src = &tris[tris.len() - 1 - i];
-        let (rank, covered, masks) = overlap_masks(&index, i, &ranks, &mut candidates);
-        ranks.push(rank);
+        let (rank, covered, masks) = overlap_masks(&index, i, &ranks, opaque, &mut candidates);
+        if opaque && covered != 0 {
+            ranks.push(None);
+            continue;
+        }
+        ranks.push(Some(rank));
         if masks.is_empty() {
             layers.entry(covered).or_default().push(src.clone());
             continue;
         }
         let mut parts = vec![(covered, vec![face.p.map(|p| p.to_array()).to_vec()])];
         for mask in masks.into_values() {
-            parts = split_layers(parts, &mask, false);
+            parts = split_layers(parts, &mask, opaque);
         }
+        let mut visible = false;
         for (rank, region) in parts {
-            append_region(layers.entry(rank).or_default(), src, face, region);
+            let dst = layers.entry(rank).or_default();
+            let before = dst.len();
+            append_region(dst, src, face, region);
+            visible |= dst.len() > before;
+        }
+        if opaque && !visible {
+            ranks[i] = None;
         }
     }
     layers.into_values().rev().filter(|layer| !layer.is_empty()).collect()
@@ -605,9 +608,14 @@ pub(super) fn finish(m: &mut ProjectedMesh2D) {
     }
     sort_tris_overlap(&mut m.back_tris);
     sort_tris_overlap(&mut m.front_tris);
-    if m.material.shading == ShadingMode::Gouraud && !per_facet {
-        m.back_clip_contours = build_smooth_clip_and_skirt(&mut m.back_tris);
-        m.front_clip_contours = build_smooth_clip_and_skirt(&mut m.front_tris);
+    // Keep projected geometry free of PDF padding. Only grouped SVG
+    // sheets need a clip here. The PDF exporter sees the full paint run.
+    if m.material.shading == ShadingMode::Gouraud
+        && m.material.transparency == crate::TransparencyMode::PerSheetGroup
+        && m.material.base_color.a < 1.0
+    {
+        m.back_clip_contours = crate::clip_contour::outline(&m.back_tris);
+        m.front_clip_contours = crate::clip_contour::outline(&m.front_tris);
     }
 }
 
@@ -1336,7 +1344,8 @@ mod self_intersection_tests {
         );
         let mut tris = vec![tri_a, tri_b];
         sort_tris_overlap(&mut tris);
-        assert!(tris.len() >= 4, "expected penetrating pair to split into >= 4 sub-triangles, got {}", tris.len());
+        assert_eq!(tris.len(), 3, "one intact support and two halves at the crossing");
+        assert_eq!(tris.iter().filter(|t| t.color.b == blue.b).count(), 1);
 
         // Verify zero penetrating pairs remain after splitting.
         let faces: Vec<Face> = tris.iter().map(|t| Face::new(t.p, t.depth_key)).collect();

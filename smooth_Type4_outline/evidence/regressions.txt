@@ -1,0 +1,44 @@
+Baseline 3284da4 with the same tests
+test straight_rim_keeps_a_highlight_between_two_dark_ends ... FAILED
+test grazing_contact_does_not_transfer_colour_across_a_vertex ... FAILED
+test narrow_opening_preserves_both_nearby_rim_colours ... FAILED
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test crossing_glass_keeps_the_underlying_colour_on_both_sides ... FAILED
+test translucent_sphere_keeps_both_coverings_in_direct_and_raw_pdf ... FAILED
+test result: FAILED. 16 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+test creases_split_even_without_area_overlap_in_meshes_and_raw_overlays ... FAILED
+test occluding_front_faces_have_a_separate_antialiased_clip ... FAILED
+test partial_shared_edge_compares_both_interpolated_endpoint_colours ... FAILED
+test result: FAILED. 3 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+Production
+test narrow_opening_preserves_both_nearby_rim_colours ... ok
+test straight_rim_keeps_a_highlight_between_two_dark_ends ... ok
+test grazing_contact_does_not_transfer_colour_across_a_vertex ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test back_facing_wall_is_painted_after_the_floor_behind_it ... ok
+test crossing_glass_keeps_the_underlying_colour_on_both_sides ... ok
+test crossing_visibility_is_local_and_independent_of_input_order ... ok
+test glb_contains_exact_cone_geometry_without_camera_baking ... ok
+test empty_overlay_clip_suppresses_vector_drawing_in_pdf_and_svg ... ok
+test hidden_dash_phase_survives_glass_layer_changes_and_color_samples ... ok
+test multiple_translucent_layers_do_not_duplicate_vector_decal_ink ... ok
+test partial_near_and_far_faces_are_retriangulated ... ok
+test gouraud_groups_preserve_both_shading_streams ... ok
+test svg_hairlines_are_visible_and_background_precedes_ink ... ok
+test translucent_color_samples_share_one_stroke_opacity ... ok
+test identical_panels_share_forms_only_for_the_same_drawing ... ok
+test unified_overlay_tree_transparency_group_evenodd_and_tribatch_across_pdf_svg_mdva ... ok
+test vector_decal_straddling_a_translucent_surface_changes_layer_at_the_intersection ... ok
+test independent_sphere_occludes_decal_interior ... ok
+test raster_keeps_alpha_in_both_exports ... ok
+test whole_object_group_and_svg_mesh_edge_distinct ... ok
+test translucent_sphere_keeps_both_coverings_in_direct_and_raw_pdf ... ok
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.41s
+test b0_b1_b2_dump_audit_pdfs_when_requested ... ok
+test b0_b2_contiguous_opaque_merging_and_barrier_isolation ... ok
+test creases_split_even_without_area_overlap_in_meshes_and_raw_overlays ... ok
+test partial_shared_edge_compares_both_interpolated_endpoint_colours ... ok
+test occluding_front_faces_have_a_separate_antialiased_clip ... ok
+test b1_production_pdf_readback_quantization_and_negative_control ... ok
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s

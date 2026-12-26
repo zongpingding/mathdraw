@@ -11,7 +11,7 @@ use mesh::{classify_mesh_vs_plane, detect_mesh_plane, project_mesh_2d};
 use glam::{DVec2, DVec3};
 
 use crate::camera::CameraSpec;
-use crate::clip_contour::{build_smooth_clip_and_skirt, ClipContour2D};
+use crate::clip_contour::ClipContour2D;
 use crate::hlr::CurveSegment2D;
 use crate::markers::{
     build_curve_cone_mesh_from_base, eval_cone_marker_pose, eval_polyline_point_tangent, project_screen_marker,
@@ -208,7 +208,7 @@ impl RenderedScene2D {
 
 type WrappedTriDepth = ([DVec2; 3], [f64; 3]);
 
-fn ccw_tri_2d(p0: DVec2, p1: DVec2, p2: DVec2) -> Option<[[f64; 2]; 3]> {
+pub(crate) fn ccw_tri_2d(p0: DVec2, p1: DVec2, p2: DVec2) -> Option<[[f64; 2]; 3]> {
     let area2 = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x);
     if area2.abs() < ScreenTolerancePt::WRAPPED_DOUBLE_AREA_MIN_PT2 {
         return None;
@@ -220,7 +220,7 @@ fn ccw_tri_2d(p0: DVec2, p1: DVec2, p2: DVec2) -> Option<[[f64; 2]; 3]> {
     }
 }
 
-fn tri_bbox_2d(p: &[DVec2; 3]) -> (DVec2, DVec2) {
+pub(crate) fn tri_bbox_2d(p: &[DVec2; 3]) -> (DVec2, DVec2) {
     let mn = p[0].min(p[1]).min(p[2]);
     let mx = p[0].max(p[1]).max(p[2]);
     (mn, mx)
@@ -427,7 +427,6 @@ impl Scene3D {
         if let Some(pr) = vis_prof.as_mut() {
             pr.finish_us = fin_t.map_or(0, |t| t.elapsed().as_micros());
             pr.clip_contours = meshes.iter().map(|m| m.front_clip_contours.len() + m.back_clip_contours.len()).sum();
-            pr.skirts = pr.clip_contours;
         }
         self.project_all_labels_and_markers(&mut panel, &vis_ctx, &cover);
         lap("finish");

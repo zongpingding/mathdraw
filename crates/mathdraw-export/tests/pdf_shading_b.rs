@@ -385,7 +385,7 @@ fn b0_b1_b2_dump_audit_pdfs_when_requested() {
         write_pdf_file(&out.join(format!("quad_split_{bg_name}.pdf")), &split, opts);
     }
 
-    // Single-stream Type 4 overlap order verification (A then B vs B then A).
+    // Type 4 overlap order verification (A then B vs B then A).
     let red = ColorRgba::rgb(0.90, 0.12, 0.12);
     let blue = ColorRgba::rgb(0.12, 0.25, 0.90);
     let ta = ProjectedTri2D::from_display(
@@ -429,4 +429,93 @@ fn b0_b1_b2_dump_audit_pdfs_when_requested() {
         &disc_scene,
         PdfExportOptions { coord_bits: CoordBits::Bits32, direct_opaque_l0: false },
     );
+}
+
+fn page_ops(pdf: &[u8]) -> String {
+    let page = find_subslice(pdf, b"\n4 0 obj\n", 0).unwrap();
+    let stream = find_subslice(pdf, b"stream\n", page).unwrap() + b"stream\n".len();
+    let mut ops = String::new();
+    ZlibDecoder::new(&pdf[stream..]).read_to_string(&mut ops).unwrap();
+    ops
+}
+
+#[test]
+fn occluding_front_faces_have_a_separate_antialiased_clip() {
+    let back = ColorRgba::rgb(0.2, 0.3, 0.9);
+    let near = ColorRgba::rgb(0.9, 0.1, 0.2);
+    let plane = |x, y| DVec2::new(x, y);
+    let points = [plane(0., 0.), plane(180., 0.), plane(180., 180.), plane(0., 180.)];
+    let base = [
+        ProjectedTri2D::from_display([points[0], points[1], points[2]], [back; 3]),
+        ProjectedTri2D::from_display([points[0], points[2], points[3]], [back; 3]),
+    ];
+    let lip = ProjectedTri2D::from_display([plane(25., 37.), plane(158., 45.), plane(90., 135.)], [near; 3]);
+    let sheet = |tris| with_clip_and_skirt(base_projected_mesh(tris, ShadingMode::Gouraud, 1.0));
+    // A fold within one front-facing sheet and two overlapping objects have the same coverage.
+    for meshes in
+        [vec![sheet([base.to_vec(), vec![lip.clone()]].concat())], vec![sheet(base.to_vec()), sheet(vec![lip])]]
+    {
+        let scene = make_scene(meshes, 200., 200.);
+        let panel = ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene: &scene };
+        let (pdf, _) = mathdraw_export::write_vector_pdf(200., 200., &[panel], PdfTextMode::PdfOutlines).unwrap();
+        let ops = page_ops(&pdf);
+        assert_eq!(ops.matches("W*\nn\n").count(), 3, "base, visible plane and lip each need a clip: {ops}");
+        let (background, foreground) = ops.split_once("/SH0 sh").unwrap();
+        assert!(background.contains("180 180 "));
+        assert!(foreground.contains("25 37 ") && foreground.contains("158 45 ") && foreground.contains("90 135 "));
+        let meshes = extract_type4_shadings(&pdf);
+        assert_eq!(meshes.len(), 3);
+        let lip_id = (1..=2).find(|&i| meshes[i].verts.iter().all(|(_, _, rgb)| rgb[0] > rgb[2])).unwrap();
+        assert!(foreground.contains(&format!("W*\nn\n/SH{lip_id} sh")));
+        assert!(meshes[lip_id].verts.len() > 3, "bleed must cover partial pixels outside the lip");
+        assert!(meshes[3 - lip_id].verts.iter().all(|(_, _, rgb)| rgb[2] > rgb[0]));
+    }
+}
+
+#[test]
+fn creases_split_even_without_area_overlap_in_meshes_and_raw_overlays() {
+    use mathdraw_core::{Overlay2DLayer, OverlayNode};
+    let p = DVec2::new;
+    let cap = ColorRgba::rgb(0.2, 0.1, 0.1);
+    let wall = ColorRgba::rgb(0.9, 0.45, 0.3);
+    let edge = [p(18., 11.), p(88., 43.)];
+    // The two orientations exercise both winding conventions in a raw overlay.
+    let tris = vec![
+        ProjectedTri2D::from_display([edge[0], edge[1], p(60., 4.)], [cap; 3]),
+        ProjectedTri2D::from_display([edge[0], edge[1], p(13., 92.)], [wall; 3]),
+    ];
+    let mesh = make_scene(vec![base_projected_mesh(tris.clone(), ShadingMode::Gouraud, 1.)], 100., 100.);
+    let mut overlay = make_scene(vec![], 100., 100.);
+    overlay.overlays_2d.push(Overlay2DLayer::from_nodes(vec![OverlayNode::TriBatch(tris)]));
+    for scene in [&mesh, &overlay] {
+        let panel = ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene };
+        let (pdf, _) = mathdraw_export::write_vector_pdf(100., 100., &[panel], PdfTextMode::PdfOutlines).unwrap();
+        let ops = page_ops(&pdf);
+        assert_eq!(ops.matches("W*\nn\n").count(), 3, "missing cap or wall clip");
+        let data = extract_type4_shadings(&pdf);
+        assert_eq!(data.len(), 3);
+        assert!(data[0].verts.iter().any(|v| v.2[0] > 200) && data[0].verts.iter().any(|v| v.2[0] < 80));
+        for stream in &data[1..] {
+            assert!(stream.verts.iter().all(|v| v.2 == stream.verts[0].2), "two sides of a crease share a stream");
+        }
+        assert_ne!(data[1].verts[0].2, data[2].verts[0].2);
+    }
+}
+
+#[test]
+fn partial_shared_edge_compares_both_interpolated_endpoint_colours() {
+    let p = DVec2::new;
+    let grey = |v| ColorRgba::rgb(v, v, v);
+    let top = ProjectedTri2D::from_display([p(10., 35.), p(90., 35.), p(50., 80.)], [grey(0.), grey(1.), grey(0.5)]);
+    // The visible edge meets the middle half of a longer edge. Both colour
+    // fields agree at the midpoint, even when they run in opposite directions.
+    for (a, b, clips) in [(0.25, 0.75, 1), (0.75, 0.25, 3)] {
+        let bottom =
+            ProjectedTri2D::from_display([p(30., 35.), p(70., 35.), p(50., 10.)], [grey(a), grey(b), grey(0.5)]);
+        let mesh = base_projected_mesh(vec![top.clone(), bottom], ShadingMode::Gouraud, 1.);
+        let scene = make_scene(vec![mesh], 100., 100.);
+        let panel = ViewportPanel { offset_x_pt: 0., offset_y_pt: 0., scene: &scene };
+        let (pdf, _) = mathdraw_export::write_vector_pdf(100., 100., &[panel], PdfTextMode::PdfOutlines).unwrap();
+        assert_eq!(page_ops(&pdf).matches("W*\nn\n").count(), clips, "endpoint colours {a} and {b}");
+    }
 }
